@@ -43,7 +43,7 @@ pub fn wayland() -> bool {
 
 /// The XDG shortcut notation (`ALT+SHIFT+r`) for keys in the app's notation, or None when a key
 /// has no keysym name here (the compositor then asks the user for one).
-pub fn xdg_trigger(keys: &str) -> Option<String> {
+fn xdg_trigger(keys: &str) -> Option<String> {
     let mut mods = Vec::new();
     let mut key = None;
     for part in keys.split('+').map(str::trim).filter(|p| !p.is_empty()) {
@@ -124,7 +124,8 @@ fn stop_active() {
 
 /// Binds `wanted` in a new portal session in place of any earlier one, and calls `activated`
 /// with an action id each time its keys are pressed. Blocks until the compositor answers, which
-/// can include a dialog where the user confirms or changes the keys; call it off the UI thread.
+/// can include a dialog where the user confirms or changes the keys; call it off the UI thread,
+/// and one call at a time (one started while another waits would leave a session open).
 pub fn bind(wanted: Vec<Wanted>, activated: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Vec<Bound>> {
     stop_active();
     if wanted.is_empty() {
@@ -143,10 +144,7 @@ pub fn bind(wanted: Vec<Wanted>, activated: Arc<dyn Fn(&str) + Send + Sync>) -> 
                     .preferred_trigger(trigger.as_deref())
             })
             .collect();
-        let parent = tokio::task::spawn_blocking(super::parent::focused)
-            .await
-            .ok()
-            .flatten();
+        let parent = super::parent::focused_async().await;
         let request = portal
             .bind_shortcuts(&session, &list, parent.as_ref(), Default::default())
             .await?;
