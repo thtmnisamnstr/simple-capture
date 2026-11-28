@@ -1236,9 +1236,15 @@ impl Core {
     }
 
     /// The recording has really started (its session exists); while it is still starting there
-    /// is nothing to stop yet.
+    /// is nothing to stop yet. Never waits for the lock: pause, resume and switch hold it while
+    /// the recorder's control thread answers, and that thread refreshes the tray, which asks
+    /// this. Whoever holds the lock for long holds a running session.
     pub fn live(&self) -> bool {
-        lock(&self.session).is_some()
+        match self.session.try_lock() {
+            Ok(s) => s.is_some(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
     }
 
     fn stop_with(&self, reason: StopReason) -> Reply {
