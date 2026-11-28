@@ -66,12 +66,13 @@ runs:
       shell: bash
       run: |
         choco install ninja --no-progress -y
-        if [ -d "/c/Program Files/LLVM" ]; then
-          echo 'LLVM_HOME=C:\Program Files\LLVM' >> "$GITHUB_ENV"
-        else
-          choco install llvm --no-progress -y
-          echo 'LLVM_HOME=C:\Program Files\LLVM' >> "$GITHUB_ENV"
+        # MSVC's STL 14.52 (windows-2025-vs2026 images) refuses clang older than 22.
+        clang="/c/Program Files/LLVM/bin/clang"
+        major=$("$clang" --version 2>/dev/null | sed -nE 's/.*clang version ([0-9]+).*/\1/p' | head -n 1)
+        if [ "${major:-0}" -lt 22 ]; then
+          choco install llvm --version 22.1.8 --allow-downgrade --force --no-progress -y
         fi
+        echo 'LLVM_HOME=C:\Program Files\LLVM' >> "$GITHUB_ENV"
         python --version
         "/c/Program Files/LLVM/bin/clang" --version
 
