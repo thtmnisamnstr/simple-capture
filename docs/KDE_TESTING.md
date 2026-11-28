@@ -27,9 +27,10 @@ Plasma 6.6: share dialog, recording, restore with no dialog, shortcuts bound aga
 
 Every portal on the host depends on the app ID. The app calls `host.portal.Registry.Register`
 with `io.github.thtmnisamnstr.simple-capture`, and the portal only accepts an ID that matches an
-installed `.desktop` file basename [7]. Tauri installs `simple-capture.desktop` instead (see
-LINUX_DISTRIBUTION.md §1.1). **Install the matching desktop file first, or every KDE result about
-restore tokens and shortcuts is unreliable.** In headless runs, install it into the private
+installed `.desktop` file basename [7]. The packages install
+`io.github.thtmnisamnstr.simple-capture.desktop` (`app/tauri.linux.conf.json`); a build run from
+the source tree needs that file in `~/.local/share/applications` first, or every KDE result about
+restore tokens and shortcuts is unreliable. The headless session installs it into its private
 `XDG_DATA_HOME`.
 
 ## 1. Automated, headless
@@ -51,8 +52,8 @@ export WAYLAND_DISPLAY=sc-kwin
 /usr/libexec/xdg-desktop-portal-kde & /usr/libexec/xdg-desktop-portal -r &
 ```
 Then PipeWire, WirePlumber (hardware monitors off) and the null sink, exactly as `headless.sh`
-does. Make this `tools/linux-dev/headless-kde.sh` and let `e2e.sh` pick a session with
-`SC_E2E_SESSION=sway|kde|gnome`.
+does. `tools/linux-dev/kde-headless.sh` does all of this, and `e2e.sh` runs in it with
+`SC_E2E_SESSION=kde` (`sway`, the default, uses `headless.sh`).
 
 Notes:
 - `xwayland-run`'s wlheadless already drives `kwin_wayland --virtual` this way [10].
@@ -85,7 +86,7 @@ There is no switch to skip it. Options, best first:
 - Keep `$XDG_CONFIG_HOME/kglobalshortcutsrc` as a fixture next to the permission store.
 - After that, trigger our shortcut through KGlobalAccel's D-Bus API [15]:
   ```bash
-  qdbus6 org.kde.kglobalaccel | grep -i simplecapture        # e.g. /component/io_github_thtmnisamnstr_simple_capture
+  qdbus6 org.kde.kglobalaccel | grep -i simple_capture       # e.g. /component/io_github_thtmnisamnstr_simple_capture
   qdbus6 org.kde.kglobalaccel /component/io_github_thtmnisamnstr_simple_capture \
     org.kde.kglobalaccel.Component.shortcutNames             # the IDs we bound
   qdbus6 org.kde.kglobalaccel /component/io_github_thtmnisamnstr_simple_capture \
@@ -179,11 +180,11 @@ Plasma 6.6+ on Wayland. Note the Plasma, KWin and xdg-desktop-portal-kde version
 | KD16 | (B only) X11 session: start, Choose Screen…, a shortcut | A clear "screen capture needs Wayland on Plasma" message (or it works: record which); the shortcut fires |
 
 Run the GNOME checklist LX1–LX6 on the same build and compare. Report the failures with the last
-200 lines of `~/.local/share/<app-id>/logs/simple-capture-app.log`.
+200 lines of `~/.local/share/com.simplecapture.desktop/logs/simple-capture-app.log`.
 
 ## 4. Order of work
-1. Fix the `.desktop` name so Register matches (prerequisite).
-2. `headless-kde.sh` + the dialog-acceptance driver (1.2.2), then build fixtures (1.2.1).
+1. Done: the `.desktop` name matches the app ID, so Register works.
+2. Done: `kde-headless.sh` and the dialog-acceptance driver (`approve-portal.py`); fixtures (1.2.1) are next.
 3. Restore-token and shortcut flows on KDE (`invokeShortcut`) and GNOME (key injection).
 4. Containers in CI (nightly).
 5. Manual pass in A; release pass in C (or B).

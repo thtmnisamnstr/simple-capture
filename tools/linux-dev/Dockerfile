@@ -5,7 +5,7 @@ FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -q && apt-get install -y --no-install-recommends \
       ca-certificates curl git build-essential pkg-config clang libclang-dev \
-      libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+      libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libgtk-3-dev \
       pipewire pipewire-pulse wireplumber dbus dbus-user-session \
       sway xdg-desktop-portal xdg-desktop-portal-wlr \
       ffmpeg python3 \

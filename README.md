@@ -64,7 +64,7 @@ Artifacts.
 
 ### Linux
 
-x86_64 and arm64, on Wayland or X11, GNOME and KDE tested. The app uses the desktop's own screen
+x86_64 and arm64, on Wayland or X11. Tested on GNOME, and on KDE Plasma in a headless session. The app uses the desktop's own screen
 picker (the xdg-desktop-portal), remembers the last screen or window you shared, and takes its
 global shortcuts through the portal on Wayland.
 

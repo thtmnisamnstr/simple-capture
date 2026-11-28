@@ -70,8 +70,8 @@ GNOME desktop: the share dialog, restore without a dialog (Record to recording i
 native 2560×1600, camera, system audio and Wayland global shortcuts through the portal. Plans:
 docs/KDE_TESTING.md and docs/LINUX_DISTRIBUTION.md.
 
-**Not verified:** any real Windows desktop; on Linux, KDE, and a real microphone's sound (the
-test machine's is muted in its settings); the mic level meter and the countdown by
+**Not verified:** any real Windows desktop; on Linux, KDE on a real desktop (only a headless
+KWin session so far) and the Snap and Flatpak builds; the mic level meter and the countdown by
 eye (driver mode turns both off); installing and running the built installers; NVENC and VA-API
 on real GPUs.
 
