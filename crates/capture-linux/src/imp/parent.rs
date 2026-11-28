@@ -33,17 +33,29 @@ type Reply = mpsc::Sender<Option<Parent>>;
 
 /// The focused app window as a portal parent, or None (no focused window, or GTK didn't answer
 /// within half a second). Never call it on the GTK main thread: the Wayland handle arrives there.
-pub fn focused() -> Option<WindowIdentifier> {
-    let context = gtk::glib::MainContext::default();
-    if context.is_owner() {
+fn focused() -> Option<WindowIdentifier> {
+    if gtk::glib::MainContext::default().is_owner() {
         return None;
     }
-    let (tx, rx) = mpsc::channel::<Option<Parent>>();
-    context.invoke(move || export_focused(tx));
-    match rx.recv_timeout(Duration::from_millis(500)).ok().flatten()? {
+    match on_gtk_main(Duration::from_millis(500), export_focused).flatten()? {
         Parent::X11(xid) => Some(WindowIdentifier::from_xid(xid)),
         Parent::Wayland(handle) => Some(WindowIdentifier::from_xdg_foreign_exported(handle)),
     }
+}
+
+/// `focused` for async code, off the runtime's worker threads (it waits on GTK).
+pub async fn focused_async() -> Option<WindowIdentifier> {
+    tokio::task::spawn_blocking(focused).await.ok().flatten()
+}
+
+/// Runs `f` on GTK's main thread and waits up to `timeout` for what it sends back.
+pub fn on_gtk_main<T: Send + 'static>(
+    timeout: Duration,
+    f: impl FnOnce(mpsc::Sender<T>) + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    gtk::glib::MainContext::default().invoke(move || f(tx));
+    rx.recv_timeout(timeout).ok()
 }
 
 fn export_focused(tx: Reply) {

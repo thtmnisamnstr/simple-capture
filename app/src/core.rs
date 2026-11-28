@@ -126,7 +126,7 @@ impl Core {
         let screens = platform.screens();
         let settings = SettingsStore::new(&data_dir);
         #[cfg(target_os = "linux")]
-        settings.keep_only_restorable_pick(sc_capture_linux::last_pick().is_some());
+        settings.keep_only_restorable_pick(sc_capture_linux::has_last_pick());
         Core {
             settings,
             settings_write: Mutex::new(()),

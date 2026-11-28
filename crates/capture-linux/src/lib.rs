@@ -15,11 +15,11 @@ mod imp;
 pub use imp::node_stream;
 
 #[cfg(target_os = "linux")]
-pub use imp::portal::{LastPick, last_pick, restore_last, set_state_dir};
+pub use imp::portal::{has_last_pick, restore_last, set_state_dir};
 
 #[cfg(target_os = "linux")]
 pub mod shortcuts {
-    pub use crate::imp::shortcuts::{Bound, Wanted, bind, wayland, xdg_trigger};
+    pub use crate::imp::shortcuts::{Bound, Wanted, bind, wayland};
 }
 
 /// Names the process after the app ID before GTK starts: GTK makes the Wayland app_id and the X11
@@ -27,7 +27,7 @@ pub mod shortcuts {
 /// name and dock entry (Flatpak expects the same ID).
 #[cfg(target_os = "linux")]
 pub fn set_program_name() {
-    gstreamer::glib::set_prgname(Some(imp::portal::APP_ID));
+    gtk::glib::set_prgname(Some(imp::portal::APP_ID));
 }
 
 pub fn platform() -> Arc<dyn Platform> {

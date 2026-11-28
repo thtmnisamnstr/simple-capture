@@ -75,7 +75,7 @@ fn describe(encoder: &str, size: SizePx, fps: u32, kbps: u32, gop: u32) -> Strin
     )
 }
 
-pub fn usable_encoder() -> Option<&'static str> {
+pub fn usable_encoder(helper: &HelperWriters) -> Option<&'static str> {
     if let Err(e) = gst::init() {
         tracing::warn!("GStreamer unavailable: {e}");
         return None;
@@ -92,10 +92,7 @@ pub fn usable_encoder() -> Option<&'static str> {
         }
         let w = GstWriters {
             encoder: enc,
-            helper: HelperWriters::new(
-                sc_helpers::locate(sc_helpers::HelperKind::Ffmpeg)
-                    .unwrap_or_else(|_| sc_helpers::bundled_path(sc_helpers::HelperKind::Ffmpeg)),
-            ),
+            helper: helper.clone(),
         };
         match w.encode_benchmark(SizePx { w: 256, h: 144 }, 30, 5, VideoCodec::Hevc) {
             Ok(_) => true,

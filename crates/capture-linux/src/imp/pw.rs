@@ -22,6 +22,9 @@ use sc_tracks::nv12::{PackedOrder, fit_packed, packed_to_nv12_par};
 
 use super::sys::host_now;
 
+/// The rate probe and snapshot streams ask for; they keep one frame at a time.
+const SNAP_FPS: u32 = 30;
+
 struct Format {
     size: SizePx,
     order: Option<PackedOrder>,
@@ -86,7 +89,35 @@ fn order_of(f: spa::param::video::VideoFormat) -> Option<PackedOrder> {
     }
 }
 
-fn format_params() -> std::result::Result<Vec<u8>, String> {
+/// The size and pixel format a stream negotiated, from its `param_changed` callback.
+fn negotiated(id: u32, param: Option<&Pod>) -> Option<spa::param::video::VideoInfoRaw> {
+    if id != spa::param::ParamType::Format.as_raw() {
+        return None;
+    }
+    let mut info = spa::param::video::VideoInfoRaw::default();
+    info.parse(param?).ok()?;
+    Some(info)
+}
+
+fn size_of(info: &spa::param::video::VideoInfoRaw) -> SizePx {
+    SizePx {
+        w: info.size().width,
+        h: info.size().height,
+    }
+}
+
+fn new_stream(
+    core: &pw::core::CoreRc,
+    name: &str,
+) -> std::result::Result<pw::stream::StreamRc, String> {
+    pw::stream::StreamRc::new(core.clone(), name, video_props())
+        .map_err(|e| format!("PipeWire stream: {e}"))
+}
+
+/// Raw video the way the compositors send it. `fps` caps the producer's rate (`maxFramerate`, as
+/// Chromium asks for it): GNOME and KDE otherwise send every refresh, and copying frames the
+/// stream would drop costs the compositor a readback each.
+fn format_params(fps: u32) -> std::result::Result<Vec<u8>, String> {
     use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
     use spa::param::video::VideoFormat;
     let obj = spa::pod::object!(
@@ -132,6 +163,15 @@ fn format_params() -> std::result::Result<Vec<u8>, String> {
             spa::utils::Fraction { num: 0, denom: 1 },
             spa::utils::Fraction { num: 240, denom: 1 }
         ),
+        spa::pod::property!(
+            FormatProperties::VideoMaxFramerate,
+            Choice,
+            Range,
+            Fraction,
+            spa::utils::Fraction { num: fps, denom: 1 },
+            spa::utils::Fraction { num: 1, denom: 1 },
+            spa::utils::Fraction { num: fps, denom: 1 }
+        ),
     );
     spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
@@ -157,8 +197,14 @@ impl ScreenStream for PwStream {
     }
 
     fn stop(self: Box<Self>) -> Result<()> {
-        self.conn.stop(self.id);
+        drop(self);
         Ok(())
+    }
+}
+
+impl Drop for PwStream {
+    fn drop(&mut self) {
+        self.conn.stop(self.id);
     }
 }
 
@@ -228,7 +274,10 @@ impl Connection {
                 let _ = thread.join();
                 Err(Error::Other(e))
             }
-            Err(_) => Err(Error::Timeout("PipeWire did not answer".into())),
+            Err(_) => {
+                let _ = cmds.send(Cmd::Quit);
+                Err(Error::Timeout("PipeWire did not answer".into()))
+            }
         }
     }
 
@@ -371,9 +420,7 @@ fn serve(
                 reply,
             } => {
                 probes.borrow_mut().clear();
-                for (_, (stream, _)) in snap_streams.borrow_mut().drain() {
-                    let _ = stream.disconnect();
-                }
+                disconnect_all(&mut snap_streams.borrow_mut());
                 match screen_stream(&core, node, tag, out, fps, sink, snaps.clone()) {
                     Ok(live) => {
                         streams.borrow_mut().insert(id, (node, live));
@@ -420,9 +467,7 @@ fn serve(
             }
             Cmd::Quit => {
                 probes.borrow_mut().clear();
-                for (_, (stream, _)) in snap_streams.borrow_mut().drain() {
-                    let _ = stream.disconnect();
-                }
+                disconnect_all(&mut snap_streams.borrow_mut());
                 for (_, (_, (stream, _))) in streams.borrow_mut().drain() {
                     let _ = stream.disconnect();
                 }
@@ -433,6 +478,12 @@ fn serve(
     let _ = ready.send(Ok(()));
     mainloop.run();
     alive.store(false, Ordering::SeqCst);
+}
+
+fn disconnect_all(snap_streams: &mut HashMap<u32, Live>) {
+    for (_, (stream, _)) in snap_streams.drain() {
+        let _ = stream.disconnect();
+    }
 }
 
 fn video_props() -> pw::properties::PropertiesBox {
@@ -446,9 +497,10 @@ fn video_props() -> pw::properties::PropertiesBox {
 fn connect(
     stream: &pw::stream::StreamRc,
     node: u32,
+    fps: u32,
     flags: pw::stream::StreamFlags,
 ) -> std::result::Result<(), String> {
-    let values = format_params().map_err(|e| format!("PipeWire format: {e}"))?;
+    let values = format_params(fps.clamp(1, 240)).map_err(|e| format!("PipeWire format: {e}"))?;
     let pod = Pod::from_bytes(&values).ok_or("PipeWire format pod")?;
     let mut params = [pod];
     stream
@@ -461,27 +513,23 @@ fn probe_stream(
     node: u32,
     reply: mpsc::Sender<SizePx>,
 ) -> std::result::Result<Probe, String> {
-    let stream = pw::stream::StreamRc::new(core.clone(), "simple-capture-probe", video_props())
-        .map_err(|e| format!("PipeWire stream: {e}"))?;
+    let stream = new_stream(core, "simple-capture-probe")?;
     let listener = stream
         .add_local_listener_with_user_data(())
         .param_changed(move |stream, _, id, param| {
-            let Some(param) = param else { return };
-            if id != spa::param::ParamType::Format.as_raw() {
-                return;
-            }
-            let mut info = spa::param::video::VideoInfoRaw::default();
-            if info.parse(param).is_ok() {
-                let _ = reply.send(SizePx {
-                    w: info.size().width,
-                    h: info.size().height,
-                });
+            if let Some(info) = negotiated(id, param) {
+                let _ = reply.send(size_of(&info));
                 let _ = stream.set_active(false);
             }
         })
         .register()
         .map_err(|e| format!("PipeWire listener: {e}"))?;
-    connect(&stream, node, pw::stream::StreamFlags::AUTOCONNECT)?;
+    connect(
+        &stream,
+        node,
+        SNAP_FPS,
+        pw::stream::StreamFlags::AUTOCONNECT,
+    )?;
     Ok((stream, listener))
 }
 
@@ -494,8 +542,7 @@ fn screen_stream(
     sink: Arc<dyn FrameSink>,
     snaps: Snaps,
 ) -> std::result::Result<Live, String> {
-    let stream = pw::stream::StreamRc::new(core.clone(), "simple-capture-screen", video_props())
-        .map_err(|e| format!("PipeWire stream: {e}"))?;
+    let stream = new_stream(core, "simple-capture-screen")?;
     let min_interval = 1_000_000_000 / i64::from(fps.max(1)) * 3 / 4;
     let lost = sink.clone();
     let mut last_ns: Option<i64> = None;
@@ -513,21 +560,14 @@ fn screen_stream(
             }
         })
         .param_changed(move |_, f, id, param| {
-            let Some(param) = param else { return };
-            if id != spa::param::ParamType::Format.as_raw() {
-                return;
-            }
-            let mut info = spa::param::video::VideoInfoRaw::default();
-            if info.parse(param).is_ok() {
-                f.size = SizePx {
-                    w: info.size().width,
-                    h: info.size().height,
-                };
+            if let Some(info) = negotiated(id, param) {
+                f.size = size_of(&info);
                 f.order = order_of(info.format());
                 tracing::info!(
                     w = f.size.w,
                     h = f.size.h,
                     format = ?info.format(),
+                    max_fps = info.max_framerate().num,
                     out_w = out.w,
                     out_h = out.h,
                     "screen stream format"
@@ -574,6 +614,7 @@ fn screen_stream(
     connect(
         &stream,
         node,
+        fps,
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
     )?;
     Ok((stream, listener))
@@ -675,24 +716,15 @@ fn snap_stream(
     node: u32,
     snaps: Snaps,
 ) -> std::result::Result<Live, String> {
-    let stream = pw::stream::StreamRc::new(core.clone(), "simple-capture-snapshot", video_props())
-        .map_err(|e| format!("PipeWire stream: {e}"))?;
+    let stream = new_stream(core, "simple-capture-snapshot")?;
     let listener = stream
         .add_local_listener_with_user_data(Format {
             size: SizePx { w: 0, h: 0 },
             order: None,
         })
         .param_changed(|_, f, id, param| {
-            let Some(param) = param else { return };
-            if id != spa::param::ParamType::Format.as_raw() {
-                return;
-            }
-            let mut info = spa::param::video::VideoInfoRaw::default();
-            if info.parse(param).is_ok() {
-                f.size = SizePx {
-                    w: info.size().width,
-                    h: info.size().height,
-                };
+            if let Some(info) = negotiated(id, param) {
+                f.size = size_of(&info);
                 f.order = order_of(info.format());
             }
         })
@@ -716,6 +748,7 @@ fn snap_stream(
     connect(
         &stream,
         node,
+        SNAP_FPS,
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
     )?;
     Ok((stream, listener))

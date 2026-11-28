@@ -50,10 +50,7 @@ fn file_path(uri: &str) -> Option<PathBuf> {
 
 fn choose(folders: bool, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
     runtime().spawn(async move {
-        let parent = tokio::task::spawn_blocking(super::parent::focused)
-            .await
-            .ok()
-            .flatten();
+        let parent = super::parent::focused_async().await;
         let mut req = SelectedFiles::open_file()
             .identifier(parent)
             .title(if folders {
@@ -134,8 +131,7 @@ fn gtk_copy_file(path: &Path) -> bool {
     use gtk::{TargetEntry, TargetFlags};
     let uri = uri(path);
     let text = path.to_string_lossy().into_owned();
-    let (tx, rx) = std::sync::mpsc::channel();
-    gtk::glib::MainContext::default().invoke(move || {
+    super::parent::on_gtk_main(std::time::Duration::from_secs(2), move |tx| {
         let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
         let targets = [
             TargetEntry::new("text/uri-list", TargetFlags::empty(), 0),
@@ -152,9 +148,8 @@ fn gtk_copy_file(path: &Path) -> bool {
             sel.set(&sel.target(), 8, data.as_bytes());
         });
         let _ = tx.send(ok);
-    });
-    rx.recv_timeout(std::time::Duration::from_secs(2))
-        .unwrap_or(false)
+    })
+    .unwrap_or(false)
 }
 
 pub struct LinuxDesktop;

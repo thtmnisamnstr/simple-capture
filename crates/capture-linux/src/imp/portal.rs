@@ -1,5 +1,4 @@
-//! The xdg-desktop-portal ScreenCast picker. A pick keeps its portal session open; each stream
-//! started from it gets its own PipeWire remote on that session.
+//! The xdg-desktop-portal ScreenCast picker. A pick keeps its portal session open.
 //!
 //! Picks persist (`persist_mode` 2): the portal returns a single-use restore token with every
 //! pick, kept in the app's data folder, so the last screen or window can be opened again later
@@ -69,50 +68,31 @@ fn token_path() -> Option<PathBuf> {
     STATE_DIR.get().map(|d| d.join(TOKEN_FILE))
 }
 
-/// What the last pick was, for the recorder to name it without opening it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LastPick {
-    pub window: bool,
-    pub size: SizePx,
-}
-
-fn read_token() -> Option<(String, LastPick)> {
+fn read_token() -> Option<String> {
     let text = std::fs::read_to_string(token_path()?).ok()?;
-    let mut lines = text.lines();
-    let token = lines.next()?.trim().to_string();
-    let window = lines.next()? == "window";
-    let (w, h) = lines.next()?.split_once('x')?;
-    let size = SizePx {
-        w: w.parse().ok()?,
-        h: h.parse().ok()?,
-    };
-    (!token.is_empty()).then_some((token, LastPick { window, size }))
+    let token = text.lines().next()?.trim();
+    (!token.is_empty()).then(|| token.to_string())
 }
 
-fn write_token(token: &str, last: LastPick) {
+fn write_token(token: &str) {
     let Some(path) = token_path() else { return };
-    let text = format!(
-        "{token}\n{}\n{}x{}\n",
-        if last.window { "window" } else { "monitor" },
-        last.size.w,
-        last.size.h
-    );
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = sc_core::fsio::atomic_write(&path, text.as_bytes()) {
+    if let Err(e) = sc_core::fsio::atomic_write(&path, format!("{token}\n").as_bytes()) {
         tracing::warn!("save the screen cast restore token: {e}");
     }
 }
 
-pub fn forget_last() {
+fn forget_last() {
     if let Some(p) = token_path() {
         let _ = std::fs::remove_file(p);
     }
 }
 
-pub fn last_pick() -> Option<LastPick> {
-    read_token().map(|(_, l)| l)
+/// The portal can reopen the last pick without its dialog.
+pub fn has_last_pick() -> bool {
+    read_token().is_some()
 }
 
 fn portal_err(e: ashpd::Error) -> Error {
@@ -126,8 +106,8 @@ pub struct Cast {
     native: OnceLock<SizePx>,
     pub node: u32,
     /// The logical size the portal reports.
-    pub size: SizePx,
-    pub window: bool,
+    size: SizePx,
+    window: bool,
 }
 
 impl Cast {
@@ -299,10 +279,7 @@ async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashp
                 .set_restore_token(restore.as_deref()),
         )
         .await?;
-    let parent = tokio::task::spawn_blocking(super::parent::focused)
-        .await
-        .ok()
-        .flatten();
+    let parent = super::parent::focused_async().await;
     tracing::info!(parent = parent.is_some(), "screen cast: asking the portal");
     let response = match proxy
         .start(&session, parent.as_ref(), Default::default())
@@ -329,7 +306,7 @@ async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashp
         .source_type()
         .is_some_and(|t| t.contains(SourceType::WINDOW));
     match response.restore_token() {
-        Some(token) => write_token(token, LastPick { window, size }),
+        Some(token) => write_token(token),
         None => forget_last(),
     }
     Ok(Some(Cast {
@@ -356,7 +333,7 @@ fn picked(c: Cast) -> PickedSource {
 
 /// Reopens the last pick without the dialog; None when there is none to reopen.
 pub fn restore_last() -> Result<Option<PickedSource>> {
-    let Some((token, _)) = read_token() else {
+    let Some(token) = read_token() else {
         return Ok(None);
     };
     let started = std::time::Instant::now();
@@ -400,13 +377,9 @@ mod tests {
     fn the_restore_token_round_trips() {
         let dir = std::env::temp_dir().join(format!("sc-portal-{}", sc_core::ids::new_id()));
         set_state_dir(dir.clone());
-        let last = LastPick {
-            window: true,
-            size: SizePx { w: 1280, h: 720 },
-        };
-        write_token("tok-1", last);
-        assert_eq!(read_token(), Some(("tok-1".to_string(), last)));
-        assert_eq!(last_pick(), Some(last));
+        write_token("tok-1");
+        assert_eq!(read_token().as_deref(), Some("tok-1"));
+        assert!(has_last_pick());
         forget_last();
         assert_eq!(read_token(), None);
         let _ = std::fs::remove_dir_all(&dir);

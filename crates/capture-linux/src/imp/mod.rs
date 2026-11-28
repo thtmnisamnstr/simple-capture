@@ -12,7 +12,7 @@ mod sys;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use sc_capture_common::audio::{CpalMic, CpalSystemAudio};
@@ -21,11 +21,12 @@ use sc_core::image::RgbaImage;
 use sc_core::project::SourceDescriptor;
 use sc_geometry::SizePx;
 use sc_platform::{
-    AudioSource, CameraLimit, CameraSource, Capabilities, CaptureDevice, ClockKind, Decoder,
-    Desktop, DeviceStream, DisplayInfo, Error, ExclusionKind, FrameSink, HostTime, LocalDateTime,
-    OverlayRole, OverlayWindows, PermissionKind, PermissionStatus, Permissions, Platform, Result,
-    ScreenSource, ScreenStream, ScreenStreamConfig, SourceList, SourcePicker, SourceSpec,
-    StreamTag, SystemAudioSource, WindowId, WriterFactory,
+    AudioSource, AudioWriterSpec, CameraLimit, CameraSource, Capabilities, CaptureDevice,
+    ClockKind, Decoder, Desktop, DeviceStream, DisplayInfo, Error, ExclusionKind, FrameSink,
+    HostTime, LocalDateTime, OverlayRole, OverlayWindows, PermissionKind, PermissionStatus,
+    Permissions, Platform, Result, ScreenSource, ScreenStream, ScreenStreamConfig, SourceList,
+    SourcePicker, SourceSpec, StreamTag, SystemAudioSource, TrackWriter, VideoCodec,
+    VideoWriterSpec, WindowId, WriterFactory,
 };
 use sc_tracks::{HelperDecoder, HelperWriters};
 
@@ -193,22 +194,84 @@ pub fn platform() -> Arc<dyn Platform> {
         perms: Perms,
         overlays: Overlays::default(),
         desktop: desktop::LinuxDesktop,
-        writers: media_writers(&ffmpeg),
+        writers: Arc::new(ProbedWriters::start(HelperWriters::new(ffmpeg.clone()))),
         decoder: Arc::new(HelperDecoder::new(ffmpeg)),
     })
 }
 
 /// The screen track through GStreamer when it has a hardware or OpenH264 encoder (experimental);
 /// `SC_MEDIA=helper`, or no such encoder, records with the FFmpeg helper.
-fn media_writers(ffmpeg: &Path) -> Arc<dyn WriterFactory> {
-    let helper = HelperWriters::new(ffmpeg.to_path_buf());
+fn media_writers(helper: HelperWriters) -> Arc<dyn WriterFactory> {
     let forced = std::env::var("SC_MEDIA").is_ok_and(|v| v.eq_ignore_ascii_case("helper"));
-    if !forced && let Some(encoder) = gst::usable_encoder() {
+    if !forced && let Some(encoder) = gst::usable_encoder(&helper) {
         tracing::info!(encoder, "tracks: GStreamer (experimental)");
         return Arc::new(gst::GstWriters { encoder, helper });
     }
     tracing::info!("tracks: FFmpeg helper");
     Arc::new(helper)
+}
+
+/// Chooses the track writers on a thread of its own: trying GStreamer's encoders takes a few
+/// hundred milliseconds, which would hold up the app's launch. The first track waits for it.
+struct ProbedWriters {
+    probe: Mutex<Option<std::thread::JoinHandle<Arc<dyn WriterFactory>>>>,
+    helper: HelperWriters,
+    chosen: OnceLock<Arc<dyn WriterFactory>>,
+}
+
+impl ProbedWriters {
+    fn start(helper: HelperWriters) -> Self {
+        let probe = std::thread::Builder::new()
+            .name("track-writers".into())
+            .spawn({
+                let helper = helper.clone();
+                move || media_writers(helper)
+            })
+            .map_err(|e| tracing::warn!("track writers probe: {e}"))
+            .ok();
+        Self {
+            probe: Mutex::new(probe),
+            helper,
+            chosen: OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> &dyn WriterFactory {
+        &**self.chosen.get_or_init(|| {
+            let probe = self
+                .probe
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            probe
+                .and_then(|t| t.join().ok())
+                .unwrap_or_else(|| Arc::new(self.helper.clone()))
+        })
+    }
+}
+
+impl WriterFactory for ProbedWriters {
+    fn extension(&self) -> &'static str {
+        self.get().extension()
+    }
+
+    fn video(&self, path: &Path, spec: &VideoWriterSpec) -> Result<Box<dyn TrackWriter>> {
+        self.get().video(path, spec)
+    }
+
+    fn audio(&self, path: &Path, spec: &AudioWriterSpec) -> Result<Box<dyn TrackWriter>> {
+        self.get().audio(path, spec)
+    }
+
+    fn encode_benchmark(
+        &self,
+        size: SizePx,
+        fps: u32,
+        frames: u32,
+        codec: VideoCodec,
+    ) -> Result<f64> {
+        self.get().encode_benchmark(size, fps, frames, codec)
+    }
 }
 
 impl Platform for LinuxPlatform {
