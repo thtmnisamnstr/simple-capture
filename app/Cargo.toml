@@ -48,6 +48,9 @@ simple-capture-capture-windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 simple-capture-capture-linux.workspace = true
+# Windows that share one WebKit web process (main.rs linux_windows); Tauri's own versions.
+gtk = "0.18.2"
+webkit2gtk = "=2.0.2"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

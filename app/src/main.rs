@@ -141,6 +141,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     #[cfg(target_os = "linux")]
     sc_capture_linux::set_state_dir(data_dir());
+    #[cfg(target_os = "linux")]
+    linux_windows(app)?;
     let platform = platform();
     let data = data_dir();
     let projects = projects_dir(&*platform);
@@ -300,6 +302,53 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
     }
 }
 
+/// On Linux only the panel is built from the config: `setup` builds the other windows sharing
+/// its WebKit web process (see `linux_windows`).
+fn context() -> tauri::Context<tauri::Wry> {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    for w in &mut context.config_mut().app.windows {
+        w.create = w.label == LINUX_FIRST_WINDOW;
+    }
+    context
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_FIRST_WINDOW: &str = "panel";
+
+/// WebKitGTK gives every web view a web process of its own: thirteen windows made thirteen
+/// processes, about a gigabyte before anything was recorded, and each loaded GStreamer (a plugin
+/// rescan after an update ran thirteen times at once). Views related to the panel's share its
+/// process instead. All windows still exist from launch, so none misses an event.
+#[cfg(target_os = "linux")]
+fn linux_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use gtk::prelude::*;
+    let first = app
+        .get_webview_window(LINUX_FIRST_WINDOW)
+        .ok_or("the panel window is missing")?;
+    let view = first
+        .default_vbox()?
+        .children()
+        .into_iter()
+        .find_map(|w| w.downcast::<webkit2gtk::WebView>().ok())
+        .ok_or("the panel has no web view")?;
+    let configs: Vec<_> = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .filter(|w| w.label != LINUX_FIRST_WINDOW)
+        .cloned()
+        .collect();
+    for cfg in configs {
+        tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?
+            .with_related_view(view.clone())
+            .build()?;
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     sc_capture_linux::set_program_name();
@@ -349,7 +398,7 @@ fn main() {
             commands::app,
         ])
         .setup(setup)
-        .build(tauri::generate_context!());
+        .build(context());
     match app {
         Ok(app) => app.run(on_run_event),
         Err(e) => {
