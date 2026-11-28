@@ -39,10 +39,9 @@ says an ID must not end in `.desktop`, `.app` or `.linux` [1]. That rules out
 calls `org.freedesktop.host.portal.Registry.Register` (as `crates/capture-linux/src/imp/portal.rs`
 now does) must pass an ID that matches the basename of an installed `.desktop` file [3]. Restore
 tokens and GlobalShortcuts are stored under that ID. Tauri names the desktop file after
-`productName` (`simple-capture.desktop`) and the icons after the binary [4]. So **the current
-`.deb` has no `com.simplecapture.desktop.desktop`, and the Register call has nothing to match.**
-The fix doesn't depend on any channel: install `<app-id>.desktop` through `bundle.linux.*.files`
-(or rename it in CI), and check the result with `dpkg-deb -c`. Options for the ID itself:
+`productName` (`simple-capture.desktop`) and the icons after the binary [4], so the packages
+install `<app-id>.desktop` themselves through `bundle.linux.*.files` (done; CI checks it with
+`dpkg-deb -c` and `rpm -qlp`). Options for the ID itself:
 - (a) Keep `com.simplecapture.desktop` on the host packages and use a separate Flatpak ID. This
   works because Flatpak apps get their ID from the sandbox and keep their data in
   `~/.var/app/<id>/`. The cost is that one app ends up with two IDs in GNOME Software and in
@@ -57,13 +56,7 @@ The fix doesn't depend on any channel: install `<app-id>.desktop` through `bundl
   **Recommendation: (b).** Decide before any channel ships, because Flathub IDs, snap names and
   repo package names are hard to change later.
 
-  **Status (2026-11-27, branch linux-testing):** the portal side of (b) is done. The app registers
-  `io.github.thtmnisamnstr.simple-capture` with the portal (`APP_ID` in
-  `crates/capture-linux/src/imp/portal.rs`), and on the owner's GNOME machine registration,
-  restore tokens and GlobalShortcuts all work once a desktop file of that name is installed
-  (`~/.local/share/applications/io.github.thtmnisamnstr.simple-capture.desktop` for dev runs).
-  Still open: ship that desktop file in the packages, and decide whether the Tauri identifier
-  (and with it the Linux data folder) moves too.
+  **Status:** (b) is done; see the Status section at the top.
 
 **1.2 Updates come from the channel.** The app makes no network connections, so it never checks
 for updates. That is a selling point on Flathub, whose listing shows "No network access" when
@@ -108,7 +101,7 @@ submission [1]. Make one "vendor kit" script that every source build reuses:
 | WebKitGTK | Tauri 2 needs webkit2gtk-**4.1** [15]: Ubuntu 22.04+, Debian 12+ and every current Fedora have it. **RHEL 9 does not, and won't** (Red Hat closed the request WONTFIX; RHEL 9 has only 4.0). Red Hat also said RHEL 10 would not ship WebKitGTK at all [16]. Flatpak is the RHEL route; check EPEL 10 before promising an RPM there. |
 | Tray library | Tauri 2 uses libayatana-appindicator and loads it at runtime, so the `.deb` doesn't depend on it automatically. Package names: `libayatana-appindicator3-1` (Debian/Ubuntu), `libayatana-appindicator-gtk3` (Fedora 41–44, EPEL 9/10) [17]. Don't depend on Fedora's older `libappindicator-gtk3`. Flathub: build it from Flathub's shared-modules. Tray clicks: Tauri sends no click events on Linux on any desktop [18]. The menu is the interface. |
 | glibc baseline | An AppImage runs only where glibc is at least as new as the build machine's. Tauri says to build on the oldest system you support [19]. ubuntu-24.04 means glibc 2.39, which excludes Debian 12 (2.36) and Ubuntu 22.04 (2.35). |
-| `.deb` depends | `app/tauri.bundle.conf.json` lists only webkit, gtk3, pipewire and xdg-desktop-portal. Also needed: `libayatana-appindicator3-1`; `gstreamer1.0-plugins-base`, `-good` and `-bad` (`vah264enc`, `openh264enc`, `videoconvert`); and a portal backend (`xdg-desktop-portal-gnome \| xdg-desktop-portal-kde \| xdg-desktop-portal-wlr`). RPM needs its own list in Fedora names (`bundle.linux.rpm.depends`). |
+| `.deb` depends | `app/tauri.linux.conf.json` lists them for both formats (Debian and Fedora names): webkit, gtk3, pipewire, xdg-desktop-portal, the AppIndicator library, GStreamer base/good/bad (`vah264enc`, `openh264enc`, `videoconvert`), and a portal backend as a recommendation. |
 | GStreamer in the AppImage | The in-process GStreamer screen track needs the host's GStreamer and plugins unless `bundleMediaFramework` is on. Tauri supports that fully only on Ubuntu build machines, and it adds size and the "ugly" plugin licensing question [19]. Decide, then test the AppImage on Fedora. |
 | arm64 | GitHub's `ubuntu-24.04-arm` runners are free and GA for public repos [20]. linuxdeploy can't cross-compile, so arm64 AppImages must be built on arm64 [19]. |
 
@@ -158,7 +151,7 @@ submission [1]. Make one "vendor kit" script that every source build reuses:
   Expect 1–4 weeks of review.
 
 ### 2.2 Snap Store
-- **Build.** `snap/snapcraft.yaml` with `base: core24`, `confinement: strict`, and the `gnome`
+- **Build.** `packaging/snap/snapcraft.yaml` with `base: core24`, `confinement: strict`, and the `gnome`
   extension (WebKitGTK 4.1 and GStreamer from the GNOME content snap). Tauri's guide uses core22
   and dumps a `.deb` built inside the part [22]; use the same pattern with core24. Build both
   arches with `snapcore/action-build` on `ubuntu-24.04` and `ubuntu-24.04-arm`, or with Launchpad
@@ -254,9 +247,9 @@ Licenses "Source code" button.
 Add `app/linux/<id>.desktop` and `app/linux/<id>.metainfo.xml` to the repo, install them to
 `share/applications` and `share/metainfo`, and validate with `appstreamcli validate --strict` and
 `desktop-file-validate` in CI. Flathub treats warnings as errors [31].
-- **Desktop file.** `Icon=<id>`, `StartupWMClass` matching the GTK app ID, categories
-  `AudioVideo;Video;Recorder;`. Install icons as `<id>.png` (256 px or larger, or an SVG [1]).
-  Tauri's own icon naming (after the binary [4]) has to be overridden.
+- **Desktop file.** `Icon=simple-capture-app` (Tauri's icon name, after the binary [4]; the
+  Flatpak manifest renames it to the ID with `rename-icon`), `StartupWMClass` matching the GTK
+  app ID, categories `AudioVideo;Video;Recorder;`.
 - **Metainfo.** It needs:
   - `id` = app ID, `metadata_license` CC0-1.0, `project_license` MIT (the helpers' licenses are
     listed in the description and the app)
@@ -304,6 +297,7 @@ builds, so they can run alongside it. Snap comes next because Ubuntu's own store
 Store and Ubuntu has no Flatpak by default.
 
 ## 7. Decisions for the owner
+All three are decided; see the Status section at the top.
 1. Linux app ID: keep `com.simplecapture.desktop` on host packages plus a separate Flatpak ID, or
    one new Linux ID. If new, `io.github.thtmnisamnstr.simple-capture` or a domain ID (do you
    control simplecapture.com?).

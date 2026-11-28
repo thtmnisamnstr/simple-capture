@@ -93,10 +93,11 @@ jobs:
           path: ${{ runner.temp }}/fp-state
           key: flatpak-${{ matrix.arch }}-${{ github.run_id }}
       - name: Flathub linter
-        # Reports without failing until the metainfo has its screenshots (packaging/flatpak/README.md).
+        # Reports without failing: the screenshot URLs only resolve once this is on main, and
+        # Flathub's own build mirrors them (packaging/flatpak/README.md).
         continue-on-error: true
         run: |
-          dbus-run-session flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest "$MANIFEST" || true
+          dbus-run-session flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest "$MANIFEST"
           dbus-run-session flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo "$RUNNER_TEMP/fp-repo"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -22,7 +22,8 @@
 curl -fsSL @BASE@/simple-capture.sources | sudo tee /etc/apt/sources.list.d/simple-capture.sources &gt; /dev/null
 sudo apt update &amp;&amp; sudo apt install simple-capture</code></pre>
 
-<h2>Fedora, RHEL and derivatives</h2>
+<h2>Fedora and derivatives</h2>
+<p>RHEL 9 lacks WebKitGTK 4.1; use the Flatpak there.</p>
 <pre><code>sudo curl -fsSLo /etc/yum.repos.d/simple-capture.repo @BASE@/simple-capture.repo
 sudo dnf install simple-capture</code></pre>
 

@@ -190,13 +190,10 @@ muted again): it records the room's noise floor, and the mic list now says when 
 
 Still open:
 
-- The packages must install `io.github.thtmnisamnstr.simple-capture.desktop` (Tauri installs
-  `simple-capture.desktop`); without it the portals keep tokens and shortcuts under no ID.
 - The camera delivers 16 fps in dim light (the driver's own rate; `v4l2-ctl` measures the same).
 - Encoding is in software on Asahi (no VA-API): openh264 manages 52 fps at 2560×1600, enough
   for 30 fps, tight for 60.
 - GNOME's AppIndicator extension logs "Failed to recognize image format" when the tray icon
   changes (the tray-icon crate replaces its temporary PNG while the shell reads it); cosmetic.
-- The portal dialog has no parent window ("Failed to associate portal window with parent window").
 - KDE on a real desktop (not only the headless session), and KDE on X11. Packaging: see
   docs/LINUX_DISTRIBUTION.md.

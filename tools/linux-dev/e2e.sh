@@ -23,7 +23,6 @@ cat > "$OUT/inside.sh" <<EOF
 gst-launch-1.0 -q \${SC_E2E_SCREEN:-videotestsrc pattern=ball is-live=true ! video/x-raw,width=1280,height=720,framerate=30/1 \\
   ! waylandsink fullscreen=false} > "$OUT/pattern.log" 2>&1 &
 pattern=\$!
-trap 'kill \$pattern 2>/dev/null' EXIT
 approve=
 if [ -n "\${SC_E2E_ALONGSIDE:-}" ]; then "\$SC_E2E_ALONGSIDE" > "$OUT/alongside.log" 2>&1 & fi
 if [ "\${SC_E2E_APPROVE:-0}" = 1 ]; then

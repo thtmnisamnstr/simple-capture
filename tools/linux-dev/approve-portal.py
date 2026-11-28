@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Approves this app's GNOME portal dialogs in dev and test runs (CLAUDE.md: consent dialogs).
+"""Approves this app's GNOME and KDE portal dialogs in dev and test runs (CLAUDE.md: consent dialogs).
 
 Waits for xdg-desktop-portal-gnome's dialog, then acts through the accessibility bus (AT-SPI):
   approve-portal.py share [--window]   pick the first screen (or window) and press Share
