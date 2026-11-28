@@ -34,9 +34,41 @@ pub struct Tray {
     recording: std::sync::atomic::AtomicBool,
 }
 
-fn tray_image(png: &[u8]) -> Result<Image<'static>, String> {
-    let img = sc_text::decode_image(png).map_err(|e| format!("tray icon: {e}"))?;
+fn tray_image(png: &[u8], template: bool) -> Result<Image<'static>, String> {
+    #[allow(unused_mut)]
+    let mut img = sc_text::decode_image(png).map_err(|e| format!("tray icon: {e}"))?;
+    #[cfg(target_os = "linux")]
+    if template && !light_linux_panel() {
+        for px in img.data.as_chunks_mut::<4>().0 {
+            px[..3].fill(255);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = template;
     Ok(Image::new_owned(img.data, img.size.w, img.size.h))
+}
+
+/// The template icon is black for macOS to recolor; Linux panels show it as it is. GNOME's top
+/// bar is always dark. Plasma's panel follows the color scheme, so a light KDE scheme keeps it
+/// black.
+#[cfg(target_os = "linux")]
+fn light_linux_panel() -> bool {
+    let kde =
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_ascii_uppercase().contains("KDE"));
+    if !kde {
+        return false;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    let scheme = config
+        .and_then(|c| std::fs::read_to_string(c.join("kdeglobals")).ok())
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("ColorScheme=").map(str::to_string))
+        })
+        .unwrap_or_default();
+    !scheme.to_ascii_lowercase().contains("dark")
 }
 
 pub fn format_elapsed(ns: i64) -> String {
@@ -77,7 +109,7 @@ impl Tray {
             .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
             .collect();
         let menu = Menu::with_items(app, &refs).map_err(e)?;
-        let image = tray_image(include_bytes!("../icons/tray-template@2x.png"))?;
+        let image = tray_image(include_bytes!("../icons/tray-template@2x.png"), true)?;
         let icon = TrayIconBuilder::with_id("main")
             .icon(image)
             .icon_as_template(true)
@@ -158,7 +190,7 @@ impl Tray {
             } else {
                 (include_bytes!("../icons/tray-template@2x.png"), true)
             };
-            match tray_image(bytes) {
+            match tray_image(bytes, template) {
                 Ok(image) => {
                     let _ = self.icon.set_icon(Some(image));
                     let _ = self.icon.set_icon_as_template(template);
