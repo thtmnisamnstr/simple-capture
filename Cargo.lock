@@ -4023,6 +4023,7 @@ name = "simple-capture-capture-linux"
 version = "0.1.1"
 dependencies = [
  "ashpd",
+ "futures-util",
  "gstreamer",
  "gstreamer-app",
  "libc",
