@@ -294,6 +294,9 @@
   :global(body:has(.bar)) {
     overflow: hidden;
   }
+  :global(:root:not([data-native]) body:has(.bar)) {
+    background: rgb(30, 30, 32);
+  }
   .bar {
     height: 100vh;
     display: flex;

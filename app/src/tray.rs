@@ -34,9 +34,41 @@ pub struct Tray {
     recording: std::sync::atomic::AtomicBool,
 }
 
-fn tray_image(png: &[u8]) -> Result<Image<'static>, String> {
-    let img = sc_text::decode_image(png).map_err(|e| format!("tray icon: {e}"))?;
+fn tray_image(png: &[u8], template: bool) -> Result<Image<'static>, String> {
+    #[allow(unused_mut)]
+    let mut img = sc_text::decode_image(png).map_err(|e| format!("tray icon: {e}"))?;
+    #[cfg(target_os = "linux")]
+    if template && !light_linux_panel() {
+        for px in img.data.as_chunks_mut::<4>().0 {
+            px[..3].fill(255);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = template;
     Ok(Image::new_owned(img.data, img.size.w, img.size.h))
+}
+
+/// The template icon is black for macOS to recolor; Linux panels show it as it is. GNOME's top
+/// bar is always dark. Plasma's panel follows the color scheme, so a light KDE scheme keeps it
+/// black.
+#[cfg(target_os = "linux")]
+fn light_linux_panel() -> bool {
+    let kde =
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_ascii_uppercase().contains("KDE"));
+    if !kde {
+        return false;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    let scheme = config
+        .and_then(|c| std::fs::read_to_string(c.join("kdeglobals")).ok())
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("ColorScheme=").map(str::to_string))
+        })
+        .unwrap_or_default();
+    !scheme.to_ascii_lowercase().contains("dark")
 }
 
 pub fn format_elapsed(ns: i64) -> String {
@@ -77,7 +109,7 @@ impl Tray {
             .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
             .collect();
         let menu = Menu::with_items(app, &refs).map_err(e)?;
-        let image = tray_image(include_bytes!("../icons/tray-template@2x.png"))?;
+        let image = tray_image(include_bytes!("../icons/tray-template@2x.png"), true)?;
         let icon = TrayIconBuilder::with_id("main")
             .icon(image)
             .icon_as_template(true)
@@ -122,7 +154,15 @@ impl Tray {
     }
 
     /// `counting`: a recording start, its countdown included, is under way.
-    pub fn refresh(&self, phase: &Phase, elapsed_ns: i64, paused: bool, counting: bool) {
+    /// `live`: the recording has really started; until then Stop is not offered.
+    pub fn refresh(
+        &self,
+        phase: &Phase,
+        elapsed_ns: i64,
+        paused: bool,
+        counting: bool,
+        live: bool,
+    ) {
         let recording = phase.is_recording();
         let title = recording.then(|| {
             if paused {
@@ -131,7 +171,7 @@ impl Tray {
                 format_elapsed(elapsed_ns)
             }
         });
-        let _ = self.pause.set_enabled(recording);
+        let _ = self.pause.set_enabled(recording && live);
         let _ = self.pause.set_text(if paused {
             "Resume Recording"
         } else {
@@ -150,7 +190,7 @@ impl Tray {
             } else {
                 (include_bytes!("../icons/tray-template@2x.png"), true)
             };
-            match tray_image(bytes) {
+            match tray_image(bytes, template) {
                 Ok(image) => {
                     let _ = self.icon.set_icon(Some(image));
                     let _ = self.icon.set_icon_as_template(template);
@@ -160,12 +200,19 @@ impl Tray {
             // A system menu only becomes excludable from the recording once it is already on
             // screen, so its first frame can be captured; while recording, a click opens the
             // `traymenu` window instead, which was excluded before the recording began.
+            // AppIndicator trays (Linux) send no click events, so there the system menu stays:
+            // without it a recording could not be stopped from the tray.
+            #[cfg(target_os = "linux")]
+            let menu = Some(self.menu.clone());
+            #[cfg(not(target_os = "linux"))]
             let menu = (!recording).then(|| self.menu.clone());
             if let Err(e) = self.icon.set_menu(menu) {
                 tracing::warn!("tray menu: {e}");
             }
         }
-        let text = if recording {
+        let text = if recording && !live {
+            "Starting…"
+        } else if recording {
             "Stop Recording"
         } else if counting {
             "Cancel Countdown"
@@ -175,6 +222,7 @@ impl Tray {
         if let Err(e) = self.start_stop.set_text(text) {
             tracing::debug!("tray item: {e}");
         }
+        let _ = self.start_stop.set_enabled(!recording || live);
     }
 
     #[cfg(debug_assertions)]
