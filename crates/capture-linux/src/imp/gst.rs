@@ -75,6 +75,11 @@ fn describe(encoder: &str, size: SizePx, fps: u32, kbps: u32, gop: u32) -> Strin
     )
 }
 
+/// Whether `encoder` runs on the GPU rather than the CPU.
+pub fn is_hardware(encoder: &str) -> bool {
+    matches!(encoder, "vah264enc" | "vaapih264enc" | "nvh264enc")
+}
+
 pub fn usable_encoder(helper: &HelperWriters) -> Option<&'static str> {
     if let Err(e) = gst::init() {
         tracing::warn!("GStreamer unavailable: {e}");

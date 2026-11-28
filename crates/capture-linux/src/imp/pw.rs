@@ -117,6 +117,70 @@ fn new_stream(
 /// Raw video the way the compositors send it. `fps` caps the producer's rate (`maxFramerate`, as
 /// Chromium asks for it): GNOME and KDE otherwise send every refresh, and copying frames the
 /// stream would drop costs the compositor a readback each.
+/// Asks the producer to say where the picture is in each buffer (`SPA_META_VideoCrop`). GNOME
+/// sends a window inside a buffer as big as the window may grow, the window in its top-left
+/// corner and the rest empty; only the crop region says which part is the window.
+fn request_crop(stream: &pw::stream::Stream) {
+    use spa::pod::{Object, Property, PropertyFlags, Value};
+    let obj = Object {
+        type_: spa::sys::SPA_TYPE_OBJECT_ParamMeta,
+        id: spa::sys::SPA_PARAM_Meta,
+        properties: vec![
+            Property {
+                key: spa::sys::SPA_PARAM_META_type,
+                flags: PropertyFlags::empty(),
+                value: Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+            },
+            Property {
+                key: spa::sys::SPA_PARAM_META_size,
+                flags: PropertyFlags::empty(),
+                value: Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+            },
+        ],
+    };
+    let bytes = spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &Value::Object(obj),
+    )
+    .map(|(c, _)| c.into_inner());
+    let Ok(bytes) = bytes else { return };
+    let Some(pod) = Pod::from_bytes(&bytes) else {
+        return;
+    };
+    if let Err(e) = stream.update_params(&mut [pod]) {
+        tracing::warn!("PipeWire crop metadata: {e}");
+    }
+}
+
+/// The part of a `size` buffer that holds the picture: its crop region when the producer sent
+/// a valid one, else all of it.
+fn content_of(buffer: &pw::buffer::Buffer<'_>, size: SizePx) -> (u32, u32, SizePx) {
+    let whole = (0, 0, size);
+    let Some(crop) = buffer.find_meta::<spa::buffer::meta::MetaVideoCrop>() else {
+        return whole;
+    };
+    let r = crop.meta_region();
+    let (pos, dim) = (r.position(), r.size());
+    let (Ok(x), Ok(y)) = (u32::try_from(pos.x), u32::try_from(pos.y)) else {
+        return whole;
+    };
+    if dim.width < 2
+        || dim.height < 2
+        || x.saturating_add(dim.width) > size.w
+        || y.saturating_add(dim.height) > size.h
+    {
+        return whole;
+    }
+    (
+        x,
+        y,
+        SizePx {
+            w: dim.width,
+            h: dim.height,
+        },
+    )
+}
+
 fn format_params(fps: u32) -> std::result::Result<Vec<u8>, String> {
     use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
     use spa::param::video::VideoFormat;
@@ -365,7 +429,7 @@ impl Drop for Connection {
 }
 
 type Live = (pw::stream::StreamRc, pw::stream::StreamListener<Format>);
-type Probe = (pw::stream::StreamRc, pw::stream::StreamListener<()>);
+type Probe = (pw::stream::StreamRc, pw::stream::StreamListener<SizePx>);
 
 fn serve(
     fd: Option<OwnedFd>,
@@ -515,12 +579,24 @@ fn probe_stream(
 ) -> std::result::Result<Probe, String> {
     let stream = new_stream(core, "simple-capture-probe")?;
     let listener = stream
-        .add_local_listener_with_user_data(())
-        .param_changed(move |stream, _, id, param| {
+        .add_local_listener_with_user_data(SizePx { w: 0, h: 0 })
+        .param_changed(|stream, size, id, param| {
             if let Some(info) = negotiated(id, param) {
-                let _ = reply.send(size_of(&info));
-                let _ = stream.set_active(false);
+                *size = size_of(&info);
+                request_crop(stream);
             }
+        })
+        .process(move |stream, size| {
+            let Some(buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            if size.w == 0 {
+                return;
+            }
+            let (_, _, content) = content_of(&buffer, *size);
+            drop(buffer);
+            let _ = reply.send(content);
+            let _ = stream.set_active(false);
         })
         .register()
         .map_err(|e| format!("PipeWire listener: {e}"))?;
@@ -559,10 +635,11 @@ fn screen_stream(
                 });
             }
         })
-        .param_changed(move |_, f, id, param| {
+        .param_changed(move |stream, f, id, param| {
             if let Some(info) = negotiated(id, param) {
                 f.size = size_of(&info);
                 f.order = order_of(info.format());
+                request_crop(stream);
                 tracing::info!(
                     w = f.size.w,
                     h = f.size.h,
@@ -581,19 +658,19 @@ fn screen_stream(
             let Some(order) = f.order else { return };
             let size = f.size;
             if has_snap(&snaps, node) {
-                with_packed(&mut buffer, size, |src, stride| {
-                    answer_snaps(&snaps, node, src, stride, size, order);
+                with_packed(&mut buffer, size, |src, stride, content| {
+                    answer_snaps(&snaps, node, src, stride, content, order);
                 });
             }
             let now = host_now().0;
             if last_ns.is_some_and(|l| now - l < min_interval) {
                 return;
             }
-            let Some(nv12) = with_packed(&mut buffer, size, |src, stride| {
-                if size == out {
+            let Some(nv12) = with_packed(&mut buffer, size, |src, stride, content| {
+                if content == out {
                     packed_to_nv12_par(src, stride, out, order)
                 } else {
-                    let (fit, _) = fit_packed(src, stride, size, out);
+                    let (fit, _) = fit_packed(src, stride, content, out);
                     packed_to_nv12_par(&fit, out.w as usize * 4, out, order)
                 }
             }) else {
@@ -620,13 +697,15 @@ fn screen_stream(
     Ok((stream, listener))
 }
 
-/// Calls `f` with the buffer's packed pixels (`size.h` rows of `stride` bytes) when it holds a
-/// whole frame.
+/// Calls `f` with the picture's packed pixels (rows of `stride` bytes) and its size: the
+/// buffer's crop region when there is one, else the whole `size` buffer. None when the buffer
+/// holds no whole frame.
 fn with_packed<R>(
     buffer: &mut pw::buffer::Buffer<'_>,
     size: SizePx,
-    f: impl FnOnce(&[u8], usize) -> R,
+    f: impl FnOnce(&[u8], usize, SizePx) -> R,
 ) -> Option<R> {
+    let (cx, cy, content) = content_of(buffer, size);
     let datas = buffer.datas_mut();
     let d = datas.first_mut()?;
     let stride = d.chunk().stride().max(0) as usize;
@@ -648,11 +727,12 @@ fn with_packed<R>(
     } else {
         stride
     };
-    let need = offset + stride * size.h as usize;
-    if size.w == 0 || size.h == 0 || bytes.len() < need {
+    if size.w == 0 || size.h == 0 || bytes.len() < offset + stride * size.h as usize {
         return None;
     }
-    Some(f(&bytes[offset..need], stride))
+    let start = offset + cy as usize * stride + cx as usize * 4;
+    let end = start + stride * (content.h as usize - 1) + content.w as usize * 4;
+    Some(f(&bytes[start..end], stride, content))
 }
 
 fn has_snap(snaps: &Snaps, node: u32) -> bool {
@@ -722,10 +802,11 @@ fn snap_stream(
             size: SizePx { w: 0, h: 0 },
             order: None,
         })
-        .param_changed(|_, f, id, param| {
+        .param_changed(|stream, f, id, param| {
             if let Some(info) = negotiated(id, param) {
                 f.size = size_of(&info);
                 f.order = order_of(info.format());
+                request_crop(stream);
             }
         })
         .process(move |stream, f| {
@@ -734,8 +815,8 @@ fn snap_stream(
             };
             if let Some(order) = f.order {
                 let size = f.size;
-                with_packed(&mut buffer, size, |src, stride| {
-                    answer_snaps(&snaps, node, src, stride, size, order);
+                with_packed(&mut buffer, size, |src, stride, content| {
+                    answer_snaps(&snaps, node, src, stride, content, order);
                 });
             }
             drop(buffer);
