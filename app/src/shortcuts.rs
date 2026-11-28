@@ -195,6 +195,19 @@ impl Core {
         let spawned = std::thread::Builder::new()
             .name("portal-shortcuts".into())
             .spawn(move || {
+                // One bind at a time, and none for keys a newer change has already replaced.
+                static BINDING: Mutex<()> = Mutex::new(());
+                let _one = BINDING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let current = BOUND_FOR
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    == Some(&wanted);
+                if !current {
+                    return;
+                }
                 let result = bind(wanted.clone(), on_press);
                 let Some(c) = core.upgrade() else { return };
                 match result {
@@ -215,9 +228,12 @@ impl Core {
                                 errs.insert(w.id.clone(), text.clone());
                             }
                         }
-                        *BOUND_FOR
+                        let mut last = BOUND_FOR
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if last.as_ref() == Some(&wanted) {
+                            *last = None;
+                        }
                         c.emit("notice", crate::dto::hotkey_unavailable(&text));
                     }
                 }
