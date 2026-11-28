@@ -143,7 +143,16 @@ impl Cast {
             return Ok(c.clone());
         }
         tracing::info!("screen cast: opening a PipeWire remote now");
-        let fd = runtime().block_on(self.open_remote())?;
+        // Waits from this thread, not on the runtime: while xdg-desktop-portal is stalled the
+        // call can block before its own timeout is polled (a start once waited 74 s).
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = self.clone();
+        runtime().spawn(async move {
+            let _ = tx.send(me.open_remote().await);
+        });
+        let fd = rx
+            .recv_timeout(REMOTE_TIMEOUT + Duration::from_secs(1))
+            .map_err(|_| Error::Timeout("the screen sharing service did not answer".into()))??;
         let c = Connection::open(Some(fd))?;
         *self.held() = Some(c.clone());
         Ok(c)
@@ -220,13 +229,11 @@ impl Drop for Cast {
         let Some(session) = self.session.take() else {
             return;
         };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            runtime().spawn(async move {
-                let _ = session.close().await;
-            });
-        } else {
-            let _ = runtime().block_on(session.close());
-        }
+        // Never waits: while the portal is stalled a close can take over a minute, and a pick
+        // is often dropped on the thread that answers the UI.
+        runtime().spawn(async move {
+            let _ = session.close().await;
+        });
     }
 }
 
