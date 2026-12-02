@@ -2166,3 +2166,46 @@ they are not a substitute for an M1 run.
   folder does not, and the modified time always exists).
 - **Consequences:** A journal-only folder left by a crash before the first `project.json` now
   shows in the Library as unreadable until the launch recovery scan rebuilds it.
+
+## ADR-069: Landing copied-in projects, and "Add from folder…"
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.2).
+- **Context:** G.5 "Landing on the Mac" says how a project pulled from a phone lands in the
+  Library, and D5.2 reuses it for a `.sc` folder the person picks. The plan leaves open what
+  `imported_from` holds for a folder (there is no phone and no `rev`), what counts as the `rev`
+  of a Library project that was never imported, and where the time in the folder name comes from.
+- **Evidence:** `cargo test -p simple-capture-app import::` (8 tests: rename on the same volume
+  keeps the inode on unix, missing track, duplicate id at the same and at a new `rev`, a native
+  project with the same id, the G.5 `rev` lines, the copy skipping `.lock` and `thumbs/`, the
+  sweep); `pnpm --dir ui test` (the footer button and the mock action).
+- **Decision:**
+  - `app/src/import.rs` holds `land(part, root, &Origin{device_id, rev})`, `sweep(root)`,
+    `rev(dir)` (the G.5 definition over the G.5 file list) and `import_folder(src, root)`.
+  - A folder import computes `rev` over the copied files and writes
+    `imported_from{device_id: null, project_id, rev}`. A device-link pull (D6) passes the phone's
+    `device_id` and the manifest's `rev`.
+  - A Library project matches when its `id`, or its `imported_from.project_id`, equals the
+    incoming `id`. Its `rev` is `imported_from.rev` when it has one; a project recorded on this
+    Mac has no known `rev`, so a match on it always lands a copy with a fresh id (never "Already
+    on this Mac"). `land` answers "Already on this Mac" as its error text, and the caller deletes
+    the `.part` folder. `imported_from.project_id` stays the original id on a copy, so importing
+    the same files again finds it.
+  - The folder name is `create_project_dir`'s for the recording's own `created_at` wall-clock
+    time and title (so a phone project keeps the name it had on the phone, plus " 2" on a clash);
+    `land` reserves the name with `create_project_dir`, removes the empty folder and renames
+    `.part` onto it, which works on all three OSes (Windows will not rename onto an existing
+    folder). `.part/.manifest.json` is deleted before the rename.
+  - "Add from folder…" refuses a folder that is not a project folder or that is already inside
+    the Library, checks `bytes × 1.1` against free space like G.5 step 1, deletes a leftover
+    `.part` for the same id, copies with `std::fs::copy`, and deletes the `.part` folder on any
+    failure. `null` means the person cancelled.
+  - `sweep` runs at launch (with the existing `.part` file sweep) and before each folder import.
+    Staleness is the newest modification time of the `.part` folder and everything in it.
+  - Paths in `rev` are the names as the file system returns them; no NFC normalisation (there is
+    no Unicode crate in the app, and the phone side hashes the same way it lists).
+- **Alternatives:** hashing every Library project to learn its `rev` (slow on large Libraries,
+  and any edit changes `project.json` anyway); refusing a same-id folder outright (the plan says a
+  different `rev` makes a new folder); keeping the source folder's own name (it may not follow
+  the pattern, and the phone's folder name is never sent).
+- **Consequences:** Adding a copy of a project that is already in the Library makes a second
+  project with a fresh id; adding the same folder twice says "Already on this Mac".

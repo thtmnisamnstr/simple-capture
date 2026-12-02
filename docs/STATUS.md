@@ -30,7 +30,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D4.2 Transport
 - [ ] D4.3 Helper and Rust wrapper
 - [x] D5.1 Damaged or newer projects stay visible: `cargo test -p simple-capture-core missing_files` and `-p simple-capture-app library:: editor::tests` pass (newer schema, broken JSON and `.sc-incoming` decoy; "This recording is missing files: …"); `pnpm --dir ui test` 63 passed, `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-068
-- [ ] D5.2 "Add from folder…"
+- [x] D5.2 "Add from folder…": `cargo test -p simple-capture-app import::` 8 passed (same-volume rename keeps the inode, duplicate id at the same and a new rev, missing track, copy skips `.lock`/`thumbs`, sweep, G.5 rev); `pnpm --dir ui test` 64 passed incl. the footer button test; `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-069
 - [ ] D5.3 A phone-made fixture
 - [ ] D6.1 Bundle, sign, check
 - [ ] D6.2 App glue

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clickSelect, isEditable, sortItems, type Library, type LibraryItem } from '../src/lib/appinfo.ts';
+import { readFileSync } from 'node:fs';
+import { ADD_FROM_FOLDER, addFromFolder, clickSelect, isEditable, sortItems, type Library, type LibraryItem } from '../src/lib/appinfo.ts';
 import { mockInvoke } from '../src/lib/mock.ts';
 
 const item = (dir: string, created: string, mins: number, mb: number, title = dir): LibraryItem => ({
@@ -57,4 +58,19 @@ test('an unreadable recording is listed but can only be shown or trashed', async
   assert.equal(isEditable({ ...bad, unreadable: undefined, state: 'finalized' }), true);
   assert.equal(isEditable(item('r', '2026-11-19T09:00:00Z', 1, 1)), true);
   assert.equal(isEditable({ ...item('r', '2026-11-19T09:00:00Z', 1, 1), state: 'recording' }), false);
+});
+
+test('the Library footer has an "Add from folder…" button that adds the picked recording', async () => {
+  const src = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
+  const button = src.match(/<footer>\s*<button[^>]*onclick=\{addFolder\}>\{ADD_FROM_FOLDER\}<\/button>/);
+  assert.ok(button, 'the footer starts with the button');
+  assert.ok(!/disabled=\{[^}]*current/.test(button![0]), 'it does not need a selection');
+  assert.equal(ADD_FROM_FOLDER, 'Add from folder…');
+  const before = (await mockInvoke<Library>('app', { action: 'library' })).items.length;
+  const dir = await addFromFolder();
+  assert.ok(dir?.endsWith('/2026-11-30 09.05.07 From the phone.sc'));
+  const after = await mockInvoke<Library>('app', { action: 'library' });
+  assert.equal(after.items.length, before + 1);
+  assert.ok(after.items.some((i) => i.dir === dir));
+  await assert.rejects(addFromFolder(), /Already on this Mac/);
 });
