@@ -21,9 +21,9 @@ autonomously without stopping at ★ gates; every gate below therefore stays ope
 runs it, and work that depends on a gate is marked provisional.
 
 - [x] D0.1 Baseline and bookkeeping: `just ci-local-fast` on untouched `main` (44a1cca) passed after the xcode-select switch (12 min); CLAUDE.md section and this checklist added
-- [ ] D1.1 Render crate on iOS
-- [ ] D1.2 New crate `crates/av-apple`
-- [ ] D1.3 CI keeps the iOS build honest
+- [x] D1.1 Render crate on iOS: no macOS-only cfg left in crates/render; clippy -D warnings for aarch64-apple-ios and -sim; `cargo test -p simple-capture-render` passes
+- [x] D1.2 New crate `crates/av-apple`: five files show as renames; the grep check prints nothing; iOS clippy passes; `just test-live simple-capture-capture-macos av_live` 5 passed
+- [x] D1.3 CI keeps the iOS build honest: `scripts/ci/ios-check.sh` passes locally for both targets; macOS `fast` job step added; ADR-060
 - [ ] D2.1 SPEC wording and ADRs
 - [ ] D3.1 Helper spike (branch `spike/companion`, never merged)
 - [ ] D4.1 Package and protocol codec

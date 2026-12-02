@@ -2008,3 +2008,39 @@ they are not a substitute for an M1 run.
   either resets permission grants.
 - **Consequences:** v0.1.0 was re-cut under the new name before anyone else installed it.
   Recordings made earlier stay in `Movies/Simple Capture`; move them by hand.
+
+## ADR-060: Engine crates build for iOS
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md task group D1).
+- **Context:** The iPhone and iPad app (repo `simple-capture-ios`) links the engine crates through
+  a git submodule. The compositor and the AVFoundation writers and readers were gated to macOS,
+  and the writers and readers lived inside `capture-macos` next to ScreenCaptureKit and AppKit code
+  that iOS does not have.
+- **Evidence:** `cargo clippy --target aarch64-apple-ios` and `--target aarch64-apple-ios-sim`
+  pass with `-D warnings` for geometry, core, platform, decode, render, record and av-apple;
+  `just test-live simple-capture-capture-macos av_live` passes (5 of 5) after the move.
+- **Decision:**
+  - The cfg rule for code shared by both Apple platforms is
+    `#[cfg(any(target_os = "macos", target_os = "ios"))]` (and its `not(...)` form), never
+    `target_vendor = "apple"`. `crates/render` uses it everywhere it used `target_os = "macos"`,
+    and its Metal dependency table follows. No code inside the gated blocks changed.
+  - `capture-macos/src/av/{frames,pcm,reader,writer}.rs` and `capture-macos/src/util.rs` moved
+    with `git mv` into the new crate `crates/av-apple` (`simple-capture-av-apple`, lib
+    `sc_av_apple`), together with `DEFAULT_BITS_PER_PIXEL`, `MacWriterFactory`, `MacDecoder`,
+    `decoder()` and `writers()`. `capture-macos` re-exports them (`pub(crate) use
+    sc_av_apple::{frames, pcm, writer}`, `pub(crate) use sc_av_apple::util`), so its own paths
+    and its tests are unchanged; `reader` is not re-exported because nothing in capture-macos
+    names it. Items in the moved files became `pub`; `pcm::FLAG_SIGNED_INT` lost its `cfg(test)`
+    because capture-macos's tests use it.
+  - av-apple also depends on `objc2-io-surface` (default features): `objc2-core-video` enables
+    the IOSurface bindings without `objc2-core-foundation`, which does not compile when av-apple
+    is built on its own outside the workspace's feature unification.
+  - CI: the macOS leg of the `fast` job installs the two iOS targets and runs
+    `scripts/ci/ios-check.sh` (clippy on the crates above). The targets are not added to
+    `rust-toolchain.toml`, which would install them on the Windows and Linux runners. The
+    Skia-linked crates (text, player, export) are checked in the iOS repo's CI.
+- **Alternatives:** `target_vendor = "apple"` (would also match tvOS, watchOS and visionOS);
+  leaving the writers in capture-macos behind cfg branches (drags ScreenCaptureKit and AppKit into
+  the iOS build).
+- **Consequences:** Windows and Linux builds are unchanged (av-apple is empty there). New
+  Apple-shared code goes into av-apple or behind the cfg rule above.
