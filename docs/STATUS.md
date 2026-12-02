@@ -26,7 +26,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [x] D1.3 CI keeps the iOS build honest: `scripts/ci/ios-check.sh` passes locally for both targets; macOS `fast` job step added; ADR-060
 - [ ] D2.1 SPEC wording and ADRs
 - [ ] D3.1 Helper spike (branch `spike/companion`, never merged)
-- [ ] D4.1 Package and protocol codec
+- [x] D4.1 Package and protocol codec: `swift build` and `swift test --package-path apple/SimpleCaptureKit` pass (golden bytes and round trips for all 18 G.5 messages, framing limits, `rev` golden from Python, path rules); `scripts/ci/netcheck.sh` ok and its section 5 fails on a planted `import Network`; ADR-061
 - [ ] D4.2 Transport
 - [ ] D4.3 Helper and Rust wrapper
 - [ ] D5.1 Damaged or newer projects stay visible

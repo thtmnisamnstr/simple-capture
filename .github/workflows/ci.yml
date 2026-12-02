@@ -10,6 +10,7 @@ name: ci
 #             network check, cargo-about notices
 #   ui        svelte-check, build, node tests; App Store Connect tooling tests, the store listing
 #             check, the macOS entitlement files and shellcheck of the macOS packaging scripts
+#   swift     apple/SimpleCaptureKit (docs/IOS_PLAN.md D4): swift build and swift test on macOS
 # Runner switches: macOS sets SC_ALLOW_NO_HW_ENCODER=1 (visible warning) and SC_REQUIRE_HELPERS=1
 # with the cached LGPL FFmpeg helper that every macOS build ships; Ubuntu sets SC_REQUIRE_GPU=1 (lavapipe). Windows and macOS
 # runners have no wgpu adapter we rely on, so GPU tests may print SKIPPED: there.
@@ -211,3 +212,19 @@ jobs:
           shellcheck -S warning scripts/mas-build.sh scripts/mas-check.sh scripts/appstore-setup.sh \
             scripts/macos-sign.sh scripts/local-bundle.sh scripts/stage-helpers.sh scripts/make-dmg.sh \
             scripts/ci/notices.sh
+
+  swift:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: |
+          xcode-select -p
+          swift --version
+      - name: swift build
+        run: swift build --package-path apple/SimpleCaptureKit
+      - name: swift test
+        run: swift test --package-path apple/SimpleCaptureKit
