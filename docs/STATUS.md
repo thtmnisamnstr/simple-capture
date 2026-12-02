@@ -20,7 +20,7 @@ pull request each (`companion/<task-id>`). On 2026-12-01 the owner asked for the
 autonomously without stopping at ★ gates; every gate below therefore stays open until the owner
 runs it, and work that depends on a gate is marked provisional.
 
-- [ ] D0.1 Baseline and bookkeeping
+- [x] D0.1 Baseline and bookkeeping: `just ci-local-fast` on untouched `main` (44a1cca) passed after the xcode-select switch (12 min); CLAUDE.md section and this checklist added
 - [ ] D1.1 Render crate on iOS
 - [ ] D1.2 New crate `crates/av-apple`
 - [ ] D1.3 CI keeps the iOS build honest
