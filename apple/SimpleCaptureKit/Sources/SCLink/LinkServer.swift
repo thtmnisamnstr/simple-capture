@@ -58,7 +58,7 @@ public actor LinkServer {
     private let queue = DispatchQueue(label: "sclink.listener")
     private var listener: NWListener?
     private var session: ServerSession?
-    private var paired = false
+    private var pairingConsumed = false
 
     public init(provider: any ProjectProvider, device: DeviceInfo, configuration: Configuration) {
         self.provider = provider
@@ -159,8 +159,9 @@ public actor LinkServer {
         }
         let s = ServerSession(
             conn: conn, provider: provider, device: device, mode: config.mode, linkKey: config.linkKey,
-            maxChunk: config.maxChunk, idleTimeout: config.idleTimeout, pairingUsed: paired,
-            onEvent: { [weak self] e in Task { await self?.sessionEvent(e) } })
+            maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
+            consumePairing: { [weak self] in await self?.consumePairing() ?? false },
+            onEvent: { [weak self] e in Task { await self?.emit(e) } })
         session = s
         Task {
             await s.run()
@@ -168,9 +169,11 @@ public actor LinkServer {
         }
     }
 
-    private func sessionEvent(_ e: LinkServerEvent) {
-        if case .paired = e { paired = true }
-        emit(e)
+    /// The QR secret works once: the first `pair` request takes it, whatever happens next.
+    private func consumePairing() -> Bool {
+        guard !pairingConsumed else { return false }
+        pairingConsumed = true
+        return true
     }
 
     private func sessionEnded(_ s: ServerSession) {
@@ -194,13 +197,13 @@ actor ServerSession {
     private let idleTimeout: Duration
     private let onEvent: @Sendable (LinkServerEvent) -> Void
     private var helloDone = false
-    private var pairingUsed: Bool
+    private let consumePairing: @Sendable () async -> Bool
     private var pendingPair: PairRequest?
     private var closed = false
 
     init(
         conn: FramedConnection, provider: any ProjectProvider, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data,
-        maxChunk: Int, idleTimeout: Duration, pairingUsed: Bool, onEvent: @escaping @Sendable (LinkServerEvent) -> Void
+        maxChunk: Int, idleTimeout: Duration, consumePairing: @escaping @Sendable () async -> Bool, onEvent: @escaping @Sendable (LinkServerEvent) -> Void
     ) {
         self.conn = conn
         self.provider = provider
@@ -209,7 +212,7 @@ actor ServerSession {
         self.linkKey = linkKey
         self.maxChunk = maxChunk
         self.idleTimeout = idleTimeout
-        self.pairingUsed = pairingUsed
+        self.consumePairing = consumePairing
         self.onEvent = onEvent
     }
 
@@ -347,9 +350,8 @@ actor ServerSession {
 
     private func pair(_ m: PairRequest) async throws {
         guard case .pairing = mode else { return try await fail(m.id, .badRequest, "not pairing") }
-        guard !pairingUsed else { return try await fail(m.id, .badRequest, "this code was already used") }
         guard Hex.isLowerHex(m.macID, count: 8) else { return try await fail(m.id, .badRequest, "bad mac_id") }
-        pairingUsed = true
+        guard await consumePairing() else { return try await fail(m.id, .badRequest, "this code was already used") }
         pendingPair = m
         try await send(
             .pairOK(PairOK(re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, key: linkKey)))

@@ -127,6 +127,38 @@ final class RawProtocolTests: XCTestCase {
     }
 }
 
+extension RawProtocolTests {
+    func testPairingCodeIsUsedUpByTheFirstPairRequest() async throws {
+        let secret = Data(repeating: 2, count: 32)
+        let (server, port, log) = try await Fixture.server(DirectoryProjectProvider(root: root), mode: .pairing(secret: secret))
+        func open() async throws -> FramedConnection {
+            let nw = NWConnection(
+                to: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
+                using: LinkTLS.parameters(identity: LinkConstants.pairIdentity, key: secret))
+            let conn = FramedConnection(nw)
+            try await conn.start(timeout: .seconds(5))
+            try await conn.send(.hello(Hello(id: 1, app: "raw")))
+            guard case .helloOK = try await reply(conn) else { throw LinkTransportError.closed }
+            return conn
+        }
+        let first = try await open()
+        try await first.send(.pair(PairRequest(id: 2, macID: "89abcdef", macName: "A")))
+        guard case .pairOK(let ok) = try await reply(first) else { return XCTFail() }
+        XCTAssertEqual(ok.key, Fixture.linkKey)
+        first.cancel()
+        try await log.wait { $0 == .disconnected }
+
+        let second = try await open()
+        try await second.send(.pair(PairRequest(id: 2, macID: "89abcdef", macName: "B")))
+        guard case .error(let e) = try await reply(second) else { return XCTFail("the key is handed out once") }
+        XCTAssertEqual(e.code, .badRequest)
+        second.cancel()
+        let paired = await log.count { if case .paired = $0 { return true } else { return false } }
+        XCTAssertEqual(paired, 0, "no pair_done, so nothing was paired")
+        await server.stop()
+    }
+}
+
 extension FramedConnection {
     /// Sends raw bytes, for malformed-frame tests.
     func send(_ bytes: Data) async throws {
