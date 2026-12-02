@@ -144,13 +144,13 @@ impl Drop for Track {
     }
 }
 
-pub(crate) struct MacVideoReader {
+pub struct MacVideoReader {
     t: Track,
     size: SizePx,
 }
 
 impl MacVideoReader {
-    pub(crate) fn open(path: &Path, from_ns: Option<i64>) -> Result<MacVideoReader> {
+    pub fn open(path: &Path, from_ns: Option<i64>) -> Result<MacVideoReader> {
         let pf = num_i(i64::from(PIX_420V));
         let empty: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
         // SAFETY: CoreVideo key constants.
@@ -203,7 +203,7 @@ impl VideoReader for MacVideoReader {
     }
 }
 
-pub(crate) struct MacAudioReader {
+pub struct MacAudioReader {
     t: Track,
     rate: u32,
     channels: usize,
@@ -214,7 +214,7 @@ pub(crate) struct MacAudioReader {
 }
 
 impl MacAudioReader {
-    pub(crate) fn open(
+    pub fn open(
         path: &Path,
         rate: u32,
         channels: u16,
@@ -343,7 +343,7 @@ fn end_of(sb: &CMSampleBuffer, fallback_ns: i64) -> Option<(i64, i64)> {
 /// Reads every packet without decoding; a fragmented file cut off by a crash stays readable up
 /// to its last complete fragment. Duration comes from the track's edit-aware time range when it
 /// has one, because raw AAC packets include encoder priming.
-pub(crate) fn probe(path: &Path) -> Result<TrackProbe> {
+pub fn probe(path: &Path) -> Result<TrackProbe> {
     let not_readable = |e: String| TrackProbe {
         readable: false,
         duration_ns: None,
