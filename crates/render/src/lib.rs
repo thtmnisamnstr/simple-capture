@@ -4,7 +4,7 @@
 mod compositor;
 mod diff;
 mod gpu;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod iosurface;
 mod maths;
 mod surface;
