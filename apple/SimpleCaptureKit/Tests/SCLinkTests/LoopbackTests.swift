@@ -236,7 +236,7 @@ final class LoopbackTests: XCTestCase {
         do {
             _ = try await LinkClient.pair(
                 at: .hostPort("127.0.0.1", port), code: PairingCode(secret: Fixture.linkKey, macID: "89abcdef", macName: "Mac"),
-                options: Fixture.options)
+                options: Fixture.options, persist: { _ in XCTFail("nothing to save") })
             XCTFail("the pairing identity must not connect to a normal server")
         } catch LinkClientError.transport(.connectFailed) {}
 
@@ -301,11 +301,19 @@ final class LoopbackTests: XCTestCase {
         do {
             _ = try await LinkClient.pair(
                 at: .hostPort("127.0.0.1", pairing.1), code: PairingCode(secret: wrongSecret, macID: "89abcdef", macName: "x"),
-                options: Fixture.options)
+                options: Fixture.options, persist: { _ in XCTFail("nothing to save") })
             XCTFail("only the phone that scanned the code can complete the handshake")
         } catch LinkClientError.transport(.connectFailed) {}
 
-        let peer = try await LinkClient.pair(at: .hostPort("127.0.0.1", pairing.1), code: scanned, options: Fixture.options)
+        let stateDir = try Fixture.tempDir("sclink-state")
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        let store = PeerStore(directory: stateDir.appendingPathComponent("link"))
+        let log = pairing.2
+        let peer = try await LinkClient.pair(at: .hostPort("127.0.0.1", pairing.1), code: scanned, options: Fixture.options) { p in
+            let early = await log.count { if case .paired = $0 { return true } else { return false } }
+            XCTAssertEqual(early, 0, "the Mac saves the peer before it sends pair_done")
+            try store.save(Peer(p))
+        }
         XCTAssertEqual(peer.key, Fixture.linkKey)
         XCTAssertEqual(peer.deviceID, Fixture.device.deviceID)
         XCTAssertEqual(peer.deviceName, "Test iPhone")
@@ -314,17 +322,15 @@ final class LoopbackTests: XCTestCase {
         try await pairing.2.wait { $0 == .disconnected }
 
         do {
-            _ = try await LinkClient.pair(at: .hostPort("127.0.0.1", pairing.1), code: scanned, options: Fixture.options)
+            _ = try await LinkClient.pair(at: .hostPort("127.0.0.1", pairing.1), code: scanned, options: Fixture.options) { _ in
+                XCTFail("a used code yields no key")
+            }
             XCTFail("a pairing code works once")
         } catch LinkClientError.remote(let code, _) {
             XCTAssertEqual(code, .badRequest)
         }
         await pairing.0.stop()
 
-        let stateDir = try Fixture.tempDir("sclink-state")
-        defer { try? FileManager.default.removeItem(at: stateDir) }
-        let store = PeerStore(directory: stateDir.appendingPathComponent("link"))
-        try store.save(Peer(peer))
         let saved = try XCTUnwrap(try store.peer(serviceID: Fixture.device.serviceID))
 
         let (server, port, _) = try await Fixture.server(DirectoryProjectProvider(root: root))
@@ -332,6 +338,33 @@ final class LoopbackTests: XCTestCase {
         let got = try await client.list().count
         XCTAssertEqual(got, 3)
         await client.close()
+        await server.stop()
+    }
+
+    func testPairingSendsNoPairDoneWhenSavingFails() async throws {
+        let secret = Data(repeating: 0x33, count: 32)
+        let (server, port, log) = try await Fixture.server(DirectoryProjectProvider(root: root), mode: .pairing(secret: secret))
+        let code = try PairingCode(secret: secret, macID: "89abcdef", macName: "Mac")
+
+        let stateDir = try Fixture.tempDir("sclink-state")
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        let store = PeerStore(directory: stateDir)
+        try Data("{corrupt".utf8).write(to: store.fileURL)
+        do {
+            try await LinkClient.pair(at: .hostPort("127.0.0.1", port), code: code, options: Fixture.options) { p in
+                try store.save(Peer(p))
+            }
+            XCTFail("a corrupt peers.json fails the save")
+        } catch is DecodingError {}
+        do {
+            try await LinkClient.pair(at: .hostPort("127.0.0.1", port), code: code, options: Fixture.options) { _ in }
+            XCTFail("the code was used up by the first pair request")
+        } catch LinkClientError.remote(let code, _) {
+            XCTAssertEqual(code, .badRequest)
+        }
+        try await log.wait { $0 == .disconnected }
+        let paired = await log.count { if case .paired = $0 { return true } else { return false } }
+        XCTAssertEqual(paired, 0, "without a saved peer the phone never hears pair_done")
         await server.stop()
     }
 

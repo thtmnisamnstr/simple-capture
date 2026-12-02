@@ -81,16 +81,21 @@ public actor LinkClient {
     }
 
     /// Pairs with a phone that scanned `code` (G.5 pairing steps 3 and 4): connects with identity
-    /// `sc-pair-1` and the QR secret, says `hello` and `pair`, takes the link key from `pair_ok`,
-    /// and answers `pair_done` and `bye{done}`. The caller saves the peer before using it.
+    /// `sc-pair-1` and the QR secret, says `hello` and `pair`, and takes the link key from
+    /// `pair_ok`. It then calls `persist` (the Mac saves the peer) and only after that succeeds
+    /// answers `pair_done` and `bye{done}`. If `persist` throws, the connection closes without
+    /// `pair_done`, so the phone records nothing, and that error is rethrown.
+    @discardableResult
     public static func pair(
-        at endpoint: LinkEndpoint, code: PairingCode, options: Options, handshakeTimeout: Duration = .seconds(5)
+        at endpoint: LinkEndpoint, code: PairingCode, options: Options, handshakeTimeout: Duration = .seconds(5),
+        persist: @Sendable (PairedPeer) async throws -> Void
     ) async throws -> PairedPeer {
         var o = options
         o.connectTimeout = handshakeTimeout
         let client = try await open(endpoint, identity: LinkConstants.pairIdentity, key: code.secret, options: o, pings: false)
         do {
             let peer = try await client.pairRequest(macID: code.macID, macName: code.macName)
+            try await persist(peer)
             try await client.sendOneWay(.pairDone(PairDone()))
             await client.close(reason: .done)
             return peer
@@ -247,15 +252,27 @@ public actor LinkClient {
         return PairedPeer(deviceID: ok.deviceID, deviceName: ok.deviceName, model: ok.model, key: ok.key)
     }
 
+    /// Pings once `pingInterval` has passed since the last frame either way, so an idle link
+    /// sees a `ping` every `pingInterval`, not up to twice that.
     private func startPinging() {
-        let interval = options.pingInterval
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                guard let self, !Task.isCancelled else { return }
-                await self.pingIfIdle()
+                guard let wait = await self?.untilNextPing() else { return }
+                if wait > .zero {
+                    try? await Task.sleep(for: wait)
+                } else {
+                    await self?.pingIfIdle()
+                }
             }
         }
+    }
+
+    /// Time left before the next ping is due; nil once closed. While a request is in flight the
+    /// answer is a full interval, after which it is worked out again.
+    private func untilNextPing() -> Duration? {
+        guard !closed else { return nil }
+        if busy { return options.pingInterval }
+        return options.pingInterval - (ContinuousClock.now - lastActivity)
     }
 
     private func pingIfIdle() async {
@@ -300,6 +317,9 @@ public actor LinkClient {
         } catch let e as LinkTransportError {
             closed = true
             pingTask?.cancel()
+            if case .frame(let fe) = e {
+                try? await conn.send(.error(ErrorMessage(re: nil, code: fe.code, message: "bad frame")))
+            }
             conn.cancel()
             throw LinkClientError.transport(e)
         }

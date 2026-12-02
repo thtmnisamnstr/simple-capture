@@ -2078,7 +2078,12 @@ they are not a substitute for an M1 run.
     handshaken connection gets `error busy` (no `re`) and is closed. The server closes a session
     that sends nothing for 45 s (the Mac pings every 10 s). Requests before `hello` get
     `bad_request`; a pairing-mode server answers only `hello`, `pair`, `pair_done`, `ping` and
-    `bye`, and hands out the link key once. `get` of `@poster` ignores `rev`. A `.part`
+    `bye`, and hands out the link key once. `LinkClient.pair` runs the caller's `persist` (the
+    `peers.json` save) after `pair_ok` and before `pair_done`; if it throws, the Mac closes
+    without `pair_done`, so the phone records nothing and a fresh QR code is needed. The Mac's
+    ping goes out one `pingInterval` after the last frame either way, and the Mac answers a bad
+    frame from the phone with `error unknown_type` or `too_large` before closing, as the phone
+    does. `get` of `@poster` ignores `rev`. A `.part`
     folder's `.manifest.json` is `{"v":1,"rev","verified":[paths]}`; `LinkClient.pull` does G.5
     landing steps 1 to 4 and leaves step 5 (`import::land`) to the caller.
   - Tests and `sc-link-fixture` listen on 127.0.0.1 only (`requiredInterfaceType = .loopback`)
