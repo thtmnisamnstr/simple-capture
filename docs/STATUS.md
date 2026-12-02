@@ -13,6 +13,53 @@ merged to `main` (35b7d3e); M2 is on `m2` and also contained in `m3`.
 > VideoToolbox and GIFs use palette mode. Mac numbers below for x264, x265 and gifski were
 > measured with the earlier GPL helpers; they now describe Windows and Linux.
 
+## iPhone and iPad companion
+
+The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one
+pull request each (`companion/<task-id>`). On 2026-12-01 the owner asked for the build to carry on
+autonomously without stopping at ★ gates; every gate below therefore stays open until the owner
+runs it, and work that depends on a gate is marked provisional.
+
+- [ ] D0.1 Baseline and bookkeeping
+- [ ] D1.1 Render crate on iOS
+- [ ] D1.2 New crate `crates/av-apple`
+- [ ] D1.3 CI keeps the iOS build honest
+- [ ] D2.1 SPEC wording and ADRs
+- [ ] D3.1 Helper spike (branch `spike/companion`, never merged)
+- [ ] D4.1 Package and protocol codec
+- [ ] D4.2 Transport
+- [ ] D4.3 Helper and Rust wrapper
+- [ ] D5.1 Damaged or newer projects stay visible
+- [ ] D5.2 "Add from folder…"
+- [ ] D5.3 A phone-made fixture
+- [ ] D6.1 Bundle, sign, check
+- [ ] D6.2 App glue
+- [ ] D6.3 Library UI
+- [ ] D6.4 The words users read
+- [ ] D6.5 Manual test script
+- [ ] D7.1 Captions core
+- [ ] D7.2 Speech in the helper
+- [ ] D7.3 Editor
+- [ ] D7.4 Docs
+- [ ] D8.1 Release support
+- [ ] D9.1 iCloud outbox (optional)
+
+| ★ Gate | Needs | Result |
+|---|---|---|
+| D1 | `main` after D1.3; Mac app smoke test | open |
+| D2 | SPEC wording PR | open |
+| D3 | Spike P3 and P5 on this Mac | open |
+| D6 | iPhone with the M9 build | open |
+| D7 | macOS 26 captions run | open |
+| D9 | iCloud owner steps | open |
+
+Engine pins for the iOS repo (merge SHAs on `main`):
+
+| Pin | SHA |
+|---|---|
+| Engine pin for iOS M0 | — |
+| Engine pin for iOS M9 | — |
+
 ## After M7: the owner's requests (2026-11-21, ADR-050)
 
 | Feature | Where to try it | Verified here |
