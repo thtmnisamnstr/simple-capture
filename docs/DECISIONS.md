@@ -2152,6 +2152,38 @@ they are not a substitute for an M1 run.
   Reordering clips leaves captions where they were until the user regenerates. Captions on
   Windows and Linux are out of scope (no recognizer); the core still builds and is tested there.
 
+## ADR-063: SCSpeech recognizer details the plan leaves open
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D7.2 library half; the integrator renumbers
+  this entry if another branch takes the number first).
+- **Context:** G.7 names SpeechAnalyzer with SpeechTranscriber, word time ranges and
+  AssetInventory, and G.6 fixes the transcript JSON. How the library reports model state, what it
+  does when the model is missing, and how it cleans up the recognizer's words are left open.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit --filter SCSpeechTests` with a
+  fake recognizer (no microphone, model or network); `SCSpeech` builds for macOS 14 and, with
+  xcodebuild, for generic iOS.
+- **Decision:**
+  - `Transcriber` wraps a `Recognizer` protocol. The real one, `SpeechAnalyzerRecognizer`, is
+    `@available(macOS 26.0, iOS 26.0, *)`; `Transcriber.system()` returns nil on older systems,
+    which the helper reports as `unsupported`.
+  - Model state is `unsupported`, `supported` (downloadable, not installed), `downloading` or
+    `installed`, mirroring `AssetInventory.Status`. `transcribe` throws `modelNotInstalled`
+    unless the state is `installed`; only `download` (the "Download from Apple" button) reserves
+    the locale and runs the installation request.
+  - Input must be integer-PCM WAV at 16 kHz, mono, 16-bit (checked from the RIFF header before
+    the recognizer runs). Words come from the finalized results' runs that carry
+    `audioTimeRange`; they are trimmed, empty ones dropped, times clamped to `[0, file length]`
+    with `end >= start`, and sorted by start (ties keep recognizer order). Grouping into
+    captions stays in Rust (`captions.rs`, D7.1).
+  - Locales are BCP 47 identifiers (`en-US`); `locales()` lists the supported ones sorted, each
+    with `installed`.
+- **Alternatives:** Downloading the model on first use (G.7 and trap 32 forbid it);
+  `SFSpeechRecognizer` on macOS 14 and 15 (needs a speech permission and may use Apple's
+  servers; rejected in the plan).
+- **Consequences:** `sc-companion transcribe` and `locales` (G.6) are thin wrappers over this
+  library and arrive with D4.3/D7.2's helper work. A real run on a `say`-generated WAV is still
+  owed by hand, after the D3 spike's P5 shows no permission prompt appears.
+
 ## ADR-068: Unreadable projects stay in the Library
 
 - **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.1).
