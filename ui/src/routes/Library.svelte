@@ -4,6 +4,7 @@
     appApi,
     clickSelect,
     folderName,
+    isEditable,
     itemLength,
     LIBRARY_SORTS,
     posterUrl,
@@ -108,7 +109,8 @@
     }
   }
 
-  const editable = (i: LibraryItem) => i.state !== 'recording';
+  const editable = isEditable;
+  const trashable = (i: LibraryItem) => !!i.unreadable || i.state !== 'recording';
 
   function pick(e: MouseEvent, i: LibraryItem) {
     if (renaming) return;
@@ -169,7 +171,7 @@
     if (e.key === 'Escape') selected = [];
     if (!chosen.length) return;
     if ((e.key === 'Backspace' || e.key === 'Delete') && (e.metaKey || e.ctrlKey)) {
-      const list = chosen.filter(editable);
+      const list = chosen.filter(trashable);
       if (list.length) confirming = list;
     }
     if (!current) return;
@@ -211,20 +213,26 @@
         <li
           role="option"
           aria-selected={on}
+          aria-disabled={i.unreadable ? 'true' : undefined}
           class:selected={on}
+          class:unreadable={!!i.unreadable}
+          title={i.unreadable}
           tabindex="0"
           onclick={(e) => pick(e, i)}
           ondblclick={() => open(i)}
           onkeydown={(e) => e.key === ' ' && (selected = [i.dir])}
         >
           <div class="poster">
-            {#if i.state !== 'recording'}
+            {#if i.unreadable}
+              <span class="cant"><Icon name="warning" size={22} /></span>
+            {:else if i.state !== 'recording'}
               {#key `${i.state}-${i.duration_ns ?? 0}`}
                 <img src="{posterUrl(i.dir)}?v={i.state}-{i.duration_ns ?? 0}" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = 'hidden')} />
               {/key}
             {/if}
-            <span class="len tnum">{formatElapsed(itemLength(i))}</span>
-            {#if i.state === 'recording'}<span class="state live">Recording</span>
+            {#if !i.unreadable}<span class="len tnum">{formatElapsed(itemLength(i))}</span>{/if}
+            {#if i.unreadable}<span class="state bad">Can’t Open</span>
+            {:else if i.state === 'recording'}<span class="state live">Recording</span>
             {:else if i.state === 'recovered'}<span class="state">Recovered</span>
             {:else if i.state === 'damaged'}<span class="state bad">Damaged</span>{/if}
           </div>
@@ -259,7 +267,11 @@
                 }}>{i.title}</span
               >
             {/if}
-            <span class="caption tnum">{whenLabel(i.created_at)} · {formatBytes(i.bytes)}{i.has_camera ? ' · camera' : ''}</span>
+            {#if i.unreadable}
+              <span class="caption">{i.unreadable}</span>
+            {:else}
+              <span class="caption tnum">{whenLabel(i.created_at)} · {formatBytes(i.bytes)}{i.has_camera ? ' · camera' : ''}</span>
+            {/if}
           </div>
         </li>
       {:else}
@@ -269,7 +281,11 @@
   {/if}
 
   <footer>
-    {#if current}
+    {#if current?.unreadable}
+      <span class="caption sel">{current.title}</span>
+      <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
+      <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
+    {:else if current}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy || !editable(current)} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
       <button disabled={busy || !editable(current)} onclick={() => startRename(current!)}>Rename</button>
@@ -281,7 +297,7 @@
       <button class="primary" disabled={busy || !editable(current)} onclick={() => run(() => editor.open(current!.dir))}>Edit</button>
     {:else if chosen.length > 1}
       <span class="caption sel tnum">{chosen.length} recordings · {formatBytes(chosen.reduce((n, i) => n + i.bytes, 0))}</span>
-      <button disabled={busy || !chosen.some(editable)} onclick={() => (confirming = chosen.filter(editable))}><Icon name="trash" size={14} />Move {chosen.filter(editable).length} to Trash</button>
+      <button disabled={busy || !chosen.some(trashable)} onclick={() => (confirming = chosen.filter(trashable))}><Icon name="trash" size={14} />Move {chosen.filter(trashable).length} to Trash</button>
     {:else}
       <span class="caption muted">Select a recording. Double-click to edit it; click its name to rename it.</span>
     {/if}
@@ -394,6 +410,17 @@
   }
   li.selected .poster {
     box-shadow: 0 0 0 2px var(--accent);
+  }
+  li.unreadable .poster,
+  li.unreadable .meta {
+    opacity: 0.5;
+  }
+  .cant {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--label-2);
   }
   .poster {
     position: relative;

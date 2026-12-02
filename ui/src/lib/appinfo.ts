@@ -27,6 +27,8 @@ export interface LibraryItem {
   has_camera: boolean;
   modified_s: number;
   recovery?: { dropped?: { track_id?: string; segment_id?: string; reason?: string }[]; notes?: string[] };
+  /** Set when project.json can't be read (damaged, or made by a newer version): only Show and Move to Trash apply. */
+  unreadable?: string;
 }
 export interface Library { root: string; free_bytes: number | null; items: LibraryItem[] }
 
@@ -86,6 +88,9 @@ export const LIBRARY_SORTS: { value: LibrarySort; label: string }[] = [
   { value: 'largest', label: 'Largest First' },
   { value: 'name', label: 'Name' },
 ];
+
+/** The item can be opened, renamed and exported: it loads and is not still recording. */
+export const isEditable = (i: LibraryItem): boolean => !i.unreadable && i.state !== 'recording';
 
 export const itemLength = (i: LibraryItem): number => (i.edited_ns > 0 ? i.edited_ns : (i.duration_ns ?? 0));
 

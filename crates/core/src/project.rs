@@ -845,6 +845,16 @@ impl ProjectV1 {
         Ok(project)
     }
 
+    /// The `file` of every track whose path inside `dir` does not exist.
+    pub fn missing_files(&self, dir: &Path) -> Vec<String> {
+        self.recording
+            .tracks
+            .iter()
+            .filter(|t| !t.path_in(dir).is_ok_and(|p| p.exists()))
+            .map(|t| t.file.clone())
+            .collect()
+    }
+
     /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder).
     pub fn save(&self, dir: &Path) -> Result<()> {
         let mut bytes = serde_json::to_vec_pretty(self)?;
@@ -1056,6 +1066,29 @@ mod tests {
         );
         let abs = with_track_file("/Users/x/secret.mov");
         assert!(matches!(ProjectV1::load(&abs.0), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn missing_files_names_each_absent_track() {
+        let dir = with_track_file("tracks/screen-001.mov");
+        let p = ProjectV1::load(&dir.0).expect("load");
+        assert_eq!(p.missing_files(&dir.0).len(), p.recording.tracks.len());
+        std::fs::create_dir_all(dir.0.join("tracks")).expect("tracks dir");
+        for t in &p.recording.tracks {
+            if t.id != "camera" && t.id != "mic" {
+                std::fs::write(dir.0.join(&t.file), b"x").expect("track file");
+            }
+        }
+        assert_eq!(
+            p.missing_files(&dir.0),
+            vec![
+                "tracks/camera.mov".to_string(),
+                "tracks/mic.mov".to_string()
+            ]
+        );
+        std::fs::write(dir.0.join("tracks/camera.mov"), b"x").expect("camera");
+        std::fs::write(dir.0.join("tracks/mic.mov"), b"x").expect("mic");
+        assert!(p.missing_files(&dir.0).is_empty());
     }
 
     #[test]

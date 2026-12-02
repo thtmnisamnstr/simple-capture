@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clickSelect, sortItems, type LibraryItem } from '../src/lib/appinfo.ts';
+import { clickSelect, isEditable, sortItems, type Library, type LibraryItem } from '../src/lib/appinfo.ts';
+import { mockInvoke } from '../src/lib/mock.ts';
 
 const item = (dir: string, created: string, mins: number, mb: number, title = dir): LibraryItem => ({
   dir,
@@ -46,4 +47,14 @@ test('library selection: click, command-click and shift-click', () => {
   assert.deepEqual(r.selected, ['b', 'e']);
   r = clickSelect(order, r.selected, 'gone', 'c', { toggle: false, extend: true });
   assert.deepEqual(r, { selected: ['c'], anchor: 'c' });
+});
+
+test('an unreadable recording is listed but can only be shown or trashed', async () => {
+  const lib = await mockInvoke<Library>('app', { action: 'library' });
+  const bad = lib.items.find((i) => i.unreadable);
+  assert.ok(bad, 'the mock library has an unreadable recording');
+  assert.equal(isEditable(bad), false);
+  assert.equal(isEditable({ ...bad, unreadable: undefined, state: 'finalized' }), true);
+  assert.equal(isEditable(item('r', '2026-11-19T09:00:00Z', 1, 1)), true);
+  assert.equal(isEditable({ ...item('r', '2026-11-19T09:00:00Z', 1, 1), state: 'recording' }), false);
 });

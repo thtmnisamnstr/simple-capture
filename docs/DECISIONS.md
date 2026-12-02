@@ -2101,3 +2101,35 @@ they are not a substitute for an M1 run.
 - **Consequences:** Older versions show captions as plain text items and keep the markers.
   Reordering clips leaves captions where they were until the user regenerates. Captions on
   Windows and Linux are out of scope (no recognizer); the core still builds and is tested there.
+
+## ADR-068: Unreadable projects stay in the Library
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.1).
+- **Context:** The Library dropped any `.sc` folder whose `project.json` failed to load, so a
+  damaged project, or one written by a newer version (a phone project from a later release), was
+  invisible and could only be found in the file manager. The plan says such a folder is listed
+  greyed out with only Show and Move to Trash, and that the editor refuses a project whose track
+  files are missing. It does not say what the entry's other fields hold.
+- **Evidence:** `cargo test -p simple-capture-app library::tests` (a newer `schema_version`, a
+  broken `project.json` and a decoy inside `.sc-incoming`) and `editor::tests`;
+  `cargo test -p simple-capture-core missing_files`; `pnpm --dir ui test`.
+- **Decision:**
+  - `ProjectSummary.unreadable` holds a sentence for the person: "made by a newer version of
+    simple-capture" when `schema_version` is above the one this build reads, "has no
+    project.json" for a journal-only folder, otherwise "can't be read:" and the load error.
+  - The entry's title is the folder name without `.sc`, `created_at` is the folder's modified
+    time in UTC, `state` is `damaged` (the field is not optional, and the UI checks `unreadable`
+    first), `duration_ns` is null and `bytes` is the folder size.
+  - `latest_editable` skips unreadable entries. `library_trash` (through `library_dir`) no longer
+    requires the project to load; the "still recording" guard applies only to a project that
+    loads. Rename and Export still load the project and fail as before; the UI hides them.
+  - `ProjectV1::missing_files` checks `exists()` on each track's path inside the folder; a track
+    whose `file` is not project-relative cannot be loaded at all, so it never reaches the check.
+    `editor_open` returns "This recording is missing files: a, b" before touching the session.
+  - The listing skips the `.sc-incoming` staging folder by name (its name does not end in `.sc`
+    either, so this is belt and braces for D5.2 and D6).
+- **Alternatives:** a new `unreadable` value of `ProjectState` (that enum is part of the project
+  format, where a new variant would make older builds fail to load; Part I trap 8); parsing the date from the folder name (most folders have one, but a renamed
+  folder does not, and the modified time always exists).
+- **Consequences:** A journal-only folder left by a crash before the first `project.json` now
+  shows in the Library as unreadable until the launch recovery scan rebuilds it.
