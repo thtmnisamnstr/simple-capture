@@ -21,7 +21,7 @@ use crate::util::{cmtime_to_ns, fourcc};
 
 pub const PIX_420V: u32 = u32::from_be_bytes(*b"420v");
 pub const PIX_420F: u32 = u32::from_be_bytes(*b"420f");
-pub(crate) const LPCM: u32 = u32::from_be_bytes(*b"lpcm");
+pub const LPCM: u32 = u32::from_be_bytes(*b"lpcm");
 
 /// A retained `CVPixelBuffer` (ScreenCaptureKit, AVCaptureSession, AVAssetReader). Writers
 /// append it without a copy; any other `NativeFrame` is copied through `with_nv12`.
@@ -175,14 +175,14 @@ impl NativeAudio for MacAudioSample {
     }
 }
 
-pub(crate) fn asbd_of_desc(fd: &CMFormatDescription) -> Option<AudioStreamBasicDescription> {
+pub fn asbd_of_desc(fd: &CMFormatDescription) -> Option<AudioStreamBasicDescription> {
     // SAFETY: returns null for non-audio descriptions, else a pointer valid while `fd` lives.
     let p = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(fd) };
     // SAFETY: see above; the struct is copied out.
     unsafe { p.as_ref() }.copied()
 }
 
-pub(crate) fn asbd_of(sb: &CMSampleBuffer) -> Option<AudioStreamBasicDescription> {
+pub fn asbd_of(sb: &CMSampleBuffer) -> Option<AudioStreamBasicDescription> {
     // SAFETY: valid sample buffer.
     let fd = unsafe { sb.format_description() }?;
     asbd_of_desc(&fd)

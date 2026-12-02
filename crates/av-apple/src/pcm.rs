@@ -12,11 +12,10 @@ use sc_platform::{Error, Result};
 
 use super::frames::{LPCM, asbd_of_desc};
 
-pub(crate) const FLAG_FLOAT: u32 = 1;
-#[cfg(test)]
-pub(crate) const FLAG_SIGNED_INT: u32 = 4;
-pub(crate) const FLAG_PACKED: u32 = 8;
-pub(crate) const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
+pub const FLAG_FLOAT: u32 = 1;
+pub const FLAG_SIGNED_INT: u32 = 4;
+pub const FLAG_PACKED: u32 = 8;
+pub const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
 const MAX_BUFFERS: usize = 16;
 
 #[repr(C)]
@@ -34,7 +33,7 @@ fn os(code: i32, what: &str) -> Error {
 
 /// An LPCM format: its description plus the ASBD it holds.
 #[derive(Clone)]
-pub(crate) struct PcmFormat {
+pub struct PcmFormat {
     pub desc: CFRetained<CMFormatDescription>,
     pub asbd: AudioStreamBasicDescription,
 }
@@ -159,7 +158,7 @@ fn abl(fmt: &PcmFormat, bufs: &mut [Vec<u8>]) -> Result<AblN> {
 }
 
 /// Copies `frames` frames starting at `offset` out of an LPCM sample buffer, in its own format.
-pub(crate) fn copy_frames(
+pub fn copy_frames(
     sb: &CMSampleBuffer,
     fmt: &PcmFormat,
     offset: u32,
@@ -182,7 +181,7 @@ pub(crate) fn copy_frames(
 }
 
 /// A ready LPCM sample buffer holding `bufs` (one per channel when non-interleaved).
-pub(crate) fn make_sample(
+pub fn make_sample(
     fmt: &PcmFormat,
     mut bufs: Vec<Vec<u8>>,
     frames: u32,
@@ -225,12 +224,12 @@ pub(crate) fn make_sample(
     Ok(sb)
 }
 
-pub(crate) fn f32_bytes(samples: &[f32]) -> Vec<u8> {
+pub fn f32_bytes(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 
 /// Every frame of an LPCM sample buffer as interleaved f32 (float32 or int16 sources).
-pub(crate) fn to_f32(sb: &CMSampleBuffer) -> Option<Vec<f32>> {
+pub fn to_f32(sb: &CMSampleBuffer) -> Option<Vec<f32>> {
     // SAFETY: valid sample buffer.
     let desc = unsafe { sb.format_description() }?;
     let fmt = PcmFormat::from_desc(desc).ok()?;

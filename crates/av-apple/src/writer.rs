@@ -43,7 +43,7 @@ use crate::util::{
 const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
 const H264_MAX_SIDE: u32 = 4096;
 
-pub(crate) fn key(k: Option<&'static NSString>, name: &str) -> Result<&'static NSString> {
+pub fn key(k: Option<&'static NSString>, name: &str) -> Result<&'static NSString> {
     k.ok_or_else(|| Error::Other(format!("AVFoundation constant {name} is unavailable")))
 }
 
@@ -223,7 +223,7 @@ impl Common {
     }
 }
 
-pub(crate) struct VideoWriter {
+pub struct VideoWriter {
     c: Common,
     adaptor: Retained<AVAssetWriterInputPixelBufferAdaptor>,
     size: SizePx,
@@ -234,7 +234,7 @@ pub(crate) struct VideoWriter {
 unsafe impl Send for VideoWriter {}
 
 impl VideoWriter {
-    pub(crate) fn create(path: &Path, spec: &VideoWriterSpec) -> Result<VideoWriter> {
+    pub fn create(path: &Path, spec: &VideoWriterSpec) -> Result<VideoWriter> {
         let (w, h) = (spec.size.w, spec.size.h);
         if w == 0 || h == 0 || spec.fps == 0 {
             return Err(Error::Other(format!(
@@ -377,7 +377,7 @@ impl VideoWriter {
         })
     }
 
-    pub(crate) fn new_pixel_buffer(&self) -> Result<CFRetained<CVPixelBuffer>> {
+    pub fn new_pixel_buffer(&self) -> Result<CFRetained<CVPixelBuffer>> {
         let pool = self.pool()?;
         let mut out: *mut CVPixelBuffer = ptr::null_mut();
         // SAFETY: valid pool; `out` receives a +1 buffer.
@@ -407,7 +407,7 @@ impl VideoWriter {
         res.map(|()| pb)
     }
 
-    pub(crate) fn append_pixel_buffer(&mut self, pb: &CVPixelBuffer, file_ns: i64) -> Result<()> {
+    pub fn append_pixel_buffer(&mut self, pb: &CVPixelBuffer, file_ns: i64) -> Result<()> {
         // SAFETY: writing; valid pixel buffer.
         let ok = unsafe {
             self.adaptor
@@ -428,7 +428,7 @@ impl VideoWriter {
 }
 
 /// Copies an NV12 view into a locked 420v pixel buffer, converting full range to video range.
-pub(crate) fn write_nv12(pb: &CVPixelBuffer, v: &Nv12View<'_>) -> Result<()> {
+pub fn write_nv12(pb: &CVPixelBuffer, v: &Nv12View<'_>) -> Result<()> {
     // SAFETY: valid pixel buffer; unlocked below.
     let rc = unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags(0)) };
     if rc != 0 {
@@ -534,7 +534,7 @@ impl TrackWriter for VideoWriter {
     }
 }
 
-pub(crate) struct AudioWriter {
+pub struct AudioWriter {
     c: Common,
     spec: AudioWriterSpec,
     fmt: Option<PcmFormat>,
@@ -544,7 +544,7 @@ pub(crate) struct AudioWriter {
 unsafe impl Send for AudioWriter {}
 
 impl AudioWriter {
-    pub(crate) fn create(path: &Path, spec: &AudioWriterSpec) -> Result<AudioWriter> {
+    pub fn create(path: &Path, spec: &AudioWriterSpec) -> Result<AudioWriter> {
         if spec.sample_rate == 0 || spec.channels == 0 {
             return Err(Error::Other(format!(
                 "audio writer spec needs a rate and channels: {spec:?}"
@@ -768,12 +768,7 @@ fn scroll_frame(size: SizePx, k: usize) -> sc_platform::CpuNv12Frame {
 
 /// Frames per second the hardware encoder sustains for `size` at `fps` (spike 3 `encbench`:
 /// 16 pre-filled IOSurface buffers cycled, appended as fast as the input accepts them).
-pub(crate) fn encode_benchmark(
-    size: SizePx,
-    fps: u32,
-    frames: u32,
-    codec: VideoCodec,
-) -> Result<f64> {
+pub fn encode_benchmark(size: SizePx, fps: u32, frames: u32, codec: VideoCodec) -> Result<f64> {
     let path = std::env::temp_dir().join(format!(
         "sc-encbench-{}-{}x{}-{}.mov",
         std::process::id(),

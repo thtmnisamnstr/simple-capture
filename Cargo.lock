@@ -4503,6 +4503,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "simple-capture-av-apple"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "libc",
+ "objc2",
+ "objc2-av-foundation",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-io-surface",
+ "simple-capture-core",
+ "simple-capture-geometry",
+ "simple-capture-platform",
+ "tracing",
+]
+
+[[package]]
 name = "simple-capture-capture-common"
 version = "0.1.0"
 dependencies = [
@@ -4551,6 +4571,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-quartz-core",
  "objc2-screen-capture-kit",
+ "simple-capture-av-apple",
  "simple-capture-core",
  "simple-capture-geometry",
  "simple-capture-platform",
