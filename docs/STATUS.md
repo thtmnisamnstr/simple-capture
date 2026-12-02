@@ -37,7 +37,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D6.3 Library UI
 - [ ] D6.4 The words users read
 - [ ] D6.5 Manual test script
-- [ ] D7.1 Captions core
+- [x] D7.1 Captions core: `crates/core/src/captions.rs` (G.7); `cargo test --locked -p simple-capture-core captions` 13 passed (cuts, a split through a word changes nothing, 2x and 0.5x speed, duplicated and reordered clips, hidden and muted clips, unlinked mic, sentence/pause/32-char/4 s breaks, 300 ms minimum, no overlaps over 400 dense words, stable fingerprint, marker round trips); clippy -D warnings; ios-check ok; ADR-062
 - [ ] D7.2 Speech in the helper
 - [ ] D7.3 Editor
 - [ ] D7.4 Docs
