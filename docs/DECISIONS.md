@@ -2258,3 +2258,36 @@ they are not a substitute for an M1 run.
   the pattern, and the phone's folder name is never sent).
 - **Consequences:** Adding a copy of a project that is already in the Library makes a second
   project with a fresh id; adding the same folder twice says "Already on this Mac".
+
+## ADR-070: The FFmpeg helper reads AVFoundation tracks through the fps filter
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.3, its "if Windows or Linux decode
+  the wrong frame" step).
+- **Context:** On Windows and Linux the editor decodes tracks with the FFmpeg helper
+  (`crates/tracks/src/reader.rs`), which pipes frames with `-fps_mode passthrough` and labels
+  frame `k` as `k / fps`. That holds for the helper's own `.mkv` tracks (constant-rate slots from
+  0) but not for `.mov` tracks written by AVFoundation on an iPhone or a Mac: their frame rate
+  varies and their first frame need not be at 0 (G.1 sets `first_sample_offset_ns` assuming the
+  video reader adds the in-file time of the first frame, as AVFoundation does).
+- **Evidence:** `crates/tracks/tests/phone_fixture.rs` on the phone fixture's camera track, which
+  starts at 0.1 s: with passthrough the frame at 1.0 s came back as index 30 instead of 27.
+  With the change the test passes with the bundled LGPL helper and with FFmpeg 9.1 from
+  Homebrew, checking every frame's time, the frames at 0.5, 1.0 and 1.5 s and the last frame of
+  both video tracks; the helper `roundtrip` tests still pass. `crates/av-apple/tests/
+  phone_fixture.rs` checks the same frames through AVFoundation.
+- **Decision:**
+  - For a track whose file ends in `.mov`, the helper reader adds `-vf fps=<fps>:start_time=<t>`
+    (the track's own frame rate from `ffmpeg -i`) and labels frame `k` as
+    `start + k / fps`, where `start` is the container's `start:` time. FFmpeg already moves that
+    start (or the `-ss` point) to 0, so `t` is 0 without a seek and half a frame after one, which
+    is where frame `k` sits after the existing `-ss (k − 0.5) / fps`. A seek target counts from
+    `start`.
+  - `.mkv` tracks (the helper's own) keep passthrough and are unchanged.
+  - Audio is unchanged: the audio reader ignores the in-file start by design (G.1).
+- **Alternatives:** passthrough with only the start time added (still wrong for variable frame
+  rate footage, which every real phone recording is); `-copyts` with `start_time=0` (pads the
+  lead-in with copies of the first frame and breaks the `-ss` arithmetic).
+- **Consequences:** Windows and Linux read Mac and phone `.mov` tracks on the same timeline as
+  AVFoundation. One difference stays: AVFoundation returns a blank frame for the time before a
+  track's first sample, the helper returns nothing there. The fps filter duplicates or drops
+  frames to hold a variable-rate track on the nominal rate, which is what the player expects.

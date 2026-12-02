@@ -31,7 +31,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D4.3 Helper and Rust wrapper
 - [x] D5.1 Damaged or newer projects stay visible: `cargo test -p simple-capture-core missing_files` and `-p simple-capture-app library:: editor::tests` pass (newer schema, broken JSON and `.sc-incoming` decoy; "This recording is missing files: …"); `pnpm --dir ui test` 63 passed, `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-068
 - [x] D5.2 "Add from folder…": `cargo test -p simple-capture-app import::` 8 passed (same-volume rename keeps the inode, duplicate id at the same and a new rev, missing track, copy skips `.lock`/`thumbs`, sweep, G.5 rev); `pnpm --dir ui test` 64 passed incl. the footer button test; `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-069
-- [ ] D5.3 A phone-made fixture
+- [x] D5.3 A phone-made fixture: `just fixture` in the iOS repo (c3e42b8) → `crates/tracks/tests/fixtures/phone-v1.sc` (HEVC 320×180, 2 s, 72 KB); `cargo test -p simple-capture-core --test phone_fixture` (ProjectV1::load) and `-p simple-capture-av-apple --test phone_fixture` pass; `-p simple-capture-tracks --test phone_fixture` failed on the camera track (frame at 1.0 s was 30, not 27), fixed with the fps filter for `.mov` tracks (ADR-070), now passes with the bundled helper and FFmpeg 9.1; Windows and Linux on CI
 - [ ] D6.1 Bundle, sign, check
 - [ ] D6.2 App glue
 - [ ] D6.3 Library UI
