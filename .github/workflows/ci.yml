@@ -68,6 +68,12 @@ jobs:
           # shellcheck disable=SC2086 # FAST_PACKAGES is a list of -p flags
           cargo clippy --locked $FAST_PACKAGES --all-targets -- -D warnings
           cargo clippy --locked -p simple-capture-cli --no-default-features --all-targets -- -D warnings
+      - name: iOS build check (docs/IOS_PLAN.md D1.3)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          scripts/ci/ios-check.sh
       - name: test
         shell: bash
         run: |
