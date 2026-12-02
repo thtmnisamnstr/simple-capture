@@ -42,10 +42,17 @@ public enum LinkPath {
         a.utf8.lexicographicallyPrecedes(b.utf8)
     }
 
-    /// Transfer order: `project.json` last, everything else (tracks first) in byte order.
+    /// Transfer order (G.5): `tracks/**` first, then every other file but `project.json`, then
+    /// `project.json`; byte order within each group.
     public static func transferOrder(_ files: [FileEntry]) -> [FileEntry] {
-        let rest = files.filter { $0.path != projectFile }.sorted { byteOrder($0.path, $1.path) }
-        return rest + files.filter { $0.path == projectFile }
+        func group(_ path: String) -> Int {
+            if path == projectFile { return 2 }
+            return path.hasPrefix("tracks/") ? 0 : 1
+        }
+        return files.sorted {
+            let (a, b) = (group($0.path), group($1.path))
+            return a != b ? a < b : byteOrder($0.path, $1.path)
+        }
     }
 }
 

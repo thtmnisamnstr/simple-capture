@@ -2070,7 +2070,8 @@ they are not a substitute for an M1 run.
   - Paths: besides G.5's rules (relative, `/`-separated, NFC compared scalar by scalar, no `..`,
     no empty segment) the Mac also rejects `.`-prefixed segments (never sent), backslashes,
     control characters and paths over 1024 bytes. `rev` lines sort by UTF-8 bytes. Transfer order
-    is every file but `project.json` in byte order, then `project.json`.
+    is `tracks/**`, then every other file but `project.json` (for example `journal.jsonl`), then
+    `project.json`, byte order within each group.
 - **Alternatives:** Base64 with padding in the QR (longer code, `=` needs escaping in some
   scanners); making `pair_done` a request with a reply (one more round trip during pairing for no
   safety gain, since the phone saves nothing until it arrives).

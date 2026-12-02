@@ -53,9 +53,11 @@ final class PathTests: XCTestCase {
     }
 
     func testTransferOrder() {
-        let files = ["project.json", "tracks/screen.mp4", "fonts/a.ttf", "tracks/mic.m4a"].map { FileEntry(path: $0, bytes: 1, sha256: "") }
+        let files = ["project.json", "tracks/screen.mp4", "journal.jsonl", "fonts/a.ttf", "tracks/mic.m4a", "zz.bin", "tracksx"]
+            .map { FileEntry(path: $0, bytes: 1, sha256: "") }
         XCTAssertEqual(
-            LinkPath.transferOrder(files).map(\.path), ["fonts/a.ttf", "tracks/mic.m4a", "tracks/screen.mp4", "project.json"])
+            LinkPath.transferOrder(files).map(\.path),
+            ["tracks/mic.m4a", "tracks/screen.mp4", "fonts/a.ttf", "journal.jsonl", "tracksx", "zz.bin", "project.json"])
     }
 }
 
