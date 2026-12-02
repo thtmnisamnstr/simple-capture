@@ -2044,3 +2044,60 @@ they are not a substitute for an M1 run.
   the iOS build).
 - **Consequences:** Windows and Linux builds are unchanged (av-apple is empty there). New
   Apple-shared code goes into av-apple or behind the cfg rule above.
+
+## ADR-062: Captions are text items; recognition per track in recording time
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D2.1 title, G.7; core in task D7.1).
+- **Context:** The Mac (macOS 26) and the iPhone and iPad app (iOS 26) will both turn speech into
+  captions with Apple's on-device `SpeechAnalyzer`. Both apps share the engine and the project
+  format, and older Mac versions must still open a project that has captions. Recognition is slow
+  compared with editing, and the timeline may cut, speed up, repeat or reorder the recording.
+- **Evidence:** `ProjectV1::load` rejects an unknown enum variant but keeps unknown keys in
+  every struct's `extra`, so a new key is safe where a new variant is not (IOS_PLAN Part D.1).
+  `silence.rs` already places recording-time spans on the edited timeline through the clips;
+  the player plays the microphone through the camera's clips and system and device audio through
+  the screen's.
+- **Decision:**
+  - A caption is an ordinary `TextItem` with one extra top-level key,
+    `"caption": {"v":1,"track":"mic","locale":"en-US","words":[[start_ns,end_ns,"text"],…]}`,
+    word times relative to the item. The output carries
+    `"captions": {"v":1,"track","locale","fingerprint"}`. No new `EditOp`, no new enum variant:
+    captions are added and removed with `UpsertText` and `DeleteText`, all of one generate in
+    one `History` commit, and they restyle, move and ripple like any text.
+  - Recognition runs on one track, in recording time, on a 16 kHz mono WAV of that track: `mic`
+    if present, else `device_audio`, else `system_audio`; never on the timeline mix. The
+    transcript is cached as `thumbs/transcript-v1-<track>-<locale>.json`, so regenerating after
+    edits needs no recognizer.
+  - `sc_core::captions` (pure Rust, all OSes) does the rest:
+    - `to_timeline(words, doc, track)` places words through the clips that track plays through
+      (`lane`: the camera's clips for `mic`, the screen's otherwise). Neighbouring clips that
+      continue each other's source at the same speed are first merged into one stretch, as the
+      fingerprint merges them, so a plain split through a word changes nothing. A word belongs
+      to every stretch that holds its midpoint, so a word cut in half goes to the side that
+      keeps most of it and a duplicated clip shows its words twice; it is clipped to that
+      stretch. Words in hidden or muted clips are not heard and get no caption.
+    - `group(words, Limits{max_chars: 32, max_ns: 4 s, gap_ns: 600 ms})` starts a new caption
+      after a pause longer than `gap_ns`, when the text would pass `max_chars` characters or the
+      caption `max_ns`, and after a word ending in `.`, `?` or `!` (also `…`, `。`, `？`, `！`,
+      behind closing quotes) once the caption has three words. Words join with a space except
+      between Chinese, Japanese or Thai characters. Every caption lasts at least 300 ms: it
+      grows into the pause after it, then into the pause before it, and only when neither has
+      room does the next caption start later. Captions never overlap.
+    - `fingerprint(doc)` is a SHA-256 over each track's clips (source range, reduced speed,
+      muted, hidden), with clip ids ignored and contiguous runs merged, so a split changes
+      nothing but any cut, speed, mute, reorder or unlink does. The bytes are fixed-width
+      little-endian, so it is the same on every run and platform (a test pins the value).
+      The panel offers "Regenerate" when it differs from the stored one, since moving clips
+      does not move text.
+    - Serde types for both markers (`CaptionMarker`, `OutputCaptions`) and the helper's
+      transcript (`Transcript`) keep unknown fields; `is_caption` looks only for the key, so
+      "Remove captions" also removes captions a newer version wrote.
+  - The recognizer's model is downloaded by the OS only when the user presses "Download from
+    Apple"; audio never leaves the device. Tests use `SC_CAPTIONS_FAKE=<transcript.json>`.
+- **Alternatives:** a caption track or `EditOp` (older Macs could not open the project);
+  recognizing the timeline mix (every edit would need a new run, and two voices would mix);
+  keeping a word only when it is wholly inside a clip (cuts would drop words people still hear);
+  dropping captions shorter than 300 ms (loses words).
+- **Consequences:** Older versions show captions as plain text items and keep the markers.
+  Reordering clips leaves captions where they were until the user regenerates. Captions on
+  Windows and Linux are out of scope (no recognizer); the core still builds and is tested there.
