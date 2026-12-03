@@ -8,6 +8,12 @@
     <string>simple-capture records your microphone when you choose a microphone for a recording.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>simple-capture records system audio when you turn system audio on for a recording.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>simple-capture uses the local network only to copy recordings from your own iPhone or iPad.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_simplecapture._tcp</string>
+    </array>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
 </dict>

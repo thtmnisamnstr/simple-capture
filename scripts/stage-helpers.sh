@@ -4,9 +4,11 @@
 # text in app/gen/licenses (bundled as the `licenses` resource folder the About window reads).
 #   scripts/stage-helpers.sh [HELPERS_DIR]          default third_party/out/<os>-<arch>
 # macOS (the DMG and the Mac App Store edition alike): the LGPL ffmpeg and ffprobe only, no
-# gifski (tauri.bundle.macos.conf.json), and the Rust notices from
-# target/notices/macos/THIRD_PARTY_RUST.html (scripts/ci/notices.sh --macos). Windows and Linux:
-# ffmpeg, ffprobe and gifski, and target/notices/THIRD_PARTY_RUST.html (scripts/ci/notices.sh).
+# gifski (tauri.bundle.macos.conf.json), sc-companion (the device-link helper, built here from
+# apple/SimpleCaptureKit; our own MIT code, so the LGPL check leaves it out by name), and the
+# Rust notices from target/notices/macos/THIRD_PARTY_RUST.html (scripts/ci/notices.sh --macos).
+# Windows and Linux: ffmpeg, ffprobe and gifski, and target/notices/THIRD_PARTY_RUST.html
+# (scripts/ci/notices.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 triple=$(rustc -vV | sed -n 's/^host: //p')
@@ -42,6 +44,13 @@ for h in "${helpers[@]}"; do
   fi
   cp "$SRC/$h$exe" "$BIN/sc-$h-$triple$exe"
 done
+if [ $mac = 1 ]; then
+  arch=${triple%%-*}
+  [ "$arch" = aarch64 ] && arch=arm64
+  swift build -c release --arch "$arch" --product sc-companion --package-path apple/SimpleCaptureKit >&2
+  cp "$(swift build -c release --arch "$arch" --package-path apple/SimpleCaptureKit --show-bin-path)/sc-companion" \
+    "$BIN/sc-companion-$triple"
+fi
 rm -rf "$LIC" app/gen/licenses-mas
 mkdir -p "$LIC/helpers"
 cp LICENSE "$LIC/LICENSE"
@@ -52,4 +61,4 @@ if [ -f "$NOTICES" ]; then
 else
   echo "stage-helpers: no $NOTICES (run scripts/ci/notices.sh$([ $mac = 1 ] && echo " --macos")); the bundle will lack the Rust notices"
 fi
-echo "stage-helpers: $plat$([ $mac = 1 ] && echo ' LGPL') helpers and $(find "$LIC" -type f | wc -l | tr -d ' ') license files staged"
+echo "stage-helpers: $plat$([ $mac = 1 ] && echo ' LGPL') helpers$([ $mac = 1 ] && echo ', sc-companion') and $(find "$LIC" -type f | wc -l | tr -d ' ') license files staged"

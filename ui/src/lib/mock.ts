@@ -387,7 +387,182 @@ function shortcutRows() {
   });
 }
 
+// The device link (D6.3): one paired iPhone with two projects and two exported videos.
+// `?link=new` starts unpaired, `?link=denied` without Local Network access.
+const LINK_PHONE = { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'My iPhone', model: 'iPhone', online: true };
+const phoneProjects = [
+  { id: 'phone-take-1', name: 'Bike ride.sc', title: 'Bike ride', created_at: '2026-12-01T08:30:00-08:00', duration_ns: 95 * S, bytes: 48_000_000, rev: 'r1', state: 'ready', poster: null },
+  { id: 'phone-take-2', name: 'Kitchen demo.sc', title: 'Kitchen demo', created_at: '2026-12-02T18:05:00-08:00', duration_ns: 210 * S, bytes: 130_000_000, rev: 'r7', state: 'ready', poster: null },
+];
+const phoneExports = [
+  { id: 'Bike ride.mp4', name: 'Bike ride.mp4', bytes: 21_000_000, created_at: '2026-12-01T09:00:00-08:00', kind: 'video' },
+  { id: 'Loop.gif', name: 'Loop.gif', bytes: 3_400_000, created_at: '2026-12-02T19:00:00-08:00', kind: 'gif' },
+];
+const link = {
+  paired: q.get('link') !== 'new',
+  denied: q.get('link') === 'denied',
+  running: false,
+  pairing: null as { rows: string[]; expires_s: number } | null,
+  pulled: new Set<string>(),
+  onPhone: new Set<string>(),
+  transfer: null as Record<string, unknown> | null,
+  timer: null as ReturnType<typeof setInterval> | null,
+  result: null as Record<string, unknown> | null,
+  projects: {} as Record<string, unknown>,
+  exports: {} as Record<string, unknown>,
+};
+const linkDevices = () => (link.running && link.paired && !link.denied ? [LINK_PHONE] : []);
+const linkSnapshot = () => ({
+  available: true,
+  running: link.running,
+  browse: link.running ? (link.denied ? 'denied' : 'ready') : null,
+  devices: linkDevices(),
+  pairing: link.pairing,
+  pair_error: null,
+  projects: link.projects,
+  exports: link.exports,
+  transfer: link.transfer,
+  result: link.result,
+});
+const linkChanged = () => busEmit('link-changed', linkSnapshot());
+function mockQr(): string[] {
+  const n = 25;
+  const finder = (x: number, y: number) => {
+    const m = Math.max(Math.abs(x - 3), Math.abs(y - 3));
+    return m === 0 || m === 1 || m === 3;
+  };
+  return Array.from({ length: n }, (_, y) =>
+    Array.from({ length: n }, (_, x) => {
+      for (const [ox, oy] of [[0, 0], [n - 7, 0], [0, n - 7]]) if (x >= ox && x < ox + 7 && y >= oy && y < oy + 7) return finder(x - ox, y - oy) ? '1' : '0';
+      return (x * 7 + y * 13 + x * y) % 3 === 0 ? '1' : '0';
+    }).join(''),
+  );
+}
+const phoneListing = () => ({
+  device: LINK_PHONE.id,
+  items: phoneProjects.map((p) => ({ ...p, on_mac: link.pulled.has(p.id) ? 'same' : null })),
+  error: null,
+});
+function linkTransfer(t: Record<string, unknown>, total: number, finish: () => Record<string, unknown>) {
+  if (link.transfer) throw new Error('Another copy is running. Wait for it or cancel it first.');
+  link.transfer = { kind: null, paused: false, done_bytes: 0, total_bytes: total, device: LINK_PHONE.id, ...t };
+  link.result = null;
+  linkChanged();
+  let done = 0;
+  link.timer = setInterval(() => {
+    done = Math.min(total, done + Math.ceil(total / 4));
+    busEmit('link-progress', { ...link.transfer, done_bytes: done, total_bytes: total, bps: 40_000_000 });
+    if (done < total) return;
+    if (link.timer) clearInterval(link.timer);
+    link.timer = null;
+    link.transfer = null;
+    link.result = { device: LINK_PHONE.id, ok: true, ...finish() };
+    linkChanged();
+  }, 40);
+}
+
+function mockLink(action: string, a: Record<string, unknown>): unknown {
+  switch (action) {
+    case 'link_open':
+      link.running = true;
+      linkChanged();
+      return linkSnapshot();
+    case 'link_close':
+      link.running = !!link.transfer;
+      link.pairing = null;
+      linkChanged();
+      return null;
+    case 'link_pair_begin':
+      link.pairing = { rows: mockQr(), expires_s: 120 };
+      linkChanged();
+      later(800, () => {
+        if (!link.pairing) return;
+        link.pairing = null;
+        link.paired = true;
+        linkChanged();
+      });
+      return null;
+    case 'link_pair_cancel':
+      link.pairing = null;
+      linkChanged();
+      return null;
+    case 'link_forget':
+      link.paired = false;
+      linkChanged();
+      return null;
+    case 'link_projects':
+      link.projects = { [LINK_PHONE.id]: phoneListing() };
+      linkChanged();
+      return phoneListing();
+    case 'link_exports': {
+      const l = { device: LINK_PHONE.id, items: phoneExports, error: null };
+      link.exports = { [LINK_PHONE.id]: l };
+      linkChanged();
+      return l;
+    }
+    case 'link_pull': {
+      const p = phoneProjects.find((x) => x.id === a.project);
+      if (!p) throw new Error('argument "project": not a project id');
+      if (link.pulled.has(p.id)) throw new Error('Already on this Mac');
+      linkTransfer({ op: 'pull', id: p.id, title: p.title }, p.bytes, () => {
+        const it = libItem(p.created_at.slice(0, 19).replace('T', ' ').replace(/:/g, '.'), p.title, p.duration_ns / 60 / S, Math.round(p.bytes / 1e6), false);
+        library.push(it);
+        link.pulled.add(p.id);
+        busEmit('library-changed', {});
+        return { op: 'pull', title: p.title, dir: it.dir };
+      });
+      return null;
+    }
+    case 'link_pull_export': {
+      const e = phoneExports.find((x) => x.id === a.export);
+      if (!e) throw new Error('argument "export": not an export name');
+      linkTransfer({ op: 'pull_export', id: e.id, title: e.name }, e.bytes, () => ({
+        op: 'pull_export',
+        title: e.name,
+        name: e.name,
+        path: `/Users/me/Library/Application Support/com.simplecapture.desktop/link-cache/exports/x/${e.name}`,
+      }));
+      return null;
+    }
+    case 'link_save_export': {
+      const name = String(a.path).split('/').pop();
+      return { path: `${a.folder ?? LIB_ROOT}/${name}` };
+    }
+    case 'link_push': {
+      if (a.kind === 'project') {
+        const it = folderOf(a);
+        if (!it) throw new Error('no such recording in the library');
+        const name = it.dir.split('/').pop()!;
+        const already = link.onPhone.has(name);
+        linkTransfer({ op: 'push', kind: 'project', id: it.dir, title: it.title }, it.bytes, () => {
+          link.onPhone.add(name);
+          return { op: 'push', kind: 'project', title: it.title, name, already };
+        });
+        return null;
+      }
+      const path = String(a.path ?? `${LIB_ROOT}/Q4 roadmap walkthrough.mp4`);
+      const name = path.split('/').pop()!;
+      const already = link.onPhone.has(name);
+      linkTransfer({ op: 'push', kind: 'export', id: path, title: name }, 18_000_000, () => {
+        link.onPhone.add(name);
+        return { op: 'push', kind: 'export', title: name, name, already };
+      });
+      return { path };
+    }
+    case 'link_cancel':
+      if (link.timer) clearInterval(link.timer);
+      link.timer = null;
+      if (link.transfer) link.result = { ...link.transfer, ok: false, code: 'canceled', message: 'canceled', resumable: true };
+      link.transfer = null;
+      linkChanged();
+      return null;
+    default:
+      throw new Error(`unknown app action "${action}"`);
+  }
+}
+
 function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action.startsWith('link_')) return mockLink(action, a);
   switch (action) {
     case 'about':
       return {

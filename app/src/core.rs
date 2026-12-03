@@ -112,6 +112,8 @@ pub struct Core {
     pub exit_done: AtomicBool,
     pub no_key_windows: bool,
     pub tray: OnceLock<crate::tray::Tray>,
+    #[cfg(target_os = "macos")]
+    pub(crate) link: OnceLock<Arc<crate::link::Link>>,
 }
 
 impl Core {
@@ -172,6 +174,8 @@ impl Core {
             exit_done: AtomicBool::new(false),
             no_key_windows,
             tray: OnceLock::new(),
+            #[cfg(target_os = "macos")]
+            link: OnceLock::new(),
         }
     }
 
