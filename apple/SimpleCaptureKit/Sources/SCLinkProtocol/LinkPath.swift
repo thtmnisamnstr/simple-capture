@@ -25,6 +25,17 @@ public enum LinkPath {
         }
     }
 
+    /// Throws unless `name` is one path segment under the same rules: an export's file name or a
+    /// pushed project's folder name.
+    public static func validateName(_ name: String) throws(LinkProtocolError) {
+        try validate(name)
+        if name.contains("/") { throw .badPath(name, reason: "not one segment") }
+    }
+
+    public static func isValidName(_ name: String) -> Bool {
+        (try? validateName(name)) != nil
+    }
+
     public static func isValid(_ path: String) -> Bool {
         (try? validate(path)) != nil
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import SCLinkProtocol
@@ -9,6 +10,8 @@ public enum LinkServerEvent: Equatable, Sendable {
     /// Pairing finished: the Mac saved this phone (it sent `pair_done`).
     case paired(macID: String, macName: String)
     case markedDone(project: String, rev: String)
+    /// A push landed (or was already there) under `name`.
+    case received(kind: PushKind, name: String, already: Bool)
     case failed(String)
 }
 
@@ -53,6 +56,9 @@ public actor LinkServer {
     public nonisolated let events: AsyncStream<LinkServerEvent>
     private let eventSink: AsyncStream<LinkServerEvent>.Continuation
     private let provider: any ProjectProvider
+    private let exports: (any ExportProvider)?
+    private let receiver: (any LinkReceiver)?
+    private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let config: Configuration
     private let queue = DispatchQueue(label: "sclink.listener")
@@ -60,8 +66,19 @@ public actor LinkServer {
     private var session: ServerSession?
     private var pairingConsumed = false
 
-    public init(provider: any ProjectProvider, device: DeviceInfo, configuration: Configuration) {
+    /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074); `hello_ok`
+    /// lists the features present. Pushes are staged under `stagingRoot` (default: a folder in the
+    /// temporary directory); put it on the receiver's volume so landing is a rename.
+    public init(
+        provider: any ProjectProvider, exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
+        stagingRoot: URL? = nil, device: DeviceInfo, configuration: Configuration
+    ) {
         self.provider = provider
+        self.exports = exports
+        self.receiver = receiver
+        inbox = receiver.map { _ in
+            StagingInbox(root: stagingRoot ?? FileManager.default.temporaryDirectory.appendingPathComponent("sc-link-staging"))
+        }
         self.device = device
         self.config = configuration
         (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -158,7 +175,8 @@ public actor LinkServer {
             return
         }
         let s = ServerSession(
-            conn: conn, provider: provider, device: device, mode: config.mode, linkKey: config.linkKey,
+            conn: conn, provider: provider, exports: exports, receiver: receiver, inbox: inbox, device: device, mode: config.mode,
+            linkKey: config.linkKey,
             maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
             consumePairing: { [weak self] in await self?.consumePairing() ?? false },
             onEvent: { [weak self] e in Task { await self?.emit(e) } })
@@ -190,6 +208,9 @@ public actor LinkServer {
 actor ServerSession {
     private let conn: FramedConnection
     private let provider: any ProjectProvider
+    private let exports: (any ExportProvider)?
+    private let receiver: (any LinkReceiver)?
+    private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let mode: LinkServer.Mode
     private let linkKey: Data
@@ -202,11 +223,15 @@ actor ServerSession {
     private var closed = false
 
     init(
-        conn: FramedConnection, provider: any ProjectProvider, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data,
-        maxChunk: Int, idleTimeout: Duration, consumePairing: @escaping @Sendable () async -> Bool, onEvent: @escaping @Sendable (LinkServerEvent) -> Void
+        conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
+        inbox: StagingInbox?, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data, maxChunk: Int, idleTimeout: Duration,
+        consumePairing: @escaping @Sendable () async -> Bool, onEvent: @escaping @Sendable (LinkServerEvent) -> Void
     ) {
         self.conn = conn
         self.provider = provider
+        self.exports = exports
+        self.receiver = receiver
+        self.inbox = inbox
         self.device = device
         self.mode = mode
         self.linkKey = linkKey
@@ -288,7 +313,7 @@ actor ServerSession {
             try await send(
                 .helloOK(HelloOK(
                     re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, app: device.app,
-                    maxChunk: maxChunk)))
+                    maxChunk: maxChunk, features: features)))
         case .ping(let m):
             try await send(.pong(Pong(re: m.id)))
         case .bye:
@@ -335,8 +360,163 @@ actor ServerSession {
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
             }
-        case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .error:
+        case .exports(let m):
+            guard try await normalMode(m.id), let exports = try await feature(exports, m.id, message.t) else { return }
+            do {
+                try await send(.exportsOK(ExportsOK(re: m.id, exports: try await exports.exports().filter { LinkPath.isValidName($0.id) })))
+            } catch {
+                try await fail(m.id, Self.code(error), "\(error)")
+            }
+        case .getExport(let m):
+            guard try await normalMode(m.id), let exports = try await feature(exports, m.id, message.t) else { return }
+            try await getExport(m, exports)
+        case .putBegin(let m):
+            guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            do {
+                try StagingInbox.validate(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
+                if let free = push.receiver.freeBytes(), Double(m.totalBytes) * 1.1 > Double(free) {
+                    return try await fail(m.id, .tooLarge, "not enough free space on this device")
+                }
+                let (token, have) = try await push.inbox.begin(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
+                try await send(.putBeginOK(PutBeginOK(re: m.id, token: token, have: have)))
+            } catch {
+                try await fail(m.id, Self.code(error), "\(error)")
+            }
+        case .put(let m):
+            guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            try await put(m, push.inbox)
+        case .putEnd(let m):
+            guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            do {
+                guard try await push.inbox.finish(token: m.token, path: m.path) else {
+                    return try await fail(m.id, .io, "\(m.path) does not match its sha256")
+                }
+                try await send(.putEndOK(PutEndOK(re: m.id)))
+            } catch {
+                try await fail(m.id, Self.code(error), "\(error)")
+            }
+        case .putCommit(let m):
+            guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            do {
+                let item = try await push.inbox.ready(token: m.token)
+                let landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged)
+                try? await push.inbox.remove(token: m.token)
+                onEvent(.received(kind: item.kind, name: landed.name, already: landed.already))
+                try await send(.putCommitOK(PutCommitOK(re: m.id, name: landed.name, already: landed.already)))
+            } catch {
+                try await fail(m.id, Self.code(error), "\(error)")
+            }
+        case .putCancel(let m):
+            guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            do {
+                try await push.inbox.remove(token: m.token)
+                try await send(.putCancelOK(PutCancelOK(re: m.id)))
+            } catch {
+                try await fail(m.id, Self.code(error), "\(error)")
+            }
+        case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .error, .exportsOK, .putBeginOK, .putOK, .putEndOK,
+            .putCommitOK, .putCancelOK:
             break
+        }
+    }
+
+    /// `hello_ok.features`: the ADR-074 features this server was given.
+    private var features: [String] {
+        (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
+    }
+
+    /// The feature's provider, or nil after answering `unknown_type` as for any request the
+    /// phone does not serve.
+    private func feature<P>(_ provider: P?, _ id: Int64, _ t: String) async throws -> P? {
+        guard let provider else {
+            try await fail(id, .unknownType, "unknown message \(t)")
+            return nil
+        }
+        return provider
+    }
+
+    private func pushFeature(_ id: Int64, _ t: String) async throws -> (receiver: any LinkReceiver, inbox: StagingInbox)? {
+        guard let receiver, let inbox else {
+            try await fail(id, .unknownType, "unknown message \(t)")
+            return nil
+        }
+        return (receiver, inbox)
+    }
+
+    /// `get_export`: like `get`, with the SHA-256 worked out while the file is read, so the
+    /// provider needs no cached hash. Bytes before `offset` are read and hashed, not sent.
+    private func getExport(_ m: GetExportRequest, _ exports: any ExportProvider) async throws {
+        let size: Int64
+        let reader: any ProjectFileReader
+        do {
+            guard let entry = try await exports.exports().first(where: { $0.id == m.export && LinkPath.isValidName($0.id) }) else {
+                return try await fail(m.id, .notFound, "no such export")
+            }
+            guard m.offset >= 0, m.offset <= entry.bytes else { return try await fail(m.id, .badRequest, "bad offset") }
+            size = entry.bytes
+            reader = try await exports.openExport(id: m.export, offset: 0)
+        } catch {
+            return try await fail(m.id, Self.code(error), "\(error)")
+        }
+        try await send(.getOK(GetOK(re: m.id, bytes: size, offset: m.offset)))
+        var hash = SHA256()
+        var at: Int64 = 0
+        do {
+            while at < size {
+                var want = min(Int64(maxChunk), size - at)
+                if at < m.offset { want = min(want, m.offset - at) }
+                let chunk = try await reader.read(upTo: Int(want))
+                guard !closed else { throw LinkTransportError.closed }
+                if chunk.isEmpty {
+                    await reader.close()
+                    return try await fail(m.id, .io, "the export is shorter than listed")
+                }
+                hash.update(data: chunk)
+                if at >= m.offset { try await conn.send(.data(chunk)) }
+                at += Int64(chunk.count)
+            }
+        } catch let e as LinkTransportError {
+            await reader.close()
+            throw e
+        } catch {
+            await reader.close()
+            return try await fail(m.id, .io, "\(error)")
+        }
+        await reader.close()
+        try await send(.getEnd(GetEnd(re: m.id, sha256: Hex.encode(hash.finalize()))))
+    }
+
+    /// `put`: answers `put_ok`, then reads data frames totalling `bytes − offset` into the staged
+    /// file. Anything else on the wire meanwhile, or a write failure, ends the connection; the
+    /// bytes already written stay for a resume.
+    private func put(_ m: PutRequest, _ inbox: StagingInbox) async throws {
+        let writer: StagedFileWriter
+        let bytes: Int64
+        do {
+            (writer, bytes) = try await inbox.openForWrite(token: m.token, path: m.path, offset: m.offset)
+        } catch {
+            return try await fail(m.id, Self.code(error), "\(error)")
+        }
+        defer { writer.close() }
+        try await send(.putOK(PutOK(re: m.id)))
+        var left = bytes - m.offset
+        while left > 0 {
+            let frame = try await conn.receiveFrame(maxChunk: maxChunk, timeout: LinkConstants.requestTimeout)
+            guard case .data(let chunk) = frame else {
+                try? await fail(nil, .badRequest, "expected data for \(m.path)")
+                throw LinkTransportError.closed
+            }
+            guard Int64(chunk.count) <= left else {
+                try? await fail(nil, .badRequest, "more data than \(m.path) holds")
+                throw LinkTransportError.closed
+            }
+            do {
+                try writer.write(chunk)
+            } catch {
+                try? await fail(nil, .io, "cannot write \(m.path)")
+                throw LinkTransportError.closed
+            }
+            left -= Int64(chunk.count)
         }
     }
 
@@ -415,6 +595,7 @@ actor ServerSession {
 
     private static func code(_ error: any Error) -> LinkErrorCode {
         if let e = error as? ProviderError { return e.code }
+        if let e = error as? ReceiverError { return e.code }
         return .internal
     }
 }

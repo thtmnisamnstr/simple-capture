@@ -54,6 +54,11 @@ final class FakePhone: @unchecked Sendable {
     var stepPause: Duration = .milliseconds(1)
     /// A pull waits here (after its first progress report) until closed or released.
     var holdPull = false
+    var exports: [ExportSummary] = []
+    var exportFiles: [String: Data] = [:]
+    /// Thrown by `push` instead of landing.
+    var pushError: (any Error)?
+    let pushes = Locked<[String]>([])
     let doneCalls = Locked<[String]>([])
     let closeReasons = Locked<[ByeReason?]>([])
     let connects = Locked(0)
@@ -100,6 +105,26 @@ struct FakeConnection: LinkConnection {
     }
 
     func done(project: String, rev: String) async throws { phone.doneCalls.mutate { $0.append("\(project)@\(rev)") } }
+
+    func exports() async throws -> [ExportSummary] { phone.exports }
+
+    func pullExport(id: String, to folder: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> URL {
+        guard let data = phone.exportFiles[id] else { throw LinkClientError.remote(.notFound, "no such export") }
+        progress(PullProgress(doneBytes: 0, totalBytes: Int64(data.count)))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(id)
+        try data.write(to: url)
+        progress(PullProgress(doneBytes: Int64(data.count), totalBytes: Int64(data.count)))
+        return url
+    }
+
+    func push(kind: PushKind, source: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> LandResult {
+        phone.pushes.mutate { $0.append("\(kind):\(source.path)") }
+        progress(PullProgress(doneBytes: 0, totalBytes: 10))
+        if let e = phone.pushError { throw e }
+        progress(PullProgress(doneBytes: 10, totalBytes: 10))
+        return LandResult(name: source.lastPathComponent, already: false)
+    }
 
     func close(reason: ByeReason?) async {
         closed.mutate { $0 = true }

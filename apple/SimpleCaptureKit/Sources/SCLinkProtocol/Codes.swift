@@ -62,6 +62,43 @@ public struct ProjectState: WireString {
     public static let busy = Self(rawValue: "busy")
 }
 
+/// `exports_ok.exports[].kind` values.
+public struct ExportKind: WireString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let video = Self(rawValue: "video")
+    public static let gif = Self(rawValue: "gif")
+
+    /// The kind a file extension means: mp4, mov and m4v are `video`, gif is `gif`; nil otherwise.
+    public static func of(fileName: String) -> ExportKind? {
+        guard let dot = fileName.lastIndex(of: "."), dot != fileName.startIndex else { return nil }
+        switch fileName[fileName.index(after: dot)...].lowercased() {
+        case "mp4", "mov", "m4v": return .video
+        case "gif": return .gif
+        default: return nil
+        }
+    }
+}
+
+/// `put_begin.kind` values: what the Mac is pushing to the phone.
+public struct PushKind: WireString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let project = Self(rawValue: "project")
+    public static let export = Self(rawValue: "export")
+}
+
+/// `hello_ok.features` values (ADR-074): requests beyond the G.5 table that this phone serves.
+public enum LinkFeature {
+    /// `exports` and `get_export`: the phone lists and sends its exported videos.
+    public static let exports = "exports"
+    /// `put_begin`, `put`, `put_end`, `put_commit`, `put_cancel`: the Mac pushes projects and
+    /// exports to the phone.
+    public static let push = "push"
+}
+
 /// The fixed strings of protocol version 1.
 public enum LinkConstants {
     public static let protocolVersion = 1

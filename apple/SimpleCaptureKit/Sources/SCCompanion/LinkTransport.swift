@@ -36,6 +36,12 @@ public protocol LinkConnection: Sendable {
     func poster(project: String, rev: String?, sha256: String, to destination: URL) async throws
     func pull(project: String, into partDir: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> ManifestOK
     func done(project: String, rev: String) async throws
+    /// The phone's exported videos (ADR-074).
+    func exports() async throws -> [ExportSummary]
+    /// Downloads an export into `folder`; returns the file written.
+    func pullExport(id: String, to folder: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> URL
+    /// Sends a project folder or an export file to the phone.
+    func push(kind: PushKind, source: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> LandResult
     func close(reason: ByeReason?) async
 }
 
@@ -105,6 +111,16 @@ struct ClientConnection: LinkConnection {
     }
 
     func done(project: String, rev: String) async throws { try await client.done(project: project, rev: rev) }
+
+    func exports() async throws -> [ExportSummary] { try await client.exports() }
+
+    func pullExport(id: String, to folder: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> URL {
+        try await client.pullExport(id: id, to: folder, progress: progress)
+    }
+
+    func push(kind: PushKind, source: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> LandResult {
+        try await client.push(kind: kind, source: source, progress: progress)
+    }
 
     func close(reason: ByeReason?) async { await client.close(reason: reason) }
 }

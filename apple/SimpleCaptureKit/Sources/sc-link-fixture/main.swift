@@ -5,10 +5,13 @@ import SCLinkProtocol
 
 let usage = """
     usage: sc-link-fixture --serve DIR --port 0 --key HEX [--pair-secret HEX] [--max-chunk N]
+                           [--exports EXPORTS]
 
     Serves every *.sc folder in DIR over the device link on 127.0.0.1 only, without Bonjour,
     and prints port=N once listening. With --pair-secret it runs in pairing mode and hands out
-    --key in pair_ok. Runs until killed.
+    --key in pair_ok. With --exports it also serves the videos in EXPORTS and accepts pushes
+    (ADR-074): pushed projects land in DIR, pushed exports in EXPORTS, staged in
+    DIR/.sc-link-staging. Runs until killed.
 
     """
 
@@ -22,6 +25,7 @@ var port: UInt16 = 0
 var key: Data?
 var pairSecret: Data?
 var maxChunk = FrameLimits.defaultMaxChunk
+var exportsDir: String?
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
     switch arg {
@@ -40,6 +44,7 @@ while let arg = args.popFirst() {
     case "--max-chunk":
         guard let n = args.popFirst().flatMap({ Int($0) }), n > 0, n <= 16 << 20 else { fail("bad --max-chunk") }
         maxChunk = n
+    case "--exports": exportsDir = args.popFirst()
     case "-h", "--help":
         print(usage, terminator: "")
         exit(0)
@@ -52,8 +57,12 @@ guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.bo
 
 let device = DeviceInfo(
     deviceID: "f1c7a5e00000400080000000000000a1", deviceName: "sc-link-fixture", model: "fixture", app: "sc-link-fixture 1")
+let root = URL(fileURLWithPath: dir)
+let exportsURL = exportsDir.map { URL(fileURLWithPath: $0) }
 let server = LinkServer(
-    provider: DirectoryProjectProvider(root: URL(fileURLWithPath: dir)), device: device,
+    provider: DirectoryProjectProvider(root: root), exports: exportsURL.map { DirectoryExportProvider(folder: $0) },
+    receiver: exportsURL.map { DirectoryLinkReceiver(projects: root, exports: $0) },
+    stagingRoot: root.appendingPathComponent(".sc-link-staging"), device: device,
     configuration: .init(
         mode: pairSecret.map { .pairing(secret: $0) } ?? .normal, linkKey: key, port: port, advertise: false, loopbackOnly: true,
         maxChunk: maxChunk))

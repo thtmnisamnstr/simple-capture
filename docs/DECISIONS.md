@@ -2434,3 +2434,114 @@ they are not a substitute for an M1 run.
   large download because the files are already present; until then the by-hand recognition run
   that D7.2 asks for cannot happen. D7.3 needs a helper command for that button (G.6 names none
   yet); `Transcriber.download` already implements it.
+
+## ADR-074: Device link: exports and push, both directions
+
+- **Status:** Accepted (2026-12-03, at the owner's request that "Copy to Mac" work both ways, for
+  whole projects and for exported videos; the integrator renumbers this entry if another branch
+  takes the number first). Extends docs/IOS_PLAN.md G.5 (device link protocol) and G.6
+  (`sc-companion` stdio contract), which are frozen; nothing in them is replaced.
+- **Context:** G.5 lets the Mac only pull projects from the phone. The owner wants the Mac to send
+  a project or an exported video to the phone (for example to post from the phone) and to fetch
+  the phone's exported videos as well as its projects. G.5's topology stays: the phone is the
+  TLS-PSK server (`NWListener`, `LinkServer`), the Mac always connects (`LinkClient`, driven by
+  `sc-companion link`), one connection and one request in flight at a time. Pushes are therefore
+  requests the Mac sends. Protocol version stays 1; the new requests are optional features named
+  in `hello_ok.features` (G.5 already carries that list, empty until now), so a phone without them
+  keeps answering `error unknown_type` as G.5 says for any unknown `t`.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` 105 tests pass (20 new):
+  golden bytes and round trips for all 13 new messages; loopback (127.0.0.1, never Bonjour) list
+  and pull of an export, `get_export` from an offset hashing the whole file, pushing an export
+  (bytes arrive, SHA-256 checked, `already` on a repeat, `Clip 2.mp4` for a different file under
+  the same name), pushing a project (`.lock`, `thumbs/**` and dot files stay on the Mac; the
+  phone lists the project afterwards; a changed copy lands as `Take 2.sc`), a hand-driven phone
+  that sees `project.json` sent last and every data frame within `max_chunk`, a push resumed after
+  the connection dropped mid-file (`have` reports the verified file whole and the partial one at
+  its length; the second push continues from there), a corrupted `put` answered `error io` and
+  deleted, `put_cancel`, `too_large`, sixteen bad `put_begin`s answered `bad_request`, and every
+  new request answered `unknown_type` by a server without the features. `SCCompanionTests` drive
+  `exports`, `pull_export` and `push` through the fake transport (including `busy` across all
+  transfers) and once through the real transport over loopback. `cargo test --locked -p
+  simple-capture-helpers --test companion_link` drives the built `sc-companion` against
+  `sc-link-fixture --exports` through `SC_LINK_ENDPOINT`/`SC_LINK_KEY`: lists and pulls an export,
+  pushes an export and a project byte for byte.
+- **Decision:**
+  - Features: `exports` (the phone serves its exported videos) and `push` (the phone accepts
+    projects and exports from the Mac). A request of a feature the phone did not advertise gets
+    `error unknown_type`, and the connection stays open.
+  - Messages (JSON frames as in G.5; requests carry `id`, replies `re`):
+
+    | Request | Reply |
+    |---|---|
+    | `exports{}` | `exports_ok{exports:[{id,name,bytes,created_at,kind}]}`; `id` = `name` = the file name, one NFC path segment not starting with a dot; `kind` is `video` (mp4, mov, m4v) or `gif` (gif); `created_at` RFC 3339 |
+    | `get_export{export,offset}` | `get_ok{bytes,offset}`, then data frames totalling `bytes − offset`, then `get_end{sha256}` (of the whole file), exactly like `get` |
+    | `put_begin{kind,name,total_bytes,files:[{path,bytes,sha256}]}` | `put_begin_ok{token,have:[{path,bytes}]}` |
+    | `put{token,path,offset}` | `put_ok{}`; then the Mac sends data frames (each at most `max_chunk`) totalling the file's `bytes − offset` |
+    | `put_end{token,path}` | `put_end_ok{}` when the complete staged file matches the `sha256` from `put_begin`; otherwise the phone deletes it and answers `error io` |
+    | `put_commit{token}` | `put_commit_ok{name,already}`: `name` is what the item is called on the phone, `already` is true when the phone already had identical content |
+    | `put_cancel{token}` | `put_cancel_ok{}`; the staging for `token` is deleted (an unknown token is not an error) |
+
+  - `put_begin.kind` is `project` or `export`. An export is exactly one file whose path equals
+    `name`, and its extension is mp4, mov, m4v or gif. A project's `name` is its folder name
+    ending in `.sc`; its paths follow the G.5 rules (relative, `/`-separated, NFC, no `..`, no
+    empty segment, no segment starting with a dot), never `thumbs/**` or `.lock`, no duplicates,
+    and `project.json` is required. `total_bytes` must equal the sum of the files' `bytes`. Any of
+    these failing is `bad_request`; so is a `token` that is not 32 lowercase hex digits.
+    `total_bytes × 1.1` not fitting in the receiver's free space is `too_large`.
+  - `token` is the first 32 hex digits of SHA-256 over `sc-put-1\0<kind>\0<name>\0<rev>`, with
+    `rev` computed from `files` as in G.5, so the same push gives the same token whatever the
+    file order and a retry after a dropped connection resumes. `have` lists every file: a
+    verified file reports its full size, a partial file its staged length (0 when absent). A file
+    found complete but unverified (the connection dropped before `put_end`) is hashed during
+    `put_begin`, so `have == bytes` always means verified. An empty file is verified at once.
+  - `put.offset` may not exceed what is staged (staged bytes after it are cut) or the file's
+    size. While a `put`'s data is arriving, any JSON frame, a frame that overruns the file, or a
+    write failure ends the connection with `error{code}` without `re`; bytes already written stay
+    for a resume. Unknown token or path: `not_found`. `put_commit` with any file not verified:
+    `not_ready`; landing failures are `bad_request` or `io`.
+  - Timeouts on the Mac: `exports`, `get_export`, `put` and `put_cancel` 30 s like `get`;
+    `put_begin`, `put_end` and `put_commit` 300 s like `manifest`, because the phone may hash a
+    large file before answering. The phone reads a `put`'s data with the 30 s request timeout.
+  - The Mac sends what a pull would: everything in the project folder except `.lock`,
+    `thumbs/**` and dot segments, paths converted to NFC, tracks first and `project.json` last,
+    skipping files `have` reports whole and resuming partial ones at the reported length. A file
+    the phone answers `error io` for is sent once more from offset 0. An exported video pulled
+    to the Mac goes to a hidden partial file in the destination folder, is checked against
+    `get_end.sha256` and renamed to its name, or `<stem> 2.<ext>` and so on when taken; it never
+    overwrites and is deleted on any failure (no resume, since exports are single files).
+  - Library API (SCLink): `ExportProvider` and `DirectoryExportProvider(folder:)`;
+    `LinkReceiver` (`land(kind:name:staged:)`, `freeBytes()`), `LandResult{name, already}`,
+    `ReceiverError` and the reference `DirectoryLinkReceiver(projects:exports:)` (never
+    overwrites: identical content is `already`, otherwise the name gets " 2", " 3" …; it leaves
+    `project.json` as sent, while the phone app's receiver gives a copy a fresh id through its
+    engine); `StagingInbox(root:)`, which keeps `<root>/<token>/state.json` and `data/` on disk so
+    a push resumes on a new connection or after a restart; `LinkServer(provider:exports:receiver:
+    stagingRoot:device:configuration:)`, advertising the features it was given (staging defaults
+    to a folder in the temporary directory; the app should put it on the receiver's volume);
+    `LinkClient.exports()`, `pullExport(id:to:progress:)`, `push(kind:source:progress:)` and
+    `putCancel(token:)`; server event `received(kind:name:already)`.
+  - `sc-companion link` (G.6 additions). Commands: `exports{device}`,
+    `pull_export{device,export,dest}` (`dest` is an absolute folder), `push{device,path,kind}`
+    (`path` absolute, `kind` `project` or `export`). Events: `exports{device,exports}` (on
+    failure `exports: []` with `error{code,message}`, like `projects`); `progress` with `export`
+    or `push` (the pushed path) in place of `project`, at most 4 per second; `pull_done{export,
+    dest,path}` (`path` is the file written); `pull_failed{export,code,message,resumable}`;
+    `push_done{device,path,name,already}`; `push_failed{device,path,code,message,resumable}`.
+    Codes are those of `pull_failed`. Pulls, export pulls and pushes share one transfer slot:
+    another one meanwhile answers `busy`, and `cancel` stops whichever is running (a cancelled
+    push keeps the phone's staging, so the next push of the same item resumes).
+  - `sc-link-fixture --exports DIR` serves the videos in DIR and accepts pushes: projects land in
+    the `--serve` folder, exports in DIR, staged in `<serve>/.sc-link-staging`.
+- **Alternatives:** The phone connecting to the Mac to push (a second listener and a second
+  discovery path, and the Mac would need a Local Network server); a protocol version 2 (every
+  version-1 peer would have to be upgraded together, while optional features keep old phones
+  working); pushing through `get`-style requests that the phone answers with data (it would
+  invert request and reply roles); resuming export pulls (exports are single files the phone
+  can resend quickly; the push direction resumes because the phone may leave the foreground
+  during a long upload).
+- **Consequences:** The iOS repo mirrors these messages after `just engine-bump` and supplies
+  its own `ExportProvider` (its exports folder) and `LinkReceiver` (lands projects through its
+  engine with a fresh id, exports into its exports folder), and turns staging into a folder next
+  to its Library. The Mac app (D6.2/D6.3) needs UI for "Send to iPhone" and for the phone's
+  exports; until then the helper commands are tested but unused. Staging folders of pushes that
+  are never committed or cancelled stay on the phone until it removes them.
