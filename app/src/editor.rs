@@ -90,6 +90,19 @@ struct Range {
 
 use crate::commands::{arg, opt_arg as opt};
 
+/// The editor refuses a project whose track files are not all there.
+fn missing_files_error(p: &ProjectV1, dir: &Path) -> Result<(), String> {
+    let missing = p.missing_files(dir);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "This recording is missing files: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
 fn track_json(p: &ProjectV1) -> Value {
     let kind = |k: TrackKind| match k {
         TrackKind::Screen => "screen",
@@ -212,6 +225,7 @@ impl Core {
         if project.state == ProjectState::Recording {
             return Err("this recording is still in progress".into());
         }
+        missing_files_error(&project, dir)?;
         self.editor_save_now();
         let doc = sc_player::timeline_doc(&project);
         let rec_len = project.duration_ns().unwrap_or_else(|| doc.duration()).max(
@@ -699,5 +713,41 @@ impl Core {
         *lock(&self.editor.view) = Some(view);
         *lock(&self.editor.page) = Some(page);
         std::ptr::NonNull::new(layer as *mut std::ffi::c_void).ok_or_else(|| "null layer".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_with_missing_track_files_does_not_open() {
+        let dir =
+            std::env::temp_dir().join(format!("sc-editor-missing-{}", sc_core::ids::new_id()));
+        std::fs::create_dir_all(dir.join("tracks")).expect("dir");
+        let mut p = ProjectV1::new_recording(
+            "id".into(),
+            "T".into(),
+            "2026-12-02T10:00:00+00:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        for (id, kind) in [("screen-000", TrackKind::Screen), ("mic", TrackKind::Mic)] {
+            p.recording.tracks.push(
+                serde_json::from_value(json!({
+                    "id": id, "kind": kind, "file": format!("tracks/{id}.mov"),
+                    "container": "mov_fragmented", "codec": "hevc", "first_sample_offset_ns": 0,
+                    "duration_ns": null, "fragment_interval_s": 1.0,
+                    "health": { "frames": 0, "dropped": 0, "writer_not_ready": 0, "gaps": [] }
+                }))
+                .expect("track"),
+            );
+        }
+        std::fs::write(dir.join("tracks/screen-000.mov"), b"x").expect("screen");
+        let err = missing_files_error(&p, &dir).expect_err("mic is missing");
+        assert_eq!(err, "This recording is missing files: tracks/mic.mov");
+        std::fs::write(dir.join("tracks/mic.mov"), b"x").expect("mic");
+        assert!(missing_files_error(&p, &dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

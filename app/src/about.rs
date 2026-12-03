@@ -275,9 +275,10 @@ impl Core {
             .ok_or("missing argument \"name\"")?;
         let dir = crate::library::project_in(&self.projects_dir(), name)
             .ok_or("no such recording in the library")?;
-        let project = sc_core::project::ProjectV1::load(&dir).map_err(|e| e.to_string())?;
-        if project.state == sc_core::project::ProjectState::Recording && self.phase().is_recording()
-        {
+        // A folder whose project does not load is still listed (unreadable) and can be trashed.
+        let recording = sc_core::project::ProjectV1::load(&dir)
+            .is_ok_and(|p| p.state == sc_core::project::ProjectState::Recording);
+        if recording && self.phase().is_recording() {
             return Err("This recording is still in progress.".into());
         }
         Ok(dir)

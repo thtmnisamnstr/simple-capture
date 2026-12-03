@@ -361,6 +361,11 @@ const library = [
     ...libItem('2026-11-12 14.44.02', 'Onboarding demo', 3.2, 402, true, 'recovered'),
     recovery: { dropped: [{ track_id: 'camera', reason: 'empty file' }], notes: ['segment s1 ended at its last readable frame'] },
   },
+  {
+    ...libItem('2026-11-08 11.20.00', 'From a newer Mac', 0, 37, false, 'damaged'),
+    duration_ns: null,
+    unreadable: 'This recording was made by a newer version of simple-capture.',
+  },
 ];
 const folderOf = (a: Record<string, unknown>) => library.find((i) => i.dir.endsWith(`/${String(a.name)}`));
 
