@@ -2,6 +2,8 @@
   import { api, errorText } from '../lib/api.ts';
   import {
     ADD_FROM_FOLDER,
+    COPY_WITH_PHONE,
+    SEND_TO_PHONE,
     addFromFolder,
     appApi,
     clickSelect,
@@ -18,9 +20,10 @@
   } from '../lib/appinfo.ts';
   import { editor } from '../lib/editor.ts';
   import { onEvent } from '../lib/events.ts';
-  import { formatBytes, formatElapsed, revealLabel } from '../lib/format.ts';
+  import { formatBytes, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { isObject } from '../lib/guards.ts';
   import Icon from '../components/Icon.svelte';
+  import LinkSheet from '../components/library/LinkSheet.svelte';
 
   const SORT_KEY = 'sc.library-sort';
 
@@ -38,6 +41,8 @@
   let renaming: string | null = $state(null);
   let draft = $state('');
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
+  const mac = hostOs() === 'macos';
+  let linkSheet = $state<{ send: LibraryItem | null } | null>(null);
 
   function open(i: LibraryItem) {
     clearTimeout(renameTimer);
@@ -175,6 +180,10 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (linkSheet) {
+      if (e.key === 'Escape') linkSheet = null;
+      return;
+    }
     if (confirming || renaming || (e.target as HTMLElement)?.tagName === 'INPUT') return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault();
@@ -295,6 +304,7 @@
 
   <footer>
     <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
+    {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="phone" size={14} />{COPY_WITH_PHONE}</button>{/if}
     {#if current?.unreadable}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
@@ -307,6 +317,7 @@
         <button onclick={() => (recoveryOf = current)}>What Was Recovered…</button>
       {/if}
       <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
+      {#if mac}<button disabled={busy || !editable(current)} onclick={() => (linkSheet = { send: current })}>{SEND_TO_PHONE}</button>{/if}
       <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.exportFrom(folderName(current!.dir)))}><Icon name="export" size={14} />Export…</button>
       <button class="primary" disabled={busy || !editable(current)} onclick={() => run(() => editor.open(current!.dir))}>Edit</button>
     {:else if chosen.length > 1}
@@ -316,6 +327,10 @@
       <span class="caption muted sel">Select a recording. Double-click to edit it; click its name to rename it.</span>
     {/if}
   </footer>
+
+  {#if linkSheet}
+    <LinkSheet send={linkSheet.send} onclose={() => ((linkSheet = null), load())} />
+  {/if}
 
   {#if recoveryOf}
     {@const r = recoveryOf}

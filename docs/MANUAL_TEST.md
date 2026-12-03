@@ -912,6 +912,50 @@ just run
 | AS15 | About simple-capture → Privacy Policy | The browser opens docs/PRIVACY.md on GitHub |
 | AS16 | About → Licenses → FFmpeg export helper → Source code | LGPL-2.1-or-later; the note says the source is attached to this version's GitHub release, and the Source code button opens `https://github.com/thtmnisamnstr/simple-capture/releases/tag/v<version>` in the browser, which (once the release is published) has `simple-capture-helper-sources.tar.gz`; no x264, x265 or gifski entries |
 
+## 10i. Device link and phone projects (D6, owner)
+
+The device link copies both ways between the Mac app and simple-capture on an iPhone or iPad
+(docs/IOS_PLAN.md G.5, ADR-074, ADR-075). Run it on the locally built signed bundle, never under
+the dev host (it has no Local Network strings):
+
+```bash
+scripts/local-bundle.sh
+```
+
+Needs: an iPhone or iPad with the iOS M9 build (or later), on the same Wi-Fi as the Mac, with
+at least two finished projects and one exported video; for DL9 a second iPhone or iPad. Keep the
+phone unlocked with simple-capture open on Copy to Mac unless a step says otherwise. Write each
+Local Network prompt in §12.
+
+| # | Step | Expected |
+|---|---|---|
+| DL0 | Quit every simple-capture; open the bundle; use it for a minute (panel, Library) without opening the copy sheet. Then Library → Copy with iPhone or iPad… | No Local Network prompt at launch or in the Library. The prompt appears only when the sheet opens, names simple-capture and uses our wording ("…copy recordings from your own iPhone or iPad."). Allow. Activity Monitor shows `sc-companion` only while the sheet is open |
+| DL1 | Pair an iPhone or iPad… → scan the code with the phone (simple-capture → Copy to Mac → Pair with a Mac) | The sheet shows a QR code with a countdown from 2:00; after the scan the phone appears in the device list with a green dot, and the phone shows this Mac's name |
+| DL2 | Pair again, but scan a code shown on another Mac, or a photo of an older code | Nothing pairs with this Mac; the countdown keeps running; Cancel closes the code |
+| DL3 | Pair an iPhone or iPad… and wait 2 minutes without scanning; then scan the old code | "The code works for …" counts down to 0:00, the code goes away and the sheet says "The code expired before an iPhone or iPad scanned it. Show a new code and try again."; the late scan pairs nothing |
+| DL4 | Select the phone → Projects → Copy to Mac on a project | Progress with sizes; then "“title” is in the Library."; the Library lists it; it opens in the editor and plays with sound |
+| DL5 | Start Copy to Mac on a large project; halfway, press the phone's Home button (or switch apps) | Within a few seconds the sheet says "Paused: open simple-capture on your iPhone or iPad…"; nothing appears in the Library |
+| DL6 | Within 10 minutes, open simple-capture on the phone again (Copy to Mac) | The copy goes on by itself from where it stopped (the size does not restart from zero) and lands; the project plays |
+| DL7 | Quit simple-capture; System Settings → Privacy & Security → Local Network: turn simple-capture off; open the sheet | "simple-capture can’t look for your iPhone or iPad" and "Allow simple-capture under Privacy & Security > Local Network…"; System Settings does not open by itself. Turn it back on afterwards |
+| DL8 | Turn Wi-Fi off on both, connect the phone with a USB cable, open the sheet | Record what happens: the phone may appear (expected) or not (not promised). If it appears, copy a small project |
+| DL9 | With two paired phones online, start a copy from one, then press Copy to Mac on the other | Both are listed; buttons are disabled while one copy runs; a copy started anyway says "Another copy is running" |
+| DL10 | Select a phone → Forget <name> | It leaves the list and its projects are no longer shown; it comes back only after pairing again (DL1) |
+| DL11 | Copy the DL4 project again; then edit it on the phone (trim), and look at the sheet again | First: the card shows "Already on this Mac" and no button. After the edit: "Copy Again", which lands a second Library copy; the first copy is unchanged |
+| DL12 | Fill the Mac's disk until less than the project's size is free (or copy a project larger than the free space) | "There isn't enough free space for this copy."; nothing half-copied in the Library |
+| DL13 | Library → select a recording → Send to iPhone or iPad… → Send | Progress, then "Sent"; the phone lists the project and plays it. Send it again: "Already on your iPhone" (or iPad) |
+| DL14 | In the sheet → Send a video… → pick an MP4 you exported on the Mac | A file panel shows only MP4, MOV, M4V and GIF files; then "Sent", and the video is in the phone's exports (and can be shared from there); sending it again says "Already on your iPhone" |
+| DL15 | Select the phone → Videos → Copy to Mac on an exported video → Save… → choose a folder (Desktop) | "Copied “name”. Save it to a folder."; after Save…, Show in Finder finds it in that folder and it plays in QuickTime; saving the same video again gives "name 2" |
+
+Phone projects arrive on the desktop by other routes too (D5, all three OSes):
+
+| # | Step | Expected |
+|---|---|---|
+| PH0 | Open a project pulled in DL4; cut a part, add text; export it as WebM, then as GIF | Both exports play (WebM in a browser, GIF in a browser); the phone-made tracks look upright and in sync |
+| PH1 | Copy a phone project folder (`… .sc`) to the Mac another way (AirDrop the folder from Files, or a USB drive) → Library → Add from folder… → pick it | It lands in the Library with its title and plays |
+| PH2 | Add from folder… with the same folder again | "Already on this Mac"; no second copy |
+| PH3 | Copy a phone project folder, delete one file from its `tracks` folder, then Add from folder… | "This recording is missing files: tracks/…"; nothing lands |
+| PH4 | Windows or Linux: copy a phone `.sc` folder to the PC (USB or a shared folder) → Library → Add from folder… → open it → export MP4 | It lands, opens, plays and exports; no Copy with iPhone or iPad… button on Windows or Linux |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
@@ -922,12 +966,12 @@ Copy this table into the M1 review notes (or STATUS) with one line per step run.
 | … | | | | |
 
 Steps: L1–L4, S1–S13, W1–W6, P1–P7, E1–E4, H1–H8, K1–K2, C1 (three clap offsets in ms), O1 (paste
-the soak summary), B0–B7, M1–M7, AS0–AS16 (store build).
+the soak summary), B0–B7, M1–M7, AS0–AS16 (store build), DL0–DL15 and PH0–PH4 (gate D6).
 
 ## 12. Prompt log
 
-Every Screen Recording, Camera, Microphone or system-audio prompt, reminder or alert seen, with the
-path that led to it.
+Every Screen Recording, Camera, Microphone, system-audio or Local Network prompt, reminder or alert
+seen, with the path that led to it.
 
 | Date | App (dev host / release bundle / TestFlight) | Path (what you clicked, step ID) | Prompt or alert (exact wording) | Your answer | Notes |
 |---|---|---|---|---|---|

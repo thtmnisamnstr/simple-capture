@@ -157,6 +157,54 @@ fn already(root: &Path, key: &str) -> Vec<Option<String>> {
         .collect()
 }
 
+/// [`land`]'s duplicate keys for every Library project, read once: `imported_from.project_id`
+/// with its `rev`, and the project's own `id` (no `rev`) when that differs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn library_copies(root: &Path) -> std::collections::HashMap<String, Vec<Option<String>>> {
+    let mut out: std::collections::HashMap<String, Vec<Option<String>>> =
+        std::collections::HashMap::new();
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for p in rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
+        .filter(|p| sc_core::folder::is_project_dir(p))
+        .filter_map(|p| ProjectV1::load(&p).ok())
+    {
+        let from = p.extra.get("imported_from");
+        let from_id = from
+            .and_then(|f| f.get("project_id"))
+            .and_then(|v| v.as_str());
+        let from_rev = from.and_then(|f| f.get("rev")).and_then(|v| v.as_str());
+        if let Some(id) = from_id {
+            out.entry(id.to_owned())
+                .or_default()
+                .push(from_rev.map(str::to_owned));
+        }
+        if from_id != Some(p.id.as_str()) {
+            out.entry(p.id.clone()).or_default().push(None);
+        }
+    }
+    out
+}
+
+/// `"same"` when [`land`] would answer [`ALREADY_HERE`], `"other"` when it would land a new copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn on_mac(
+    copies: &std::collections::HashMap<String, Vec<Option<String>>>,
+    id: &str,
+    rev: Option<&str>,
+) -> Option<&'static str> {
+    let here = copies.get(id)?;
+    if rev.is_some_and(|r| here.iter().any(|h| h.as_deref() == Some(r))) {
+        Some("same")
+    } else {
+        Some("other")
+    }
+}
+
 /// Lands the project in `part` into the Library at `root`. It must load and have every track
 /// file. When the Library already holds the project (same `id` or `imported_from.project_id`)
 /// at the same `rev` the answer is [`ALREADY_HERE`]; at another or an unknown `rev` the copy
@@ -467,6 +515,26 @@ mod tests {
         assert_eq!(
             land(&third, &root.0, &origin("r2")).expect_err("the fresh copy counts"),
             ALREADY_HERE
+        );
+    }
+
+    #[test]
+    fn on_mac_agrees_with_land() {
+        let root = Scratch::new();
+        project(&root.0.join("2026-11-30 09.05.07 Mine.sc"), "own", b"mine");
+        land(&staged(&root.0, "p5", b"take"), &root.0, &origin("r1")).expect("lands");
+        land(&staged(&root.0, "own", b"mine"), &root.0, &origin("r9")).expect("copy of own");
+        let copies = library_copies(&root.0);
+        assert_eq!(on_mac(&copies, "p5", Some("r1")), Some("same"));
+        assert_eq!(on_mac(&copies, "p5", Some("r2")), Some("other"));
+        assert_eq!(on_mac(&copies, "p5", None), Some("other"));
+        assert_eq!(on_mac(&copies, "own", Some("r9")), Some("same"));
+        assert_eq!(on_mac(&copies, "own", Some("r1")), Some("other"));
+        assert_eq!(on_mac(&copies, "elsewhere", Some("r1")), None);
+        let again = staged(&root.0, "p5", b"take");
+        assert_eq!(
+            land(&again, &root.0, &origin("r1")),
+            Err(ALREADY_HERE.into())
         );
     }
 

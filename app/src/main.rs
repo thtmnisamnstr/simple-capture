@@ -15,6 +15,7 @@ mod editor_render;
 mod exports;
 mod import;
 mod library;
+mod link;
 mod live;
 mod meter;
 #[cfg(target_os = "macos")]

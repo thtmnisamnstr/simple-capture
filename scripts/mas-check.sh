@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Checks a macOS build: signatures with the hardened runtime, the exact entitlements of every
-# executable, Info.plist, LGPL-only helpers, the license set, and for the Mac App Store edition
-# the embedded provisioning profile and the installer package. Never runs anything from the
-# bundle. The DMG and the Mac App Store edition are the same app; only the signature, the app's
-# entitlements file and the profile differ.
+# executable, Info.plist, LGPL-only FFmpeg helpers, an sc-companion without URL loading, the
+# license set, and for the Mac App Store edition the embedded provisioning profile and the
+# installer package. Never runs anything from the bundle. The DMG and the Mac App Store edition
+# are the same app; only the signature, the app's entitlements file and the profile differ.
 #   scripts/mas-check.sh [--dmg] [--adhoc] PATH.app [PATH.pkg]
 #     --dmg     the Developer ID (DMG) edition: app/macos/entitlements.plist, a Developer ID
 #               signature with secure timestamps, no provisioning profile and no .pkg
@@ -109,9 +109,11 @@ elif mode == "info":
         if not version.match(str(info.get(k, ""))):
             problems.append(f"Info.plist {k} {info.get(k)!r} is not 1-3 dot-separated integers")
     for k in ("LSApplicationCategoryType", "LSMinimumSystemVersion", "NSCameraUsageDescription",
-              "NSMicrophoneUsageDescription"):
+              "NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription"):
         if not info.get(k):
             problems.append(f"Info.plist has no {k}")
+    if info.get("NSBonjourServices") != ["_simplecapture._tcp"]:
+        problems.append(f"Info.plist NSBonjourServices is {info.get('NSBonjourServices')!r}, expected ['_simplecapture._tcp']")
 elif mode == "profile":
     prof, team, app_id, ent_path = load(args[0]), args[1], args[2], args[3]
     signers = [s.lower() for s in args[4:]]
@@ -227,14 +229,18 @@ while IFS= read -r -d '' f; do
   strings -a "$f" >"$tmp/strings"
   if [ "$want_ents" = "$main_ents" ]; then
     ! grep -q '_setPreventsActivation' "$tmp/strings" || bad "$rel uses the private _setPreventsActivation:"
+  elif [ "$name" = sc-companion ]; then
+    urls=$(nm -u "$f" | grep -E 'NSURLSession|CFNetwork' | head -6 || true)
+    [ -z "$urls" ] || bad "$rel uses URL loading: $(echo "$urls" | tr '\n' ' ')"
   else
     grep -qF 'LGPL version 2.1 or later' "$tmp/strings" || bad "$rel does not report LGPL 2.1"
     hits=$(grep -oE '(^|[^L])GPL version [0-9.]+|LGPL version 3|--enable-(gpl|version3|nonfree|libx264|libx265)|x264_encoder|x264_param|x265_api|[Mm]ulticoreware|imagequant|gifski' "$tmp/strings" | sort -u | head -6 || true)
     [ -z "$hits" ] || bad "$rel has GPL, x264, x265 or gifski code: $(echo "$hits" | tr '\n' ' ')"
   fi
 done < <(find "$APP" -type f -print0)
-[ $n -ge 3 ] || bad "found $n signed executables; expected the app, sc-ffmpeg and sc-ffprobe"
+[ $n -ge 4 ] || bad "found $n signed executables; expected the app, sc-ffmpeg, sc-ffprobe and sc-companion"
 [ -f "$APP/Contents/MacOS/sc-ffmpeg" ] && [ -f "$APP/Contents/MacOS/sc-ffprobe" ] || bad "sc-ffmpeg or sc-ffprobe is missing"
+[ -f "$APP/Contents/MacOS/sc-companion" ] || bad "sc-companion is missing"
 
 copyleft=$(find "$APP" \( -iname '*gifski*' -o -iname '*x264*' -o -iname '*x265*' -o -iname '*imagequant*' \) -print)
 [ -z "$copyleft" ] || bad "GPL/AGPL components in the bundle: $copyleft"

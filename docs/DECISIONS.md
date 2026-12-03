@@ -2545,3 +2545,88 @@ they are not a substitute for an M1 run.
   to its Library. The Mac app (D6.2/D6.3) needs UI for "Send to iPhone" and for the phone's
   exports; until then the helper commands are tested but unused. Staging folders of pushes that
   are never committed or cancelled stay on the phone until it removes them.
+
+## ADR-075: The device link in the Mac app: details the plan leaves open
+
+- **Status:** Accepted (2026-12-03, docs/IOS_PLAN.md D6.1 to D6.3 and D6.5 with the ADR-074
+  additions; the integrator renumbers this entry if another branch takes the number first).
+  Provisional until ★ Gate D6. Replaces nothing in the plan except the footer button's label
+  (D6.3 "Copy from iPhone or iPad…"), below.
+- **Context:** D6.2 names the `link_*` actions and three events, and D6.3 the sheet's states. The
+  owner asked (2026-12-03) for copying both ways, for projects and for exported videos; ADR-074
+  added `exports`, `pull_export` and `push` to the helper. The plan does not say what the events
+  carry, where a phone video goes on the Mac, how a video is chosen for sending, how a paused copy
+  resumes, when the helper stops, or where the land-into-a-Library test lives.
+- **Evidence:** `cargo test --locked -p simple-capture-app link:: import::` (the loopback test
+  drives the built `sc-companion` against `sc-link-fixture --exports` through `SC_LINK_ENDPOINT`
+  and `SC_LINK_KEY`: list with a poster, pull and land into a temporary Library with
+  `imported_from`, "Already on this Mac" on the second pull, an exported video fetched to the
+  cache and saved twice as `Demo.mp4` and `Demo 2.mp4`, a video and the landed project pushed
+  byte for byte, `already` on a repeated push, no link key in any event, the helper stopped on
+  `link_close`); `pnpm --dir ui test` (the mock covers pairing, pull, export pull and push both
+  ways); `scripts/mas-build.sh --adhoc` with `sc-companion` bundled.
+- **Decision:**
+  - **Actions** (`app` command, `action` = name): `link_open`, `link_close`, `link_pair_begin`,
+    `link_pair_cancel`, `link_projects{device}`, `link_pull{device,project}`, `link_cancel`,
+    `link_forget{device}` from the plan, plus `link_exports{device}`,
+    `link_pull_export{device,export}`, `link_push{device,kind:"project",name}` (a Library folder
+    name, resolved like the other `library_*` actions), `link_push{device,kind:"export",path?}`
+    and `link_save_export{path,folder?}`. Arguments are checked in Rust before anything reaches
+    the helper (device ids `[A-Za-z0-9_-]`, project ids as `.part` names, export names one segment
+    not starting with a dot, absolute paths). Off the Mac every one answers
+    `{"available": false}` and nothing is spawned.
+  - **Helper lifetime:** `link_open` spawns `sc-companion link --state-dir <data>/link
+    --cache-dir <data>/link-cache` and sends `browse_start`; nothing else spawns it before the
+    sheet opens. `link_close` stops it unless a copy is running or paused; it then stops when that
+    copy ends or the pause runs out.
+  - **Events:** `link-changed` carries the whole sheet state (`available`, `running`, `browse`,
+    `devices`, `pairing{rows,expires_s}`, `pair_error`, the last `projects` and `exports` listing
+    per device, `transfer{op,device,id,kind,title,done_bytes,total_bytes,paused}` and the last
+    `result`), so the sheet renders from one object; `link-progress` carries the transfer with
+    `bps` (at most four a second, as the helper sends them); `library-changed` follows a landing.
+    `link_projects` and `link_exports` also answer with their listing (they wait up to 120 s for
+    the helper's event). Each phone project gets `on_mac`: `same` when the Library holds that
+    `rev` (badge "Already on this Mac", no button), `other` when it holds another copy ("Copy
+    Again"), else null; the test is `import::land`'s duplicate rule, read once per listing.
+  - **One copy at a time** across pulls, export pulls and pushes, in Rust as in the helper. A
+    pull checks `total_bytes × 1.1` against free space before it starts (G.5 step 1) and is
+    refused when the project is already here at that `rev`.
+  - **Paused:** `pull_failed`/`push_failed` with `background` keeps the transfer and shows
+    "Paused: open simple-capture on your iPhone or iPad". It resumes by itself, sending the same
+    command, once the device has been seen offline and then online again, for up to 10 minutes
+    (G.5 step 6); then it ends as a resumable failure. Other resumable failures offer "Try Again".
+  - **A phone video on the Mac** goes to `<data>/link-cache/exports/<random>/` first, and the
+    sheet says "Copied “name”. Save it to a folder." with a Save… button. Save… uses the export
+    sheet's folder chooser (the `choose_folder` export action, which keeps the folder's
+    security-scoped bookmark) and moves the file there under a free name (`name`, `name 2`, …,
+    never overwriting), then offers Show in Finder. Downloads not saved are deleted after seven
+    days. A pulled project lands in the Library (G.5 step 5); a video is not a project, so it does
+    not.
+  - **Sending a video:** "Send a video…" opens a new `Desktop::choose_video` panel (MP4, MOV,
+    M4V, GIF; the same NSOpenPanel code as `choose_image`). The file is copied (a clone on APFS)
+    to `<data>/link-cache/outbox/<random>/` and pushed from there, because the helper inherits the
+    app's sandbox, which reaches ~/Movies and the container but not a file granted to the app at
+    run time (the reason exports are staged in sandbox.rs). The copy is deleted when the push
+    ends. A Library project is pushed from its folder (in ~/Movies).
+  - **UI:** the Library footer gets "Copy with iPhone or iPad…" (macOS only, any time) instead of
+    the plan's "Copy from iPhone or iPad…", because the sheet now copies both ways; and "Send to
+    iPhone or iPad…" for the selected recording (the Library has no context menu; the footer holds
+    a selection's actions). The sheet lists paired devices, then per device "Projects" (posters
+    through `sc://linkposter/<device>/<id>.jpg`, from the helper's poster cache) and "Videos",
+    "Send a video…", progress with Cancel, and the result ("Sent", "Already on your iPhone" or
+    iPad by the device's model, "Already on this Mac", or the failure). Denied Local Network says
+    where to allow it and never opens System Settings.
+  - **Where the D4.3 test is extended:** `import::land` lives in the app binary, which the
+    helpers crate cannot depend on, so the land-into-a-temporary-Library run is
+    `app/src/link.rs`'s `loopback` test; `crates/helpers/tests/companion_link.rs` keeps testing
+    the helper alone.
+- **Alternatives:** Landing phone videos straight into the Library folder (they would sit
+  beside project folders with nothing listing them); saving through a save panel (no such panel
+  in the app; the export sheet's folder chooser and bookmarks already work in the sandbox);
+  letting the helper read a picked video in place (it cannot reach run-time grants); separate
+  events per helper event (the sheet would rebuild the same state the snapshot carries); keeping
+  the helper alive while the sheet is closed (it keeps browsing the network for nothing).
+- **Consequences:** The privacy wording (D6.4) is not changed here: it waits on the owner's
+  approval of pull request #17, so the About text still says the app has no networking code
+  until then. The owner's gate D6 runs DL0 to DL15 on a signed bundle. The bundle's helper is
+  arm64 only, like the rest of the macOS build.
