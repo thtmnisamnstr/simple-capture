@@ -2291,3 +2291,39 @@ they are not a substitute for an M1 run.
   AVFoundation. One difference stays: AVFoundation returns a blank frame for the time before a
   track's first sample, the helper returns nothing there. The fps filter duplicates or drops
   frames to hold a variable-rate track on the nominal rate, which is what the player expects.
+
+## ADR-071: Helper spike results: sc-companion stays a bundled helper
+
+- **Status:** Accepted for the agent-run criteria (2026-12-02, docs/IOS_PLAN.md D3.1); provisional
+  until the owner runs P3 and the recognition half of P5 (★ Gate D3, open). Records the spike
+  result for ADR-065 ("Swift lives in a bundled helper, sc-companion", pull request #17).
+- **Context:** D3.1 asks for a throwaway `sc-companion probe-link [--endpoint H:P]` and
+  `probe-speech --wav F`, run against `sc-link-fixture`, before D4.3 and D6 build on the helper.
+  The spike is branch `spike/companion` (370bf46 and later, never merged); it also carries the
+  D6.1 bundle and check edits and, for P3 only, an `SC_SPIKE_PROBE_LINK` switch that makes the
+  app start `sc-companion probe-link` and log what it prints.
+- **Evidence:** run on macOS 26.7.3 with Xcode's Swift 6.4.2.
+
+  | # | Result | What ran and what it printed |
+  |---|---|---|
+  | P1 | pass | `swift build -c release --arch arm64 --product sc-companion --package-path apple/SimpleCaptureKit`: `Build complete! (7.06 sec)`. Swift 6.4's default build system puts it in `.build/out/Products/Release` with a `.build/release` symlink, not `.build/arm64-apple-macosx/release` (D4.3's `locate` checks both). |
+  | P2 | pass | `sc-link-fixture --serve DIR --port 0 --key K` then `sc-companion probe-link --endpoint 127.0.0.1:64892 --key K` (TLS 1.2 PSK, `hello`, `ping`, `list`): `ok`, exit 0. With another key: `fail transport(…connectFailed("-9820: bad MAC"))`, exit 1. |
+  | P3 | owner | Not run by an agent (it shows the Local Network prompt). Steps in docs/STATUS.md under the gate table. |
+  | P4 | pass | `SC_MAS_HELPERS=<the LGPL helpers> scripts/mas-build.sh --adhoc` with the D6.1 edits on the spike branch: `mas-check: …/simple-capture.app and …/simple-capture_0.1.0_mas.pkg pass (ad hoc)`, then the `.pkg` path; 5 min 19 s. `Contents/MacOS/sc-companion` (1.6 MB) is signed `com.simplecapture.desktop.sc-companion` with the hardened runtime and exactly `app-sandbox` + `inherit`; `nm -u` shows no `NSURLSession` or `CFNetwork`; Info.plist has `NSLocalNetworkUsageDescription` and `NSBonjourServices = [_simplecapture._tcp]`; `scripts/mas-check.sh --entitlements` passes unchanged. The helper links Foundation, Network, Security, CryptoKit, CoreMedia, AVFAudio and (weakly) Speech. |
+  | P5 | partial | `say -o x.aiff "Hello from simple capture. This is a test of on device captions."`, `afconvert -f WAVE -d LEI16@16000 -c 1 x.aiff x.wav` (3.98 s), `sc-companion probe-speech --wav x.wav`: `model en-US supported`, `model not installed; not downloading it`, exit 4. No permission prompt appeared, the process was not stopped by privacy checks, and the unified log shows no TCC entry for it. `SpeechTranscriber.installedLocales` lists en-US, but `AssetInventory.status` answers `supported` and no locale is reserved, so word timings need the owner to approve the download (gate steps). |
+  | P6 | pass | `probe-link --hold` exits 0.005 s, 0.005 s and 0.002 s after its stdin closes (three runs). |
+
+- **Decision:** Go, provisionally: P1, P2, P4 and P6 pass, so the helper architecture of ADR-065
+  stands and D4.3 builds on it. If the owner's P3 run shows the prompt naming the wrong program or
+  never appearing, the D3 fallback (the package as a static library with three `@_cdecl`
+  functions) needs the owner's yes. If P5 shows a speech permission prompt, captions on the Mac
+  need `NSSpeechRecognitionUsageDescription` and agents keep to canned transcripts (owner
+  decision in D3).
+- **Alternatives:** Downloading the speech model to finish P5 here (the task forbids it without
+  the owner); running P3 under the dev host (it has no Local Network strings, and trap 21 forbids
+  editing it).
+- **Consequences:** D6.1 redoes the spike's bundle edits on its own branch: `stage-helpers.sh`
+  copies the helper from `swift build … --show-bin-path`; `mas-check.sh` applies the LGPL check
+  to the FFmpeg helpers only, requires `sc-companion` with no `NSURLSession`/`CFNetwork` imports,
+  four signed executables and both Info.plist keys. The spike's `SC_SPIKE_PROBE_LINK` switch is
+  never merged (the shipped app starts the helper only on `link_open`).
