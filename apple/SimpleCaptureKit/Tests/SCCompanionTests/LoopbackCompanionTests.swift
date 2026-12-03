@@ -66,4 +66,93 @@ final class LoopbackCompanionTests: XCTestCase {
         XCTAssertFalse(out.lines.contains(key.base64EncodedString()))
         await companion.shutdown()
     }
+
+    func testExportsPullExportAndPushOverLoopback() async throws {
+        let dir = try T.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let projects = dir.appendingPathComponent("phone/projects")
+        let exports = dir.appendingPathComponent("phone/exports")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
+        let demo = Data((0..<500_000).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 3) })
+        try demo.write(to: exports.appendingPathComponent("Demo.mp4"))
+
+        let key = Data((0..<32).map { UInt8(($0 * 11 + 1) & 0xff) })
+        let device = DeviceInfo(deviceID: "0c0c0c0c00000000000000000000cafe", deviceName: "Loop Phone", model: "iPhone18,1", app: "tests")
+        let server = LinkServer(
+            provider: DirectoryProjectProvider(root: projects), exports: DirectoryExportProvider(folder: exports),
+            receiver: DirectoryLinkReceiver(projects: projects, exports: exports), stagingRoot: dir.appendingPathComponent("phone/.staging"),
+            device: device,
+            configuration: .init(mode: .normal, linkKey: key, port: 0, advertise: false, loopbackOnly: true, maxChunk: 65536))
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+
+        let out = Output()
+        let companion = LinkCompanion(
+            configuration: .init(
+                stateDir: dir.appendingPathComponent("state"), cacheDir: dir.appendingPathComponent("cache"),
+                endpoint: .hostPort("127.0.0.1", port), endpointKey: key),
+            transport: SystemLinkTransport(app: "sc-companion tests"), emit: out.emit)
+        await companion.start()
+        let id = JSONValue.string(device.deviceID)
+
+        await companion.handle(line: (["cmd": "exports", "device": id] as JSONValue).line())
+        let listed = try await out.wait("exports", timeout: .seconds(10))
+        XCTAssertNil(listed["error"], out.lines)
+        XCTAssertEqual(listed["device"], id)
+        guard case .array(let items)? = listed["exports"] else { return XCTFail(out.lines) }
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?["id"], "Demo.mp4")
+        XCTAssertEqual(items.first?["kind"], "video")
+        XCTAssertEqual(items.first?["bytes"], 500_000)
+
+        let macExports = dir.appendingPathComponent("mac/Exports")
+        await companion.handle(
+            line: (["cmd": "pull_export", "device": id, "export": "Demo.mp4", "dest": .string(macExports.path)] as JSONValue).line())
+        let pulled = try await out.wait("pull_done", timeout: .seconds(20))
+        XCTAssertEqual(pulled["export"], "Demo.mp4")
+        XCTAssertEqual(pulled["dest"]?.string, macExports.path)
+        let file = try XCTUnwrap(pulled["path"]?.string)
+        XCTAssertEqual(file, macExports.appendingPathComponent("Demo.mp4").path)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), demo)
+        XCTAssertTrue(out.named("progress").allSatisfy { $0["export"] == "Demo.mp4" })
+
+        let clip = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let clipURL = dir.appendingPathComponent("mac/Clip.mov")
+        try clip.write(to: clipURL)
+        await companion.handle(line: (["cmd": "push", "device": id, "path": .string(clipURL.path), "kind": "export"] as JSONValue).line())
+        let pushed = try await out.wait("push_done", timeout: .seconds(20))
+        XCTAssertEqual(pushed["name"], "Clip.mov")
+        XCTAssertEqual(pushed["already"], false)
+        XCTAssertEqual(pushed["device"], id)
+        XCTAssertEqual(try Data(contentsOf: exports.appendingPathComponent("Clip.mov")), clip)
+
+        let take = dir.appendingPathComponent("mac/Take.sc")
+        try FileManager.default.createDirectory(at: take.appendingPathComponent("tracks"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: take.appendingPathComponent("thumbs"), withIntermediateDirectories: true)
+        try clip.write(to: take.appendingPathComponent("tracks/screen.mp4"))
+        try Data([1]).write(to: take.appendingPathComponent("thumbs/poster.jpg"))
+        try Data().write(to: take.appendingPathComponent(".lock"))
+        try Data(
+            """
+            {"schema_version":1,"id":"pushed1","created_at":"2026-12-03T10:00:00Z","app_version":"0.1.0","state":"finalized","title":"Pushed"}
+            """.utf8
+        ).write(to: take.appendingPathComponent("project.json"))
+        await companion.handle(line: (["cmd": "push", "device": id, "path": .string(take.path), "kind": "project"] as JSONValue).line())
+        let pushedProject = try await out.wait("push_done", count: 2, timeout: .seconds(20))
+        XCTAssertEqual(pushedProject["name"], "Take.sc")
+        XCTAssertEqual(pushedProject["path"]?.string, take.path)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: projects.appendingPathComponent("Take.sc").path).sorted(),
+            ["project.json", "tracks"])
+        XCTAssertEqual(try Data(contentsOf: projects.appendingPathComponent("Take.sc/tracks/screen.mp4")), clip)
+        XCTAssertTrue(out.named("progress").contains { $0["push"]?.string == take.path })
+
+        await companion.handle(line: (["cmd": "push", "device": id, "path": .string(take.path), "kind": "project"] as JSONValue).line())
+        let again = try await out.wait("push_done", count: 3, timeout: .seconds(20))
+        XCTAssertEqual(again["already"], true)
+        XCTAssertEqual(out.named("push_failed"), [], out.lines)
+        XCTAssertFalse(out.lines.contains(Hex.encode(key)))
+        await companion.shutdown()
+    }
 }

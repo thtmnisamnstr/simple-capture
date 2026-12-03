@@ -221,6 +221,149 @@ public actor LinkClient {
         return offset
     }
 
+    // MARK: - Exports and push (ADR-074)
+
+    /// The phone's exported videos (feature `exports`).
+    public func exports() async throws -> [ExportSummary] {
+        let reply = try await request(timeout: options.requestTimeout) { .exports(ExportsRequest(id: $0)) }
+        guard case .exportsOK(let m) = reply else { throw unexpected(reply) }
+        return m.exports
+    }
+
+    /// Downloads export `id` into `folder` and returns the file it wrote: `<id>`, or `<stem> 2.ext`
+    /// and so on when that name is taken (nothing is overwritten). The bytes go to a hidden
+    /// partial file first; it is hashed against `get_end.sha256` and deleted on any failure.
+    public func pullExport(id: String, to folder: URL, progress: (@Sendable (PullProgress) -> Void)? = nil) async throws -> URL {
+        do { try LinkPath.validateName(id) } catch { throw LinkClientError.badPath(id) }
+        let listed = try await exports()
+        guard let entry = listed.first(where: { $0.id == id }) else { throw LinkClientError.remote(.notFound, "no such export") }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            throw LinkClientError.io("cannot create \(folder.lastPathComponent)")
+        }
+        let needed = Int64(Double(entry.bytes) * 1.1)
+        if let free = Self.volumeFreeSpace(folder), free < needed { throw LinkClientError.insufficientSpace(needed: needed, available: free) }
+
+        let partial = folder.appendingPathComponent(".\(id).sc-part")
+        try? fm.removeItem(at: partial)
+        guard fm.createFile(atPath: partial.path, contents: nil), let handle = try? FileHandle(forWritingTo: partial) else {
+            throw LinkClientError.io("cannot create a file in \(folder.lastPathComponent)")
+        }
+        var finished = false
+        defer {
+            try? handle.close()
+            if !finished { try? fm.removeItem(at: partial) }
+        }
+        await acquire()
+        defer { release() }
+        let rid = takeID()
+        try await sendMessage(.getExport(GetExportRequest(id: rid, export: id, offset: 0)))
+        let first = try await receiveReply(id: rid, timeout: options.requestTimeout)
+        guard case .getOK(let ok) = first else { throw unexpected(first) }
+        guard ok.offset == 0, ok.bytes >= 0 else { throw LinkClientError.protocolViolation("get_ok offset \(ok.offset), bytes \(ok.bytes)") }
+        var have: Int64 = 0
+        progress?(PullProgress(doneBytes: 0, totalBytes: ok.bytes))
+        while have < ok.bytes {
+            let frame = try await receiveFrame(timeout: options.requestTimeout)
+            switch frame {
+            case .data(let chunk):
+                guard have + Int64(chunk.count) <= ok.bytes else { throw LinkClientError.protocolViolation("more data than get_ok announced") }
+                do { try handle.write(contentsOf: chunk) } catch { throw LinkClientError.io("write failed: \(error)") }
+                have += Int64(chunk.count)
+                progress?(PullProgress(doneBytes: have, totalBytes: ok.bytes))
+            case .json(let json):
+                throw failure(for: try decode(json), re: rid)
+            }
+        }
+        let last = try await receiveReply(id: rid, timeout: options.requestTimeout)
+        guard case .getEnd(let end) = last else { throw unexpected(last) }
+        do {
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            throw LinkClientError.io("cannot finish \(id)")
+        }
+        let actual: String
+        do { actual = try FileHash.sha256(of: partial) } catch { throw LinkClientError.io("cannot hash \(id)") }
+        guard actual == end.sha256 else { throw LinkClientError.shaMismatch(path: id, expected: end.sha256, actual: actual) }
+        for n in 1...9999 {
+            let dest = folder.appendingPathComponent(DirectoryLinkReceiver.candidate(id, n))
+            if fm.fileExists(atPath: dest.path) { continue }
+            do {
+                try fm.moveItem(at: partial, to: dest)
+            } catch {
+                throw LinkClientError.io("cannot move \(dest.lastPathComponent) into place")
+            }
+            finished = true
+            return dest
+        }
+        throw LinkClientError.io("no free name for \(id) in \(folder.lastPathComponent)")
+    }
+
+    /// `put_begin`; the phone may hash staged files before it answers, so this waits as long as
+    /// `manifest`.
+    func putBegin(kind: PushKind, name: String, files: [FileEntry]) async throws -> PutBeginOK {
+        let total = files.reduce(Int64(0)) { $0 + $1.bytes }
+        let reply = try await request(timeout: options.manifestTimeout) {
+            .putBegin(PutBegin(id: $0, kind: kind, name: name, totalBytes: total, files: files))
+        }
+        guard case .putBeginOK(let m) = reply else { throw unexpected(reply) }
+        guard Hex.isLowerHex(m.token, count: 32) else { throw LinkClientError.protocolViolation("bad token") }
+        return m
+    }
+
+    /// `put` from `offset`, the data frames (at most `max_chunk` each) read from `source`, then
+    /// `put_end`, as one exchange. `progress` gets the file bytes sent so far.
+    func putFile(token: String, entry: FileEntry, source: URL, offset: Int64, progress: ((Int64) -> Void)? = nil) async throws {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: source)
+            try handle.seek(toOffset: UInt64(offset))
+        } catch {
+            throw LinkClientError.io("cannot read \(entry.path)")
+        }
+        defer { try? handle.close() }
+        await acquire()
+        defer { release() }
+        let id = takeID()
+        try await sendMessage(.put(PutRequest(id: id, token: token, path: entry.path, offset: offset)))
+        let ok = try await receiveReply(id: id, timeout: options.requestTimeout)
+        guard case .putOK = ok else { throw unexpected(ok) }
+        var at = offset
+        let chunkSize = Int64(max(1, peer.maxChunk))
+        while at < entry.bytes {
+            let chunk: Data
+            do { chunk = try handle.read(upToCount: Int(min(chunkSize, entry.bytes - at))) ?? Data() } catch { chunk = Data() }
+            if chunk.isEmpty {
+                // The phone still waits for data; this connection cannot carry another request.
+                abandon()
+                throw LinkClientError.io("\(entry.path) changed while it was being sent")
+            }
+            try await sendFrame(.data(chunk))
+            at += Int64(chunk.count)
+            progress?(at)
+        }
+        let endID = takeID()
+        try await sendMessage(.putEnd(PutEnd(id: endID, token: token, path: entry.path)))
+        let end = try await receiveReply(id: endID, timeout: options.manifestTimeout)
+        guard case .putEndOK = end else { throw unexpected(end) }
+    }
+
+    /// `put_commit`: the phone lands the verified files.
+    func putCommit(token: String) async throws -> PutCommitOK {
+        let reply = try await request(timeout: options.manifestTimeout) { .putCommit(PutCommit(id: $0, token: token)) }
+        guard case .putCommitOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    /// `put_cancel`: the phone deletes what it staged for `token`.
+    public func putCancel(token: String) async throws {
+        let reply = try await request(timeout: options.requestTimeout) { .putCancel(PutCancel(id: $0, token: token)) }
+        guard case .putCancelOK = reply else { throw unexpected(reply) }
+    }
+
     /// Says `bye{reason}` (when given) and closes. Closing is how a pull is cancelled.
     public func close(reason: ByeReason? = .done) async {
         guard !closed else { return }
@@ -307,6 +450,28 @@ public actor LinkClient {
             throw LinkClientError.transport(e)
         }
         lastActivity = .now
+    }
+
+    private func sendFrame(_ f: Frame) async throws {
+        guard !closed else { throw LinkClientError.transport(.closed) }
+        do {
+            try await conn.send(f)
+        } catch let e as LinkTransportError {
+            throw LinkClientError.transport(e)
+        }
+        lastActivity = .now
+    }
+
+    private func abandon() {
+        closed = true
+        pingTask?.cancel()
+        conn.cancel()
+    }
+
+    static func volumeFreeSpace(_ url: URL) -> Int64? {
+        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let n = v?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
+        return v?.volumeAvailableCapacity.map(Int64.init)
     }
 
     private func receiveFrame(timeout: Duration) async throws -> Frame {

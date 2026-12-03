@@ -84,6 +84,19 @@ public actor LinkCompanion {
                 return log("pull without device, project or dest")
             }
             pullStart(device: device, project: project, dest: dest)
+        case "exports":
+            guard let device = cmd["device"]?.string else { return log("exports without device") }
+            Task { await self.exports(device: device) }
+        case "pull_export":
+            guard let device = cmd["device"]?.string, let export = cmd["export"]?.string, let dest = cmd["dest"]?.string else {
+                return log("pull_export without device, export or dest")
+            }
+            pullExportStart(device: device, export: export, dest: dest)
+        case "push":
+            guard let device = cmd["device"]?.string, let path = cmd["path"]?.string, let kind = cmd["kind"]?.string else {
+                return log("push without device, path or kind")
+            }
+            pushStart(device: device, path: path, kind: kind)
         case "cancel": await cancelPull()
         case "forget":
             guard let device = cmd["device"]?.string else { return log("forget without device") }
@@ -289,7 +302,7 @@ public actor LinkCompanion {
             return
         }
         pull?.connection = connection
-        let meter = ProgressMeter(project: project, interval: config.progressInterval, emit: emit)
+        let meter = ProgressMeter("project", project, interval: config.progressInterval, emit: emit)
         do {
             let m = try await connection.pull(project: project, into: dest) { p in meter.report(p) }
             do { try await connection.done(project: project, rev: m.rev) } catch { log("done not acknowledged: \(Self.failure(error).code)") }
@@ -310,6 +323,117 @@ public actor LinkCompanion {
         guard pull != nil else { return }
         pull?.canceled = true
         if let c = pull?.connection { await c.close(reason: .user) }
+    }
+
+    // MARK: - Exports and push (ADR-074)
+
+    private func exports(device: String) async {
+        func failed(_ code: String, _ message: String) {
+            emit(["ev": "exports", "device": .string(device), "exports": [], "error": ["code": .string(code), "message": .string(message)]])
+        }
+        guard case .found(let endpoint, let key) = route(device) else {
+            if case .failed(let code, let message) = route(device) { failed(code, message) }
+            return
+        }
+        let connection: any LinkConnection
+        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+            let f = Self.failure(error)
+            return failed(f.code, f.message)
+        }
+        do {
+            let list = try await connection.exports()
+            await connection.close(reason: .done)
+            emit(["ev": "exports", "device": .string(device), "exports": try JSONValue.from(list)])
+        } catch {
+            await connection.close(reason: nil)
+            let f = Self.failure(error)
+            failed(f.code, f.message)
+        }
+    }
+
+    private func pullExportStart(device: String, export: String, dest: String) {
+        let failed: Failed = { code, message, resumable in
+            ["ev": "pull_failed", "export": .string(export), "code": .string(code), "message": .string(message), "resumable": .bool(resumable)]
+        }
+        guard dest.hasPrefix("/") else { return emit(failed("bad_request", "dest must be an absolute path", false)) }
+        let folder = URL(fileURLWithPath: dest)
+        transferStart(label: export, device: device, failed: failed, meter: ("export", export)) { connection, meter in
+            let file = try await connection.pullExport(id: export, to: folder) { p in meter.report(p) }
+            return ["ev": "pull_done", "export": .string(export), "dest": .string(folder.path), "path": .string(file.path)]
+        }
+    }
+
+    private func pushStart(device: String, path: String, kind: String) {
+        let failed: Failed = { code, message, resumable in
+            [
+                "ev": "push_failed", "device": .string(device), "path": .string(path), "code": .string(code), "message": .string(message),
+                "resumable": .bool(resumable),
+            ]
+        }
+        let pushKind = PushKind(rawValue: kind)
+        guard pushKind == .project || pushKind == .export else { return emit(failed("bad_request", "kind must be project or export", false)) }
+        guard path.hasPrefix("/") else { return emit(failed("bad_request", "path must be absolute", false)) }
+        let source = URL(fileURLWithPath: path)
+        transferStart(label: path, device: device, failed: failed, meter: ("push", path)) { connection, meter in
+            let landed = try await connection.push(kind: pushKind, source: source) { p in meter.report(p) }
+            return [
+                "ev": "push_done", "device": .string(device), "path": .string(path), "name": .string(landed.name),
+                "already": .bool(landed.already),
+            ]
+        }
+    }
+
+    typealias Failed = @Sendable (_ code: String, _ message: String, _ resumable: Bool) -> JSONValue
+
+    /// Runs one transfer in the single transfer slot that `pull` uses: `cancel` stops it and any
+    /// other transfer meanwhile answers `busy`.
+    private func transferStart(
+        label: String, device: String, failed: @escaping Failed, meter: (field: String, value: String),
+        work: @escaping @Sendable (any LinkConnection, ProgressMeter) async throws -> JSONValue
+    ) {
+        guard pull == nil else { return emit(failed("busy", "another copy is running", true)) }
+        pullGeneration += 1
+        let generation = pullGeneration
+        let progress = ProgressMeter(meter.field, meter.value, interval: config.progressInterval, emit: emit)
+        let task = Task { await self.runTransfer(device: device, generation: generation, failed: failed, meter: progress, work: work) }
+        pull = (label, task, nil, false)
+    }
+
+    private func runTransfer(
+        device: String, generation: Int, failed: Failed, meter: ProgressMeter,
+        work: @Sendable (any LinkConnection, ProgressMeter) async throws -> JSONValue
+    ) async {
+        defer { if pullGeneration == generation { pull = nil } }
+        let route = route(device)
+        guard case .found(let endpoint, let key) = route else {
+            if case .failed(let code, let message) = route { emit(failed(code, message, code == "offline")) }
+            return
+        }
+        let connection: any LinkConnection
+        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+            let f = Self.failure(error)
+            emit(failed(f.code, f.message, f.resumable))
+            return
+        }
+        guard pull != nil, pullGeneration == generation, pull?.canceled == false else {
+            await connection.close(reason: .user)
+            emit(failed("canceled", "canceled", true))
+            return
+        }
+        pull?.connection = connection
+        do {
+            let done = try await work(connection, meter)
+            await connection.close(reason: .done)
+            emit(done)
+        } catch {
+            await connection.close(reason: nil)
+            if pull?.canceled == true {
+                emit(failed("canceled", "canceled", true))
+            } else {
+                let f = Self.failure(error)
+                emit(failed(f.code, f.message, f.resumable))
+            }
+        }
     }
 
     static func pullFailed(_ project: String, code: String, message: String, resumable: Bool) -> JSONValue {
@@ -432,18 +556,21 @@ public actor LinkCompanion {
     }
 }
 
-/// Turns pull progress into `progress` events, at most one per `interval`.
+/// Turns transfer progress into `progress` events, at most one per `interval`. `field` names what
+/// moves: `project`, `export` or `push`.
 final class ProgressMeter: @unchecked Sendable {
     private let lock = NSLock()
-    private let project: String
+    private let field: String
+    private let value: String
     private let interval: Duration
     private let emit: LinkCompanion.Emit
     private let started = ContinuousClock.now
     private var startBytes: Int64?
     private var last: ContinuousClock.Instant?
 
-    init(project: String, interval: Duration, emit: @escaping LinkCompanion.Emit) {
-        self.project = project
+    init(_ field: String, _ value: String, interval: Duration, emit: @escaping LinkCompanion.Emit) {
+        self.field = field
+        self.value = value
         self.interval = interval
         self.emit = emit
     }
@@ -458,8 +585,7 @@ final class ProgressMeter: @unchecked Sendable {
             let moved = p.doneBytes - (startBytes ?? p.doneBytes)
             let bps = elapsed > 0 ? Int64(Double(moved) / elapsed) : 0
             return [
-                "ev": "progress", "project": .string(project), "done_bytes": .int(p.doneBytes), "total_bytes": .int(p.totalBytes),
-                "bps": .int(bps),
+                "ev": "progress", field: .string(value), "done_bytes": .int(p.doneBytes), "total_bytes": .int(p.totalBytes), "bps": .int(bps),
             ]
         }
         if let event { emit(event) }
