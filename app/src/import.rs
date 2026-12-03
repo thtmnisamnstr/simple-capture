@@ -376,11 +376,12 @@ mod tests {
         let root = Scratch::new();
         let part = staged(&root.0, "p1", b"frames");
         std::fs::write(part.join(MANIFEST), b"{}").expect("manifest");
-        let track = part.join("tracks/screen-000.mov");
         #[cfg(unix)]
         let ino = {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(&track).expect("meta").ino()
+            std::fs::metadata(part.join("tracks/screen-000.mov"))
+                .expect("meta")
+                .ino()
         };
         let dir = land(&part, &root.0, &origin("r1")).expect("landed");
         assert_eq!(
