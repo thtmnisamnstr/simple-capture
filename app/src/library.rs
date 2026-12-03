@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use sc_core::project::{ProjectState, ProjectV1};
 use serde::Serialize;
 
+/// The folder inside the Library where copied-in projects are staged before they land.
+pub const INCOMING: &str = ".sc-incoming";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectSummary {
     pub dir: PathBuf,
@@ -19,6 +22,10 @@ pub struct ProjectSummary {
     /// What the crash recovery dropped and noted, for recovered and damaged recordings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<serde_json::Value>,
+    /// Why the folder's project.json can't be read (damaged, or made by a newer version). Such a
+    /// folder is still listed so it can be shown in the file manager or moved to the Trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 fn folder_bytes(dir: &Path) -> u64 {
@@ -39,32 +46,88 @@ fn folder_bytes(dir: &Path) -> u64 {
     total
 }
 
-pub fn summarize(dir: &Path) -> Option<ProjectSummary> {
-    let p = ProjectV1::load(dir).ok()?;
-    let modified_s = std::fs::metadata(dir.join(ProjectV1::FILE_NAME))
+fn modified_s(path: &Path) -> u64 {
+    std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    Some(ProjectSummary {
+        .map_or(0, |d| d.as_secs())
+}
+
+pub fn summarize(dir: &Path) -> Option<ProjectSummary> {
+    ProjectV1::load(dir).ok().map(|p| summary_of(dir, &p))
+}
+
+fn summary_of(dir: &Path, p: &ProjectV1) -> ProjectSummary {
+    ProjectSummary {
         dir: dir.to_path_buf(),
         title: p.title.clone(),
         created_at: p.created_at.clone(),
         state: p.state,
         duration_ns: p.duration_ns(),
-        edited_ns: sc_player::timeline_doc(&p).duration(),
+        edited_ns: sc_player::timeline_doc(p).duration(),
         bytes: folder_bytes(dir),
         has_camera: p
             .recording
             .tracks
             .iter()
             .any(|t| t.kind == sc_core::project::TrackKind::Camera),
-        modified_s,
+        modified_s: modified_s(&dir.join(ProjectV1::FILE_NAME)),
         recovery: p.recording.extra.get("recovery").cloned(),
-    })
+        unreadable: None,
+    }
 }
 
-/// Every project folder directly inside `root`, newest first.
+/// Why `dir`'s project.json can't be loaded, in words for the Library.
+fn unreadable_reason(dir: &Path, err: &sc_core::Error) -> String {
+    let newer = std::fs::read(dir.join(ProjectV1::FILE_NAME))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("schema_version").and_then(serde_json::Value::as_u64))
+        .is_some_and(|v| v > u64::from(ProjectV1::SCHEMA_VERSION));
+    if newer {
+        "This recording was made by a newer version of simple-capture.".into()
+    } else if !dir.join(ProjectV1::FILE_NAME).is_file() {
+        "This recording has no project.json.".into()
+    } else {
+        format!("This recording can't be read: {err}")
+    }
+}
+
+/// A Library entry for a project folder that does not load: named after its folder, dated by
+/// its last change, with nothing to open.
+fn unreadable(dir: &Path, err: &sc_core::Error) -> ProjectSummary {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let modified = modified_s(dir);
+    let when = sc_core::folder::LocalDateTime::from_unix(i64::try_from(modified).unwrap_or(0), 0);
+    ProjectSummary {
+        dir: dir.to_path_buf(),
+        title: name
+            .strip_suffix(sc_core::folder::PROJECT_SUFFIX)
+            .unwrap_or(name)
+            .to_string(),
+        created_at: sc_core::folder::rfc3339(&when),
+        state: ProjectState::Damaged,
+        duration_ns: None,
+        edited_ns: 0,
+        bytes: folder_bytes(dir),
+        has_camera: false,
+        modified_s: modified,
+        recovery: None,
+        unreadable: Some(unreadable_reason(dir, err)),
+    }
+}
+
+/// [`summarize`], or an [`unreadable`] entry when the project does not load.
+fn summarize_any(dir: &Path) -> ProjectSummary {
+    match ProjectV1::load(dir) {
+        Ok(p) => summary_of(dir, &p),
+        Err(e) => unreadable(dir, &e),
+    }
+}
+
+/// Every project folder directly inside `root`, newest first, including folders whose project
+/// does not load (marked `unreadable`). The `.sc-incoming` staging folder is never listed.
 pub fn list(root: &Path) -> Vec<ProjectSummary> {
     let Ok(rd) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -72,18 +135,19 @@ pub fn list(root: &Path) -> Vec<ProjectSummary> {
     let mut out: Vec<ProjectSummary> = rd
         .flatten()
         .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
         .filter(|p| sc_core::folder::is_project_dir(p))
-        .filter_map(|p| summarize(&p))
+        .map(|p| summarize_any(&p))
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.dir.cmp(&a.dir)));
     out
 }
 
-/// The newest project that can be edited (not still recording).
+/// The newest project that can be edited (readable and not still recording).
 pub fn latest_editable(root: &Path) -> Option<PathBuf> {
     list(root)
         .into_iter()
-        .find(|s| s.state != ProjectState::Recording)
+        .find(|s| s.unreadable.is_none() && s.state != ProjectState::Recording)
         .map(|s| s.dir)
 }
 
@@ -136,4 +200,81 @@ pub fn project_in(root: &Path, name: &str) -> Option<std::path::PathBuf> {
     }
     let dir = root.join(name);
     (dir.parent() == Some(root) && sc_core::folder::is_project_dir(&dir)).then_some(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sc-library-{}", sc_core::ids::new_id()));
+        std::fs::create_dir_all(&d).expect("scratch");
+        d
+    }
+
+    fn project(root: &Path, name: &str, created_at: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut p = ProjectV1::new_recording(
+            sc_core::ids::new_id(),
+            "Fine".into(),
+            created_at.into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.state = ProjectState::Finalized;
+        p.save(&dir).expect("save");
+        dir
+    }
+
+    #[test]
+    fn folders_that_do_not_load_stay_listed_as_unreadable() {
+        let root = scratch();
+        let ok = project(
+            &root,
+            "2026-12-01 10.00.00 Fine.sc",
+            "2026-12-01T10:00:00+00:00",
+        );
+        let newer = root.join("2026-12-02 09.00.00 Newer.sc");
+        std::fs::create_dir_all(&newer).expect("newer");
+        std::fs::write(
+            newer.join(ProjectV1::FILE_NAME),
+            br#"{"schema_version": 2, "id": "x"}"#,
+        )
+        .expect("newer json");
+        let broken = root.join("Broken.sc");
+        std::fs::create_dir_all(&broken).expect("broken");
+        std::fs::write(broken.join(ProjectV1::FILE_NAME), b"{ not json").expect("broken json");
+        std::fs::create_dir_all(root.join(INCOMING).join("abc.part")).expect("incoming");
+        std::fs::write(root.join(INCOMING).join(ProjectV1::FILE_NAME), b"{}").expect("decoy");
+
+        let items = list(&root);
+        assert_eq!(items.len(), 3, "{items:?}");
+        let by = |d: &Path| items.iter().find(|i| i.dir == d).expect("listed");
+        assert_eq!(by(&ok).unreadable, None);
+        assert_eq!(
+            by(&newer).unreadable.as_deref(),
+            Some("This recording was made by a newer version of simple-capture.")
+        );
+        assert_eq!(by(&newer).title, "2026-12-02 09.00.00 Newer");
+        let b = by(&broken);
+        assert!(
+            b.unreadable
+                .as_deref()
+                .is_some_and(|w| w.starts_with("This recording can't be read")),
+            "{b:?}"
+        );
+        assert_eq!(b.title, "Broken");
+        assert!(b.bytes > 0);
+        let json = serde_json::to_value(b).expect("json");
+        assert!(json["unreadable"].is_string());
+        assert!(
+            serde_json::to_value(by(&ok))
+                .expect("json")
+                .get("unreadable")
+                .is_none()
+        );
+        assert_eq!(latest_editable(&root), Some(ok));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

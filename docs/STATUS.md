@@ -29,7 +29,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D4.1 Package and protocol codec
 - [ ] D4.2 Transport
 - [ ] D4.3 Helper and Rust wrapper
-- [ ] D5.1 Damaged or newer projects stay visible
+- [x] D5.1 Damaged or newer projects stay visible: `cargo test -p simple-capture-core missing_files` and `-p simple-capture-app library:: editor::tests` pass (newer schema, broken JSON and `.sc-incoming` decoy; "This recording is missing files: …"); `pnpm --dir ui test` 63 passed, `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-068
 - [ ] D5.2 "Add from folder…"
 - [ ] D5.3 A phone-made fixture
 - [ ] D6.1 Bundle, sign, check
