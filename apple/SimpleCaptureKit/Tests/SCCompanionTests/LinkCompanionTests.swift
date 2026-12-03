@@ -1,0 +1,405 @@
+import CoreImage
+import Foundation
+import SCLink
+import SCLinkProtocol
+import XCTest
+
+@testable import SCCompanion
+
+/// The G.6 command handling, driven through a fake transport: no Bonjour, no sockets.
+final class LinkCompanionTests: XCTestCase {
+    var dir: URL!
+    var transport: FakeTransport!
+    var out: Output!
+
+    override func setUp() async throws {
+        dir = try T.tempDir()
+        transport = FakeTransport()
+        out = Output()
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    var stateDir: URL { dir.appendingPathComponent("state") }
+    var cacheDir: URL { dir.appendingPathComponent("cache") }
+
+    func companion(endpoint: UInt16? = nil, key: Data? = nil, tweak: (inout LinkCompanion.Configuration) -> Void = { _ in }) async
+        -> LinkCompanion
+    {
+        var config = LinkCompanion.Configuration(
+            stateDir: stateDir, cacheDir: cacheDir, endpoint: endpoint.map { .hostPort("127.0.0.1", $0) }, endpointKey: key)
+        tweak(&config)
+        let c = LinkCompanion(configuration: config, transport: transport, emit: out.emit)
+        await c.start()
+        return c
+    }
+
+    func send(_ c: LinkCompanion, _ v: JSONValue) async {
+        await c.handle(line: v.line())
+    }
+
+    /// A paired phone, online at 127.0.0.1:`port`.
+    func pairedPhone(port: UInt16 = 10) throws -> FakePhone {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[port] = phone }
+        try PeerStore(directory: stateDir).save(
+            Peer(deviceID: phone.hello.deviceID, deviceName: phone.hello.deviceName, model: phone.hello.model, key: phone.key))
+        return phone
+    }
+
+    func announce(_ phone: FakePhone, port: UInt16, pairing: Bool = false, name: String = "Test iPhone") {
+        transport.send(
+            .services([
+                DiscoveredService(
+                    name: name, id: String(phone.hello.deviceID.prefix(8)), pairing: pairing, endpoint: .hostPort("127.0.0.1", port))
+            ]))
+    }
+
+    func assertNoSecrets(_ secrets: [Data], file: StaticString = #filePath, line: UInt = #line) {
+        let text = out.lines
+        for s in secrets {
+            for form in [Hex.encode(s), s.base64EncodedString(), Base64URL.encode(s)] {
+                XCTAssertFalse(text.contains(form), "a key appeared in the output", file: file, line: line)
+            }
+        }
+    }
+
+    // MARK: -
+
+    func testReadyComesFirst() async throws {
+        _ = await companion()
+        XCTAssertEqual(out.all.first, ["ev": "ready", "v": 1])
+    }
+
+    func testBrowseReportsStateAndPairedDevicesOnline() async throws {
+        let phone = try pairedPhone(port: 10)
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        XCTAssertEqual(transport.browses.get.count, 1)
+        transport.send(.state(.ready))
+        try await out.wait("state")
+        XCTAssertEqual(out.named("state").last, ["ev": "state", "browse": "ready"])
+
+        announce(phone, port: 10)
+        let devices = try await out.wait("devices")
+        XCTAssertEqual(
+            devices,
+            [
+                "ev": "devices",
+                "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": true]],
+            ])
+        transport.send(.services([]))
+        let gone = try await out.wait("devices", count: 2)
+        XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": false]])
+
+        await send(c, ["cmd": "browse_start"])
+        XCTAssertEqual(transport.browses.get.count, 1, "a second browse_start reuses the browser")
+        await c.shutdown()
+        XCTAssertTrue(transport.browses.get[0].stopped.get)
+    }
+
+    func testBrowseDeniedAndFailed() async throws {
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        transport.send(.state(.denied))
+        try await out.wait("state")
+        transport.send(.state(.failed("boom")))
+        try await out.wait("state", count: 2)
+        XCTAssertEqual(out.named("state"), [["ev": "state", "browse": "denied"], ["ev": "state", "browse": "failed"]])
+    }
+
+    func testEndpointModeNeverBrowses() async throws {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[20] = phone }
+        let c = await companion(endpoint: 20, key: phone.key)
+        await send(c, ["cmd": "browse_start"])
+        let devices = try await out.wait("devices")
+        XCTAssertEqual(transport.browses.get.count, 0)
+        XCTAssertEqual(out.named("state"), [["ev": "state", "browse": "ready"]])
+        XCTAssertEqual(devices["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": true]])
+        await send(c, ["cmd": "pair_begin", "mac_name": "Studio"])
+        try await out.wait("pair_qr")
+        await send(c, ["cmd": "pair_cancel"])
+        XCTAssertEqual(transport.browses.get.count, 0, "pairing in endpoint mode does not browse either")
+    }
+
+    func testListWritesPostersAndPassesProjectsThrough() async throws {
+        let phone = try pairedPhone(port: 11)
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3])
+        phone.projects = [T.summary("p1", poster: jpeg), T.summary("p2")]
+        phone.posters = ["p1": jpeg]
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        announce(phone, port: 11)
+        try await out.wait("devices")
+
+        await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
+        let ev = try await out.wait("projects")
+        XCTAssertEqual(ev["device"]?.string, phone.hello.deviceID)
+        XCTAssertNil(ev["error"])
+        XCTAssertEqual(ev["projects"], try JSONValue.from(phone.projects))
+        let posterDir = try XCTUnwrap(ev["poster_dir"]?.string)
+        XCTAssertEqual(posterDir, cacheDir.appendingPathComponent("posters/\(phone.hello.deviceID)").path)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: posterDir).appendingPathComponent("p1.jpg")), jpeg)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: posterDir).appendingPathComponent("p2.jpg").path))
+        XCTAssertEqual(phone.closeReasons.get, [.done])
+    }
+
+    func testListFailures() async throws {
+        let phone = try pairedPhone(port: 12)
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
+        var ev = try await out.wait("projects")
+        XCTAssertEqual(ev["error"]?["code"], "offline")
+        XCTAssertEqual(ev["projects"], [])
+
+        await send(c, ["cmd": "list", "device": "ffff0000"])
+        ev = try await out.wait("projects", count: 2)
+        XCTAssertEqual(ev["error"]?["code"], "unknown_device")
+    }
+
+    func testPullReportsThrottledProgressThenDone() async throws {
+        let phone = try pairedPhone(port: 13)
+        phone.files = ["p1": ["tracks/screen.mp4": Data(repeating: 1, count: 5000), "project.json": Data("{}".utf8)]]
+        phone.progressSteps = 60
+        phone.stepPause = .milliseconds(10)
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        announce(phone, port: 13)
+        try await out.wait("devices")
+        let dest = dir.appendingPathComponent("lib/.sc-incoming/p1.part")
+        let started = ContinuousClock.now
+        await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p1", "dest": .string(dest.path)])
+        let done = try await out.wait("pull_done", timeout: .seconds(10))
+        let elapsed = ContinuousClock.now - started
+        XCTAssertEqual(done["project"], "p1")
+        XCTAssertEqual(done["dest"]?.string, dest.path)
+        XCTAssertEqual(done["rev"]?.string?.count, 64)
+        XCTAssertEqual(phone.doneCalls.get, ["p1@\(done["rev"]!.string!)"])
+        XCTAssertEqual(phone.closeReasons.get.last, .done)
+        XCTAssertEqual(try Data(contentsOf: dest.appendingPathComponent("tracks/screen.mp4")), Data(repeating: 1, count: 5000))
+
+        let progress = out.timed.filter { $0.value["ev"]?.string == "progress" }
+        XCTAssertGreaterThanOrEqual(progress.count, 2)
+        for (a, b) in zip(progress, progress.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(b.at - a.at, .milliseconds(250), "more than four progress events a second")
+        }
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        XCTAssertLessThanOrEqual(Double(progress.count), seconds * 4 + 1)
+        let first = progress[0].value
+        XCTAssertEqual(first["project"], "p1")
+        XCTAssertEqual(first["total_bytes"], 5002)
+        XCTAssertNotNil(first["bps"]?.int)
+        XCTAssertNotNil(first["done_bytes"]?.int)
+    }
+
+    func testPullFailuresMapToCodes() async throws {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[14] = phone }
+        phone.files = ["p1": ["project.json": Data("{}".utf8)]]
+        let c = await companion(endpoint: 14, key: phone.key)
+        let dest = dir.appendingPathComponent("p1.part").path
+
+        let cases: [(any Error, String, Bool)] = [
+            (LinkClientError.peerBye(.background), "background", true),
+            (LinkClientError.remote(.notFound, "gone"), "not_found", false),
+            (LinkClientError.remote(.notReady, "recording"), "not_ready", true),
+            (LinkClientError.transport(.timeout), "io", true),
+            (LinkClientError.insufficientSpace(needed: 10, available: 1), "no_space", true),
+            (LinkClientError.protocolViolation("bad"), "bad_request", false),
+        ]
+        for (i, (error, code, resumable)) in cases.enumerated() {
+            phone.pullError = error
+            await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p1", "dest": .string(dest)])
+            let ev = try await out.wait("pull_failed", count: i + 1)
+            XCTAssertEqual(ev["code"]?.string, code, "\(error)")
+            XCTAssertEqual(ev["resumable"], .bool(resumable), "\(error)")
+            XCTAssertEqual(ev["project"], "p1")
+            XCTAssertNotNil(ev["message"]?.string)
+        }
+        XCTAssertEqual(phone.doneCalls.get, [])
+
+        await send(c, ["cmd": "pull", "device": "x", "project": "p1", "dest": "relative/p1.part"])
+        let bad = try await out.wait("pull_failed", count: cases.count + 1)
+        XCTAssertEqual(bad["code"], "bad_request")
+    }
+
+    func testWrongKeyAndUnknownDevice() async throws {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[15] = phone }
+        let c = await companion(endpoint: 15, key: Data(repeating: 9, count: 32))
+        await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p1", "dest": .string(dir.path + "/p1.part")])
+        let ev = try await out.wait("pull_failed")
+        XCTAssertEqual(ev["code"], "offline")
+
+        let bonjour = await companion()
+        await send(bonjour, ["cmd": "pull", "device": "0000aaaa", "project": "p1", "dest": .string(dir.path + "/p1.part")])
+        let unknown = try await out.wait("pull_failed", count: 2)
+        XCTAssertEqual(unknown["code"], "unknown_device")
+        XCTAssertEqual(unknown["resumable"], false)
+    }
+
+    func testCancelStopsTheRunningPullAndASecondPullIsBusy() async throws {
+        let phone = FakePhone()
+        phone.files = ["p1": ["project.json": Data("{}".utf8)]]
+        phone.holdPull = true
+        transport.phones.mutate { $0[16] = phone }
+        let c = await companion(endpoint: 16, key: phone.key)
+        let dest = dir.appendingPathComponent("p1.part").path
+        await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p1", "dest": .string(dest)])
+        try await out.wait("progress")
+        await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p2", "dest": .string(dest)])
+        let busy = try await out.wait("pull_failed")
+        XCTAssertEqual(busy["code"], "busy")
+        XCTAssertEqual(busy["project"], "p2")
+
+        await send(c, ["cmd": "cancel"])
+        let canceled = try await out.wait("pull_failed", count: 2)
+        XCTAssertEqual(canceled["code"], "canceled")
+        XCTAssertEqual(canceled["project"], "p1")
+        XCTAssertEqual(canceled["resumable"], true)
+        XCTAssertEqual(phone.closeReasons.get.first, .user)
+
+        phone.holdPull = false
+        await send(c, ["cmd": "pull", "device": .string(phone.hello.deviceID), "project": "p1", "dest": .string(dest)])
+        try await out.wait("pull_done")
+    }
+
+    func testForgetRemovesThePeer() async throws {
+        let phone = try pairedPhone(port: 17)
+        let c = await companion()
+        await send(c, ["cmd": "forget", "device": .string(phone.hello.deviceID)])
+        let ev = try await out.wait("devices")
+        XCTAssertEqual(ev["devices"], [])
+        XCTAssertEqual(try PeerStore(directory: stateDir).load(), [])
+    }
+
+    func testPairingShowsAQRCodeAndSavesThePhone() async throws {
+        let phone = FakePhone(deviceID: "5eed5eed00000000000000000000abcd", name: "New iPhone", key: Data((0..<32).map { UInt8($0) }))
+        let shown = Locked<PairingCode?>(nil)
+        let c = await companion { $0.pairRetry = .milliseconds(20) }
+        await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
+        let qr = try await out.wait("pair_qr")
+        XCTAssertEqual(qr["expires_s"], 120)
+        guard case .array(let rowValues)? = qr["rows"] else { return XCTFail("no rows") }
+        let rows = rowValues.compactMap(\.string)
+        XCTAssertEqual(rows.count, rowValues.count)
+        XCTAssertTrue(rows.allSatisfy { $0.count == rows.count && $0.allSatisfy { $0 == "0" || $0 == "1" } })
+        XCTAssertEqual((rows.count - 17) % 4, 0, "a QR code is 17 + 4n modules wide")
+        XCTAssertEqual(transport.browses.get.count, 1, "pairing browses for pair=1 services")
+
+        let text = try XCTUnwrap(QRDecode.text(rows))
+        let code = try PairingCode.parse(text)
+        XCTAssertEqual(code.macName, "Gavin's MacBook")
+        let macID = try String(contentsOf: stateDir.appendingPathComponent("mac_id"), encoding: .utf8)
+        XCTAssertEqual(code.macID, macID)
+
+        // Another phone in pairing mode that did not scan this code is refused once and not retried.
+        let stranger = FakePhone(deviceID: "dddd0000000000000000000000000000")
+        let nobody: @Sendable () -> PairingCode? = { nil }
+        transport.pairing.mutate { $0[31] = (stranger, nobody) }
+        transport.send(
+            .services([DiscoveredService(name: "Stranger", id: "dddd0000", pairing: true, endpoint: .hostPort("127.0.0.1", 31))]))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(transport.pairAttempts.get, [31])
+
+        shown.mutate { $0 = code }
+        let scanned: @Sendable () -> PairingCode? = { shown.get }
+        transport.pairing.mutate { $0[30] = (phone, scanned) }
+        transport.send(
+            .services([
+                DiscoveredService(name: "Stranger", id: "dddd0000", pairing: true, endpoint: .hostPort("127.0.0.1", 31)),
+                DiscoveredService(name: "New iPhone", id: "5eed5eed", pairing: true, endpoint: .hostPort("127.0.0.1", 30)),
+            ]))
+        let paired = try await out.wait("paired")
+        XCTAssertEqual(paired, ["ev": "paired", "device": "5eed5eed00000000000000000000abcd"])
+        XCTAssertEqual(try PeerStore(directory: stateDir).load().map(\.key), [phone.key])
+        var afterPairing: JSONValue?
+        for _ in 0..<200 where afterPairing == nil {
+            afterPairing = out.all.drop { $0["ev"]?.string != "paired" }.first { $0["ev"]?.string == "devices" }
+            if afterPairing == nil { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        XCTAssertEqual(
+            afterPairing?["devices"], [["id": "5eed5eed00000000000000000000abcd", "name": "New iPhone", "model": "iPhone18,1", "online": false]])
+        XCTAssertEqual(out.named("pair_failed"), [])
+        assertNoSecrets([phone.key, code.secret])
+
+        // The same mac_id next time.
+        await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
+        let again = try await out.wait("pair_qr", count: 2)
+        guard case .array(let r2)? = again["rows"] else { return XCTFail("no rows") }
+        let code2 = try PairingCode.parse(try XCTUnwrap(QRDecode.text(r2.compactMap(\.string))))
+        XCTAssertEqual(code2.macID, code.macID)
+        XCTAssertNotEqual(code2.secret, code.secret, "every pairing gets a new secret")
+        await send(c, ["cmd": "pair_cancel"])
+        let canceled = try await out.wait("pair_failed")
+        XCTAssertEqual(canceled, ["ev": "pair_failed", "code": "canceled"])
+    }
+
+    func testPairingExpires() async throws {
+        let c = await companion {
+            $0.pairLifetime = .milliseconds(200)
+            $0.pairRetry = .milliseconds(20)
+        }
+        await send(c, ["cmd": "pair_begin", "mac_name": "Mac"])
+        let qr = try await out.wait("pair_qr")
+        XCTAssertEqual(qr["expires_s"], 0)
+        let failed = try await out.wait("pair_failed", timeout: .seconds(3))
+        XCTAssertEqual(failed, ["ev": "pair_failed", "code": "expired"])
+        await send(c, ["cmd": "pair_cancel"])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(out.named("pair_failed").count, 1, "nothing to cancel once expired")
+    }
+
+    func testBadLinesAreSkipped() async throws {
+        let c = await companion()
+        await c.handle(line: Data("not json".utf8))
+        await c.handle(line: Data("[1,2]".utf8))
+        await send(c, ["cmd": "no_such_command"])
+        await send(c, ["cmd": "list"])
+        await send(c, ["nocmd": 1])
+        await send(c, ["cmd": "forget", "device": "nobody"])
+        let ev = try await out.wait("devices")
+        XCTAssertEqual(ev["devices"], [])
+        XCTAssertEqual(out.all.count, 2, "only ready and devices:\n\(out.lines)")
+    }
+
+    func testSafeNames() {
+        XCTAssertEqual(LinkCompanion.safeName("a1b2-c3_d4"), "a1b2-c3_d4")
+        XCTAssertNil(LinkCompanion.safeName("../x"))
+        XCTAssertNil(LinkCompanion.safeName("a/b"))
+        XCTAssertNil(LinkCompanion.safeName(""))
+        XCTAssertNil(LinkCompanion.safeName("é"))
+    }
+}
+
+/// Reads a module matrix back with CoreImage's QR detector, so the test proves the rows scan.
+enum QRDecode {
+    static func text(_ rows: [String]) -> String? {
+        let n = rows.count
+        let scale = 8
+        let quiet = 4
+        let size = (n + 2 * quiet) * scale
+        var pixels = [UInt8](repeating: 255, count: size * size)
+        for (y, row) in rows.enumerated() {
+            for (x, c) in row.enumerated() where c == "1" {
+                for dy in 0..<scale {
+                    for dx in 0..<scale {
+                        pixels[((y + quiet) * scale + dy) * size + (x + quiet) * scale + dx] = 0
+                    }
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+            let cg = CGImage(
+                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: size, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil, shouldInterpolate: false,
+                intent: .defaultIntent)
+        else { return nil }
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        return (detector?.features(in: CIImage(cgImage: cg)).first as? CIQRCodeFeature)?.messageString
+    }
+}

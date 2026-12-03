@@ -1,15 +1,103 @@
 #if os(macOS)
 import Foundation
+import SCCompanion
+import SCLink
+import SCLinkProtocol
 
 let usage = """
     usage: sc-companion <command>
 
-    commands (docs/IOS_PLAN.md G.6, not built yet):
+    commands (docs/IOS_PLAN.md G.6):
       link --state-dir D --cache-dir C
-      transcribe --wav F --locale L --out J
-      locales
+          JSON lines on stdin and stdout; exits within a second of stdin closing.
+          Test hooks: SC_LINK_ENDPOINT=HOST:PORT (no Bonjour) and SC_LINK_KEY=<64 hex digits>.
 
     """
-FileHandle.standardError.write(Data(usage.utf8))
-exit(2)
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("sc-companion: \(message)\n\n\(usage)".utf8))
+    exit(2)
+}
+
+let output = NSLock()
+
+func emitLine(_ v: JSONValue) {
+    var line = v.line()
+    line.append(0x0A)
+    output.withLock { FileHandle.standardOutput.write(line) }
+}
+
+func logLine(_ s: String) {
+    FileHandle.standardError.write(Data("sc-companion: \(s)\n".utf8))
+}
+
+/// stdin, one line at a time, ending when stdin closes.
+func stdinLines() -> AsyncStream<Data> {
+    AsyncStream { continuation in
+        let t = Thread {
+            var buffer = Data()
+            while true {
+                let chunk = FileHandle.standardInput.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    continuation.yield(buffer[buffer.startIndex..<nl])
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                }
+            }
+            continuation.finish()
+        }
+        t.start()
+    }
+}
+
+func runLink(_ args: ArraySlice<String>) async -> Never {
+    var args = args
+    var stateDir: String?
+    var cacheDir: String?
+    while let a = args.popFirst() {
+        switch a {
+        case "--state-dir": stateDir = args.popFirst()
+        case "--cache-dir": cacheDir = args.popFirst()
+        default: fail("unknown argument \(a)")
+        }
+    }
+    guard let stateDir, let cacheDir else { fail("link needs --state-dir and --cache-dir") }
+    var config = LinkCompanion.Configuration(stateDir: URL(fileURLWithPath: stateDir), cacheDir: URL(fileURLWithPath: cacheDir))
+    let env = ProcessInfo.processInfo.environment
+    if let e = env["SC_LINK_ENDPOINT"], !e.isEmpty {
+        guard let endpoint = LinkEndpoint.parse(e) else { fail("SC_LINK_ENDPOINT must be HOST:PORT") }
+        config.endpoint = endpoint
+    }
+    if let k = env["SC_LINK_KEY"], !k.isEmpty {
+        guard let key = Hex.decode(k), key.count == LinkConstants.keyLength else { fail("SC_LINK_KEY needs 64 hex digits") }
+        config.endpointKey = key
+    }
+    let companion = LinkCompanion(
+        configuration: config, transport: SystemLinkTransport(app: "sc-companion 1"), emit: emitLine, log: logLine)
+    await companion.start()
+    for await line in stdinLines() {
+        await companion.handle(line: line)
+    }
+    let watchdog = Thread {
+        Thread.sleep(forTimeInterval: 0.5)
+        exit(0)
+    }
+    watchdog.start()
+    await companion.shutdown()
+    exit(0)
+}
+
+func run() async {
+    var args = CommandLine.arguments.dropFirst()
+    switch args.popFirst() {
+    case "link": await runLink(args)
+    case "-h", "--help": print(usage, terminator: "")
+    default:
+        FileHandle.standardError.write(Data(usage.utf8))
+        exit(2)
+    }
+}
+
+await run()
 #endif

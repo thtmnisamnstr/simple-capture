@@ -1,0 +1,110 @@
+import Foundation
+import SCLink
+import SCLinkProtocol
+
+/// A phone seen on the network (or the `SC_LINK_ENDPOINT` test address).
+public struct DiscoveredService: Equatable, Sendable {
+    public var name: String
+    /// TXT `id`: the first eight hex digits of the phone's `device_id`.
+    public var id: String?
+    /// TXT `pair=1`.
+    public var pairing: Bool
+    public var endpoint: LinkEndpoint
+
+    public init(name: String, id: String?, pairing: Bool, endpoint: LinkEndpoint) {
+        self.name = name
+        self.id = id
+        self.pairing = pairing
+        self.endpoint = endpoint
+    }
+}
+
+public enum BrowseUpdate: Equatable, Sendable {
+    case state(LinkBrowser.State)
+    case services([DiscoveredService])
+}
+
+public protocol BrowseHandle: Sendable {
+    func stop()
+}
+
+/// One connection to a phone, opened with its link key.
+public protocol LinkConnection: Sendable {
+    var peer: HelloOK { get async }
+    func list() async throws -> [ProjectSummary]
+    /// Writes the phone's poster for `project` to `destination` (replacing it).
+    func poster(project: String, rev: String?, sha256: String, to destination: URL) async throws
+    func pull(project: String, into partDir: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> ManifestOK
+    func done(project: String, rev: String) async throws
+    func close(reason: ByeReason?) async
+}
+
+/// What the helper needs from the device link; tests swap in a fake.
+public protocol LinkTransport: Sendable {
+    /// Starts Bonjour browsing. Never called in `SC_LINK_ENDPOINT` mode.
+    func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle
+    func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection
+    /// G.5 pairing steps 3 and 4: `persist` runs before `pair_done` is sent.
+    func pair(
+        at endpoint: LinkEndpoint, code: PairingCode, handshakeTimeout: Duration,
+        persist: @escaping @Sendable (PairedPeer) async throws -> Void
+    ) async throws -> PairedPeer
+}
+
+/// The real transport: `LinkBrowser` and `LinkClient`.
+public struct SystemLinkTransport: LinkTransport {
+    public let options: LinkClient.Options
+
+    public init(app: String) {
+        options = LinkClient.Options(app: app)
+    }
+
+    private final class Browser: BrowseHandle {
+        let browser: LinkBrowser
+        init(_ b: LinkBrowser) { browser = b }
+        func stop() { browser.stop() }
+    }
+
+    public func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle {
+        let b = LinkBrowser(
+            onState: { onUpdate(.state($0)) },
+            onServices: { services in
+                onUpdate(
+                    .services(services.map { DiscoveredService(name: $0.name, id: $0.id, pairing: $0.pairing, endpoint: $0.endpoint) }))
+            })
+        b.start()
+        return Browser(b)
+    }
+
+    public func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection {
+        ClientConnection(client: try await LinkClient.connect(to: endpoint, key: key, options: options))
+    }
+
+    public func pair(
+        at endpoint: LinkEndpoint, code: PairingCode, handshakeTimeout: Duration,
+        persist: @escaping @Sendable (PairedPeer) async throws -> Void
+    ) async throws -> PairedPeer {
+        try await LinkClient.pair(at: endpoint, code: code, options: options, handshakeTimeout: handshakeTimeout, persist: persist)
+    }
+}
+
+struct ClientConnection: LinkConnection {
+    let client: LinkClient
+
+    var peer: HelloOK { get async { await client.peer } }
+
+    func list() async throws -> [ProjectSummary] { try await client.list() }
+
+    func poster(project: String, rev: String?, sha256: String, to destination: URL) async throws {
+        try? FileManager.default.removeItem(at: destination)
+        try await client.get(project: project, rev: rev ?? "", path: LinkConstants.posterPath, to: destination, expectedSHA256: sha256)
+    }
+
+    func pull(project: String, into partDir: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> ManifestOK {
+        try await client.pull(project: project, into: partDir, progress: progress)
+    }
+
+    func done(project: String, rev: String) async throws { try await client.done(project: project, rev: rev) }
+
+    func close(reason: ByeReason?) async { await client.close(reason: reason) }
+}
