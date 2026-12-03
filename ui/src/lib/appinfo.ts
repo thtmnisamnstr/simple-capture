@@ -49,7 +49,18 @@ export const appApi = {
   item: (name: string) => call<LibraryItem | null>('library_item', { name }),
   rename: (name: string, title: string) => call<{ dir: string }>('library_rename', { name, title }),
   exportFrom: (name: string) => call<null>('library_export', { name }),
+  /** Asks for a `.sc` folder and copies it into the Library; `null` when the person cancels. */
+  importFolder: () => call<{ dir: string } | null>('library_import'),
 };
+
+/** The Library footer button that copies a recording folder in. */
+export const ADD_FROM_FOLDER = 'Add from folder…';
+
+/** What the "Add from folder…" button does: the new recording's folder, or `null` when cancelled. */
+export async function addFromFolder(): Promise<string | null> {
+  const r = await appApi.importFolder();
+  return r?.dir ?? null;
+}
 
 export type LineKind = 'pass' | 'fail' | 'skip' | 'head' | 'info';
 

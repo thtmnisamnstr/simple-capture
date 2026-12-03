@@ -13,6 +13,7 @@ mod editor;
 mod editor_media;
 mod editor_render;
 mod exports;
+mod import;
 mod library;
 mod live;
 mod meter;

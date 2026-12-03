@@ -258,6 +258,7 @@ impl Core {
                 let to = self.rename_recording(&dir, title)?;
                 Ok(json!({ "dir": to }))
             }
+            "library_import" => self.library_import(),
             "library_export" => {
                 let dir = self.library_dir(args)?;
                 self.editor_open(&dir)?;
@@ -282,6 +283,32 @@ impl Core {
             return Err("This recording is still in progress.".into());
         }
         Ok(dir)
+    }
+
+    /// "Add from folder…": the person picks a `.sc` folder, which is copied into the Library
+    /// through `.sc-incoming` and landed (`import::import_folder`). `null` when they cancel.
+    fn library_import(&self) -> Reply {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.platform.desktop().choose_folder(Box::new(move |p| {
+            let _ = tx.send(p);
+        }));
+        let Some(src) = rx
+            .recv()
+            .map_err(|_| "the folder chooser went away".to_string())?
+        else {
+            return Ok(Value::Null);
+        };
+        let root = self.projects_dir();
+        let need = crate::import::project_bytes(&src)?;
+        if let Ok(free) = self.platform.free_disk_bytes(&root)
+            && need.saturating_add(need / 10) > free
+        {
+            return Err("There isn't enough free space for this recording.".into());
+        }
+        crate::import::sweep(&root);
+        let dir = crate::import::import_folder(&src, &root)?;
+        self.emit("library-changed", json!({}));
+        Ok(json!({ "dir": dir }))
     }
 
     fn diagnostics_run(self: &Arc<Self>) -> Reply {

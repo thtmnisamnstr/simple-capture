@@ -1633,6 +1633,8 @@ impl Core {
                 }
             }
             tracing::info!(swept, "stale .part sweep");
+            let incoming = crate::import::sweep(&self.projects_dir);
+            tracing::info!(incoming, "stale .sc-incoming sweep");
         }
         match self.platform.screen().displays() {
             Ok(displays) => {

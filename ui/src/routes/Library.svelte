@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api, errorText } from '../lib/api.ts';
   import {
+    ADD_FROM_FOLDER,
+    addFromFolder,
     appApi,
     clickSelect,
     folderName,
@@ -156,6 +158,17 @@
     });
   }
 
+  function addFolder() {
+    run(async () => {
+      const dir = await addFromFolder();
+      await load();
+      if (dir) {
+        selected = [dir];
+        anchor = dir;
+      }
+    });
+  }
+
   function focusSelect(el: HTMLInputElement) {
     el.focus();
     el.select();
@@ -281,6 +294,7 @@
   {/if}
 
   <footer>
+    <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
     {#if current?.unreadable}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
@@ -299,7 +313,7 @@
       <span class="caption sel tnum">{chosen.length} recordings · {formatBytes(chosen.reduce((n, i) => n + i.bytes, 0))}</span>
       <button disabled={busy || !chosen.some(trashable)} onclick={() => (confirming = chosen.filter(trashable))}><Icon name="trash" size={14} />Move {chosen.filter(trashable).length} to Trash</button>
     {:else}
-      <span class="caption muted">Select a recording. Double-click to edit it; click its name to rename it.</span>
+      <span class="caption muted sel">Select a recording. Double-click to edit it; click its name to rename it.</span>
     {/if}
   </footer>
 
@@ -502,6 +516,9 @@
     gap: 8px;
     padding: 10px 16px 12px;
     border-top: 1px solid var(--separator);
+  }
+  .add {
+    margin-right: 8px;
   }
   .sel {
     margin-right: auto;

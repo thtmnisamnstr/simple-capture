@@ -423,6 +423,12 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       it.dir = `${LIB_ROOT}/${it.dir.split('/').pop()!.slice(0, 19)} ${title}.sc`;
       return { dir: it.dir };
     }
+    case 'library_import': {
+      const it = libItem('2026-11-30 09.05.07', 'From the phone', 0.5, 12, true);
+      if (library.some((i) => i.dir === it.dir)) throw new Error('Already on this Mac');
+      library.push(it);
+      return { dir: it.dir };
+    }
     case 'library_trash': {
       const i = library.findIndex((x) => x.dir.endsWith(`/${String(a.name)}`));
       if (i >= 0) library.splice(i, 1);
