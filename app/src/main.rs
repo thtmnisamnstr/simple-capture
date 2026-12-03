@@ -185,11 +185,54 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         core.emit("notice", dto::hotkey_unavailable(&text));
     }
     signals::attach(core.clone());
+    #[cfg(target_os = "macos")]
+    spike_probe_link();
     let c = core.clone();
     std::thread::Builder::new()
         .name("launch-tasks".into())
         .spawn(move || c.launch_tasks())?;
     Ok(())
+}
+
+/// Spike D3.1 P3 only (branch spike/companion, never merged): with `SC_SPIKE_PROBE_LINK` set, runs
+/// the bundled `sc-companion probe-link` (Bonjour browse) and logs every line it prints. The
+/// helper exits when the app does, because its stdin closes.
+#[cfg(target_os = "macos")]
+fn spike_probe_link() {
+    use std::io::BufRead;
+    if std::env::var_os("SC_SPIKE_PROBE_LINK").is_none() {
+        return;
+    }
+    let Some(helper) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("sc-companion")))
+    else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("spike-probe-link".into())
+        .spawn(move || {
+            let child = std::process::Command::new(&helper)
+                .arg("probe-link")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("spike: cannot start {}: {e}", helper.display());
+                    return;
+                }
+            };
+            tracing::info!("spike: started {} probe-link", helper.display());
+            let _stdin = child.stdin.take();
+            if let Some(out) = child.stdout.take() {
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    tracing::info!("spike: probe-link: {line}");
+                }
+            }
+            tracing::info!("spike: probe-link exited: {:?}", child.wait());
+        });
 }
 
 /// A menu-bar app shows nothing when it starts, so the first launch and opening it again from

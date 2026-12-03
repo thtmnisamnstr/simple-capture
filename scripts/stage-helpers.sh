@@ -42,6 +42,11 @@ for h in "${helpers[@]}"; do
   fi
   cp "$SRC/$h$exe" "$BIN/sc-$h-$triple$exe"
 done
+if [ $mac = 1 ]; then
+  swift build -c release --arch arm64 --product sc-companion --package-path apple/SimpleCaptureKit >&2
+  cp "$(swift build -c release --arch arm64 --package-path apple/SimpleCaptureKit --show-bin-path)/sc-companion" \
+    "$BIN/sc-companion-$triple"
+fi
 rm -rf "$LIC" app/gen/licenses-mas
 mkdir -p "$LIC/helpers"
 cp LICENSE "$LIC/LICENSE"
