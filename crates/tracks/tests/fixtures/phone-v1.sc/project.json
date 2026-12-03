@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "id": "e07ebb39-102e-48f8-822e-3f9e86bed0c8",
+  "created_at": "2026-12-02T15:36:19-08:00",
+  "app_version": "0.1.0-test",
+  "state": "finalized",
+  "title": "Phone fixture",
+  "recording": {
+    "clock": "mach_host",
+    "start_host_ns": 1000000000,
+    "stop_host_ns": 3000000000,
+    "pauses": [],
+    "screen": {
+      "fps_requested": 30,
+      "resolution": "native",
+      "cursor": false,
+      "click_highlight": false,
+      "segments": [
+        {
+          "id": "s0",
+          "track_id": "screen-000",
+          "start_rec_ns": 0,
+          "end_rec_ns": 2000000000,
+          "start_reason": "record_start",
+          "end_reason": "record_stop",
+          "via": "own_chooser",
+          "source": {
+            "kind": "camera",
+            "device_id": "back-cam-uid",
+            "device_name": "Back Camera"
+          },
+          "frame_px": {
+            "w": 320,
+            "h": 180
+          },
+          "content_px": {
+            "x": 0,
+            "y": 0,
+            "w": 320,
+            "h": 180
+          }
+        }
+      ]
+    },
+    "tracks": [
+      {
+        "id": "screen-000",
+        "kind": "screen",
+        "segment_id": "s0",
+        "file": "tracks/screen-000.mov",
+        "container": "mov_fragmented",
+        "codec": "hevc",
+        "first_sample_offset_ns": 0,
+        "duration_ns": 2000000000,
+        "video": {
+          "size_px": {
+            "w": 320,
+            "h": 180
+          },
+          "nominal_fps": 30,
+          "vfr": true,
+          "keyframe_interval_s": 1.0,
+          "color": {
+            "primaries": "bt709",
+            "transfer": "bt709",
+            "matrix": "bt709",
+            "range": "limited"
+          }
+        },
+        "device": {
+          "name": "Back Camera",
+          "unique_id": "back-cam-uid"
+        },
+        "health": {
+          "frames": 60,
+          "dropped": 0,
+          "writer_not_ready": 0,
+          "gaps": []
+        },
+        "fragment_interval_s": 1.0
+      },
+      {
+        "id": "camera",
+        "kind": "camera",
+        "file": "tracks/camera.mov",
+        "container": "mov_fragmented",
+        "codec": "hevc",
+        "first_sample_offset_ns": 0,
+        "duration_ns": 2000000000,
+        "video": {
+          "size_px": {
+            "w": 320,
+            "h": 180
+          },
+          "nominal_fps": 30,
+          "vfr": true,
+          "keyframe_interval_s": 1.0,
+          "color": {
+            "primaries": "bt709",
+            "transfer": "bt709",
+            "matrix": "bt709",
+            "range": "limited"
+          }
+        },
+        "device": {
+          "name": "Front Camera",
+          "unique_id": "front-cam-uid"
+        },
+        "health": {
+          "frames": 57,
+          "dropped": 0,
+          "writer_not_ready": 0,
+          "gaps": []
+        },
+        "fragment_interval_s": 1.0
+      },
+      {
+        "id": "mic",
+        "kind": "mic",
+        "file": "tracks/mic.mov",
+        "container": "mov_fragmented",
+        "codec": "aac",
+        "first_sample_offset_ns": 0,
+        "duration_ns": 2000000000,
+        "audio": {
+          "sample_rate": 48000,
+          "channels": 1
+        },
+        "health": {
+          "frames": 95040,
+          "dropped": 0,
+          "writer_not_ready": 0,
+          "gaps": []
+        },
+        "fragment_interval_s": 1.0
+      }
+    ],
+    "system_audio": "off"
+  },
+  "camera_layout": {
+    "overlays": [
+      {
+        "id": "cam0",
+        "track_id": "camera",
+        "keyframes": [
+          {
+            "t_rec_ns": 0,
+            "visible": true,
+            "shape": "circle",
+            "corner_radius": 0.0,
+            "center_norm": {
+              "x": 0.91,
+              "y": 0.84
+            },
+            "size_norm": 0.26,
+            "zoom": 1.0,
+            "pan_norm": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "mirror": true,
+            "easing": "linear"
+          }
+        ]
+      }
+    ]
+  },
+  "edl": {
+    "clips": [
+      {
+        "id": "c0",
+        "src_in_rec_ns": 0,
+        "src_out_rec_ns": 2000000000,
+        "speed": {
+          "num": 1,
+          "den": 1
+        },
+        "muted": false
+      }
+    ]
+  },
+  "audio_mix": {
+    "mic": {
+      "gain_db": 0.0,
+      "muted": false
+    }
+  },
+  "text": [],
+  "output": {
+    "canvas": {
+      "aspect": "original",
+      "ratio": {
+        "num": 16,
+        "den": 9
+      },
+      "fit": "contain",
+      "background": {
+        "kind": "solid",
+        "color": [
+          0.07,
+          0.07,
+          0.08,
+          1.0
+        ]
+      }
+    }
+  },
+  "export_presets": {
+    "last_format": "mp4",
+    "per_format": {},
+    "named": []
+  },
+  "fonts": []
+}

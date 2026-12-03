@@ -1,5 +1,7 @@
 //! Reads helper-written tracks back through the FFmpeg helper: video as NV12 frames (frame `k`
-//! at `k / fps`, see `writer`), audio as interleaved f32 at any rate.
+//! at `k / fps`, see `writer`), audio as interleaved f32 at any rate. Tracks recorded by
+//! AVFoundation (`.mov`, from a Mac or an iPhone) run through FFmpeg's `fps` filter instead
+//! (ADR-070): they have a variable frame rate and their first frame need not be at 0.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -22,6 +24,8 @@ pub struct StreamInfo {
     pub size: Option<SizePx>,
     pub fps: Option<f64>,
     pub has_audio: bool,
+    /// The container's `start:` time, in ns (0 when absent).
+    pub start_ns: i64,
 }
 
 fn command(ffmpeg: &Path) -> Command {
@@ -50,14 +54,25 @@ fn parse_fps(line: &str) -> Option<f64> {
         .and_then(|p| p[0].parse().ok())
 }
 
+fn parse_start(line: &str) -> Option<i64> {
+    let (_, rest) = line.split_once("start: ")?;
+    let secs: f64 = rest.split(',').next()?.trim().parse().ok()?;
+    secs.is_finite().then(|| (secs * NS).round() as i64)
+}
+
 pub fn parse_info(stderr: &str) -> StreamInfo {
     let mut info = StreamInfo {
         size: None,
         fps: None,
         has_audio: false,
+        start_ns: 0,
     };
     for line in stderr.lines() {
         let line = line.trim();
+        if line.starts_with("Duration:") {
+            info.start_ns = parse_start(line).unwrap_or(0);
+            continue;
+        }
         if !line.starts_with("Stream #") {
             continue;
         }
@@ -198,6 +213,7 @@ pub struct HelperVideoReader {
     pipe: Pipe,
     size: SizePx,
     fps: f64,
+    start_ns: i64,
     next_index: u64,
 }
 
@@ -214,7 +230,7 @@ impl VideoReader for HelperVideoReader {
         let k = self.next_index;
         self.next_index += 1;
         Ok(Some(DecodedFrame {
-            file_ns: (k as f64 * NS / self.fps).round() as i64,
+            file_ns: self.start_ns + (k as f64 * NS / self.fps).round() as i64,
             frame: FrameBuffer(Arc::new(unpack_nv12(buf, self.size))),
         }))
     }
@@ -285,6 +301,13 @@ fn skip_wav_header(pipe: &mut Pipe) -> Result<()> {
     }
 }
 
+/// A `.mov` track was written by AVFoundation on a Mac or an iPhone, not by the helper.
+fn recorded_by_avfoundation(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mov"))
+}
+
 impl Decoder for HelperDecoder {
     fn open_video(&self, path: &Path) -> Result<Box<dyn VideoReader>> {
         self.open_video_at(path, 0)
@@ -296,15 +319,21 @@ impl Decoder for HelperDecoder {
             .size
             .ok_or_else(|| Error::Other(format!("{}: no video stream", path.display())))?;
         let fps = info.fps.filter(|f| *f > 0.0).unwrap_or(30.0);
-        let k = (from_file_ns.max(0) as f64 * fps / NS).floor() as u64;
+        let resample = recorded_by_avfoundation(path);
+        let start_ns = if resample { info.start_ns } else { 0 };
+        let k = ((from_file_ns - start_ns).max(0) as f64 * fps / NS + 1e-6).floor() as u64;
         let mut cmd = command(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-hwaccel", "auto"]);
         if k > 0 {
             cmd.args(["-ss", &format!("{:.6}", (k as f64 - 0.5) / fps)]);
         }
-        cmd.arg("-i").arg(path).args([
-            "-map",
-            "0:v:0",
+        cmd.arg("-i").arg(path).args(["-map", "0:v:0"]);
+        if resample {
+            // After a seek FFmpeg puts the `-ss` point at 0, so frame `k` sits half a frame in.
+            let first = if k > 0 { 0.5 / fps } else { 0.0 };
+            cmd.args(["-vf", &format!("fps={fps}:start_time={first:.9}")]);
+        }
+        cmd.args([
             "-fps_mode",
             "passthrough",
             "-f",
@@ -317,6 +346,7 @@ impl Decoder for HelperDecoder {
             pipe: Pipe::spawn(cmd)?,
             size,
             fps,
+            start_ns,
             next_index: k,
         }))
     }
@@ -409,6 +439,9 @@ mod tests {
         assert_eq!(i.size, Some(SizePx { w: 1920, h: 1080 }));
         assert_eq!(i.fps, Some(30.0));
         assert!(i.has_audio);
+        assert_eq!(i.start_ns, 0);
+        let mov = "  Duration: 00:00:01.90, start: 0.100000, bitrate: 130 kb/s\n  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 320x180, 118 kb/s, 30 fps, 30 tbr, 600 tbn, start 0.100000 (default)\n";
+        assert_eq!(parse_info(mov).start_ns, 100_000_000);
     }
 
     #[test]
