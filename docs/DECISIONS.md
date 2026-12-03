@@ -2327,3 +2327,68 @@ they are not a substitute for an M1 run.
   to the FFmpeg helpers only, requires `sc-companion` with no `NSURLSession`/`CFNetwork` imports,
   four signed executables and both Info.plist keys. The spike's `SC_SPIKE_PROBE_LINK` switch is
   never merged (the shipped app starts the helper only on `link_open`).
+
+## ADR-072: sc-companion link: details the plan leaves open
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D4.3; the integrator renumbers this entry if
+  another branch takes the number first).
+- **Context:** G.6 fixes the command and event names of `sc-companion link`, the test hooks and
+  the one-second exit. It leaves open the key that names a command, where the helper keeps its
+  state, how devices are listed, how connections are used, what a failed `list` or `pull` says,
+  how the QR matrix is shaped and how pairing picks a phone. D4.3 also needs the helper's logic
+  testable without a network.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (79 tests; 16 new in
+  `SCCompanionTests`: a fake transport for every command, the QR rows read back with CoreImage's
+  QR detector, and one loopback run of the real transport against an in-process `LinkServer`);
+  `cargo test --locked -p simple-capture-helpers` including `tests/companion_link.rs`, which
+  drives the built helper against `sc-link-fixture` through `SC_LINK_ENDPOINT`/`SC_LINK_KEY`,
+  pulls a project byte for byte and sees the helper exit within one second of stdin closing.
+- **Decision:**
+  - Commands are `{"cmd": NAME, ...}`; events are `{"ev": NAME, ...}`. Lines that are not JSON or
+    not a known command are skipped with a note on stderr. Nothing the helper writes to stdout or
+    stderr carries a link key, the QR secret or `peers.json`; the QR module matrix in `pair_qr`
+    is the one place the secret leaves the process, as G.5 step 1 intends.
+  - The logic lives in a library target `SCCompanion` (not a product) with a `LinkTransport`
+    protocol; the executable wires it to `LinkBrowser` and `LinkClient`. `SCCompanion` does not
+    import Network itself, so netcheck's rule (Network only under `Sources/SCLink`) still holds.
+  - `--state-dir` holds `peers.json` (through `PeerStore`, mode 0600) and `mac_id`, eight random
+    hex digits made on the first pairing and reused. The app passes `<app data dir>/link`.
+  - `devices` lists every paired phone by its full `device_id`, `online` when a Bonjour service
+    without `pair=1` advertises its TXT `id`. With `SC_LINK_ENDPOINT` the helper never browses:
+    `browse_start` reports `ready`, says `hello` once with `SC_LINK_KEY` and lists that phone as
+    online.
+  - Each `list` and `pull` opens its own TLS connection and closes it with `bye{done}`. A `list`
+    also fetches changed posters (`@poster`, checked against `poster.sha256`) to
+    `<cache-dir>/posters/<device>/<project id>.jpg` (ids that are not `[A-Za-z0-9_-]` get no
+    poster) and reports that folder as `poster_dir`. A failed `list` still sends `projects`, with
+    `projects: []` and `error{code,message}`.
+  - `pull.dest` is the `.part` folder the app chose. After every file is verified the helper
+    sends `done{project,rev}` and then `pull_done`. One pull runs at a time; another `pull`
+    answers `pull_failed{code:"busy"}`. `cancel` closes the connection (`bye{user}`) and answers
+    `pull_failed{code:"canceled"}`.
+  - `pull_failed{project,code,message,resumable}` codes are the G.5 error codes plus
+    `background` (the phone left the foreground), `offline` (no connection; a wrong key ends
+    here too), `no_space` and `unknown_device`. `resumable` means the `.part` folder was kept and
+    a retry continues from it.
+  - `progress` events are at least 250 ms apart; `bps` is bytes moved in this run over its
+    elapsed time.
+  - `pair_begin` makes a new 32-byte secret (CryptoKit) every time and answers
+    `pair_qr{rows, expires_s}`: `CIQRCodeGenerator` at correction level M, one string of `0`/`1`
+    per row, quiet zone removed (the UI draws its own). The helper tries services with `pair=1`
+    (at most 8, 5 s handshake each), never retries one that refused until it disappears, and
+    looks again every second. `pair_failed{code}` is `expired`, `canceled` (after
+    `pair_cancel`) or `internal`. With `SC_LINK_ENDPOINT` it tries that address every second.
+  - When stdin closes the helper closes any connection and exits, with a 0.5 s cap.
+  - Rust: `HelperKind::Companion` (`companion`, `SC_COMPANION`, bundled as `sc-companion`); debug
+    builds look in `apple/SimpleCaptureKit/.build/arm64-apple-macosx/release` (the plan's path)
+    and then `.build/release`, because Swift 6.4's default build system writes to
+    `.build/out/Products/Release` and keeps only the `.build/release` symlink.
+    `JsonLines::spawn_command` takes a prepared `Command` (the tests set the hooks this way) and
+    `close(grace)` closes stdin and waits; `simple-capture-helpers` now depends on the workspace's
+    `serde_json` (one new edge in `Cargo.lock`, no new crate).
+- **Alternatives:** One long-lived connection per device (the phone serves one connection at a
+  time, so an open list connection would block a pull); a `list_failed` event (one more name for
+  the UI to handle); testing the executable target directly (top-level code in `main.swift`).
+- **Consequences:** The phone shows "On your Mac" once the files are verified, before the app
+  lands them; a landing that then fails (for example a full disk) leaves that mark set. D6.2 maps
+  `background` to the "Paused" state and the other resumable codes to a "Try again" button.

@@ -8,6 +8,8 @@ pub enum HelperKind {
     Ffmpeg,
     Ffprobe,
     Gifski,
+    /// The Swift device-link and speech helper (docs/IOS_PLAN.md G.6); macOS only.
+    Companion,
 }
 
 impl HelperKind {
@@ -16,6 +18,7 @@ impl HelperKind {
             HelperKind::Ffmpeg => "ffmpeg",
             HelperKind::Ffprobe => "ffprobe",
             HelperKind::Gifski => "gifski",
+            HelperKind::Companion => "companion",
         }
     }
 
@@ -24,6 +27,7 @@ impl HelperKind {
             HelperKind::Ffmpeg => "SC_FFMPEG",
             HelperKind::Ffprobe => "SC_FFPROBE",
             HelperKind::Gifski => "SC_GIFSKI",
+            HelperKind::Companion => "SC_COMPANION",
         }
     }
 
@@ -33,8 +37,12 @@ impl HelperKind {
         format!("sc-{}{}", self.name(), std::env::consts::EXE_SUFFIX)
     }
 
+    /// The Swift package's product is already called `sc-companion`.
     fn build_file_name(self) -> String {
-        format!("{}{}", self.name(), std::env::consts::EXE_SUFFIX)
+        match self {
+            HelperKind::Companion => self.bundled_file_name(),
+            _ => format!("{}{}", self.name(), std::env::consts::EXE_SUFFIX),
+        }
     }
 }
 
@@ -56,16 +64,19 @@ pub fn bundled_path(kind: HelperKind) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Order: `$SC_FFMPEG` / `$SC_FFPROBE` / `$SC_GIFSKI` → `sc-<name>` next to `current_exe()`
-/// (the bundle layout) → debug builds only: `<name>` in `concat!(env!("CARGO_MANIFEST_DIR"),
-/// "/../../third_party/out/<os>-<arch>/")`. Never `$PATH`. The error names every path tried.
+/// Order: `$SC_FFMPEG` / `$SC_FFPROBE` / `$SC_GIFSKI` / `$SC_COMPANION` → `sc-<name>` next to
+/// `current_exe()` (the bundle layout) → debug builds only: `<name>` in
+/// `concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party/out/<os>-<arch>/")`, or for the
+/// companion `sc-companion` in the Swift package's release output (see [`companion_build_dir`]).
+/// Never `$PATH`. The error names every path tried.
 pub fn locate(kind: HelperKind) -> Result<PathBuf> {
-    let build_out = cfg!(debug_assertions).then(|| {
-        Path::new(concat!(
+    let build_out = cfg!(debug_assertions).then(|| match kind {
+        HelperKind::Companion => companion_build_dir(),
+        _ => Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../third_party/out"
         ))
-        .join(platform_dir_name())
+        .join(platform_dir_name()),
     });
     search(
         kind,
@@ -73,6 +84,26 @@ pub fn locate(kind: HelperKind) -> Result<PathBuf> {
         std::env::current_exe(),
         build_out.as_deref(),
     )
+}
+
+/// Where `swift build -c release --arch arm64 --product sc-companion --package-path
+/// apple/SimpleCaptureKit` leaves the helper: `.build/arm64-apple-macosx/release` (the plan's
+/// path, SwiftPM's native build system), else `.build/release` (the symlink both build systems
+/// keep; Swift 6.4's default build system writes to `.build/out/Products/Release`).
+fn companion_build_dir() -> PathBuf {
+    let build = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../apple/SimpleCaptureKit/.build"
+    ));
+    let name = HelperKind::Companion.build_file_name();
+    let dirs = [
+        build.join("arm64-apple-macosx/release"),
+        build.join("release"),
+    ];
+    dirs.iter()
+        .find(|d| d.join(&name).is_file())
+        .unwrap_or(&dirs[0])
+        .clone()
 }
 
 fn search(
@@ -150,6 +181,57 @@ mod tests {
             HelperKind::Gifski.bundled_file_name(),
             format!("sc-gifski{exe}")
         );
+        assert_eq!(
+            HelperKind::Companion.bundled_file_name(),
+            format!("sc-companion{exe}")
+        );
+    }
+
+    #[test]
+    fn the_companion_is_found_by_its_override_then_beside_the_app_then_in_the_swift_build() {
+        let kind = HelperKind::Companion;
+        assert_eq!(kind.name(), "companion");
+        assert_eq!(kind.env_var(), "SC_COMPANION");
+        assert_eq!(kind.build_file_name(), kind.bundled_file_name());
+        let build = companion_build_dir();
+        assert!(
+            build.ends_with("apple/SimpleCaptureKit/.build/arm64-apple-macosx/release")
+                || build.ends_with("apple/SimpleCaptureKit/.build/release"),
+            "{}",
+            build.display()
+        );
+
+        let bundle = scratch("companion-bundle");
+        let out = scratch("companion-out");
+        let app = bundle.join("simple-capture-app");
+        let built = out.join(kind.build_file_name());
+        touch(&built);
+        assert_eq!(
+            search(kind, None, Ok(app.clone()), Some(&out)).expect("swift build"),
+            built
+        );
+        let bundled = bundle.join("sc-companion");
+        touch(&bundled);
+        if std::env::consts::EXE_SUFFIX.is_empty() {
+            assert_eq!(
+                search(kind, None, Ok(app.clone()), Some(&out)).expect("bundled"),
+                bundled
+            );
+        }
+        let custom = out.join("my-companion");
+        touch(&custom);
+        assert_eq!(
+            search(
+                kind,
+                Some(custom.clone().into_os_string()),
+                Ok(app),
+                Some(&out)
+            )
+            .expect("override"),
+            custom
+        );
+        let _ = std::fs::remove_dir_all(&bundle);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]
