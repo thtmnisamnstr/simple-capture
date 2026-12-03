@@ -1,0 +1,90 @@
+import Foundation
+
+/// String values carried on the wire. Unknown values from a newer peer decode as-is.
+public protocol WireString: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible
+where RawValue == String {
+    init(rawValue: String)
+}
+
+extension WireString {
+    public init(from decoder: any Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public var description: String { rawValue }
+}
+
+/// `error{code}` values (G.5).
+public struct LinkErrorCode: WireString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let versionUnsupported = Self(rawValue: "version_unsupported")
+    public static let badRequest = Self(rawValue: "bad_request")
+    public static let unknownType = Self(rawValue: "unknown_type")
+    public static let notFound = Self(rawValue: "not_found")
+    public static let notReady = Self(rawValue: "not_ready")
+    public static let changed = Self(rawValue: "changed")
+    public static let busy = Self(rawValue: "busy")
+    public static let io = Self(rawValue: "io")
+    public static let tooLarge = Self(rawValue: "too_large")
+    public static let canceled = Self(rawValue: "canceled")
+    public static let `internal` = Self(rawValue: "internal")
+
+    public static let all: [LinkErrorCode] = [
+        .versionUnsupported, .badRequest, .unknownType, .notFound, .notReady, .changed, .busy, .io,
+        .tooLarge, .canceled, .internal,
+    ]
+}
+
+/// `bye{reason}` values.
+public struct ByeReason: WireString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let done = Self(rawValue: "done")
+    public static let background = Self(rawValue: "background")
+    public static let user = Self(rawValue: "user")
+}
+
+/// `list_ok.projects[].state` values.
+public struct ProjectState: WireString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let ready = Self(rawValue: "ready")
+    public static let recording = Self(rawValue: "recording")
+    public static let busy = Self(rawValue: "busy")
+}
+
+/// The fixed strings of protocol version 1.
+public enum LinkConstants {
+    public static let protocolVersion = 1
+    public static let serviceType = "_simplecapture._tcp"
+    public static let serviceDomain = "local."
+    public static let linkIdentity = "sc-link-1"
+    public static let pairIdentity = "sc-pair-1"
+    public static let keyLength = 32
+    public static let roleMac = "mac"
+    public static let posterPath = "@poster"
+    public static let manifestTimeout: Duration = .seconds(300)
+    public static let requestTimeout: Duration = .seconds(30)
+    public static let pingInterval: Duration = .seconds(10)
+    public static let pairSecretLifetime: Duration = .seconds(120)
+}
+
+/// Errors raised while decoding or validating protocol values.
+public enum LinkProtocolError: Error, Equatable, Sendable {
+    case badJSON(String)
+    case badMessage(t: String, detail: String)
+    case badValue(String)
+    case badPath(String, reason: String)
+    case badPairingCode(String)
+
+    public var code: LinkErrorCode { .badRequest }
+}
