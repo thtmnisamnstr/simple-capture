@@ -15,13 +15,13 @@ let package = Package(
         .target(name: "SCLinkProtocol"),
         .target(name: "SCLink", dependencies: ["SCLinkProtocol"]),
         .target(name: "SCSpeech"),
-        .target(name: "SCCompanion", dependencies: ["SCLinkProtocol", "SCLink"]),
+        .target(name: "SCCompanion", dependencies: ["SCLinkProtocol", "SCLink", "SCSpeech"]),
         .executableTarget(name: "sc-companion", dependencies: ["SCLinkProtocol", "SCLink", "SCSpeech", "SCCompanion"]),
         .executableTarget(name: "sc-link-fixture", dependencies: ["SCLinkProtocol", "SCLink"]),
         .testTarget(name: "SCLinkProtocolTests", dependencies: ["SCLinkProtocol"]),
         .testTarget(name: "SCLinkTests", dependencies: ["SCLink", "SCLinkProtocol", "sc-link-fixture"]),
         .testTarget(name: "SCSpeechTests", dependencies: ["SCSpeech"]),
-        .testTarget(name: "SCCompanionTests", dependencies: ["SCCompanion", "SCLink", "SCLinkProtocol"]),
+        .testTarget(name: "SCCompanionTests", dependencies: ["SCCompanion", "SCLink", "SCLinkProtocol", "SCSpeech"]),
     ],
     swiftLanguageModes: [.v6]
 )
