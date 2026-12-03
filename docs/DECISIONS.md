@@ -2045,6 +2045,39 @@ they are not a substitute for an M1 run.
 - **Consequences:** Windows and Linux builds are unchanged (av-apple is empty there). New
   Apple-shared code goes into av-apple or behind the cfg rule above.
 
+## ADR-061: Device link wire details the plan leaves open
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D4.1; the integrator renumbers this entry if
+  another branch takes the number first).
+- **Context:** G.5 fixes the device link's messages, framing, `rev` and the QR text, but leaves a
+  few byte-level details open. Both apps link the same `SCLinkProtocol` codec, so the choices only
+  need to be written down once.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (golden bytes for every G.5
+  message, framing edge cases, the `rev` golden value computed independently in Python, path
+  validation).
+- **Decision:**
+  - The encoder writes one JSON object with sorted keys and unescaped `/`, so equal messages give
+    equal bytes; decoders accept any key order and ignore unknown keys. Nullable fields of
+    `list_ok` (`rev`, `poster`) are written as explicit `null`; `error.re`, `error.min` and
+    `error.max` are left out when absent.
+  - Every reply carries `re`, including `get_end` (the plan lists it without fields beyond
+    `sha256`). `pair_done` is one-way: no `id`, no reply; the Mac follows it with `bye{done}`.
+  - Codes, `bye` reasons and project states decode unknown strings as-is, so a newer peer's value
+    reaches the caller instead of failing the whole message.
+  - QR text: base64url without padding (padding and an uppercase `mac_id` are accepted when
+    parsing), secret exactly 32 bytes, name at most 256 UTF-8 bytes. The link key in `pair_ok` is
+    standard base64.
+  - Paths: besides G.5's rules (relative, `/`-separated, NFC compared scalar by scalar, no `..`,
+    no empty segment) the Mac also rejects `.`-prefixed segments (never sent), backslashes,
+    control characters and paths over 1024 bytes. `rev` lines sort by UTF-8 bytes. Transfer order
+    is `tracks/**`, then every other file but `project.json` (for example `journal.jsonl`), then
+    `project.json`, byte order within each group.
+- **Alternatives:** Base64 with padding in the QR (longer code, `=` needs escaping in some
+  scanners); making `pair_done` a request with a reply (one more round trip during pairing for no
+  safety gain, since the phone saves nothing until it arrives).
+- **Consequences:** The Rust side never parses link messages (only `sc-companion` does), so there
+  is no second implementation to keep in step. A future protocol version bumps `proto`.
+
 ## ADR-062: Captions are text items; recognition per track in recording time
 
 - **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D2.1 title, G.7; core in task D7.1).
