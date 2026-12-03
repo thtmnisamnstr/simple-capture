@@ -1,0 +1,95 @@
+import Foundation
+import SCLinkProtocol
+import XCTest
+
+@testable import SCLink
+
+final class PeerStoreTests: XCTestCase {
+    func testSaveLoadRemoveAndMode() throws {
+        let dir = try Fixture.tempDir("sclink-peers")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PeerStore(directory: dir.appendingPathComponent("link"))
+        XCTAssertEqual(try store.load(), [])
+
+        let a = Peer(deviceID: "aaaa1111bbbb", deviceName: "Phone A", model: "iPhone18,1", key: Data(repeating: 1, count: 32))
+        let b = Peer(deviceID: "cccc2222dddd", deviceName: "Pad B", model: "iPad16,3", key: Data(repeating: 2, count: 32))
+        try store.save(a)
+        try store.save(b)
+        var a2 = a
+        a2.deviceName = "Phone A renamed"
+        try store.save(a2)
+        XCTAssertEqual(try store.load(), [a2, b])
+        XCTAssertEqual(try store.peer(serviceID: "AAAA1111"), a2)
+        XCTAssertNil(try store.peer(serviceID: "eeee3333"))
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: store.directory.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        let text = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("\"device_id\""))
+        XCTAssertTrue(text.contains(Data(repeating: 1, count: 32).base64EncodedString()))
+
+        XCTAssertTrue(try store.remove(deviceID: a.deviceID))
+        XCTAssertFalse(try store.remove(deviceID: a.deviceID))
+        XCTAssertEqual(try store.load(), [b])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: store.directory.path)
+        XCTAssertEqual(leftovers, ["peers.json"])
+    }
+
+    func testEndpointParse() {
+        XCTAssertEqual(LinkEndpoint.parse("127.0.0.1:5000"), .hostPort("127.0.0.1", 5000))
+        XCTAssertEqual(LinkEndpoint.parse("[::1]:80"), .hostPort("::1", 80))
+        XCTAssertNil(LinkEndpoint.parse("127.0.0.1"))
+        XCTAssertNil(LinkEndpoint.parse("127.0.0.1:0"))
+        XCTAssertNil(LinkEndpoint.parse(":80"))
+        XCTAssertNil(LinkEndpoint.parse("host:99999"))
+    }
+}
+
+/// Runs the built `sc-link-fixture` the way the D4.3 Rust test will.
+final class FixtureBinaryTests: XCTestCase {
+    func testFixtureServesAFolder() async throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let binary = products.appendingPathComponent("sc-link-fixture")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: binary.path), "build the package first: \(binary.path)")
+
+        let root = try Fixture.tempDir("sclink-fixture")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let screen = Fixture.bytes(600_000, seed: 9)
+        try Fixture.project(in: root, folder: "one.sc", id: "f1", files: ["tracks/screen.mp4": screen])
+
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["--serve", root.path, "--port", "0", "--key", Hex.encode(Fixture.linkKey), "--max-chunk", "65536"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate() }
+
+        let line = try await Task.detached {
+            var bytes = Data()
+            while let b = try out.fileHandleForReading.read(upToCount: 1), !b.isEmpty, b != Data("\n".utf8) {
+                bytes.append(b)
+            }
+            return String(decoding: bytes, as: UTF8.self)
+        }.value
+        XCTAssertTrue(line.hasPrefix("port="), line)
+        let port = try XCTUnwrap(UInt16(line.dropFirst(5)))
+
+        let client = try await Fixture.connect(port)
+        let peer = await client.peer
+        XCTAssertEqual(peer.maxChunk, 65536)
+        let got = try await client.list().map(\.id)
+        XCTAssertEqual(got, ["f1"])
+        let part = root.appendingPathComponent(".sc-incoming/f1.part")
+        _ = try await client.pull(project: "f1", into: part)
+        XCTAssertEqual(try Data(contentsOf: part.appendingPathComponent("tracks/screen.mp4")), screen)
+        XCTAssertEqual(
+            try Data(contentsOf: part.appendingPathComponent("project.json")),
+            try Data(contentsOf: root.appendingPathComponent("one.sc/project.json")))
+        await client.close()
+    }
+}

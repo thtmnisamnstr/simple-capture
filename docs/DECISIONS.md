@@ -2054,7 +2054,8 @@ they are not a substitute for an M1 run.
   need to be written down once.
 - **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (golden bytes for every G.5
   message, framing edge cases, the `rev` golden value computed independently in Python, path
-  validation).
+  validation; from D4.2 the loopback tests, which also read the negotiated cipher suite
+  `TLS_PSK_WITH_AES_128_GCM_SHA256` and version TLS 1.2 from the connection's metadata).
 - **Decision:**
   - The encoder writes one JSON object with sorted keys and unescaped `/`, so equal messages give
     equal bytes; decoders accept any key order and ignore unknown keys. Nullable fields of
@@ -2072,6 +2073,22 @@ they are not a substitute for an M1 run.
     control characters and paths over 1024 bytes. `rev` lines sort by UTF-8 bytes. Transfer order
     is `tracks/**`, then every other file but `project.json` (for example `journal.jsonl`), then
     `project.json`, byte order within each group.
+  - Transport (D4.2, `SCLink`): a connection takes the server's one session slot only after its
+    TLS handshake finishes, so a Mac with a wrong key cannot hold the phone busy; a second
+    handshaken connection gets `error busy` (no `re`) and is closed. The server closes a session
+    that sends nothing for 45 s (the Mac pings every 10 s). Requests before `hello` get
+    `bad_request`; a pairing-mode server answers only `hello`, `pair`, `pair_done`, `ping` and
+    `bye`, and hands out the link key once. `LinkClient.pair` runs the caller's `persist` (the
+    `peers.json` save) after `pair_ok` and before `pair_done`; if it throws, the Mac closes
+    without `pair_done`, so the phone records nothing and a fresh QR code is needed. The Mac's
+    ping goes out one `pingInterval` after the last frame either way, and the Mac answers a bad
+    frame from the phone with `error unknown_type` or `too_large` before closing, as the phone
+    does. `get` of `@poster` ignores `rev`. A `.part`
+    folder's `.manifest.json` is `{"v":1,"rev","verified":[paths]}`; `LinkClient.pull` does G.5
+    landing steps 1 to 4 and leaves step 5 (`import::land`) to the caller.
+  - Tests and `sc-link-fixture` listen on 127.0.0.1 only (`requiredInterfaceType = .loopback`)
+    and never advertise, so neither the Local Network prompt nor the application firewall's
+    incoming-connection prompt can appear.
 - **Alternatives:** Base64 with padding in the QR (longer code, `=` needs escaping in some
   scanners); making `pair_done` a request with a reply (one more round trip during pairing for no
   safety gain, since the phone saves nothing until it arrives).

@@ -1,0 +1,378 @@
+import Foundation
+import Network
+import SCLinkProtocol
+
+public enum LinkClientError: Error, Equatable, Sendable {
+    /// The phone answered with `error{code}`.
+    case remote(LinkErrorCode, String)
+    /// The phone said `bye{reason}` (for example `background` when its app left the screen).
+    case peerBye(ByeReason)
+    case transport(LinkTransportError)
+    /// The file on disk does not hash to what the phone said; it has been deleted.
+    case shaMismatch(path: String, expected: String, actual: String)
+    case protocolViolation(String)
+    case badPath(String)
+    case insufficientSpace(needed: Int64, available: Int64)
+    case io(String)
+
+    /// A G.5 error code for reporting a failed pull upward.
+    public var code: LinkErrorCode {
+        switch self {
+        case .remote(let c, _): c
+        case .peerBye: .canceled
+        case .transport(.timeout), .transport(.closed), .transport(.network), .transport(.connectFailed): .io
+        case .transport(.frame(let e)): e.code
+        case .shaMismatch, .io, .insufficientSpace: .io
+        case .protocolViolation, .badPath: .badRequest
+        }
+    }
+}
+
+/// What pairing hands the Mac; `PeerStore` keeps it.
+public struct PairedPeer: Equatable, Sendable {
+    public var deviceID: String
+    public var deviceName: String
+    public var model: String
+    public var key: Data
+}
+
+/// The Mac side of one device link connection (G.5): request and reply with one request in
+/// flight, a `ping` every 10 s while idle, resumable file transfers checked by SHA-256.
+public actor LinkClient {
+    public struct Options: Sendable {
+        public var app: String
+        public var connectTimeout: Duration
+        public var requestTimeout: Duration
+        public var manifestTimeout: Duration
+        public var pingInterval: Duration
+
+        public init(
+            app: String, connectTimeout: Duration = .seconds(10), requestTimeout: Duration = LinkConstants.requestTimeout,
+            manifestTimeout: Duration = LinkConstants.manifestTimeout, pingInterval: Duration = LinkConstants.pingInterval
+        ) {
+            self.app = app
+            self.connectTimeout = connectTimeout
+            self.requestTimeout = requestTimeout
+            self.manifestTimeout = manifestTimeout
+            self.pingInterval = pingInterval
+        }
+    }
+
+    /// What the phone said in `hello_ok`.
+    public private(set) var peer: HelloOK
+    private let conn: FramedConnection
+    private let options: Options
+    private var nextID: Int64 = 1
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var lastActivity = ContinuousClock.now
+    private var pingTask: Task<Void, Never>?
+    private var closed = false
+
+    private init(conn: FramedConnection, options: Options) {
+        self.conn = conn
+        self.options = options
+        peer = HelloOK(re: 0, deviceID: "", deviceName: "", model: "", app: "")
+    }
+
+    /// Connects with the phone's link key (identity `sc-link-1`) and says `hello`.
+    public static func connect(to endpoint: LinkEndpoint, key: Data, options: Options) async throws -> LinkClient {
+        try await open(endpoint, identity: LinkConstants.linkIdentity, key: key, options: options, pings: true)
+    }
+
+    /// Pairs with a phone that scanned `code` (G.5 pairing steps 3 and 4): connects with identity
+    /// `sc-pair-1` and the QR secret, says `hello` and `pair`, and takes the link key from
+    /// `pair_ok`. It then calls `persist` (the Mac saves the peer) and only after that succeeds
+    /// answers `pair_done` and `bye{done}`. If `persist` throws, the connection closes without
+    /// `pair_done`, so the phone records nothing, and that error is rethrown.
+    @discardableResult
+    public static func pair(
+        at endpoint: LinkEndpoint, code: PairingCode, options: Options, handshakeTimeout: Duration = .seconds(5),
+        persist: @Sendable (PairedPeer) async throws -> Void
+    ) async throws -> PairedPeer {
+        var o = options
+        o.connectTimeout = handshakeTimeout
+        let client = try await open(endpoint, identity: LinkConstants.pairIdentity, key: code.secret, options: o, pings: false)
+        do {
+            let peer = try await client.pairRequest(macID: code.macID, macName: code.macName)
+            try await persist(peer)
+            try await client.sendOneWay(.pairDone(PairDone()))
+            await client.close(reason: .done)
+            return peer
+        } catch {
+            await client.close(reason: nil)
+            throw error
+        }
+    }
+
+    private static func open(_ endpoint: LinkEndpoint, identity: String, key: Data, options: Options, pings: Bool) async throws
+        -> LinkClient
+    {
+        let nw = NWConnection(to: endpoint.nw, using: LinkTLS.parameters(identity: identity, key: key))
+        let conn = FramedConnection(nw)
+        do {
+            try await conn.start(timeout: options.connectTimeout)
+        } catch let e as LinkTransportError {
+            conn.cancel()
+            throw LinkClientError.transport(e == .timeout ? .connectFailed("handshake timed out") : e)
+        }
+        let client = LinkClient(conn: conn, options: options)
+        do {
+            try await client.hello()
+        } catch {
+            await client.close(reason: nil)
+            throw error
+        }
+        if pings { await client.startPinging() }
+        return client
+    }
+
+    // MARK: - Requests
+
+    public func list() async throws -> [ProjectSummary] {
+        let reply = try await request(timeout: options.requestTimeout) { .list(ListRequest(id: $0)) }
+        guard case .listOK(let m) = reply else { throw unexpected(reply) }
+        return m.projects
+    }
+
+    public func manifest(project: String) async throws -> ManifestOK {
+        let reply = try await request(timeout: options.manifestTimeout) { .manifest(ManifestRequest(id: $0, project: project)) }
+        guard case .manifestOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    public func done(project: String, rev: String) async throws {
+        let reply = try await request(timeout: options.requestTimeout) { .done(DoneRequest(id: $0, project: project, rev: rev)) }
+        guard case .doneOK = reply else { throw unexpected(reply) }
+    }
+
+    public func ping() async throws {
+        let reply = try await request(timeout: options.requestTimeout) { .ping(Ping(id: $0)) }
+        guard case .pong = reply else { throw unexpected(reply) }
+    }
+
+    /// Downloads `path` to `destination`, resuming from the length already on disk, then hashes
+    /// the whole file and compares it with `get_end.sha256` (and `expectedSHA256` when given). On
+    /// a mismatch the file is deleted and `shaMismatch` thrown. Returns the offset it resumed from.
+    @discardableResult
+    public func get(
+        project: String, rev: String, path: String, to destination: URL, expectedSHA256: String? = nil,
+        progress: (@Sendable (_ fileBytes: Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        if path != LinkConstants.posterPath {
+            do { try LinkPath.validate(path) } catch { throw LinkClientError.badPath(path) }
+        }
+        await acquire()
+        defer { release() }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: destination.path) {
+            guard fm.createFile(atPath: destination.path, contents: nil) else {
+                throw LinkClientError.io("cannot create \(destination.lastPathComponent)")
+            }
+        }
+        let handle: FileHandle
+        let offset: Int64
+        do {
+            handle = try FileHandle(forWritingTo: destination)
+            offset = Int64(try handle.seekToEnd())
+        } catch {
+            throw LinkClientError.io("cannot open \(destination.lastPathComponent)")
+        }
+        defer { try? handle.close() }
+
+        let id = takeID()
+        try await sendMessage(.get(GetRequest(id: id, project: project, rev: rev, path: path, offset: offset)))
+        let first = try await receiveReply(id: id, timeout: options.requestTimeout)
+        guard case .getOK(let ok) = first else { throw unexpected(first) }
+        guard ok.offset == offset, ok.bytes >= offset else {
+            throw LinkClientError.protocolViolation("get_ok offset \(ok.offset), bytes \(ok.bytes) for a request at \(offset)")
+        }
+        var have = offset
+        progress?(have)
+        while have < ok.bytes {
+            let frame = try await receiveFrame(timeout: options.requestTimeout)
+            switch frame {
+            case .data(let chunk):
+                guard have + Int64(chunk.count) <= ok.bytes else {
+                    throw LinkClientError.protocolViolation("more data than get_ok announced")
+                }
+                do { try handle.write(contentsOf: chunk) } catch { throw LinkClientError.io("write failed: \(error)") }
+                have += Int64(chunk.count)
+                progress?(have)
+            case .json(let json):
+                let m = try decode(json)
+                throw failure(for: m, re: id)
+            }
+        }
+        let last = try await receiveReply(id: id, timeout: options.requestTimeout)
+        guard case .getEnd(let end) = last else { throw unexpected(last) }
+        do {
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            throw LinkClientError.io("cannot finish \(destination.lastPathComponent)")
+        }
+        let actual: String
+        do { actual = try FileHash.sha256(of: destination) } catch { throw LinkClientError.io("cannot hash \(path)") }
+        for expected in [end.sha256, expectedSHA256].compactMap({ $0 }) where expected != actual {
+            try? fm.removeItem(at: destination)
+            throw LinkClientError.shaMismatch(path: path, expected: expected, actual: actual)
+        }
+        return offset
+    }
+
+    /// Says `bye{reason}` (when given) and closes. Closing is how a pull is cancelled.
+    public func close(reason: ByeReason? = .done) async {
+        guard !closed else { return }
+        closed = true
+        pingTask?.cancel()
+        pingTask = nil
+        if let reason { try? await conn.send(.bye(Bye(reason: reason))) }
+        conn.cancel()
+    }
+
+    // MARK: - Internals
+
+    private func hello() async throws {
+        let reply = try await request(timeout: options.requestTimeout) { .hello(Hello(id: $0, app: self.options.app)) }
+        guard case .helloOK(let ok) = reply else { throw unexpected(reply) }
+        guard ok.proto == LinkConstants.protocolVersion else {
+            throw LinkClientError.remote(.versionUnsupported, "the phone answered with protocol \(ok.proto)")
+        }
+        guard ok.maxChunk > 0, ok.maxChunk <= 16 << 20 else {
+            throw LinkClientError.protocolViolation("max_chunk \(ok.maxChunk)")
+        }
+        peer = ok
+    }
+
+    private func pairRequest(macID: String, macName: String) async throws -> PairedPeer {
+        let reply = try await request(timeout: options.requestTimeout) { .pair(PairRequest(id: $0, macID: macID, macName: macName)) }
+        guard case .pairOK(let ok) = reply else { throw unexpected(reply) }
+        guard ok.key.count == LinkConstants.keyLength else { throw LinkClientError.protocolViolation("link key length") }
+        return PairedPeer(deviceID: ok.deviceID, deviceName: ok.deviceName, model: ok.model, key: ok.key)
+    }
+
+    /// Pings once `pingInterval` has passed since the last frame either way, so an idle link
+    /// sees a `ping` every `pingInterval`, not up to twice that.
+    private func startPinging() {
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let wait = await self?.untilNextPing() else { return }
+                if wait > .zero {
+                    try? await Task.sleep(for: wait)
+                } else {
+                    await self?.pingIfIdle()
+                }
+            }
+        }
+    }
+
+    /// Time left before the next ping is due; nil once closed. While a request is in flight the
+    /// answer is a full interval, after which it is worked out again.
+    private func untilNextPing() -> Duration? {
+        guard !closed else { return nil }
+        if busy { return options.pingInterval }
+        return options.pingInterval - (ContinuousClock.now - lastActivity)
+    }
+
+    private func pingIfIdle() async {
+        guard !closed, !busy, ContinuousClock.now - lastActivity >= options.pingInterval else { return }
+        try? await ping()
+    }
+
+    private func request(timeout: Duration, _ make: (Int64) -> Message) async throws -> Message {
+        await acquire()
+        defer { release() }
+        let id = takeID()
+        try await sendMessage(make(id))
+        return try await receiveReply(id: id, timeout: timeout)
+    }
+
+    private func sendOneWay(_ m: Message) async throws {
+        await acquire()
+        defer { release() }
+        try await sendMessage(m)
+    }
+
+    private func takeID() -> Int64 {
+        defer { nextID += 1 }
+        return nextID
+    }
+
+    private func sendMessage(_ m: Message) async throws {
+        guard !closed else { throw LinkClientError.transport(.closed) }
+        do {
+            try await conn.send(m)
+        } catch let e as LinkTransportError {
+            throw LinkClientError.transport(e)
+        }
+        lastActivity = .now
+    }
+
+    private func receiveFrame(timeout: Duration) async throws -> Frame {
+        do {
+            let f = try await conn.receiveFrame(maxChunk: max(peer.maxChunk, FrameLimits.defaultMaxChunk), timeout: timeout)
+            lastActivity = .now
+            return f
+        } catch let e as LinkTransportError {
+            closed = true
+            pingTask?.cancel()
+            if case .frame(let fe) = e {
+                try? await conn.send(.error(ErrorMessage(re: nil, code: fe.code, message: "bad frame")))
+            }
+            conn.cancel()
+            throw LinkClientError.transport(e)
+        }
+    }
+
+    private func decode(_ json: Data) throws -> Message {
+        do { return try Message.decode(json) } catch { throw LinkClientError.protocolViolation("\(error)") }
+    }
+
+    /// The next JSON message, which must answer `id`; an `error`, a `bye` or a stray reply
+    /// throws.
+    private func receiveReply(id: Int64, timeout: Duration) async throws -> Message {
+        let frame = try await receiveFrame(timeout: timeout)
+        guard case .json(let json) = frame else { throw LinkClientError.protocolViolation("data frame without a get") }
+        let m = try decode(json)
+        if case .error = m { throw failure(for: m, re: id) }
+        if case .bye = m { throw failure(for: m, re: id) }
+        guard m.re == id else { throw LinkClientError.protocolViolation("reply \(m.t) for \(String(describing: m.re)), expected \(id)") }
+        return m
+    }
+
+    private func failure(for m: Message, re: Int64) -> LinkClientError {
+        switch m {
+        case .error(let e) where e.re == nil || e.re == re:
+            return .remote(e.code, e.message)
+        case .bye(let b):
+            closed = true
+            pingTask?.cancel()
+            conn.cancel()
+            return .peerBye(b.reason)
+        default:
+            return .protocolViolation("unexpected \(m.t)")
+        }
+    }
+
+    private func unexpected(_ m: Message) -> LinkClientError {
+        .protocolViolation("unexpected \(m.t)")
+    }
+
+    private func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            busy = false
+            lastActivity = .now
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}

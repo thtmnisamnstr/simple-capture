@@ -27,7 +27,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D2.1 SPEC wording and ADRs
 - [ ] D3.1 Helper spike (branch `spike/companion`, never merged)
 - [x] D4.1 Package and protocol codec: `swift build` and `swift test --package-path apple/SimpleCaptureKit` pass (golden bytes and round trips for all 18 G.5 messages, framing limits, `rev` golden from Python, path rules); `scripts/ci/netcheck.sh` ok and its section 5 fails on a planted `import Network`; ADR-061
-- [ ] D4.2 Transport
+- [x] D4.2 Transport: `swift test --package-path apple/SimpleCaptureKit --filter SCLinkTests` passes (22 loopback tests: list/manifest/get, resume, `changed`, SHA mismatch, wrong key, `bye{background}` then resume, pairing (the Mac saves before `pair_done`; no `pair_done` when saving fails), busy, pings one interval after the last activity, raw-frame errors from either side, negotiated TLS 1.2 PSK AES-128-GCM, the built `sc-link-fixture`); `grep -rn NWBrowser apple/SimpleCaptureKit/Tests` prints nothing; SCLink and SCSpeech build for generic iOS with xcodebuild; netcheck ok
 - [ ] D4.3 Helper and Rust wrapper
 - [x] D5.1 Damaged or newer projects stay visible: `cargo test -p simple-capture-core missing_files` and `-p simple-capture-app library:: editor::tests` pass (newer schema, broken JSON and `.sc-incoming` decoy; "This recording is missing files: …"); `pnpm --dir ui test` 63 passed, `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-068
 - [ ] D5.2 "Add from folder…"
