@@ -29,12 +29,15 @@ public struct Transcriber: Sendable {
         return nil
     }
 
-    /// Every language the recognizer supports, with whether its model is on this device, sorted
-    /// by BCP 47 identifier.
+    /// Every language the recognizer supports, sorted by BCP 47 identifier. `installed` is the
+    /// model status `transcribe` checks, not `installedLocales`: on macOS 26 that list can name a
+    /// model AssetInventory still reports as only `supported` for this process (ADR-073).
     public func locales() async -> [LocaleInfo] {
-        let installed = Set(await recognizer.installedLocales().map(Self.id))
-        let ids = Set(await recognizer.supportedLocales().map(Self.id))
-        return ids.sorted().map { LocaleInfo(id: $0, installed: installed.contains($0)) }
+        var installed: [String: Bool] = [:]
+        for l in await recognizer.supportedLocales() where installed[Self.id(l)] == nil {
+            installed[Self.id(l)] = await recognizer.modelStatus(for: l) == .installed
+        }
+        return installed.keys.sorted().map { LocaleInfo(id: $0, installed: installed[$0] ?? false) }
     }
 
     public func status(locale: Locale) async -> ModelStatus {

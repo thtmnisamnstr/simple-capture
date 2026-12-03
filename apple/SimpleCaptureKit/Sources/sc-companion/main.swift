@@ -3,6 +3,7 @@ import Foundation
 import SCCompanion
 import SCLink
 import SCLinkProtocol
+import SCSpeech
 
 let usage = """
     usage: sc-companion <command>
@@ -11,6 +12,13 @@ let usage = """
       link --state-dir D --cache-dir C
           JSON lines on stdin and stdout; exits within a second of stdin closing.
           Test hooks: SC_LINK_ENDPOINT=HOST:PORT (no Bonjour) and SC_LINK_KEY=<64 hex digits>.
+      transcribe --wav F --locale L --out J
+          Writes {"v":1,"locale":L,"words":[{"start_ns","end_ns","text"}]} to J from a 16 kHz
+          mono 16-bit WAV. Never downloads a speech model.
+      locales
+          The languages on-device recognition supports, and whether each model is installed.
+      Both print one JSON line, {"ok":true,...} or {"ok":false,"code","message"};
+      "unsupported" before macOS 26.
 
     """
 
@@ -92,6 +100,10 @@ func run() async {
     var args = CommandLine.arguments.dropFirst()
     switch args.popFirst() {
     case "link": await runLink(args)
+    case let command? where command == "transcribe" || command == "locales":
+        let outcome = await SpeechCommands.run(command, arguments: Array(args), transcriber: Transcriber.system())
+        emitLine(outcome.line)
+        exit(outcome.status)
     case "-h", "--help": print(usage, terminator: "")
     default:
         FileHandle.standardError.write(Data(usage.utf8))
