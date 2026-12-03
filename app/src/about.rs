@@ -259,6 +259,7 @@ impl Core {
                 Ok(json!({ "dir": to }))
             }
             "library_import" => self.library_import(),
+            a if crate::link::ACTIONS.contains(&a) => self.link_action(a, args),
             "library_export" => {
                 let dir = self.library_dir(args)?;
                 self.editor_open(&dir)?;
@@ -269,7 +270,7 @@ impl Core {
         }
     }
 
-    fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
+    pub(crate) fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
         let name = args
             .get("name")
             .and_then(Value::as_str)

@@ -1,0 +1,1560 @@
+//! The device link in the Mac app (docs/IOS_PLAN.md D6.2, G.5, G.6, ADR-074, ADR-075): the
+//! `link_*` app actions drive `sc-companion link`, which is spawned by `link_open` and never at
+//! launch, because its first browse can show the Local Network prompt. Other OSes answer every
+//! action with `{"available": false}`.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::commands::{arg, opt_arg};
+
+pub const ACTIONS: [&str; 12] = [
+    "link_open",
+    "link_close",
+    "link_pair_begin",
+    "link_pair_cancel",
+    "link_projects",
+    "link_pull",
+    "link_cancel",
+    "link_forget",
+    "link_exports",
+    "link_pull_export",
+    "link_push",
+    "link_save_export",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Open,
+    Close,
+    PairBegin,
+    PairCancel,
+    Projects {
+        device: String,
+    },
+    Exports {
+        device: String,
+    },
+    Pull {
+        device: String,
+        project: String,
+    },
+    PullExport {
+        device: String,
+        export: String,
+    },
+    PushProject {
+        device: String,
+        name: String,
+    },
+    PushVideo {
+        device: String,
+        path: Option<PathBuf>,
+    },
+    SaveExport {
+        path: PathBuf,
+        folder: Option<PathBuf>,
+    },
+    Cancel,
+    Forget {
+        device: String,
+    },
+}
+
+pub fn unavailable() -> Value {
+    json!({ "available": false })
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn stub_reply(action: &str, _args: &Value) -> crate::core::Reply {
+    if ACTIONS.contains(&action) {
+        Ok(unavailable())
+    } else {
+        Err(format!("unknown app action {action:?}"))
+    }
+}
+
+fn device(args: &Value) -> Result<String, String> {
+    let d: String = arg(args, "device")?;
+    let ok = !d.is_empty()
+        && d.len() <= 128
+        && d.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    ok.then_some(d)
+        .ok_or_else(|| "argument \"device\": not a device id".into())
+}
+
+fn absolute(args: &Value, name: &str) -> Result<Option<PathBuf>, String> {
+    let p: Option<String> = opt_arg(args, name)?;
+    match p.map(PathBuf::from) {
+        Some(p) if !p.is_absolute() => Err(format!("argument {name:?}: not an absolute path")),
+        p => Ok(p),
+    }
+}
+
+pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
+    Ok(match action {
+        "link_open" => Request::Open,
+        "link_close" => Request::Close,
+        "link_pair_begin" => Request::PairBegin,
+        "link_pair_cancel" => Request::PairCancel,
+        "link_cancel" => Request::Cancel,
+        "link_projects" => Request::Projects {
+            device: device(args)?,
+        },
+        "link_exports" => Request::Exports {
+            device: device(args)?,
+        },
+        "link_forget" => Request::Forget {
+            device: device(args)?,
+        },
+        "link_pull" => {
+            let project: String = arg(args, "project")?;
+            if crate::import::part_dir(Path::new(""), &project).is_none() {
+                return Err("argument \"project\": not a project id".into());
+            }
+            Request::Pull {
+                device: device(args)?,
+                project,
+            }
+        }
+        "link_pull_export" => {
+            let export: String = arg(args, "export")?;
+            let ok = !export.is_empty()
+                && export.len() <= 255
+                && !export.starts_with('.')
+                && !export.contains(['/', '\\', '\0']);
+            if !ok {
+                return Err("argument \"export\": not an export name".into());
+            }
+            Request::PullExport {
+                device: device(args)?,
+                export,
+            }
+        }
+        "link_push" => match arg::<String>(args, "kind")?.as_str() {
+            "project" => Request::PushProject {
+                device: device(args)?,
+                name: arg(args, "name")?,
+            },
+            "export" => Request::PushVideo {
+                device: device(args)?,
+                path: absolute(args, "path")?,
+            },
+            other => {
+                return Err(format!(
+                    "argument \"kind\": {other:?} is not project or export"
+                ));
+            }
+        },
+        "link_save_export" => Request::SaveExport {
+            path: absolute(args, "path")?.ok_or("missing argument \"path\"")?,
+            folder: absolute(args, "folder")?,
+        },
+        other => return Err(format!("unknown app action {other:?}")),
+    })
+}
+
+/// G.5 Keys: `peers.json` and `mac_id` live here, read and written only by the helper.
+pub fn state_dir(data: &Path) -> PathBuf {
+    data.join("link")
+}
+
+pub fn cache_dir(data: &Path) -> PathBuf {
+    data.join("link-cache")
+}
+
+/// The poster `list` fetched for a phone project, served as `sc://linkposter/<device>/<id>.jpg`.
+pub fn poster_file(data: &Path, device: &str, id: &str) -> Option<PathBuf> {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    (plain(device) && plain(id)).then(|| {
+        cache_dir(data)
+            .join("posters")
+            .join(device)
+            .join(format!("{id}.jpg"))
+    })
+}
+
+/// `name` in `folder`, or `<stem> 2.<ext>`, `<stem> 3.<ext>` … when taken: never overwrites.
+pub fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let first = folder.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|n| folder.join(format!("{stem} {n}{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::{Link, LinkConfig};
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+    use std::sync::{Arc, Mutex, Weak};
+    use std::time::{Duration, Instant};
+
+    use sc_helpers::JsonLines;
+    use serde_json::{Value, json};
+
+    use crate::core::{Reply, lock};
+    use crate::import;
+
+    /// G.5 step 6.
+    const RESUME_FOR: Duration = Duration::from_secs(10 * 60);
+    /// `list` fetches posters after its own 30 s request.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+    const DOWNLOADS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+    type Emit = Box<dyn Fn(&str, Value) + Send + Sync>;
+    type MakeHelper = Box<dyn Fn() -> Result<Command, String> + Send + Sync>;
+    type FreeBytes = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
+    pub struct LinkConfig {
+        pub library: PathBuf,
+        pub state_dir: PathBuf,
+        pub cache_dir: PathBuf,
+        /// The helper with its environment; `link --state-dir … --cache-dir …` is added.
+        pub helper: MakeHelper,
+        pub emit: Emit,
+        pub free_bytes: FreeBytes,
+    }
+
+    enum Cmd {
+        Send(Value),
+        Close,
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Pull {
+            project: String,
+            part: PathBuf,
+        },
+        PullExport {
+            export: String,
+            dir: PathBuf,
+        },
+        Push {
+            kind: &'static str,
+            path: PathBuf,
+            staged: Option<PathBuf>,
+        },
+    }
+
+    struct Pause {
+        since: Instant,
+        seen_offline: bool,
+    }
+
+    struct Transfer {
+        op: Op,
+        device: String,
+        title: String,
+        command: Value,
+        done_bytes: u64,
+        total_bytes: u64,
+        paused: Option<Pause>,
+    }
+
+    impl Transfer {
+        fn new(op: Op, device: &str, title: String, command: Value) -> Transfer {
+            Transfer {
+                op,
+                device: device.to_owned(),
+                title,
+                command,
+                done_bytes: 0,
+                total_bytes: 0,
+                paused: None,
+            }
+        }
+
+        fn op_name(&self) -> &'static str {
+            match self.op {
+                Op::Pull { .. } => "pull",
+                Op::PullExport { .. } => "pull_export",
+                Op::Push { .. } => "push",
+            }
+        }
+
+        fn json(&self) -> Value {
+            let (id, kind) = match &self.op {
+                Op::Pull { project, .. } => (project.clone(), None),
+                Op::PullExport { export, .. } => (export.clone(), None),
+                Op::Push { kind, path, .. } => (path.to_string_lossy().into_owned(), Some(*kind)),
+            };
+            json!({
+                "op": self.op_name(),
+                "device": self.device,
+                "id": id,
+                "kind": kind,
+                "title": self.title,
+                "done_bytes": self.done_bytes,
+                "total_bytes": self.total_bytes,
+                "paused": self.paused.is_some(),
+            })
+        }
+
+        fn failed(&self, code: &str, message: &Value, resumable: bool) -> Value {
+            json!({
+                "op": self.op_name(),
+                "ok": false,
+                "device": self.device,
+                "title": self.title,
+                "code": code,
+                "message": message,
+                "resumable": resumable,
+            })
+        }
+    }
+
+    struct Waiter {
+        ev: &'static str,
+        device: String,
+        tx: Sender<Value>,
+    }
+
+    #[derive(Default)]
+    struct State {
+        open: bool,
+        epoch: u64,
+        helper: Option<Sender<Cmd>>,
+        browse: Option<String>,
+        devices: Vec<Value>,
+        pairing: Option<Value>,
+        pair_error: Option<String>,
+        projects: BTreeMap<String, Value>,
+        exports: BTreeMap<String, Value>,
+        transfer: Option<Transfer>,
+        result: Option<Value>,
+        waiters: Vec<Waiter>,
+    }
+
+    pub struct Link {
+        cfg: LinkConfig,
+        me: Weak<Link>,
+        state: Mutex<State>,
+    }
+
+    fn remove_dir(dir: &Path) {
+        if let Err(e) = std::fs::remove_dir_all(dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(dir = %dir.display(), "link: remove: {e}");
+        }
+    }
+
+    fn sweep(dir: &Path, age: Duration) {
+        let now = std::time::SystemTime::now();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|d| d >= age);
+            if old {
+                remove_dir(&e.path());
+            }
+        }
+    }
+
+    /// A transfer that ended: a pull that cannot resume loses its `.part` folder, a failed
+    /// export pull its download folder, a pushed video its cache copy.
+    fn clean_up(t: &Transfer, keep: bool) {
+        match &t.op {
+            Op::Pull { part, .. } if !keep => remove_dir(part),
+            Op::PullExport { dir, .. } if !keep => remove_dir(dir),
+            Op::Push {
+                staged: Some(dir), ..
+            } => remove_dir(dir),
+            _ => {}
+        }
+    }
+
+    impl Link {
+        pub fn new(cfg: LinkConfig) -> Arc<Link> {
+            Arc::new_cyclic(|me| Link {
+                cfg,
+                me: me.clone(),
+                state: Mutex::new(State::default()),
+            })
+        }
+
+        fn snapshot(st: &State) -> Value {
+            json!({
+                "available": true,
+                "running": st.helper.is_some(),
+                "browse": st.browse,
+                "devices": st.devices,
+                "pairing": st.pairing,
+                "pair_error": st.pair_error,
+                "projects": st.projects,
+                "exports": st.exports,
+                "transfer": st.transfer.as_ref().map(Transfer::json),
+                "result": st.result,
+            })
+        }
+
+        fn changed(&self, st: &State) {
+            (self.cfg.emit)("link-changed", Self::snapshot(st));
+        }
+
+        #[cfg(test)]
+        pub fn state(&self) -> Value {
+            Self::snapshot(&lock(&self.state))
+        }
+
+        fn exports_dir(&self) -> PathBuf {
+            self.cfg.cache_dir.join("exports")
+        }
+
+        fn outbox_dir(&self) -> PathBuf {
+            self.cfg.cache_dir.join("outbox")
+        }
+
+        fn ensure_helper(&self, st: &mut State) -> Result<(), String> {
+            if st.helper.is_some() {
+                return Ok(());
+            }
+            let mut cmd = (self.cfg.helper)()?;
+            cmd.arg("link")
+                .arg("--state-dir")
+                .arg(&self.cfg.state_dir)
+                .arg("--cache-dir")
+                .arg(&self.cfg.cache_dir);
+            let helper = JsonLines::spawn_command(cmd).map_err(|e| {
+                tracing::warn!("link helper: {e}");
+                "The iPhone and iPad link could not start.".to_string()
+            })?;
+            st.epoch += 1;
+            let (tx, rx) = mpsc::channel();
+            let me = self.me.clone();
+            let epoch = st.epoch;
+            std::thread::Builder::new()
+                .name("link".into())
+                .spawn(move || pump(me, epoch, helper, rx))
+                .map_err(|e| e.to_string())?;
+            st.helper = Some(tx);
+            st.browse = Some("starting".into());
+            Self::send(st, json!({ "cmd": "browse_start" }))
+        }
+
+        fn send(st: &State, v: Value) -> Result<(), String> {
+            st.helper
+                .as_ref()
+                .ok_or("The iPhone and iPad link is not running.")?
+                .send(Cmd::Send(v))
+                .map_err(|_| "The iPhone and iPad link stopped.".to_string())
+        }
+
+        fn stop_helper(st: &mut State) {
+            if let Some(tx) = st.helper.take() {
+                let _ = tx.send(Cmd::Close);
+            }
+            st.epoch += 1;
+            st.browse = None;
+            st.devices.clear();
+            st.pairing = None;
+            st.waiters.clear();
+        }
+
+        fn maybe_stop(st: &mut State) {
+            if !st.open && st.transfer.is_none() {
+                Self::stop_helper(st);
+            }
+        }
+
+        pub fn open(&self) -> Reply {
+            let mut st = lock(&self.state);
+            st.open = true;
+            if st.helper.is_none() {
+                sweep(&self.exports_dir(), DOWNLOADS_KEPT);
+                if st.transfer.is_none() {
+                    sweep(&self.outbox_dir(), Duration::ZERO);
+                }
+            }
+            self.ensure_helper(&mut st)?;
+            Ok(Self::snapshot(&st))
+        }
+
+        pub fn close(&self) -> Reply {
+            let mut st = lock(&self.state);
+            st.open = false;
+            if st.pairing.take().is_some() {
+                let _ = Self::send(&st, json!({ "cmd": "pair_cancel" }));
+            }
+            Self::maybe_stop(&mut st);
+            self.changed(&st);
+            Ok(Value::Null)
+        }
+
+        pub fn pair_begin(&self) -> Reply {
+            let mut st = lock(&self.state);
+            self.ensure_helper(&mut st)?;
+            st.pair_error = None;
+            Self::send(&st, json!({ "cmd": "pair_begin" }))?;
+            Ok(Value::Null)
+        }
+
+        pub fn pair_cancel(&self) -> Reply {
+            let mut st = lock(&self.state);
+            if st.helper.is_some() {
+                Self::send(&st, json!({ "cmd": "pair_cancel" }))?;
+            }
+            st.pairing = None;
+            self.changed(&st);
+            Ok(Value::Null)
+        }
+
+        pub fn forget(&self, device: &str) -> Reply {
+            let mut st = lock(&self.state);
+            self.ensure_helper(&mut st)?;
+            st.projects.remove(device);
+            st.exports.remove(device);
+            Self::send(&st, json!({ "cmd": "forget", "device": device }))?;
+            Ok(Value::Null)
+        }
+
+        fn ask(&self, ev: &'static str, device: &str) -> Reply {
+            let rx = {
+                let mut st = lock(&self.state);
+                self.ensure_helper(&mut st)?;
+                let (tx, rx) = mpsc::channel();
+                st.waiters.push(Waiter {
+                    ev,
+                    device: device.to_owned(),
+                    tx,
+                });
+                let cmd = if ev == "projects" { "list" } else { "exports" };
+                Self::send(&st, json!({ "cmd": cmd, "device": device }))?;
+                rx
+            };
+            rx.recv_timeout(ANSWER_WITHIN).map_err(|e| match e {
+                RecvTimeoutError::Timeout => "The iPhone or iPad did not answer.".to_string(),
+                RecvTimeoutError::Disconnected => "The iPhone and iPad link stopped.".to_string(),
+            })
+        }
+
+        pub fn projects(&self, device: &str) -> Reply {
+            self.ask("projects", device)
+        }
+
+        pub fn exports(&self, device: &str) -> Reply {
+            self.ask("exports", device)
+        }
+
+        fn listed(list: &BTreeMap<String, Value>, device: &str, id: &str) -> Option<Value> {
+            list.get(device)?["items"]
+                .as_array()?
+                .iter()
+                .find(|i| i["id"] == id)
+                .cloned()
+        }
+
+        /// G.5 step 1: `total_bytes × 1.1` must fit.
+        fn fits(&self, folder: &Path, bytes: Option<u64>) -> Result<(), String> {
+            if let (Some(need), Some(free)) = (bytes, (self.cfg.free_bytes)(folder))
+                && need.saturating_add(need / 10) > free
+            {
+                return Err("There isn't enough free space for this copy.".into());
+            }
+            Ok(())
+        }
+
+        fn idle(st: &State) -> Result<(), String> {
+            if st.transfer.is_some() {
+                return Err("Another copy is running. Wait for it or cancel it first.".into());
+            }
+            Ok(())
+        }
+
+        fn begin(&self, st: &mut State, t: Transfer) -> Reply {
+            self.ensure_helper(st)?;
+            Self::send(st, t.command.clone())?;
+            st.transfer = Some(t);
+            st.result = None;
+            self.changed(st);
+            Ok(Value::Null)
+        }
+
+        pub fn pull(&self, device: &str, project: &str) -> Reply {
+            let mut st = lock(&self.state);
+            Self::idle(&st)?;
+            let root = &self.cfg.library;
+            let part = import::part_dir(root, project).ok_or("not a project id")?;
+            let item = Self::listed(&st.projects, device, project);
+            if item.as_ref().is_some_and(|i| i["on_mac"] == "same") {
+                return Err(import::ALREADY_HERE.into());
+            }
+            self.fits(root, item.as_ref().and_then(|i| i["bytes"].as_u64()))?;
+            import::sweep(root);
+            if let Some(incoming) = part.parent() {
+                std::fs::create_dir_all(incoming)
+                    .map_err(|e| format!("create {}: {e}", incoming.display()))?;
+            }
+            let title = item
+                .as_ref()
+                .and_then(|i| i["title"].as_str())
+                .unwrap_or(project)
+                .to_owned();
+            let command =
+                json!({ "cmd": "pull", "device": device, "project": project, "dest": part });
+            let op = Op::Pull {
+                project: project.to_owned(),
+                part,
+            };
+            self.begin(&mut st, Transfer::new(op, device, title, command))
+        }
+
+        pub fn pull_export(&self, device: &str, export: &str) -> Reply {
+            let mut st = lock(&self.state);
+            Self::idle(&st)?;
+            let item = Self::listed(&st.exports, device, export);
+            let dir = self.exports_dir().join(sc_core::ids::new_id());
+            std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+            let command =
+                json!({ "cmd": "pull_export", "device": device, "export": export, "dest": dir });
+            let op = Op::PullExport {
+                export: export.to_owned(),
+                dir: dir.clone(),
+            };
+            let r = self
+                .fits(&dir, item.as_ref().and_then(|i| i["bytes"].as_u64()))
+                .and_then(|()| {
+                    self.begin(
+                        &mut st,
+                        Transfer::new(op, device, export.to_owned(), command),
+                    )
+                });
+            if r.is_err() {
+                remove_dir(&dir);
+            }
+            r
+        }
+
+        pub fn push_project(&self, device: &str, dir: &Path) -> Reply {
+            let mut st = lock(&self.state);
+            Self::idle(&st)?;
+            let title = sc_core::project::ProjectV1::load(dir)
+                .map(|p| p.title)
+                .unwrap_or_else(|_| crate::link::file_name(dir));
+            let command =
+                json!({ "cmd": "push", "device": device, "path": dir, "kind": "project" });
+            let op = Op::Push {
+                kind: "project",
+                path: dir.to_path_buf(),
+                staged: None,
+            };
+            self.begin(&mut st, Transfer::new(op, device, title, command))
+        }
+
+        /// The video is cloned into the cache first: the helper inherits the app's sandbox,
+        /// which reaches ~/Movies and the container but not a file granted at run time
+        /// (sandbox.rs).
+        pub fn push_video(&self, device: &str, src: &Path) -> Reply {
+            let mut st = lock(&self.state);
+            Self::idle(&st)?;
+            let name = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("This file has no usable name.")?
+                .to_owned();
+            let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+            if !matches!(ext.as_deref(), Some("mp4" | "mov" | "m4v" | "gif")) {
+                return Err("Choose an MP4, MOV, M4V or GIF video.".into());
+            }
+            let staged_dir = self.outbox_dir().join(sc_core::ids::new_id());
+            let staged = staged_dir.join(&name);
+            let command =
+                json!({ "cmd": "push", "device": device, "path": staged, "kind": "export" });
+            let op = Op::Push {
+                kind: "export",
+                path: staged.clone(),
+                staged: Some(staged_dir.clone()),
+            };
+            let r = std::fs::create_dir_all(&staged_dir)
+                .and_then(|()| std::fs::copy(src, &staged))
+                .map_err(|e| format!("copy {name}: {e}"))
+                .and_then(|_| {
+                    self.begin(&mut st, Transfer::new(op, device, name.clone(), command))
+                });
+            if r.is_err() {
+                remove_dir(&staged_dir);
+            }
+            r
+        }
+
+        pub fn cancel(&self) -> Reply {
+            let mut st = lock(&self.state);
+            let paused = st.transfer.as_ref().is_some_and(|t| t.paused.is_some());
+            if paused {
+                if let Some(t) = st.transfer.take() {
+                    clean_up(&t, true);
+                    st.result = Some(t.failed("canceled", &json!("canceled"), true));
+                }
+                Self::maybe_stop(&mut st);
+                self.changed(&st);
+            } else if st.transfer.is_some() {
+                Self::send(&st, json!({ "cmd": "cancel" }))?;
+            }
+            Ok(Value::Null)
+        }
+
+        pub fn save_export(&self, file: &Path, folder: &Path) -> Reply {
+            let gone = || "This video is no longer downloaded.".to_string();
+            let downloads = std::fs::canonicalize(self.exports_dir()).map_err(|_| gone())?;
+            let file = std::fs::canonicalize(file).map_err(|_| gone())?;
+            let inside = file.parent().and_then(Path::parent) == Some(downloads.as_path());
+            if !inside || !file.is_file() {
+                return Err("not a downloaded phone video".into());
+            }
+            if !folder.is_dir() {
+                return Err(format!("{} is not a folder", folder.display()));
+            }
+            let name = crate::link::file_name(&file);
+            let to = crate::link::free_name(folder, &name);
+            if std::fs::rename(&file, &to).is_err() {
+                std::fs::copy(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
+                let _ = std::fs::remove_file(&file);
+            }
+            if let Some(dir) = file.parent() {
+                remove_dir(dir);
+            }
+            Ok(json!({ "path": to }))
+        }
+
+        fn on_event(&self, epoch: u64, v: Value) {
+            let ev = v["ev"].as_str().unwrap_or("").to_owned();
+            let mut st = lock(&self.state);
+            if st.epoch != epoch {
+                return;
+            }
+            match ev.as_str() {
+                "state" => {
+                    st.browse = v["browse"].as_str().map(str::to_owned);
+                    self.changed(&st);
+                }
+                "devices" => {
+                    st.devices = v["devices"].as_array().cloned().unwrap_or_default();
+                    Self::resume_if_back(&mut st);
+                    self.changed(&st);
+                }
+                "pair_qr" => {
+                    st.pairing = Some(json!({ "rows": v["rows"], "expires_s": v["expires_s"] }));
+                    st.pair_error = None;
+                    self.changed(&st);
+                }
+                "paired" => {
+                    st.pairing = None;
+                    st.pair_error = None;
+                    self.changed(&st);
+                }
+                "pair_failed" => {
+                    st.pairing = None;
+                    let code = v["code"].as_str().unwrap_or("internal");
+                    st.pair_error = (code != "canceled").then(|| code.to_owned());
+                    self.changed(&st);
+                }
+                "projects" | "exports" => {
+                    self.listing(&mut st, &ev, &v);
+                    self.changed(&st);
+                }
+                "progress" => {
+                    if let Some(t) = st.transfer.as_mut() {
+                        t.done_bytes = v["done_bytes"].as_u64().unwrap_or(t.done_bytes);
+                        t.total_bytes = v["total_bytes"].as_u64().unwrap_or(t.total_bytes);
+                        let mut p = t.json();
+                        p["bps"] = v["bps"].clone();
+                        (self.cfg.emit)("link-progress", p);
+                    }
+                }
+                "pull_done" | "push_done" => {
+                    let Some(t) = st.transfer.take() else {
+                        return;
+                    };
+                    drop(st);
+                    let result = self.done(&t, &v);
+                    let mut st = lock(&self.state);
+                    st.result = Some(result);
+                    Self::maybe_stop(&mut st);
+                    self.changed(&st);
+                }
+                "pull_failed" | "push_failed" => {
+                    let code = v["code"].as_str().unwrap_or("internal").to_owned();
+                    if code == "background"
+                        && let Some(t) = st.transfer.as_mut()
+                    {
+                        t.paused = Some(Pause {
+                            since: Instant::now(),
+                            seen_offline: false,
+                        });
+                        self.changed(&st);
+                        return;
+                    }
+                    let Some(t) = st.transfer.take() else {
+                        return;
+                    };
+                    let resumable = v["resumable"].as_bool().unwrap_or(false);
+                    clean_up(&t, resumable && matches!(t.op, Op::Pull { .. }));
+                    st.result = Some(t.failed(&code, &v["message"], resumable));
+                    Self::maybe_stop(&mut st);
+                    self.changed(&st);
+                }
+                _ => {}
+            }
+        }
+
+        fn listing(&self, st: &mut State, ev: &str, v: &Value) {
+            let device = v["device"].as_str().unwrap_or("").to_owned();
+            let mut items = v[ev].as_array().cloned().unwrap_or_default();
+            if ev == "projects" {
+                let copies = import::library_copies(&self.cfg.library);
+                for i in &mut items {
+                    let id = i["id"].as_str().unwrap_or("");
+                    i["on_mac"] = json!(import::on_mac(&copies, id, i["rev"].as_str()));
+                }
+            }
+            let answer = json!({ "device": device, "items": items, "error": v.get("error") });
+            let list = if ev == "projects" {
+                &mut st.projects
+            } else {
+                &mut st.exports
+            };
+            list.insert(device.clone(), answer.clone());
+            st.waiters.retain(|w| {
+                let mine = w.ev == ev && w.device == device;
+                if mine {
+                    let _ = w.tx.send(answer.clone());
+                }
+                !mine
+            });
+        }
+
+        fn done(&self, t: &Transfer, v: &Value) -> Value {
+            let mut r =
+                json!({ "op": t.op_name(), "device": t.device, "title": t.title, "ok": true });
+            match &t.op {
+                Op::Pull { part, .. } => {
+                    let origin = import::Origin {
+                        device_id: Some(t.device.clone()),
+                        rev: v["rev"].as_str().unwrap_or("").to_owned(),
+                    };
+                    match import::land(part, &self.cfg.library, &origin) {
+                        Ok(dir) => {
+                            (self.cfg.emit)("library-changed", json!({}));
+                            r["dir"] = json!(dir);
+                        }
+                        Err(e) if e == import::ALREADY_HERE => {
+                            remove_dir(part);
+                            r["ok"] = json!(false);
+                            r["already"] = json!(true);
+                            r["message"] = json!(e);
+                        }
+                        Err(e) => {
+                            tracing::warn!(part = %part.display(), "link: land: {e}");
+                            r = t.failed("land", &json!(e), false);
+                        }
+                    }
+                }
+                Op::PullExport { .. } => {
+                    r["path"] = v["path"].clone();
+                    r["name"] = json!(
+                        v["path"]
+                            .as_str()
+                            .map(|p| crate::link::file_name(Path::new(p)))
+                    );
+                }
+                Op::Push { kind, .. } => {
+                    clean_up(t, true);
+                    r["kind"] = json!(kind);
+                    r["name"] = v["name"].clone();
+                    r["already"] = json!(v["already"].as_bool().unwrap_or(false));
+                }
+            }
+            r
+        }
+
+        /// G.5 step 6: the copy goes on once the paused phone has left the network and is back.
+        fn resume_if_back(st: &mut State) {
+            let Some(t) = st.transfer.as_ref() else {
+                return;
+            };
+            let Some(p) = t.paused.as_ref() else {
+                return;
+            };
+            let online = st
+                .devices
+                .iter()
+                .find(|d| d["id"] == t.device.as_str())
+                .is_some_and(|d| d["online"] == true);
+            let seen_offline = p.seen_offline || !online;
+            let command = t.command.clone();
+            let resume = online && seen_offline && Self::send(st, command).is_ok();
+            if let Some(t) = st.transfer.as_mut() {
+                if resume {
+                    t.paused = None;
+                } else if let Some(p) = t.paused.as_mut() {
+                    p.seen_offline = seen_offline;
+                }
+            }
+        }
+
+        fn tick(&self, epoch: u64) {
+            let mut st = lock(&self.state);
+            if st.epoch != epoch {
+                return;
+            }
+            let expired = st
+                .transfer
+                .as_ref()
+                .and_then(|t| t.paused.as_ref())
+                .is_some_and(|p| p.since.elapsed() >= RESUME_FOR);
+            if expired && let Some(t) = st.transfer.take() {
+                clean_up(&t, true);
+                let message = json!("open simple-capture on your iPhone or iPad");
+                st.result = Some(t.failed("background", &message, true));
+                Self::maybe_stop(&mut st);
+                self.changed(&st);
+            }
+        }
+
+        fn on_exit(&self, epoch: u64) {
+            let mut st = lock(&self.state);
+            if st.epoch != epoch {
+                return;
+            }
+            tracing::warn!("link helper exited");
+            Self::stop_helper(&mut st);
+            if let Some(t) = st.transfer.take() {
+                clean_up(&t, true);
+                st.result = Some(t.failed("internal", &json!("the link helper stopped"), true));
+            }
+            self.changed(&st);
+        }
+    }
+
+    fn pump(me: Weak<Link>, epoch: u64, mut helper: JsonLines, cmds: Receiver<Cmd>) {
+        loop {
+            loop {
+                match cmds.try_recv() {
+                    Ok(Cmd::Send(v)) => {
+                        if let Err(e) = helper.send(&v) {
+                            tracing::warn!("link helper: {e}");
+                        }
+                    }
+                    Ok(Cmd::Close) | Err(TryRecvError::Disconnected) => {
+                        let _ = helper.close(Duration::from_secs(1));
+                        return;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            let got = helper.recv_timeout(Duration::from_millis(50));
+            let Some(link) = me.upgrade() else {
+                return;
+            };
+            match got {
+                Ok(v) => link.on_event(epoch, v),
+                Err(RecvTimeoutError::Timeout) => link.tick(epoch),
+                Err(RecvTimeoutError::Disconnected) => {
+                    link.on_exit(epoch);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl crate::core::Core {
+    pub fn link_action(
+        self: &std::sync::Arc<Self>,
+        action: &str,
+        args: &Value,
+    ) -> crate::core::Reply {
+        #[cfg(not(target_os = "macos"))]
+        return stub_reply(action, args);
+        #[cfg(target_os = "macos")]
+        self.link_request(parse(action, args)?)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn link(self: &std::sync::Arc<Self>) -> &std::sync::Arc<Link> {
+        self.link.get_or_init(|| {
+            let emit_to = std::sync::Arc::downgrade(self);
+            let disk = std::sync::Arc::downgrade(self);
+            Link::new(LinkConfig {
+                library: self.projects_dir(),
+                state_dir: state_dir(&self.data_dir),
+                cache_dir: cache_dir(&self.data_dir),
+                helper: Box::new(|| {
+                    sc_helpers::locate(sc_helpers::HelperKind::Companion)
+                        .map(std::process::Command::new)
+                        .map_err(|e| {
+                            tracing::warn!("sc-companion: {e}");
+                            "The iPhone and iPad link helper is missing.".to_string()
+                        })
+                }),
+                emit: Box::new(move |ev, payload| {
+                    if let Some(core) = emit_to.upgrade() {
+                        core.emit(ev, payload);
+                    }
+                }),
+                free_bytes: Box::new(move |p| {
+                    disk.upgrade()
+                        .and_then(|core| core.platform.free_disk_bytes(p).ok())
+                }),
+            })
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn link_request(self: &std::sync::Arc<Self>, req: Request) -> crate::core::Reply {
+        let link = self.link();
+        match req {
+            Request::Open => link.open(),
+            Request::Close => link.close(),
+            Request::PairBegin => link.pair_begin(),
+            Request::PairCancel => link.pair_cancel(),
+            Request::Cancel => link.cancel(),
+            Request::Projects { device } => link.projects(&device),
+            Request::Exports { device } => link.exports(&device),
+            Request::Forget { device } => link.forget(&device),
+            Request::Pull { device, project } => link.pull(&device, &project),
+            Request::PullExport { device, export } => link.pull_export(&device, &export),
+            Request::PushProject { device, name } => {
+                let dir = self.library_dir(&json!({ "name": name }))?;
+                link.push_project(&device, &dir)
+            }
+            Request::PushVideo { device, path } => {
+                let path = match path {
+                    Some(p) => p,
+                    None => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.platform.desktop().choose_video(Box::new(move |p| {
+                            let _ = tx.send(p);
+                        }));
+                        match rx
+                            .recv()
+                            .map_err(|_| "the file chooser went away".to_string())?
+                        {
+                            Some(p) => p,
+                            None => return Ok(Value::Null),
+                        }
+                    }
+                };
+                link.push_video(&device, &path)?;
+                Ok(json!({ "path": path }))
+            }
+            Request::SaveExport { path, folder } => {
+                let folder = match folder {
+                    Some(f) => {
+                        let _ = crate::sandbox::reach_export_folder(&self.data_dir, &f);
+                        f
+                    }
+                    None => match self.export_action("choose_folder", &json!({}))? {
+                        Value::String(f) => PathBuf::from(f),
+                        _ => return Ok(Value::Null),
+                    },
+                };
+                link.save_export(&path, &folder)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(action: &str, args: Value) -> Result<Request, String> {
+        parse(action, &args)
+    }
+
+    const DEV: &str = "f1c7a5e00000400080000000000000a1";
+
+    #[test]
+    fn every_action_parses_its_arguments() {
+        assert_eq!(p("link_open", json!({})), Ok(Request::Open));
+        assert_eq!(
+            p("link_projects", json!({ "device": DEV })),
+            Ok(Request::Projects { device: DEV.into() })
+        );
+        assert_eq!(
+            p(
+                "link_pull",
+                json!({ "device": DEV, "project": "0f6a2c1e-5b7d" })
+            ),
+            Ok(Request::Pull {
+                device: DEV.into(),
+                project: "0f6a2c1e-5b7d".into()
+            })
+        );
+        assert_eq!(
+            p(
+                "link_pull_export",
+                json!({ "device": DEV, "export": "Demo 2.mp4" })
+            ),
+            Ok(Request::PullExport {
+                device: DEV.into(),
+                export: "Demo 2.mp4".into()
+            })
+        );
+        assert_eq!(
+            p(
+                "link_push",
+                json!({ "device": DEV, "kind": "project", "name": "a.sc" })
+            ),
+            Ok(Request::PushProject {
+                device: DEV.into(),
+                name: "a.sc".into()
+            })
+        );
+        assert_eq!(
+            p("link_push", json!({ "device": DEV, "kind": "export" })),
+            Ok(Request::PushVideo {
+                device: DEV.into(),
+                path: None
+            })
+        );
+        let abs = std::env::temp_dir().join("clip.mov");
+        assert_eq!(
+            p(
+                "link_push",
+                json!({ "device": DEV, "kind": "export", "path": abs })
+            ),
+            Ok(Request::PushVideo {
+                device: DEV.into(),
+                path: Some(abs.clone())
+            })
+        );
+        assert_eq!(
+            p("link_save_export", json!({ "path": abs })),
+            Ok(Request::SaveExport {
+                path: abs,
+                folder: None
+            })
+        );
+        assert_eq!(
+            p("link_forget", json!({ "device": DEV })),
+            Ok(Request::Forget { device: DEV.into() })
+        );
+        for a in ACTIONS {
+            let full = json!({ "device": DEV, "project": "p", "export": "e.mp4", "kind": "export",
+                "path": std::env::temp_dir().join("x.mp4") });
+            assert!(parse(a, &full).is_ok(), "{a}");
+        }
+    }
+
+    #[test]
+    fn bad_arguments_are_refused() {
+        let refused = |a: &str, args: Value| p(a, args).expect_err(a);
+        assert!(refused("link_projects", json!({})).contains("missing argument"));
+        assert!(refused("link_projects", json!({ "device": "../x" })).contains("not a device id"));
+        assert!(refused("link_projects", json!({ "device": "" })).contains("not a device id"));
+        assert!(
+            refused("link_pull", json!({ "device": DEV, "project": "a/b" })).contains("project id")
+        );
+        assert!(
+            refused("link_pull", json!({ "device": DEV, "project": "" })).contains("project id")
+        );
+        for e in ["", ".hidden.mp4", "a/b.mp4", "a\\b.mp4", "..", "x\0.mp4"] {
+            assert!(
+                refused("link_pull_export", json!({ "device": DEV, "export": e }))
+                    .contains("export name"),
+                "{e:?}"
+            );
+        }
+        assert!(refused("link_push", json!({ "device": DEV, "kind": "folder" })).contains("kind"));
+        assert!(
+            refused("link_push", json!({ "device": DEV, "kind": "project" })).contains("\"name\"")
+        );
+        assert!(
+            refused(
+                "link_push",
+                json!({ "device": DEV, "kind": "export", "path": "rel/clip.mov" })
+            )
+            .contains("absolute")
+        );
+        assert!(refused("link_save_export", json!({})).contains("\"path\""));
+        assert!(refused("link_save_export", json!({ "path": "x.mp4" })).contains("absolute"));
+        assert!(refused("link_bogus", json!({})).contains("unknown app action"));
+    }
+
+    #[test]
+    fn posters_and_names_stay_inside_their_folders() {
+        let data = Path::new("/data");
+        assert_eq!(
+            poster_file(data, DEV, "p-1_x"),
+            Some(PathBuf::from(format!(
+                "/data/link-cache/posters/{DEV}/p-1_x.jpg"
+            )))
+        );
+        assert_eq!(poster_file(data, "..", "p"), None);
+        assert_eq!(poster_file(data, DEV, "../p"), None);
+        assert_eq!(poster_file(data, DEV, ""), None);
+        let dir = std::env::temp_dir().join(format!("sc-link-names-{}", sc_core::ids::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert_eq!(free_name(&dir, "Demo.mp4"), dir.join("Demo.mp4"));
+        std::fs::write(dir.join("Demo.mp4"), b"1").expect("write");
+        std::fs::write(dir.join("Demo 2.mp4"), b"2").expect("write");
+        assert_eq!(free_name(&dir, "Demo.mp4"), dir.join("Demo 3.mp4"));
+        std::fs::write(dir.join("noext"), b"1").expect("write");
+        assert_eq!(free_name(&dir, "noext"), dir.join("noext 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ui_and_the_app_agree_on_the_link_actions() {
+        let ui = include_str!("../../ui/src/lib/appinfo.ts");
+        for a in ACTIONS {
+            assert!(
+                ui.contains(&format!("'{a}'")),
+                "appinfo.ts does not call {a}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stub_answers_unavailable_whatever_the_arguments() {
+        for a in ACTIONS {
+            assert_eq!(
+                stub_reply(a, &json!({ "device": "../bad" })),
+                Ok(unavailable()),
+                "{a}"
+            );
+            assert_eq!(
+                stub_reply(a, &Value::Null),
+                Ok(json!({ "available": false })),
+                "{a}"
+            );
+        }
+        assert!(stub_reply("link_bogus", &json!({})).is_err());
+    }
+}
+
+/// IOS_PLAN D6.2 check: the D4.3 run of the built helper against `sc-link-fixture` over
+/// loopback (`SC_LINK_ENDPOINT`, `SC_LINK_KEY`: no Bonjour, no Local Network prompt), driven
+/// through [`Link`] so that a pull lands in a temporary Library with `import::land`.
+#[cfg(all(test, target_os = "macos"))]
+mod loopback {
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use sc_core::project::{ProjectState, ProjectV1, TrackKind};
+    use serde_json::{Value, json};
+
+    use super::{Link, LinkConfig};
+
+    const KEY_HEX: &str = "4f1c2a7e9b3d5c6f0e8a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6a";
+    const WAIT: Duration = Duration::from_secs(60);
+
+    struct Fixture(Child);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn bytes(n: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+
+    fn phone_project(dir: &Path, id: &str) {
+        std::fs::create_dir_all(dir.join("tracks")).expect("tracks");
+        let mut p = ProjectV1::new_recording(
+            id.into(),
+            "Phone take".into(),
+            "2026-12-03T10:00:00-08:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.state = ProjectState::Finalized;
+        p.recording.tracks.push(
+            serde_json::from_value(json!({
+                "id": "screen-000", "kind": TrackKind::Screen, "file": "tracks/screen-000.mov",
+                "container": "mov_fragmented", "codec": "hevc", "first_sample_offset_ns": 0,
+                "duration_ns": 2_000_000_000_i64, "fragment_interval_s": 1.0,
+                "health": { "frames": 60, "dropped": 0, "writer_not_ready": 0, "gaps": [] }
+            }))
+            .expect("track"),
+        );
+        p.save(dir).expect("save");
+        std::fs::write(dir.join("tracks/screen-000.mov"), bytes(700_000, 1)).expect("track");
+        std::fs::create_dir_all(dir.join("thumbs")).expect("thumbs");
+        std::fs::write(dir.join("thumbs/poster.jpg"), bytes(3_000, 2)).expect("poster");
+    }
+
+    fn next(
+        rx: &Receiver<(String, Value)>,
+        what: &str,
+        ok: impl Fn(&str, &Value) -> bool,
+    ) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let (ev, v) = rx
+                .recv_timeout(left)
+                .unwrap_or_else(|e| panic!("waiting for {what}: {e:?}"));
+            if ok(&ev, &v) {
+                return v;
+            }
+        }
+    }
+
+    fn result(rx: &Receiver<(String, Value)>, op: &str) -> Value {
+        next(rx, op, |ev, v| {
+            ev == "link-changed" && v["result"]["op"] == op
+        })["result"]
+            .clone()
+    }
+
+    #[test]
+    fn pulls_land_in_the_library_and_videos_and_projects_go_both_ways() {
+        let Ok(companion) = sc_helpers::locate(sc_helpers::HelperKind::Companion) else {
+            eprintln!(
+                "skipped: sc-companion is not built; run swift build -c release --arch arm64 \
+                 --package-path apple/SimpleCaptureKit"
+            );
+            return;
+        };
+        let fixture_bin = companion.with_file_name("sc-link-fixture");
+        if !fixture_bin.is_file() {
+            eprintln!("skipped: {} is not built", fixture_bin.display());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("sc-app-link-{}", sc_core::ids::new_id()));
+        let phone = dir.join("phone");
+        let phone_exports = dir.join("phone-exports");
+        let library = dir.join("Library");
+        let saved = dir.join("Saved");
+        for d in [&phone, &phone_exports, &library, &saved] {
+            std::fs::create_dir_all(d).expect("scratch");
+        }
+        let id = "0f6a2c1e-5b7d-4e3f-9a8b-1c2d3e4f5a6b";
+        phone_project(&phone.join("Phone take.sc"), id);
+        std::fs::write(phone_exports.join("Demo.mp4"), bytes(500_000, 3)).expect("export");
+
+        let mut fx = Command::new(&fixture_bin)
+            .arg("--serve")
+            .arg(&phone)
+            .arg("--exports")
+            .arg(&phone_exports)
+            .args(["--port", "0", "--key", KEY_HEX, "--max-chunk", "65536"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start sc-link-fixture");
+        let mut line = String::new();
+        BufReader::new(fx.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("port line");
+        let _fixture = Fixture(fx);
+        let port: u16 = line
+            .trim()
+            .strip_prefix("port=")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("fixture printed {line:?}"));
+
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let names_in = names.clone();
+        let helper = companion.clone();
+        let link: Arc<Link> = Link::new(LinkConfig {
+            library: library.clone(),
+            state_dir: dir.join("state"),
+            cache_dir: dir.join("cache"),
+            helper: Box::new(move || {
+                let mut c = Command::new(&helper);
+                c.env("SC_LINK_ENDPOINT", format!("127.0.0.1:{port}"))
+                    .env("SC_LINK_KEY", KEY_HEX);
+                Ok(c)
+            }),
+            emit: Box::new(move |ev, v| {
+                crate::core::lock(&names_in).push(ev.to_owned());
+                let _ = crate::core::lock(&tx).send((ev.to_owned(), v));
+            }),
+            free_bytes: Box::new(|_| None),
+        });
+
+        let opened = link.open().expect("open");
+        assert_eq!(opened["available"], true);
+        assert_eq!(opened["running"], true);
+        let devices = next(&rx, "devices", |ev, v| {
+            ev == "link-changed" && v["devices"].as_array().is_some_and(|d| !d.is_empty())
+        });
+        let device = devices["devices"][0]["id"]
+            .as_str()
+            .expect("device id")
+            .to_owned();
+        assert_eq!(devices["devices"][0]["online"], true);
+
+        // Phone to Mac: a project lands in the Library.
+        let projects = link.projects(&device).expect("projects");
+        assert!(projects["error"].is_null(), "{projects}");
+        assert_eq!(projects["items"][0]["id"], id);
+        assert_eq!(projects["items"][0]["on_mac"], Value::Null);
+        let poster = super::poster_file(&dir.join("x"), &device, id).expect("poster name");
+        let poster = dir.join("cache").join(
+            poster
+                .strip_prefix(dir.join("x/link-cache"))
+                .expect("in cache"),
+        );
+        assert_eq!(std::fs::read(poster).expect("poster"), bytes(3_000, 2));
+
+        link.pull(&device, id).expect("pull");
+        assert_eq!(link.state()["transfer"]["op"], "pull");
+        assert!(
+            link.pull(&device, id)
+                .expect_err("one at a time")
+                .contains("Another copy")
+        );
+        next(&rx, "library-changed", |ev, _| ev == "library-changed");
+        let pulled = result(&rx, "pull");
+        assert_eq!(pulled["ok"], true, "{pulled}");
+        let landed = PathBuf::from(pulled["dir"].as_str().expect("dir"));
+        assert_eq!(landed.parent(), Some(library.as_path()));
+        assert_eq!(
+            landed.file_name().and_then(|n| n.to_str()),
+            Some("2026-12-03 10.00.00 Phone take.sc")
+        );
+        let p = ProjectV1::load(&landed).expect("landed project loads");
+        assert_eq!(p.id, id);
+        assert_eq!(p.extra["imported_from"]["device_id"], device.as_str());
+        assert_eq!(p.extra["imported_from"]["project_id"], id);
+        assert_eq!(
+            std::fs::read(landed.join("tracks/screen-000.mov")).expect("track"),
+            bytes(700_000, 1)
+        );
+        assert!(
+            !landed.join("thumbs/poster.jpg").exists(),
+            "thumbs stay on the phone"
+        );
+        assert!(!landed.join(".manifest.json").exists());
+        let listed = crate::library::list(&library);
+        assert_eq!(
+            listed.len(),
+            1,
+            "the Library lists the landed project and not .sc-incoming"
+        );
+        assert!(link.state()["transfer"].is_null());
+
+        let again = link.projects(&device).expect("projects again");
+        assert_eq!(again["items"][0]["on_mac"], "same");
+        assert_eq!(
+            link.pull(&device, id),
+            Err(crate::import::ALREADY_HERE.into())
+        );
+
+        // Phone to Mac: an exported video, downloaded to the cache, then saved twice.
+        let exports = link.exports(&device).expect("exports");
+        assert_eq!(exports["items"][0]["id"], "Demo.mp4");
+        for want in ["Demo.mp4", "Demo 2.mp4"] {
+            link.pull_export(&device, "Demo.mp4").expect("pull export");
+            let got = result(&rx, "pull_export");
+            assert_eq!(got["ok"], true, "{got}");
+            assert_eq!(got["name"], "Demo.mp4");
+            let file = PathBuf::from(got["path"].as_str().expect("path"));
+            assert!(file.starts_with(dir.join("cache/exports")));
+            assert!(
+                link.save_export(&phone_exports.join("Demo.mp4"), &saved)
+                    .is_err(),
+                "only downloads"
+            );
+            let to = link.save_export(&file, &saved).expect("save");
+            assert_eq!(to["path"], json!(saved.join(want)));
+            assert_eq!(
+                std::fs::read(saved.join(want)).expect("saved"),
+                bytes(500_000, 3)
+            );
+            assert!(!file.exists());
+        }
+
+        // Mac to phone: a video, then the landed project.
+        let clip = dir.join("Clip.mov");
+        std::fs::write(&clip, bytes(300_000, 4)).expect("clip");
+        assert!(link.push_video(&device, &dir.join("notes.txt")).is_err());
+        link.push_video(&device, &clip).expect("push video");
+        let sent = result(&rx, "push");
+        assert_eq!(sent["ok"], true, "{sent}");
+        assert_eq!(sent["name"], "Clip.mov");
+        assert_eq!(sent["already"], false);
+        assert_eq!(
+            std::fs::read(phone_exports.join("Clip.mov")).expect("on phone"),
+            bytes(300_000, 4)
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join("cache/outbox"))
+                .map(|d| d.count())
+                .unwrap_or(0),
+            0,
+            "the cache copy is gone"
+        );
+        link.push_video(&device, &clip).expect("push again");
+        let again = result(&rx, "push");
+        assert_eq!(again["already"], true, "{again}");
+
+        link.push_project(&device, &landed).expect("push project");
+        let sent = result(&rx, "push");
+        assert_eq!(sent["ok"], true, "{sent}");
+        assert_eq!(sent["kind"], "project");
+        let on_phone = phone.join(sent["name"].as_str().expect("name"));
+        assert_eq!(
+            std::fs::read(on_phone.join("tracks/screen-000.mov")).expect("pushed track"),
+            bytes(700_000, 1)
+        );
+
+        let seen: Vec<(String, Value)> = rx.try_iter().collect();
+        let all =
+            serde_json::to_string(&seen.iter().map(|s| &s.1).collect::<Vec<_>>()).expect("json");
+        assert!(!all.contains(KEY_HEX), "the link key reached an event");
+        assert!(
+            crate::core::lock(&names)
+                .iter()
+                .any(|n| n == "link-progress")
+        );
+
+        link.close().expect("close");
+        let closed = link.state();
+        assert_eq!(closed["running"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,5 +1,5 @@
-//! `sc://` scheme: compositor stills (`sc://still/<id>.png`, ARCHITECTURE §9) and live frames
-//! (`sc://live/<name>?after=<id>`, see `live.rs`).
+//! `sc://` scheme: compositor stills (`sc://still/<id>.png`, ARCHITECTURE §9), live frames
+//! (`sc://live/<name>?after=<id>`, see `live.rs`) and phone posters (`sc://linkposter/…`, `link.rs`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -107,6 +107,25 @@ fn editor_file(
                 }
             },
         );
+    }
+    if host == "linkposter" {
+        let rest = percent_decode(path.trim_start_matches('/'));
+        let (device, file) = rest.split_once('/')?;
+        let file = crate::link::poster_file(&core.data_dir, device, file.strip_suffix(".jpg")?)?;
+        return Some(match std::fs::read(&file) {
+            Ok(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Cow::Owned(bytes))
+                .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..]))),
+            Err(_) => respond(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                Cow::Borrowed(&b"not found"[..]),
+            ),
+        });
     }
     let dir = core.editor_dir()?;
     let (file, ctype) = match host.as_str() {

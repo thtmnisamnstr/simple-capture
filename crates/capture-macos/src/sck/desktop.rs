@@ -43,6 +43,33 @@ impl MacDesktop {
     }
 }
 
+fn choose_file(types: &'static [&'static str], done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+    main_async(move |mtm| {
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        let types: Vec<_> = types.iter().map(|t| NSString::from_str(t)).collect();
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+        let cell = std::sync::Mutex::new(Some(done));
+        let p2 = panel.clone();
+        let blk = block2::RcBlock::new(move |resp: isize| {
+            let path = (resp == NSModalResponseOK)
+                .then(|| {
+                    p2.URL()
+                        .and_then(|u| u.path())
+                        .map(|s| PathBuf::from(s.to_string()))
+                })
+                .flatten();
+            if let Some(d) = cell.lock().ok().and_then(|mut c| c.take()) {
+                d(path);
+            }
+        });
+        panel.beginWithCompletionHandler(&blk);
+    });
+}
+
 impl Desktop for MacDesktop {
     fn pointer(&self) -> Result<Pointer> {
         // SAFETY: CGEventCreate(NULL) returns a fresh event we release; the state queries take
@@ -84,33 +111,11 @@ impl Desktop for MacDesktop {
     }
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        main_async(move |mtm| {
-            let panel = NSOpenPanel::openPanel(mtm);
-            panel.setCanChooseFiles(true);
-            panel.setCanChooseDirectories(false);
-            panel.setAllowsMultipleSelection(false);
-            let types: Vec<_> = ["png", "jpg", "jpeg"]
-                .iter()
-                .map(|t| NSString::from_str(t))
-                .collect();
-            #[allow(deprecated)]
-            panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
-            let cell = std::sync::Mutex::new(Some(done));
-            let p2 = panel.clone();
-            let blk = block2::RcBlock::new(move |resp: isize| {
-                let path = (resp == NSModalResponseOK)
-                    .then(|| {
-                        p2.URL()
-                            .and_then(|u| u.path())
-                            .map(|s| PathBuf::from(s.to_string()))
-                    })
-                    .flatten();
-                if let Some(d) = cell.lock().ok().and_then(|mut c| c.take()) {
-                    d(path);
-                }
-            });
-            panel.beginWithCompletionHandler(&blk);
-        });
+        choose_file(&["png", "jpg", "jpeg"], done);
+    }
+
+    fn choose_video(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+        choose_file(&["mp4", "mov", "m4v", "gif"], done);
     }
 
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {

@@ -1,7 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ADD_FROM_FOLDER, addFromFolder, clickSelect, isEditable, sortItems, type Library, type LibraryItem } from '../src/lib/appinfo.ts';
+import {
+  ADD_FROM_FOLDER,
+  ALREADY_ON_MAC,
+  COPY_WITH_PHONE,
+  LOCAL_NETWORK_DENIED,
+  SEND_TO_PHONE,
+  SEND_VIDEO,
+  addFromFolder,
+  clickSelect,
+  countdown,
+  deviceKind,
+  folderName,
+  isEditable,
+  linkApi,
+  linkPosterUrl,
+  qrPath,
+  resultText,
+  sortItems,
+  type Library,
+  type LibraryItem,
+  type LinkExport,
+  type LinkListing,
+  type LinkProject,
+  type LinkResult,
+  type LinkState,
+} from '../src/lib/appinfo.ts';
+import { busListen } from '../src/lib/bus.ts';
 import { mockInvoke } from '../src/lib/mock.ts';
 
 const item = (dir: string, created: string, mins: number, mb: number, title = dir): LibraryItem => ({
@@ -73,4 +99,135 @@ test('the Library footer has an "Add from folder…" button that adds the picked
   assert.equal(after.items.length, before + 1);
   assert.ok(after.items.some((i) => i.dir === dir));
   await assert.rejects(addFromFolder(), /Already on this Mac/);
+});
+
+/** The next `link-changed` whose state passes `ok`. */
+function linkState(ok: (s: LinkState) => boolean): Promise<LinkState> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => (off(), reject(new Error('no matching link-changed'))), 5000);
+    const off = busListen('link-changed', (v) => {
+      const s = v as LinkState;
+      if (!ok(s)) return;
+      clearTimeout(timer);
+      off();
+      resolve(s);
+    });
+  });
+}
+
+const finished = (op: string) => (s: LinkState) => !s.transfer && s.result?.op === op;
+
+test('the QR code is drawn from the module matrix, one unit per module', () => {
+  assert.equal(qrPath(['101', '011', '000']), 'M0 0h1v1h-1zM2 0h1v1h-1zM1 1h2v1h-2z');
+  assert.equal(qrPath(['000']), '');
+  assert.equal(countdown(120), '2:00');
+  assert.equal(countdown(59.2), '1:00');
+  assert.equal(countdown(-3), '0:00');
+  assert.equal(deviceKind('iPad'), 'iPad');
+  assert.equal(deviceKind('iPhone'), 'iPhone');
+  assert.equal(deviceKind(undefined), 'iPhone');
+});
+
+test('copy results read as the plan words them', () => {
+  const dev = [{ id: 'd', name: 'Pad', model: 'iPad', online: true }];
+  const r = (x: Partial<LinkResult>): LinkResult => ({ op: 'push', ok: true, device: 'd', title: 'Take', ...x });
+  assert.equal(resultText(r({})), 'Sent');
+  assert.equal(resultText(r({ already: true })), 'Already on your iPhone');
+  assert.equal(resultText(r({ already: true }), dev), 'Already on your iPad');
+  assert.equal(resultText(r({ op: 'pull', ok: false, already: true })), ALREADY_ON_MAC);
+  assert.equal(resultText(r({ op: 'pull' })), '“Take” is in the Library.');
+  assert.equal(resultText(r({ op: 'pull', ok: false, code: 'canceled' })), null);
+  assert.match(resultText(r({ op: 'pull', ok: false, code: 'offline' }))!, /not on this network/);
+  const p = { id: 'x/y', poster: { bytes: 1, sha256: 'abcdef0123456789' } } as LinkProject;
+  assert.equal(linkPosterUrl('dev', p, 'Macintosh'), 'sc://linkposter/dev/x%2Fy.jpg?v=abcdef012345');
+  assert.equal(linkPosterUrl('dev', { ...p, poster: null }, 'Macintosh'), null);
+});
+
+test('the Library offers the link on the Mac only, and the sheet never opens System Settings', () => {
+  const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
+  assert.match(lib, /\{#if mac\}<button[^\n]*\{COPY_WITH_PHONE\}<\/button>\{\/if\}/);
+  assert.match(lib, /\{#if mac\}<button[^\n]*\{SEND_TO_PHONE\}<\/button>\{\/if\}/);
+  assert.match(lib, /const mac = hostOs\(\) === 'macos'/);
+  assert.equal(COPY_WITH_PHONE, 'Copy with iPhone or iPad…');
+  assert.equal(SEND_TO_PHONE, 'Send to iPhone or iPad…');
+  const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
+  for (const want of ['LOCAL_NETWORK_DENIED', 'qrPath(', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(']) {
+    assert.ok(sheet.includes(want), `the sheet uses ${want}`);
+  }
+  for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences']) {
+    assert.ok(!sheet.includes(banned), `the sheet never uses ${banned}`);
+  }
+  assert.match(LOCAL_NETWORK_DENIED, /Privacy & Security > Local Network/);
+  assert.equal(SEND_VIDEO, 'Send a video…');
+});
+
+test('mock link: pair, pull a project into the Library, fetch a video, send both ways', async () => {
+  await linkApi.forget('a1b2c3d4e5f60718293a4b5c6d7e8f90');
+  let s = await linkApi.open();
+  assert.equal(s.available, true);
+  assert.equal(s.browse, 'ready');
+  assert.deepEqual(s.devices, []);
+
+  const qr = linkState((x) => !!x.pairing);
+  await linkApi.pairBegin();
+  const pairing = (await qr).pairing!;
+  assert.equal(pairing.expires_s, 120);
+  assert.ok(pairing.rows.length >= 21 && pairing.rows.every((r) => /^[01]+$/.test(r) && r.length === pairing.rows.length));
+  s = await linkState((x) => !x.pairing && (x.devices ?? []).length === 1);
+  const phone = s.devices![0];
+  assert.equal(phone.online, true);
+
+  const projects = (await linkApi.projects(phone.id)) as LinkListing<LinkProject>;
+  const take = projects.items[0];
+  assert.equal(take.on_mac, null);
+  const before = (await mockInvoke<Library>('app', { action: 'library' })).items.length;
+  const pulled = linkState(finished('pull'));
+  const progress = new Promise((resolve) => {
+    const off = busListen('link-progress', (v) => (off(), resolve(v)));
+  });
+  const changed = new Promise((resolve) => {
+    const off = busListen('library-changed', (v) => (off(), resolve(v)));
+  });
+  await linkApi.pull(phone.id, take.id);
+  await assert.rejects(linkApi.pull(phone.id, projects.items[1].id), /Another copy/);
+  await progress;
+  await changed;
+  const r = (await pulled).result!;
+  assert.equal(r.ok, true);
+  assert.equal(resultText(r), `“${take.title}” is in the Library.`);
+  const lib = await mockInvoke<Library>('app', { action: 'library' });
+  assert.equal(lib.items.length, before + 1);
+  assert.ok(lib.items.some((i) => i.dir === r.dir));
+  const again = (await linkApi.projects(phone.id)) as LinkListing<LinkProject>;
+  assert.equal(again.items[0].on_mac, 'same');
+  await assert.rejects(linkApi.pull(phone.id, take.id), /Already on this Mac/);
+
+  const videos = (await linkApi.exports(phone.id)) as LinkListing<LinkExport>;
+  const clip = videos.items[0];
+  const fetched = linkState(finished('pull_export'));
+  await linkApi.pullExport(phone.id, clip.id);
+  const got = (await fetched).result!;
+  assert.equal(got.ok, true);
+  assert.equal(got.name, clip.name);
+  const saved = await linkApi.saveExport(got.path!);
+  assert.equal(saved?.path, `/Users/me/Movies/simple-capture/${clip.name}`);
+
+  const mine = lib.items.find((i) => i.title === 'Q4 roadmap walkthrough')!;
+  for (const want of ['Sent', 'Already on your iPhone']) {
+    const sent = linkState(finished('push'));
+    await linkApi.pushProject(phone.id, folderName(mine.dir));
+    assert.equal(resultText((await sent).result!, s.devices), want);
+  }
+  const video = linkState(finished('push'));
+  const picked = await linkApi.pushVideo(phone.id);
+  assert.ok(picked?.path.endsWith('.mp4'));
+  const v = (await video).result!;
+  assert.equal(v.kind, 'export');
+  assert.equal(resultText(v), 'Sent');
+
+  const canceled = linkState(finished('pull_export'));
+  await linkApi.pullExport(phone.id, clip.id);
+  await linkApi.cancel();
+  assert.equal(resultText((await canceled).result!), null);
+  await linkApi.close();
 });
