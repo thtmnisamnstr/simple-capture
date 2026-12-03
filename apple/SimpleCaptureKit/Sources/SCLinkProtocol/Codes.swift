@@ -106,8 +106,14 @@ public enum LinkConstants {
     public static let serviceDomain = "local."
     public static let linkIdentity = "sc-link-1"
     public static let pairIdentity = "sc-pair-1"
+    /// The PSK identity of a session paired with an `SCPAIR2` code (ADR-076).
+    public static let pairIdentity2 = "sc-pair-2"
     public static let keyLength = 32
+    /// `hello.role` values (ADR-076): the Mac app's helper, the iPhone and iPad app, or any other
+    /// simple-capture client.
     public static let roleMac = "mac"
+    public static let rolePhone = "phone"
+    public static let rolePeer = "peer"
     public static let posterPath = "@poster"
     public static let manifestTimeout: Duration = .seconds(300)
     public static let requestTimeout: Duration = .seconds(30)

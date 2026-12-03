@@ -929,8 +929,8 @@ Local Network prompt in §12.
 
 | # | Step | Expected |
 |---|---|---|
-| DL0 | Quit every simple-capture; open the bundle; use it for a minute (panel, Library) without opening the copy sheet. Then Library → Copy with iPhone or iPad… | No Local Network prompt at launch or in the Library. The prompt appears only when the sheet opens, names simple-capture and uses our wording ("…copy recordings from your own iPhone or iPad."). Allow. Activity Monitor shows `sc-companion` only while the sheet is open |
-| DL1 | Pair an iPhone or iPad… → scan the code with the phone (simple-capture → Copy to Mac → Pair with a Mac) | The sheet shows a QR code with a countdown from 2:00; after the scan the phone appears in the device list with a green dot, and the phone shows this Mac's name |
+| DL0 | Quit every simple-capture; open the bundle; use it for a minute (panel, Library) without opening the copy sheet. Then Library → Copy with Your Devices… | No Local Network prompt at launch or in the Library. The prompt appears only when the sheet opens, names simple-capture and uses our wording ("…copy recordings between your own devices."). Allow. Activity Monitor shows `sc-companion` only while the sheet is open |
+| DL1 | Pair a Device… → scan the code with the phone (simple-capture → Copy to Mac → Pair with a Mac) | The sheet shows a QR code with a countdown from 2:00; after the scan the phone appears in the device list with a green dot, and the phone shows this Mac's name |
 | DL2 | Pair again, but scan a code shown on another Mac, or a photo of an older code | Nothing pairs with this Mac; the countdown keeps running; Cancel closes the code |
 | DL3 | Pair an iPhone or iPad… and wait 2 minutes without scanning; then scan the old code | "The code works for …" counts down to 0:00, the code goes away and the sheet says "The code expired before an iPhone or iPad scanned it. Show a new code and try again."; the late scan pairs nothing |
 | DL4 | Select the phone → Projects → Copy to Mac on a project | Progress with sizes; then "“title” is in the Library."; the Library lists it; it opens in the editor and plays with sound |
@@ -946,6 +946,21 @@ Local Network prompt in §12.
 | DL14 | In the sheet → Send a video… → pick an MP4 you exported on the Mac | A file panel shows only MP4, MOV, M4V and GIF files; then "Sent", and the video is in the phone's exports (and can be shared from there); sending it again says "Already on your iPhone" |
 | DL15 | Select the phone → Videos → Copy to Mac on an exported video → Save… → choose a folder (Desktop) | "Copied “name”. Save it to a folder."; after Save…, Show in Finder finds it in that folder and it plays in QuickTime; saving the same video again gives "name 2" |
 
+Every Apple device copies with every other (ADR-076). Needs: two Macs with this build (B is the
+second one), both on the same Wi-Fi; for DL21 two iPhones or iPads with an iOS build that has
+adopted ADR-076. "Sharing" below means Copy with Your Devices… is open on that Mac and "Let other
+devices copy with this Mac" is on.
+
+| # | Step | Expected |
+|---|---|---|
+| DL16 | Mac A: Copy with Your Devices… and wait a minute with the switch off. In Terminal: `dns-sd -B _simplecapture._tcp` | A does not appear in the browse list while the switch is off, nor after the sheet closes; it appears only while the switch is on and the sheet is open. The switch is off again after the app is relaunched |
+| DL17 | Mac A: Pair a Device…. Mac B: Copy with Your Devices… → Enter a Code… → type A's code (lower case, with a space instead of the dash) → Pair | A shows the QR code and a 10-character code (`XXXXX-XXXXX`) with "The code works once, for 2:00"; B says "Waiting for …"; within seconds both list the other under "Your devices" (a display icon, green dot when sharing) and the code on A goes away |
+| DL18 | Repeat DL17 but type one character wrong on B; then type a code that is too short | Wrong character: no pairing; B ends with "The code didn’t match…" (after three tries at most) or "The code expired…"; too short: "That isn’t a pairing code…". Neither Mac lists the other |
+| DL19 | Mac B: turn sharing on. Mac A: select B → Projects → Copy to Mac; Videos → Copy to Mac → Save… | B shows "Connected to <A's name>" while A copies; the project lands in A's Library and plays; the video saves and plays. B's own exports in its Library folder are listed; exports saved elsewhere are not (by design) |
+| DL20 | Mac A: turn sharing on. Mac B: select a recording → Send to Another Device… → A → Send; then In the sheet → Send a video… | A says "Received “title” from <B>. It is in the Library." and its Library lists it; the video arrives as "Received “name” from <B>. Save it to a folder." with Save…; B says "Sent", and sending the project again says "Already on your Mac" |
+| DL21 | Phone 1 shows its pairing code; phone 2 scans or types it. Then copy a project from phone 1 to phone 2 and back | Both phones list each other; copies land on each side (this checks the iOS adoption, not this repo alone) |
+| DL22 | Mac A paired with a phone before this build (DL1 on an older build): open the sheet with this build | The phone is still listed and copies still work (old `peers.json` entries read as phones) |
+
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 
 | # | Step | Expected |
@@ -954,7 +969,7 @@ Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 | PH1 | Copy a phone project folder (`… .sc`) to the Mac another way (AirDrop the folder from Files, or a USB drive) → Library → Add from folder… → pick it | It lands in the Library with its title and plays |
 | PH2 | Add from folder… with the same folder again | "Already on this Mac"; no second copy |
 | PH3 | Copy a phone project folder, delete one file from its `tracks` folder, then Add from folder… | "This recording is missing files: tracks/…"; nothing lands |
-| PH4 | Windows or Linux: copy a phone `.sc` folder to the PC (USB or a shared folder) → Library → Add from folder… → open it → export MP4 | It lands, opens, plays and exports; no Copy with iPhone or iPad… button on Windows or Linux |
+| PH4 | Windows or Linux: copy a phone `.sc` folder to the PC (USB or a shared folder) → Library → Add from folder… → open it → export MP4 | It lands, opens, plays and exports; no Copy with Your Devices… button on Windows or Linux |
 
 ## 11. Results log
 

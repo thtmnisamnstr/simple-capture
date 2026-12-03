@@ -5,7 +5,10 @@ import {
   ADD_FROM_FOLDER,
   ALREADY_ON_MAC,
   COPY_WITH_PHONE,
+  ENTER_CODE,
   LOCAL_NETWORK_DENIED,
+  PAIR_DEVICE,
+  SHARE_SWITCH,
   SEND_TO_PHONE,
   SEND_VIDEO,
   addFromFolder,
@@ -126,6 +129,10 @@ test('the QR code is drawn from the module matrix, one unit per module', () => {
   assert.equal(deviceKind('iPad'), 'iPad');
   assert.equal(deviceKind('iPhone'), 'iPhone');
   assert.equal(deviceKind(undefined), 'iPhone');
+  assert.equal(deviceKind('Mac14,2'), 'Mac');
+  assert.equal(deviceKind('MacBookPro18,3'), 'Mac');
+  assert.equal(deviceKind('', 'mac'), 'Mac');
+  assert.equal(deviceKind('iPad13,1', 'phone'), 'iPad');
 });
 
 test('copy results read as the plan words them', () => {
@@ -138,6 +145,14 @@ test('copy results read as the plan words them', () => {
   assert.equal(resultText(r({ op: 'pull' })), '“Take” is in the Library.');
   assert.equal(resultText(r({ op: 'pull', ok: false, code: 'canceled' })), null);
   assert.match(resultText(r({ op: 'pull', ok: false, code: 'offline' }))!, /not on this network/);
+  const mac = [{ id: 'm', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true }];
+  assert.equal(resultText(r({ device: 'm', already: true }), mac), 'Already on your Mac');
+  assert.equal(resultText(r({ op: 'pull', ok: false, device: 'm', code: 'offline' }), mac), '“Take”: The Mac is not on this network. Open simple-capture on it and keep it unlocked.');
+  const got = (x: Partial<LinkResult>): LinkResult => r({ op: 'receive', from: 'Studio Mac', ...x });
+  assert.equal(resultText(got({ kind: 'project' })), 'Received “Take” from Studio Mac. It is in the Library.');
+  assert.equal(resultText(got({ kind: 'project', already: true })), '“Take” from Studio Mac is already on this Mac.');
+  assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov' })), 'Received “Clip.mov” from Studio Mac. Save it to a folder.');
+  assert.equal(resultText(got({ kind: 'project', ok: false, message: 'missing files' })), '“Take” from Studio Mac couldn’t be taken: missing files');
   const p = { id: 'x/y', poster: { bytes: 1, sha256: 'abcdef0123456789' } } as LinkProject;
   assert.equal(linkPosterUrl('dev', p, 'Macintosh'), 'sc://linkposter/dev/x%2Fy.jpg?v=abcdef012345');
   assert.equal(linkPosterUrl('dev', { ...p, poster: null }, 'Macintosh'), null);
@@ -148,10 +163,13 @@ test('the Library offers the link on the Mac only, and the sheet never opens Sys
   assert.match(lib, /\{#if mac\}<button[^\n]*\{COPY_WITH_PHONE\}<\/button>\{\/if\}/);
   assert.match(lib, /\{#if mac\}<button[^\n]*\{SEND_TO_PHONE\}<\/button>\{\/if\}/);
   assert.match(lib, /const mac = hostOs\(\) === 'macos'/);
-  assert.equal(COPY_WITH_PHONE, 'Copy with iPhone or iPad…');
-  assert.equal(SEND_TO_PHONE, 'Send to iPhone or iPad…');
+  assert.equal(COPY_WITH_PHONE, 'Copy with Your Devices…');
+  assert.equal(SEND_TO_PHONE, 'Send to Another Device…');
+  assert.equal(SHARE_SWITCH, 'Let other devices copy with this Mac');
+  assert.equal(PAIR_DEVICE, 'Pair a Device…');
+  assert.equal(ENTER_CODE, 'Enter a Code…');
   const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
-  for (const want of ['LOCAL_NETWORK_DENIED', 'qrPath(', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(']) {
+  for (const want of ['LOCAL_NETWORK_DENIED', 'qrPath(', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code']) {
     assert.ok(sheet.includes(want), `the sheet uses ${want}`);
   }
   for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences']) {
@@ -172,7 +190,10 @@ test('mock link: pair, pull a project into the Library, fetch a video, send both
   await linkApi.pairBegin();
   const pairing = (await qr).pairing!;
   assert.equal(pairing.expires_s, 120);
-  assert.ok(pairing.rows.length >= 21 && pairing.rows.every((r) => /^[01]+$/.test(r) && r.length === pairing.rows.length));
+  const rows = pairing.rows ?? [];
+  assert.ok(rows.length >= 21 && rows.every((r) => /^[01]+$/.test(r) && r.length === rows.length));
+  assert.equal(pairing.mode, 'show');
+  assert.match(pairing.code ?? '', /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
   s = await linkState((x) => !x.pairing && (x.devices ?? []).length === 1);
   const phone = s.devices![0];
   assert.equal(phone.online, true);
@@ -229,5 +250,34 @@ test('mock link: pair, pull a project into the Library, fetch a video, send both
   await linkApi.pullExport(phone.id, clip.id);
   await linkApi.cancel();
   assert.equal(resultText((await canceled).result!), null);
+  await linkApi.close();
+});
+
+test('mock link: share this Mac, pair another Mac by typing its code', async () => {
+  let s = await linkApi.open();
+  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null }, 'sharing is off until turned on');
+
+  const connected = linkState((x) => !!x.sharing?.peer);
+  await linkApi.serve(true);
+  s = await connected;
+  assert.equal(s.sharing!.active, true);
+  assert.equal(s.sharing!.peer!.name, 'My iPhone');
+  assert.equal(s.result!.op, 'receive');
+  assert.equal(resultText(s.result!, s.devices), 'Received “Beach.mp4” from My iPhone. Save it to a folder.');
+  await linkApi.serve(false);
+  assert.equal((await linkApi.open()).sharing!.active, false);
+
+  const refused = linkState((x) => x.pair_error === 'bad_code');
+  await linkApi.pairEnter('nope');
+  await refused;
+  const waiting = linkState((x) => x.pairing?.mode === 'enter');
+  await linkApi.pairEnter('7kq4m x2d9p');
+  assert.equal((await waiting).pairing!.expires_s, 120);
+  s = await linkState((x) => !x.pairing && (x.devices ?? []).some((d) => d.role === 'mac'));
+  const mac = s.devices!.find((d) => d.role === 'mac')!;
+  assert.equal(deviceKind(mac.model, mac.role), 'Mac');
+  const listed = (await linkApi.projects(mac.id)) as LinkListing<LinkProject>;
+  assert.equal(listed.device, mac.id);
+  await linkApi.forget(mac.id);
   await linkApi.close();
 });

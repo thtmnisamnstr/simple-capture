@@ -88,11 +88,11 @@ final class LinkCompanionTests: XCTestCase {
             devices,
             [
                 "ev": "devices",
-                "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": true]],
+                "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true]],
             ])
         transport.send(.services([]))
         let gone = try await out.wait("devices", count: 2)
-        XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": false]])
+        XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false]])
 
         await send(c, ["cmd": "browse_start"])
         XCTAssertEqual(transport.browses.get.count, 1, "a second browse_start reuses the browser")
@@ -118,7 +118,7 @@ final class LinkCompanionTests: XCTestCase {
         let devices = try await out.wait("devices")
         XCTAssertEqual(transport.browses.get.count, 0)
         XCTAssertEqual(out.named("state"), [["ev": "state", "browse": "ready"]])
-        XCTAssertEqual(devices["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "online": true]])
+        XCTAssertEqual(devices["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true]])
         await send(c, ["cmd": "pair_begin", "mac_name": "Studio"])
         try await out.wait("pair_qr")
         await send(c, ["cmd": "pair_cancel"])
@@ -406,7 +406,7 @@ final class LinkCompanionTests: XCTestCase {
                 DiscoveredService(name: "New iPhone", id: "5eed5eed", pairing: true, endpoint: .hostPort("127.0.0.1", 30)),
             ]))
         let paired = try await out.wait("paired")
-        XCTAssertEqual(paired, ["ev": "paired", "device": "5eed5eed00000000000000000000abcd"])
+        XCTAssertEqual(paired, ["ev": "paired", "device": "5eed5eed00000000000000000000abcd", "both_ways": true])
         XCTAssertEqual(try PeerStore(directory: stateDir).load().map(\.key), [phone.key])
         var afterPairing: JSONValue?
         for _ in 0..<200 where afterPairing == nil {
@@ -414,9 +414,22 @@ final class LinkCompanionTests: XCTestCase {
             if afterPairing == nil { try await Task.sleep(for: .milliseconds(5)) }
         }
         XCTAssertEqual(
-            afterPairing?["devices"], [["id": "5eed5eed00000000000000000000abcd", "name": "New iPhone", "model": "iPhone18,1", "online": false]])
+            afterPairing?["devices"], [["id": "5eed5eed00000000000000000000abcd", "name": "New iPhone", "model": "iPhone18,1", "role": "phone", "online": false]])
         XCTAssertEqual(out.named("pair_failed"), [])
         assertNoSecrets([phone.key, code.secret])
+
+        // ADR-076: the QR carries the typed code shown beside it, and the Mac hands over its own
+        // key so the phone can connect back; neither the key nor peers.json reaches an event.
+        XCTAssertEqual(code.form, .typed)
+        XCTAssertEqual(qr["code"]?.string, code.typed)
+        let ownKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
+        XCTAssertEqual(ownKey.count, 32)
+        let offer = try XCTUnwrap(transport.pairOffers.get.last)
+        XCTAssertEqual(offer.key, ownKey)
+        XCTAssertEqual(offer.identity?.role, "mac")
+        XCTAssertEqual(offer.identity?.deviceName, "Gavin's MacBook")
+        XCTAssertEqual(offer.identity.map { String($0.deviceID.prefix(8)) }, macID)
+        assertNoSecrets([ownKey])
 
         // The same mac_id next time.
         await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])

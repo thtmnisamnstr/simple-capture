@@ -9,14 +9,31 @@ public struct Hello: LinkPayload {
     public static let t = "hello"
     public var id: Int64
     public var proto: [Int]
+    /// `mac`, `phone` or `peer` (ADR-076); G.5 clients always send `mac`.
     public var role: String
     public var app: String
+    /// Who the client is (ADR-076); absent from G.5 clients.
+    public var deviceID: String?
+    public var deviceName: String?
+    public var model: String?
 
-    public init(id: Int64, proto: [Int] = [LinkConstants.protocolVersion], role: String = LinkConstants.roleMac, app: String) {
+    enum CodingKeys: String, CodingKey {
+        case id, proto, role, app, model
+        case deviceID = "device_id"
+        case deviceName = "device_name"
+    }
+
+    public init(
+        id: Int64, proto: [Int] = [LinkConstants.protocolVersion], role: String = LinkConstants.roleMac, app: String,
+        deviceID: String? = nil, deviceName: String? = nil, model: String? = nil
+    ) {
         self.id = id
         self.proto = proto
         self.role = role
         self.app = app
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.model = model
     }
 }
 
@@ -30,9 +47,11 @@ public struct HelloOK: LinkPayload {
     public var app: String
     public var maxChunk: Int
     public var features: [String]
+    /// `mac`, `phone` or `peer` (ADR-076); absent from G.5 servers, which are phones.
+    public var role: String?
 
     enum CodingKeys: String, CodingKey {
-        case re, proto, model, app, features
+        case re, proto, model, app, features, role
         case deviceID = "device_id"
         case deviceName = "device_name"
         case maxChunk = "max_chunk"
@@ -40,7 +59,7 @@ public struct HelloOK: LinkPayload {
 
     public init(
         re: Int64, proto: Int = LinkConstants.protocolVersion, deviceID: String, deviceName: String,
-        model: String, app: String, maxChunk: Int = FrameLimits.defaultMaxChunk, features: [String] = []
+        model: String, app: String, maxChunk: Int = FrameLimits.defaultMaxChunk, features: [String] = [], role: String? = nil
     ) {
         self.re = re
         self.proto = proto
@@ -50,6 +69,7 @@ public struct HelloOK: LinkPayload {
         self.app = app
         self.maxChunk = maxChunk
         self.features = features
+        self.role = role
     }
 }
 
@@ -227,47 +247,103 @@ public struct Pong: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
+/// G.5 `pair{mac_id,mac_name}`. ADR-076 adds who the client is and `epk`, its ephemeral X25519
+/// public key; with `epk` the server answers with its link key sealed, never in the clear.
 public struct PairRequest: LinkPayload {
     public static let t = "pair"
     public var id: Int64
+    /// The first eight hex digits of the client's device id.
     public var macID: String
     public var macName: String
+    public var deviceID: String?
+    public var deviceName: String?
+    public var model: String?
+    public var role: String?
+    /// 32 bytes, standard base64 on the wire.
+    public var epk: Data?
 
     enum CodingKeys: String, CodingKey {
-        case id
+        case id, model, role, epk
         case macID = "mac_id"
         case macName = "mac_name"
+        case deviceID = "device_id"
+        case deviceName = "device_name"
     }
 
-    public init(id: Int64, macID: String, macName: String) {
+    public init(
+        id: Int64, macID: String, macName: String, deviceID: String? = nil, deviceName: String? = nil, model: String? = nil,
+        role: String? = nil, epk: Data? = nil
+    ) {
         self.id = id
         self.macID = macID
         self.macName = macName
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.model = model
+        self.role = role
+        self.epk = epk
     }
 }
 
+/// G.5 sends `key` in the clear (protected by the 32-byte QR secret). When `pair` carried `epk`
+/// (ADR-076) the server sends `epk` (its ephemeral X25519 public key), `sealed` (its link key,
+/// AES-GCM under the derived key) and `confirm` (an HMAC proving it derived the same key), and
+/// no `key`.
 public struct PairOK: LinkPayload {
     public static let t = "pair_ok"
     public var re: Int64
     public var deviceID: String
     public var deviceName: String
     public var model: String
-    /// The phone's 32-byte link key, standard base64 on the wire.
-    public var key: Data
+    /// The server's 32-byte link key, standard base64 on the wire (G.5 only).
+    public var key: Data?
+    public var role: String?
+    public var epk: Data?
+    /// AES-GCM combined form: 12-byte nonce, ciphertext, 16-byte tag.
+    public var sealed: Data?
+    public var confirm: Data?
 
     enum CodingKeys: String, CodingKey {
-        case re, model, key
+        case re, model, key, role, epk, sealed, confirm
         case deviceID = "device_id"
         case deviceName = "device_name"
     }
 
-    public init(re: Int64, deviceID: String, deviceName: String, model: String, key: Data) {
+    public init(
+        re: Int64, deviceID: String, deviceName: String, model: String, key: Data?, role: String? = nil, epk: Data? = nil,
+        sealed: Data? = nil, confirm: Data? = nil
+    ) {
         self.re = re
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
         self.key = key
+        self.role = role
+        self.epk = epk
+        self.sealed = sealed
+        self.confirm = confirm
     }
+}
+
+/// ADR-076: the client's link key, sealed like `pair_ok.sealed`, with its own confirmation, so
+/// the server can connect back to the client later. Sent after a sealed `pair_ok`.
+public struct PairKey: LinkPayload {
+    public static let t = "pair_key"
+    public var id: Int64
+    public var sealed: Data
+    public var confirm: Data
+
+    public init(id: Int64, sealed: Data, confirm: Data) {
+        self.id = id
+        self.sealed = sealed
+        self.confirm = confirm
+    }
+}
+
+public struct PairKeyOK: LinkPayload {
+    public static let t = "pair_key_ok"
+    public var re: Int64
+    public init(re: Int64) { self.re = re }
 }
 
 /// Sent by the Mac after it has saved the peer; no reply.
@@ -481,7 +557,7 @@ public struct PutCancelOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
-/// Every message of protocol version 1 (the G.5 table and the ADR-074 features), plus `unknown`
+/// Every message of protocol version 1 (the G.5 table, the ADR-074 features and ADR-076 pairing), plus `unknown`
 /// for a `t` this side does not know (the receiver answers it with `error unknown_type` and keeps
 /// the connection).
 public enum Message: Equatable, Sendable {
@@ -501,6 +577,8 @@ public enum Message: Equatable, Sendable {
     case pair(PairRequest)
     case pairOK(PairOK)
     case pairDone(PairDone)
+    case pairKey(PairKey)
+    case pairKeyOK(PairKeyOK)
     case bye(Bye)
     case error(ErrorMessage)
     case exports(ExportsRequest)
@@ -522,7 +600,7 @@ public enum Message: Equatable, Sendable {
         Hello.t, HelloOK.t, ListRequest.t, ListOK.t, ManifestRequest.t, ManifestOK.t, GetRequest.t,
         GetOK.t, GetEnd.t, DoneRequest.t, DoneOK.t, Ping.t, Pong.t, PairRequest.t, PairOK.t,
         PairDone.t, Bye.t, ErrorMessage.t, ExportsRequest.t, ExportsOK.t, GetExportRequest.t, PutBegin.t, PutBeginOK.t,
-        PutRequest.t, PutOK.t, PutEnd.t, PutEndOK.t, PutCommit.t, PutCommitOK.t, PutCancel.t, PutCancelOK.t,
+        PutRequest.t, PutOK.t, PutEnd.t, PutEndOK.t, PutCommit.t, PutCommitOK.t, PutCancel.t, PutCancelOK.t, PairKey.t, PairKeyOK.t,
     ]
 
     public var t: String {
@@ -543,6 +621,8 @@ public enum Message: Equatable, Sendable {
         case .pair: PairRequest.t
         case .pairOK: PairOK.t
         case .pairDone: PairDone.t
+        case .pairKey: PairKey.t
+        case .pairKeyOK: PairKeyOK.t
         case .bye: Bye.t
         case .error: ErrorMessage.t
         case .exports: ExportsRequest.t
@@ -572,6 +652,7 @@ public enum Message: Equatable, Sendable {
         case .done(let m): m.id
         case .ping(let m): m.id
         case .pair(let m): m.id
+        case .pairKey(let m): m.id
         case .exports(let m): m.id
         case .getExport(let m): m.id
         case .putBegin(let m): m.id
@@ -595,6 +676,7 @@ public enum Message: Equatable, Sendable {
         case .doneOK(let m): m.re
         case .pong(let m): m.re
         case .pairOK(let m): m.re
+        case .pairKeyOK(let m): m.re
         case .error(let m): m.re
         case .exportsOK(let m): m.re
         case .putBeginOK(let m): m.re
@@ -625,6 +707,8 @@ public enum Message: Equatable, Sendable {
         case .pair(let m): try Self.encode(m)
         case .pairOK(let m): try Self.encode(m)
         case .pairDone(let m): try Self.encode(m)
+        case .pairKey(let m): try Self.encode(m)
+        case .pairKeyOK(let m): try Self.encode(m)
         case .bye(let m): try Self.encode(m)
         case .error(let m): try Self.encode(m)
         case .exports(let m): try Self.encode(m)
@@ -669,6 +753,8 @@ public enum Message: Equatable, Sendable {
             case PairRequest.t: return .pair(try payload(data))
             case PairOK.t: return .pairOK(try payload(data))
             case PairDone.t: return .pairDone(try payload(data))
+            case PairKey.t: return .pairKey(try payload(data))
+            case PairKeyOK.t: return .pairKeyOK(try payload(data))
             case Bye.t: return .bye(try payload(data))
             case ErrorMessage.t: return .error(try payload(data))
             case ExportsRequest.t: return .exports(try payload(data))
