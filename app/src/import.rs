@@ -159,6 +159,7 @@ fn already(root: &Path, key: &str) -> Vec<Option<String>> {
 
 /// [`land`]'s duplicate keys for every Library project, read once: `imported_from.project_id`
 /// with its `rev`, and the project's own `id` (no `rev`) when that differs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn library_copies(root: &Path) -> std::collections::HashMap<String, Vec<Option<String>>> {
     let mut out: std::collections::HashMap<String, Vec<Option<String>>> =
         std::collections::HashMap::new();
@@ -190,6 +191,7 @@ pub fn library_copies(root: &Path) -> std::collections::HashMap<String, Vec<Opti
 }
 
 /// `"same"` when [`land`] would answer [`ALREADY_HERE`], `"other"` when it would land a new copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn on_mac(
     copies: &std::collections::HashMap<String, Vec<Option<String>>>,
     id: &str,
