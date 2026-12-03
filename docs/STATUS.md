@@ -25,7 +25,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [x] D1.2 New crate `crates/av-apple`: five files show as renames; the grep check prints nothing; iOS clippy passes; `just test-live simple-capture-capture-macos av_live` 5 passed
 - [x] D1.3 CI keeps the iOS build honest: `scripts/ci/ios-check.sh` passes locally for both targets; macOS `fast` job step added; ADR-060
 - [ ] D2.1 SPEC wording and ADRs
-- [ ] D3.1 Helper spike (branch `spike/companion`, never merged)
+- [x] D3.1 Helper spike (branch `spike/companion`, never merged): P1 `swift build -c release --arch arm64 --product sc-companion …` builds; P2 fixture to `probe-link --endpoint` prints `ok` (a wrong key fails the TLS-PSK handshake); P4 `scripts/mas-build.sh --adhoc` with the D6.1 edits ends `mas-check: … pass (ad hoc)` and prints the `.pkg`; P6 the helper exits 0.002 to 0.005 s after stdin closes; P5 reached the model check without any prompt but stopped at `model en-US supported` (no download without the owner); P3 is the owner's. Results and decision (go, provisional): ADR-071. Gate D3 stays open
 - [x] D4.1 Package and protocol codec: `swift build` and `swift test --package-path apple/SimpleCaptureKit` pass (golden bytes and round trips for all 18 G.5 messages, framing limits, `rev` golden from Python, path rules); `scripts/ci/netcheck.sh` ok and its section 5 fails on a planted `import Network`; ADR-061
 - [x] D4.2 Transport: `swift test --package-path apple/SimpleCaptureKit --filter SCLinkTests` passes (22 loopback tests: list/manifest/get, resume, `changed`, SHA mismatch, wrong key, `bye{background}` then resume, pairing (the Mac saves before `pair_done`; no `pair_done` when saving fails), busy, pings one interval after the last activity, raw-frame errors from either side, negotiated TLS 1.2 PSK AES-128-GCM, the built `sc-link-fixture`); `grep -rn NWBrowser apple/SimpleCaptureKit/Tests` prints nothing; SCLink and SCSpeech build for generic iOS with xcodebuild; netcheck ok
 - [ ] D4.3 Helper and Rust wrapper
@@ -52,6 +52,57 @@ runs it, and work that depends on a gate is marked provisional.
 | D6 | iPhone with the M9 build | open |
 | D7 | macOS 26 captions run | open |
 | D9 | iCloud owner steps | open |
+
+**Gate D3 owner steps** (spike branch `spike/companion`; ADR-071 has the agent-run results P1, P2,
+P4 and P6). Run in Terminal, in a separate worktree so `main` stays untouched:
+
+```
+cd ~/Documents/Development/simple-capture
+git fetch origin
+git worktree add .worktrees/spike-d3 origin/spike/companion
+cd .worktrees/spike-d3
+mkdir -p third_party && ln -s ../../../third_party/out third_party/out
+pnpm --dir ui install --frozen-lockfile
+```
+
+*P3, Local Network prompt from the sandboxed bundle.*
+
+1. `scripts/local-bundle.sh` (builds the helper, bundles it with the two D6.1 Info.plist keys
+   and signs with your usual identity). It prints the app path,
+   `target/skia/release/bundle/macos/simple-capture.app`.
+2. In a second Terminal window: `dns-sd -R Spike _simplecapture._tcp local 50000` and leave it
+   running.
+3. Quit simple-capture if it is running (menu bar icon > Quit).
+4. `open -n -g --env SC_SPIKE_PROBE_LINK=1 target/skia/release/bundle/macos/simple-capture.app`
+5. Pass if the Local Network prompt names simple-capture. Press Allow.
+6. `grep 'spike:' ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/logs/simple-capture-app.log | tail`
+   Pass if it shows `spike: probe-link: state ready` and `spike: probe-link: found Spike id=- pair=0 v=-`.
+   No `spike: started` line means the `--env` switch did not reach the app; tell the next session
+   (starting the binary from Terminal instead would make Terminal the program that asks).
+7. Quit simple-capture. Turn simple-capture off under System Settings > Privacy & Security >
+   Local Network. Repeat step 4, wait five seconds, repeat step 6. Pass if the newest lines show
+   `spike: probe-link: state denied` (`state failed …` or no `state` line at all is a fail: the
+   helper did not report the denial).
+8. Turn simple-capture back on under Local Network if you want the decision kept for D6. Stop
+   `dns-sd` with Ctrl-C.
+
+*P5, on-device speech without a permission prompt.* The en-US model files are on this Mac
+(`SpeechTranscriber.installedLocales` lists them) but not reserved for the helper, so the agent
+stopped before any download.
+
+1. `swift build -c release --arch arm64 --product sc-companion --package-path apple/SimpleCaptureKit`
+2. `say -o /tmp/p5.aiff "Hello from simple capture. This is a test of on device captions."`
+3. `afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/p5.aiff /tmp/p5.wav`
+4. `apple/SimpleCaptureKit/.build/release/sc-companion probe-speech --wav /tmp/p5.wav --download`
+   (reserves en-US with AssetInventory and installs the model from Apple; your audio is not sent).
+5. Pass if it prints `model en-US installed` (or download progress, then that line), then one line
+   per word with start and end seconds, and no permission prompt appears. A prompt is a fail: stop
+   (D3 says captions then need `NSSpeechRecognitionUsageDescription`).
+6. For D7.2's hand run, on branch `companion/d7-2-helper`:
+   `apple/SimpleCaptureKit/.build/release/sc-companion transcribe --wav /tmp/p5.wav --locale en-US --out /tmp/p5.json; cat /tmp/p5.json`
+   and paste both outputs into that pull request.
+
+Afterwards: `cd ../.. && git worktree remove --force .worktrees/spike-d3`.
 
 Engine pins for the iOS repo (merge SHAs on `main`):
 
