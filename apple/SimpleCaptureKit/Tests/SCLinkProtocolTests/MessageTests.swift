@@ -5,6 +5,7 @@ import XCTest
 final class MessageTests: XCTestCase {
     static let key = Data(0..<32)
     static let sha = String(repeating: "a", count: 64)
+    static let token = "0123456789abcdef0123456789abcdef"
 
     /// Every G.5 message with the exact bytes it encodes to.
     static let golden: [(Message, String)] = [
@@ -67,6 +68,40 @@ final class MessageTests: XCTestCase {
             #"{"code":"version_unsupported","max":1,"message":"proto","min":1,"re":1,"t":"error"}"#
         ),
         (.error(ErrorMessage(re: nil, code: .busy, message: "busy")), #"{"code":"busy","message":"busy","t":"error"}"#),
+        (.exports(ExportsRequest(id: 8)), #"{"id":8,"t":"exports"}"#),
+        (
+            .exportsOK(ExportsOK(re: 8, exports: [
+                ExportSummary(id: "Demo.mp4", name: "Demo.mp4", bytes: 1234, createdAt: "2026-12-03T09:00:00Z", kind: .video),
+                ExportSummary(id: "Loop.gif", name: "Loop.gif", bytes: 99, createdAt: "2026-12-02T09:00:00Z", kind: .gif),
+            ])),
+            #"{"exports":[{"bytes":1234,"created_at":"2026-12-03T09:00:00Z","id":"Demo.mp4","kind":"video","name":"Demo.mp4"},{"bytes":99,"created_at":"2026-12-02T09:00:00Z","id":"Loop.gif","kind":"gif","name":"Loop.gif"}],"re":8,"t":"exports_ok"}"#
+        ),
+        (.getExport(GetExportRequest(id: 9, export: "Demo.mp4", offset: 0)), #"{"export":"Demo.mp4","id":9,"offset":0,"t":"get_export"}"#),
+        (
+            .putBegin(PutBegin(id: 10, kind: .project, name: "Take.sc", totalBytes: 30, files: [
+                FileEntry(path: "tracks/screen.mp4", bytes: 20, sha256: sha), FileEntry(path: "project.json", bytes: 10, sha256: sha),
+            ])),
+            #"{"files":[{"bytes":20,"path":"tracks/screen.mp4","sha256":"\#(sha)"},{"bytes":10,"path":"project.json","sha256":"\#(sha)"}],"id":10,"kind":"project","name":"Take.sc","t":"put_begin","total_bytes":30}"#
+        ),
+        (
+            .putBeginOK(PutBeginOK(re: 10, token: token, have: [PutHave(path: "tracks/screen.mp4", bytes: 8), PutHave(path: "project.json", bytes: 0)])),
+            #"{"have":[{"bytes":8,"path":"tracks/screen.mp4"},{"bytes":0,"path":"project.json"}],"re":10,"t":"put_begin_ok","token":"\#(token)"}"#
+        ),
+        (
+            .put(PutRequest(id: 11, token: token, path: "tracks/screen.mp4", offset: 8)),
+            #"{"id":11,"offset":8,"path":"tracks/screen.mp4","t":"put","token":"\#(token)"}"#
+        ),
+        (.putOK(PutOK(re: 11)), #"{"re":11,"t":"put_ok"}"#),
+        (.putEnd(PutEnd(id: 12, token: token, path: "tracks/screen.mp4")), #"{"id":12,"path":"tracks/screen.mp4","t":"put_end","token":"\#(token)"}"#),
+        (.putEndOK(PutEndOK(re: 12)), #"{"re":12,"t":"put_end_ok"}"#),
+        (.putCommit(PutCommit(id: 13, token: token)), #"{"id":13,"t":"put_commit","token":"\#(token)"}"#),
+        (.putCommitOK(PutCommitOK(re: 13, name: "Take 2.sc", already: false)), #"{"already":false,"name":"Take 2.sc","re":13,"t":"put_commit_ok"}"#),
+        (.putCancel(PutCancel(id: 14, token: token)), #"{"id":14,"t":"put_cancel","token":"\#(token)"}"#),
+        (.putCancelOK(PutCancelOK(re: 14)), #"{"re":14,"t":"put_cancel_ok"}"#),
+        (
+            .putBegin(PutBegin(id: 15, kind: .export, name: "Demo.mp4", totalBytes: 20, files: [FileEntry(path: "Demo.mp4", bytes: 20, sha256: sha)])),
+            #"{"files":[{"bytes":20,"path":"Demo.mp4","sha256":"\#(sha)"}],"id":15,"kind":"export","name":"Demo.mp4","t":"put_begin","total_bytes":20}"#
+        ),
     ]
 
     func testGoldenBytes() throws {
@@ -86,7 +121,7 @@ final class MessageTests: XCTestCase {
     func testEveryTypeIsCovered() {
         let covered = Set(Self.golden.map { $0.0.t })
         XCTAssertEqual(covered, Set(Message.allTypes))
-        XCTAssertEqual(Message.allTypes.count, 18)
+        XCTAssertEqual(Message.allTypes.count, 31)
     }
 
     func testEveryErrorCodeRoundTrips() throws {
@@ -103,9 +138,15 @@ final class MessageTests: XCTestCase {
 
     func testIdAndRe() {
         let requests = Self.golden.filter { $0.0.id != nil }.map(\.0.t)
-        XCTAssertEqual(Set(requests), ["hello", "list", "manifest", "get", "done", "ping", "pair"])
+        XCTAssertEqual(
+            Set(requests),
+            ["hello", "list", "manifest", "get", "done", "ping", "pair", "exports", "get_export", "put_begin", "put", "put_end", "put_commit",
+             "put_cancel"])
         let replies = Self.golden.filter { $0.0.re != nil }.map(\.0.t)
-        XCTAssertEqual(Set(replies), ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error"])
+        XCTAssertEqual(
+            Set(replies),
+            ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error", "exports_ok", "put_begin_ok",
+             "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok"])
     }
 
     func testUnknownKeysAreIgnored() throws {
@@ -151,5 +192,33 @@ final class MessageTests: XCTestCase {
         let text = String(decoding: try Message.listOK(ListOK(re: 1, projects: [p])).encoded(), as: UTF8.self)
         XCTAssertTrue(text.contains(#""rev":null"#))
         XCTAssertTrue(text.contains(#""poster":null"#))
+    }
+}
+
+final class PushVocabularyTests: XCTestCase {
+    func testExportKindFromExtension() {
+        XCTAssertEqual(ExportKind.of(fileName: "a.mp4"), .video)
+        XCTAssertEqual(ExportKind.of(fileName: "a.MOV"), .video)
+        XCTAssertEqual(ExportKind.of(fileName: "a b.m4v"), .video)
+        XCTAssertEqual(ExportKind.of(fileName: "loop.gif"), .gif)
+        XCTAssertNil(ExportKind.of(fileName: "notes.txt"))
+        XCTAssertNil(ExportKind.of(fileName: "mp4"))
+        XCTAssertNil(ExportKind.of(fileName: ".mp4"))
+    }
+
+    func testNames() {
+        XCTAssertTrue(LinkPath.isValidName("Take 1.sc"))
+        XCTAssertTrue(LinkPath.isValidName("Café.mp4"))
+        XCTAssertFalse(LinkPath.isValidName("a/b.mp4"))
+        XCTAssertFalse(LinkPath.isValidName(".hidden.mp4"))
+        XCTAssertFalse(LinkPath.isValidName(".."))
+        XCTAssertFalse(LinkPath.isValidName(""))
+        XCTAssertFalse(LinkPath.isValidName("Cafe\u{301}.mp4"), "not NFC")
+    }
+
+    func testUnknownPushKindSurvives() throws {
+        let m = try Message.decode(Data(#"{"t":"put_begin","id":1,"kind":"album","name":"x","total_bytes":0,"files":[]}"#.utf8))
+        guard case .putBegin(let p) = m else { return XCTFail("\(m)") }
+        XCTAssertEqual(p.kind.rawValue, "album")
     }
 }

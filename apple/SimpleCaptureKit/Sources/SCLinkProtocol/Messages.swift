@@ -300,8 +300,190 @@ public struct ErrorMessage: LinkPayload {
     }
 }
 
-/// Every message of protocol version 1, plus `unknown` for a `t` this side does not know (the
-/// receiver answers it with `error unknown_type` and keeps the connection).
+// MARK: - Feature "exports" (ADR-074): the phone's exported videos
+
+public struct ExportsRequest: LinkPayload {
+    public static let t = "exports"
+    public var id: Int64
+    public init(id: Int64) { self.id = id }
+}
+
+public struct ExportSummary: Codable, Equatable, Sendable {
+    /// The file name: one NFC path segment that does not start with a dot.
+    public var id: String
+    public var name: String
+    public var bytes: Int64
+    /// RFC 3339.
+    public var createdAt: String
+    public var kind: ExportKind
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, bytes, kind
+        case createdAt = "created_at"
+    }
+
+    public init(id: String, name: String, bytes: Int64, createdAt: String, kind: ExportKind) {
+        self.id = id
+        self.name = name
+        self.bytes = bytes
+        self.createdAt = createdAt
+        self.kind = kind
+    }
+}
+
+public struct ExportsOK: LinkPayload {
+    public static let t = "exports_ok"
+    public var re: Int64
+    public var exports: [ExportSummary]
+    public init(re: Int64, exports: [ExportSummary]) {
+        self.re = re
+        self.exports = exports
+    }
+}
+
+/// Answered like `get`: `get_ok`, data frames, `get_end`.
+public struct GetExportRequest: LinkPayload {
+    public static let t = "get_export"
+    public var id: Int64
+    public var export: String
+    public var offset: Int64
+    public init(id: Int64, export: String, offset: Int64) {
+        self.id = id
+        self.export = export
+        self.offset = offset
+    }
+}
+
+// MARK: - Feature "push" (ADR-074): the Mac sends a project or an export to the phone
+
+public struct PutBegin: LinkPayload {
+    public static let t = "put_begin"
+    public var id: Int64
+    public var kind: PushKind
+    /// The project folder name (`<...>.sc`) or the export's file name.
+    public var name: String
+    public var totalBytes: Int64
+    public var files: [FileEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, name, files
+        case totalBytes = "total_bytes"
+    }
+
+    public init(id: Int64, kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry]) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.totalBytes = totalBytes
+        self.files = files
+    }
+}
+
+/// Bytes of one file already in the phone's staging area; a verified file reports its full size.
+public struct PutHave: Codable, Equatable, Sendable {
+    public var path: String
+    public var bytes: Int64
+    public init(path: String, bytes: Int64) {
+        self.path = path
+        self.bytes = bytes
+    }
+}
+
+public struct PutBeginOK: LinkPayload {
+    public static let t = "put_begin_ok"
+    public var re: Int64
+    /// The same for the same (kind, name, files), so a retry resumes.
+    public var token: String
+    public var have: [PutHave]
+    public init(re: Int64, token: String, have: [PutHave]) {
+        self.re = re
+        self.token = token
+        self.have = have
+    }
+}
+
+/// After `put_ok` the Mac sends data frames totalling the file's `bytes − offset`.
+public struct PutRequest: LinkPayload {
+    public static let t = "put"
+    public var id: Int64
+    public var token: String
+    public var path: String
+    public var offset: Int64
+    public init(id: Int64, token: String, path: String, offset: Int64) {
+        self.id = id
+        self.token = token
+        self.path = path
+        self.offset = offset
+    }
+}
+
+public struct PutOK: LinkPayload {
+    public static let t = "put_ok"
+    public var re: Int64
+    public init(re: Int64) { self.re = re }
+}
+
+public struct PutEnd: LinkPayload {
+    public static let t = "put_end"
+    public var id: Int64
+    public var token: String
+    public var path: String
+    public init(id: Int64, token: String, path: String) {
+        self.id = id
+        self.token = token
+        self.path = path
+    }
+}
+
+public struct PutEndOK: LinkPayload {
+    public static let t = "put_end_ok"
+    public var re: Int64
+    public init(re: Int64) { self.re = re }
+}
+
+public struct PutCommit: LinkPayload {
+    public static let t = "put_commit"
+    public var id: Int64
+    public var token: String
+    public init(id: Int64, token: String) {
+        self.id = id
+        self.token = token
+    }
+}
+
+public struct PutCommitOK: LinkPayload {
+    public static let t = "put_commit_ok"
+    public var re: Int64
+    /// What the item is called on the phone.
+    public var name: String
+    /// The phone already had identical content.
+    public var already: Bool
+    public init(re: Int64, name: String, already: Bool) {
+        self.re = re
+        self.name = name
+        self.already = already
+    }
+}
+
+public struct PutCancel: LinkPayload {
+    public static let t = "put_cancel"
+    public var id: Int64
+    public var token: String
+    public init(id: Int64, token: String) {
+        self.id = id
+        self.token = token
+    }
+}
+
+public struct PutCancelOK: LinkPayload {
+    public static let t = "put_cancel_ok"
+    public var re: Int64
+    public init(re: Int64) { self.re = re }
+}
+
+/// Every message of protocol version 1 (the G.5 table and the ADR-074 features), plus `unknown`
+/// for a `t` this side does not know (the receiver answers it with `error unknown_type` and keeps
+/// the connection).
 public enum Message: Equatable, Sendable {
     case hello(Hello)
     case helloOK(HelloOK)
@@ -321,12 +503,26 @@ public enum Message: Equatable, Sendable {
     case pairDone(PairDone)
     case bye(Bye)
     case error(ErrorMessage)
+    case exports(ExportsRequest)
+    case exportsOK(ExportsOK)
+    case getExport(GetExportRequest)
+    case putBegin(PutBegin)
+    case putBeginOK(PutBeginOK)
+    case put(PutRequest)
+    case putOK(PutOK)
+    case putEnd(PutEnd)
+    case putEndOK(PutEndOK)
+    case putCommit(PutCommit)
+    case putCommitOK(PutCommitOK)
+    case putCancel(PutCancel)
+    case putCancelOK(PutCancelOK)
     case unknown(t: String, id: Int64?)
 
     public static let allTypes: [String] = [
         Hello.t, HelloOK.t, ListRequest.t, ListOK.t, ManifestRequest.t, ManifestOK.t, GetRequest.t,
         GetOK.t, GetEnd.t, DoneRequest.t, DoneOK.t, Ping.t, Pong.t, PairRequest.t, PairOK.t,
-        PairDone.t, Bye.t, ErrorMessage.t,
+        PairDone.t, Bye.t, ErrorMessage.t, ExportsRequest.t, ExportsOK.t, GetExportRequest.t, PutBegin.t, PutBeginOK.t,
+        PutRequest.t, PutOK.t, PutEnd.t, PutEndOK.t, PutCommit.t, PutCommitOK.t, PutCancel.t, PutCancelOK.t,
     ]
 
     public var t: String {
@@ -349,6 +545,19 @@ public enum Message: Equatable, Sendable {
         case .pairDone: PairDone.t
         case .bye: Bye.t
         case .error: ErrorMessage.t
+        case .exports: ExportsRequest.t
+        case .exportsOK: ExportsOK.t
+        case .getExport: GetExportRequest.t
+        case .putBegin: PutBegin.t
+        case .putBeginOK: PutBeginOK.t
+        case .put: PutRequest.t
+        case .putOK: PutOK.t
+        case .putEnd: PutEnd.t
+        case .putEndOK: PutEndOK.t
+        case .putCommit: PutCommit.t
+        case .putCommitOK: PutCommitOK.t
+        case .putCancel: PutCancel.t
+        case .putCancelOK: PutCancelOK.t
         case .unknown(let t, _): t
         }
     }
@@ -363,6 +572,13 @@ public enum Message: Equatable, Sendable {
         case .done(let m): m.id
         case .ping(let m): m.id
         case .pair(let m): m.id
+        case .exports(let m): m.id
+        case .getExport(let m): m.id
+        case .putBegin(let m): m.id
+        case .put(let m): m.id
+        case .putEnd(let m): m.id
+        case .putCommit(let m): m.id
+        case .putCancel(let m): m.id
         case .unknown(_, let id): id
         default: nil
         }
@@ -380,6 +596,12 @@ public enum Message: Equatable, Sendable {
         case .pong(let m): m.re
         case .pairOK(let m): m.re
         case .error(let m): m.re
+        case .exportsOK(let m): m.re
+        case .putBeginOK(let m): m.re
+        case .putOK(let m): m.re
+        case .putEndOK(let m): m.re
+        case .putCommitOK(let m): m.re
+        case .putCancelOK(let m): m.re
         default: nil
         }
     }
@@ -405,6 +627,19 @@ public enum Message: Equatable, Sendable {
         case .pairDone(let m): try Self.encode(m)
         case .bye(let m): try Self.encode(m)
         case .error(let m): try Self.encode(m)
+        case .exports(let m): try Self.encode(m)
+        case .exportsOK(let m): try Self.encode(m)
+        case .getExport(let m): try Self.encode(m)
+        case .putBegin(let m): try Self.encode(m)
+        case .putBeginOK(let m): try Self.encode(m)
+        case .put(let m): try Self.encode(m)
+        case .putOK(let m): try Self.encode(m)
+        case .putEnd(let m): try Self.encode(m)
+        case .putEndOK(let m): try Self.encode(m)
+        case .putCommit(let m): try Self.encode(m)
+        case .putCommitOK(let m): try Self.encode(m)
+        case .putCancel(let m): try Self.encode(m)
+        case .putCancelOK(let m): try Self.encode(m)
         case .unknown(let t, let id): try Self.encode(Unknown(t: t, id: id))
         }
     }
@@ -436,6 +671,19 @@ public enum Message: Equatable, Sendable {
             case PairDone.t: return .pairDone(try payload(data))
             case Bye.t: return .bye(try payload(data))
             case ErrorMessage.t: return .error(try payload(data))
+            case ExportsRequest.t: return .exports(try payload(data))
+            case ExportsOK.t: return .exportsOK(try payload(data))
+            case GetExportRequest.t: return .getExport(try payload(data))
+            case PutBegin.t: return .putBegin(try payload(data))
+            case PutBeginOK.t: return .putBeginOK(try payload(data))
+            case PutRequest.t: return .put(try payload(data))
+            case PutOK.t: return .putOK(try payload(data))
+            case PutEnd.t: return .putEnd(try payload(data))
+            case PutEndOK.t: return .putEndOK(try payload(data))
+            case PutCommit.t: return .putCommit(try payload(data))
+            case PutCommitOK.t: return .putCommitOK(try payload(data))
+            case PutCancel.t: return .putCancel(try payload(data))
+            case PutCancelOK.t: return .putCancelOK(try payload(data))
             default: return .unknown(t: head.t, id: head.id)
             }
         } catch {

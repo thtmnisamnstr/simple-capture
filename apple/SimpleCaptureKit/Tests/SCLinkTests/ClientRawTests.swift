@@ -43,11 +43,13 @@ final class RawPhone: @unchecked Sendable {
     }
 
     /// Accepts the client and answers its `hello`.
-    func accept() async throws -> FramedConnection {
+    func accept(maxChunk: Int = FrameLimits.defaultMaxChunk, features: [String] = []) async throws -> FramedConnection {
         var it = accepted.makeAsyncIterator()
         guard let conn = await it.next() else { throw LinkTransportError.closed }
         guard case .hello(let h) = try await Self.message(conn) else { throw LinkTransportError.closed }
-        try await conn.send(.helloOK(HelloOK(re: h.id, deviceID: Fixture.device.deviceID, deviceName: "Raw", model: "x", app: "raw")))
+        try await conn.send(
+            .helloOK(HelloOK(
+                re: h.id, deviceID: Fixture.device.deviceID, deviceName: "Raw", model: "x", app: "raw", maxChunk: maxChunk, features: features)))
         return conn
     }
 

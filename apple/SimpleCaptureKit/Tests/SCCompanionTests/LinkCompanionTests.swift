@@ -268,6 +268,97 @@ final class LinkCompanionTests: XCTestCase {
         try await out.wait("pull_done")
     }
 
+    func testExportsPullExportAndPushThroughTheTransport() async throws {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[18] = phone }
+        phone.exports = [ExportSummary(id: "Demo.mp4", name: "Demo.mp4", bytes: 3, createdAt: "2026-12-03T09:00:00Z", kind: .video)]
+        phone.exportFiles = ["Demo.mp4": Data([1, 2, 3])]
+        let c = await companion(endpoint: 18, key: phone.key)
+        let device = JSONValue.string(phone.hello.deviceID)
+
+        await send(c, ["cmd": "exports", "device": device])
+        let listed = try await out.wait("exports")
+        XCTAssertEqual(listed, ["ev": "exports", "device": device, "exports": try JSONValue.from(phone.exports)])
+
+        let folder = dir.appendingPathComponent("Exports")
+        await send(c, ["cmd": "pull_export", "device": device, "export": "Demo.mp4", "dest": .string(folder.path)])
+        let done = try await out.wait("pull_done")
+        XCTAssertEqual(
+            done, ["ev": "pull_done", "export": "Demo.mp4", "dest": .string(folder.path), "path": .string(folder.appendingPathComponent("Demo.mp4").path)])
+        XCTAssertEqual(out.named("progress").first?["export"], "Demo.mp4")
+
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/x/Take.sc", "kind": "project"])
+        let pushed = try await out.wait("push_done")
+        XCTAssertEqual(pushed, ["ev": "push_done", "device": device, "path": "/tmp/x/Take.sc", "name": "Take.sc", "already": false])
+        XCTAssertEqual(phone.pushes.get, ["project:/tmp/x/Take.sc"])
+        XCTAssertEqual(out.named("progress").last?["push"], "/tmp/x/Take.sc")
+        XCTAssertEqual(phone.closeReasons.get, [.done, .done, .done])
+    }
+
+    func testExportAndPushFailures() async throws {
+        let phone = FakePhone()
+        transport.phones.mutate { $0[19] = phone }
+        let c = await companion(endpoint: 19, key: phone.key)
+        let device = JSONValue.string(phone.hello.deviceID)
+
+        await send(c, ["cmd": "pull_export", "device": device, "export": "Nope.mp4", "dest": .string(dir.path)])
+        let missing = try await out.wait("pull_failed")
+        XCTAssertEqual(missing["export"], "Nope.mp4")
+        XCTAssertEqual(missing["code"], "not_found")
+        XCTAssertEqual(missing["resumable"], false)
+        XCTAssertNil(missing["project"])
+
+        await send(c, ["cmd": "pull_export", "device": device, "export": "a.mp4", "dest": "relative"])
+        let relative = try await out.wait("pull_failed", count: 2)
+        XCTAssertEqual(relative["code"], "bad_request")
+
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/a.mp4", "kind": "album"])
+        let badKind = try await out.wait("push_failed")
+        XCTAssertEqual(badKind["code"], "bad_request")
+        XCTAssertEqual(badKind["path"], "/tmp/a.mp4")
+
+        phone.pushError = LinkClientError.remote(.tooLarge, "full")
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/a.mp4", "kind": "export"])
+        let full = try await out.wait("push_failed", count: 2)
+        XCTAssertEqual(full["code"], "too_large")
+        XCTAssertEqual(full["device"], device)
+        XCTAssertEqual(full["message"], "full")
+
+        phone.pushError = LinkClientError.peerBye(.background)
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/a.mp4", "kind": "export"])
+        let background = try await out.wait("push_failed", count: 3)
+        XCTAssertEqual(background["code"], "background")
+        XCTAssertEqual(background["resumable"], true)
+
+        let bonjour = await companion()
+        await send(bonjour, ["cmd": "exports", "device": "ffff0000"])
+        let ev = try await out.wait("exports")
+        XCTAssertEqual(ev["exports"], [])
+        XCTAssertEqual(ev["error"]?["code"], "unknown_device")
+    }
+
+    func testOneTransferAtATimeAcrossPullsExportsAndPushes() async throws {
+        let phone = FakePhone()
+        phone.files = ["p1": ["project.json": Data("{}".utf8)]]
+        phone.holdPull = true
+        transport.phones.mutate { $0[21] = phone }
+        let c = await companion(endpoint: 21, key: phone.key)
+        let device = JSONValue.string(phone.hello.deviceID)
+        await send(c, ["cmd": "pull", "device": device, "project": "p1", "dest": .string(dir.appendingPathComponent("p1.part").path)])
+        try await out.wait("progress")
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/Take.sc", "kind": "project"])
+        let busyPush = try await out.wait("push_failed")
+        XCTAssertEqual(busyPush["code"], "busy")
+        await send(c, ["cmd": "pull_export", "device": device, "export": "Demo.mp4", "dest": .string(dir.path)])
+        let busyExport = try await out.wait("pull_failed")
+        XCTAssertEqual(busyExport["code"], "busy")
+        XCTAssertEqual(busyExport["export"], "Demo.mp4")
+        await send(c, ["cmd": "cancel"])
+        let canceled = try await out.wait("pull_failed", count: 2)
+        XCTAssertEqual(canceled["project"], "p1")
+        XCTAssertEqual(phone.pushes.get, [])
+    }
+
     func testForgetRemovesThePeer() async throws {
         let phone = try pairedPhone(port: 17)
         let c = await companion()

@@ -43,6 +43,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [ ] D7.4 Docs
 - [ ] D8.1 Release support
 - [ ] D9.1 iCloud outbox (optional)
+- [x] Owner request 2026-12-03, Copy to Mac both ways (`companion/link-push`, ADR-074, extends G.5/G.6): features `exports` and `push` in SCLink (`ExportProvider`, `LinkReceiver`, `StagingInbox`, `LinkClient.exports/pullExport/push`), `sc-companion` `exports`/`pull_export`/`push`, `sc-link-fixture --exports`; `swift test --package-path apple/SimpleCaptureKit` 105 passed (20 new, loopback only) and `cargo test --locked -p simple-capture-helpers --test companion_link` 2 passed against the built helpers
 
 | ★ Gate | Needs | Result |
 |---|---|---|

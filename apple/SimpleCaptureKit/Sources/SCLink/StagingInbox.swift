@@ -1,0 +1,218 @@
+import CryptoKit
+import Foundation
+import SCLinkProtocol
+
+/// The phone's staging area for pushes (feature `push`, ADR-074). Each push gets
+/// `<root>/<token>/`, holding `state.json` (what `put_begin` announced and which files are
+/// verified) and `data/` (the project's files at their paths, or the one export file). It lives
+/// on disk, so a push resumes on a new connection and after the app restarts.
+public actor StagingInbox {
+    public let root: URL
+
+    struct State: Codable, Equatable {
+        var v = 1
+        var kind: PushKind
+        var name: String
+        var files: [FileEntry]
+        var verified: [String]
+    }
+
+    public init(root: URL) {
+        self.root = root.standardizedFileURL
+    }
+
+    /// The same for the same (kind, name, files), whatever order the files come in: 32 lowercase
+    /// hex digits.
+    public static func token(kind: PushKind, name: String, files: [FileEntry]) -> String {
+        let text = "sc-put-1\0\(kind.rawValue)\0\(name)\0\(Rev.compute(files))"
+        return String(Hex.encode(SHA256.hash(data: Data(text.utf8))).prefix(32))
+    }
+
+    /// Checks a `put_begin` against the G.5 path rules and ADR-074: a known kind; an export is one
+    /// video or GIF file whose path is its name; a project is a `.sc` folder name with
+    /// `project.json` and only paths the link sends; no duplicate paths; sizes add up.
+    public static func validate(kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry]) throws(ReceiverError) {
+        func bad(_ why: String) -> ReceiverError { .badRequest(why) }
+        guard LinkPath.isValidName(name) else { throw bad("bad name") }
+        guard !files.isEmpty else { throw bad("no files") }
+        for f in files {
+            guard LinkPath.isValid(f.path), LinkPath.isSent(f.path) else { throw bad("bad path \(f.path)") }
+            guard f.bytes >= 0, Hex.isLowerHex(f.sha256, count: 64) else { throw bad("bad entry \(f.path)") }
+        }
+        guard Set(files.map(\.path)).count == files.count else { throw bad("duplicate paths") }
+        let (sum, overflow) = files.reduce((Int64(0), false)) { acc, f in
+            let r = acc.0.addingReportingOverflow(f.bytes)
+            return (r.partialValue, acc.1 || r.overflow)
+        }
+        guard !overflow, sum == totalBytes else { throw bad("total_bytes does not match the files") }
+        switch kind {
+        case .export:
+            guard files.count == 1, files[0].path == name else { throw bad("an export is one file named like the export") }
+            guard ExportKind.of(fileName: name) != nil else { throw bad("an export is an mp4, mov, m4v or gif file") }
+        case .project:
+            guard name.hasSuffix(".sc"), name.count > 3 else { throw bad("a project folder name ends in .sc") }
+            guard files.contains(where: { $0.path == LinkPath.projectFile }) else { throw bad("no project.json") }
+        default:
+            throw bad("unknown kind \(kind)")
+        }
+    }
+
+    /// Starts or resumes a push. Returns its token and, for every file, the bytes already staged:
+    /// a verified file reports its full size, a partial file its length. A file found complete
+    /// but not yet verified (the connection dropped before `put_end`) is hashed now.
+    public func begin(kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry]) throws -> (token: String, have: [PutHave]) {
+        try Self.validate(kind: kind, name: name, totalBytes: totalBytes, files: files)
+        let token = Self.token(kind: kind, name: name, files: files)
+        let dir = root.appendingPathComponent(token)
+        let fm = FileManager.default
+        var state = State(kind: kind, name: name, files: files, verified: [])
+        if let old = try? JSONDecoder().decode(State.self, from: Data(contentsOf: dir.appendingPathComponent("state.json"))),
+            old.kind == kind, old.name == name, Set(old.files.map(\.path)) == Set(files.map(\.path)),
+            Rev.compute(old.files) == Rev.compute(files)
+        {
+            state.verified = old.verified
+        } else {
+            try? fm.removeItem(at: dir)
+        }
+        do {
+            try fm.createDirectory(at: dir.appendingPathComponent("data"), withIntermediateDirectories: true)
+        } catch {
+            throw ReceiverError.io("cannot create the staging folder")
+        }
+        var have: [PutHave] = []
+        var verified: [String] = []
+        for f in files {
+            let url = dataURL(token: token, path: f.path)
+            var size = Self.size(url)
+            if let s = size, s > f.bytes {
+                try? fm.removeItem(at: url)
+                size = nil
+            }
+            if size == nil, f.bytes == 0 {
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                fm.createFile(atPath: url.path, contents: nil)
+                size = 0
+            }
+            if size == f.bytes {
+                if state.verified.contains(f.path) || (try? FileHash.sha256(of: url)) == f.sha256 {
+                    verified.append(f.path)
+                } else {
+                    try? fm.removeItem(at: url)
+                    size = nil
+                }
+            }
+            have.append(PutHave(path: f.path, bytes: size ?? 0))
+        }
+        state.verified = verified
+        try write(state, token: token)
+        return (token, have)
+    }
+
+    /// Opens a staged file for writing at `offset` (cutting anything after it) and returns it with
+    /// the file's full size from `put_begin`.
+    public func openForWrite(token: String, path: String, offset: Int64) throws -> (writer: StagedFileWriter, bytes: Int64) {
+        var state = try load(token)
+        guard let entry = state.files.first(where: { $0.path == path }) else { throw ProviderError.notFound }
+        let url = dataURL(token: token, path: path)
+        let have = Self.size(url) ?? 0
+        guard offset >= 0, offset <= have, offset <= entry.bytes else { throw ReceiverError.badRequest("bad offset") }
+        if state.verified.contains(path) {
+            state.verified.removeAll { $0 == path }
+            try write(state, token: token)
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(offset))
+            try handle.seek(toOffset: UInt64(offset))
+            return (StagedFileWriter(handle), entry.bytes)
+        } catch {
+            throw ReceiverError.io("cannot write \(path)")
+        }
+    }
+
+    /// Hashes the complete staged file. True and marked verified when it matches `put_begin`;
+    /// otherwise the file is deleted and the answer is false.
+    public func finish(token: String, path: String) throws -> Bool {
+        var state = try load(token)
+        guard let entry = state.files.first(where: { $0.path == path }) else { throw ProviderError.notFound }
+        let url = dataURL(token: token, path: path)
+        guard Self.size(url) == entry.bytes, (try? FileHash.sha256(of: url)) == entry.sha256 else {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        if !state.verified.contains(path) {
+            state.verified.append(path)
+            try write(state, token: token)
+        }
+        return true
+    }
+
+    /// What to land once every file is verified; throws `notReady` otherwise. `staged` is the
+    /// project folder or the export file.
+    public func ready(token: String) throws -> (kind: PushKind, name: String, staged: URL) {
+        let state = try load(token)
+        for f in state.files {
+            guard state.verified.contains(f.path), Self.size(dataURL(token: token, path: f.path)) == f.bytes else {
+                throw ProviderError.notReady
+            }
+        }
+        let data = root.appendingPathComponent(token).appendingPathComponent("data")
+        let staged = state.kind == .export ? data.appendingPathComponent(state.name) : data
+        return (state.kind, state.name, staged)
+    }
+
+    /// Deletes a push's staging folder; an unknown token is not an error.
+    public func remove(token: String) throws {
+        guard Hex.isLowerHex(token, count: 32) else { throw ReceiverError.badRequest("bad token") }
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(token))
+    }
+
+    // MARK: - Internals
+
+    private func dataURL(token: String, path: String) -> URL {
+        root.appendingPathComponent(token).appendingPathComponent("data").appendingPathComponent(path)
+    }
+
+    private func load(_ token: String) throws -> State {
+        guard Hex.isLowerHex(token, count: 32) else { throw ReceiverError.badRequest("bad token") }
+        let url = root.appendingPathComponent(token).appendingPathComponent("state.json")
+        guard let data = try? Data(contentsOf: url) else { throw ProviderError.notFound }
+        guard let state = try? JSONDecoder().decode(State.self, from: data) else { throw ReceiverError.io("damaged staging state") }
+        return state
+    }
+
+    private func write(_ state: State, token: String) throws {
+        do {
+            try JSONEncoder().encode(state).write(to: root.appendingPathComponent(token).appendingPathComponent("state.json"), options: .atomic)
+        } catch {
+            throw ReceiverError.io("cannot write the staging state")
+        }
+    }
+
+    private static func size(_ url: URL) -> Int64? {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: url.path), a[.type] as? FileAttributeType == .typeRegular
+        else { return nil }
+        return (a[.size] as? NSNumber)?.int64Value
+    }
+}
+
+/// Appends to one staged file.
+public final class StagedFileWriter: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+
+    init(_ handle: FileHandle) { self.handle = handle }
+
+    public func write(_ data: Data) throws {
+        try lock.withLock { try handle.write(contentsOf: data) }
+    }
+
+    public func close() {
+        lock.withLock {
+            try? handle.synchronize()
+            try? handle.close()
+        }
+    }
+}
