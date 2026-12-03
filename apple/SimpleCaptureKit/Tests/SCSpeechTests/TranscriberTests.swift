@@ -199,6 +199,18 @@ final class TranscriberTests: XCTestCase {
             [LocaleInfo(id: "de-DE", installed: false), LocaleInfo(id: "en-US", installed: false), LocaleInfo(id: "fr-FR", installed: true)])
     }
 
+    func testInstalledFollowsModelStatusNotInstalledLocales() async {
+        struct ListedButNotReserved: Recognizer {
+            func supportedLocales() async -> [Locale] { [Locale(identifier: "en-US"), Locale(identifier: "fr-FR")] }
+            func installedLocales() async -> [Locale] { [Locale(identifier: "en-US")] }
+            func modelStatus(for locale: Locale) async -> ModelStatus { .supported }
+            func downloadModel(for locale: Locale, progress: (@Sendable (Double) -> Void)?) async throws {}
+            func recognize(wav: URL, locale: Locale) async throws -> [Word] { [] }
+        }
+        let locales = await Transcriber(recognizer: ListedButNotReserved()).locales()
+        XCTAssertEqual(locales, [LocaleInfo(id: "en-US", installed: false), LocaleInfo(id: "fr-FR", installed: false)])
+    }
+
     func testTranscriptVersionIsChecked() {
         XCTAssertThrowsError(try Transcript.decode(Data(#"{"v":2,"locale":"en-US","words":[]}"#.utf8))) {
             XCTAssertEqual($0 as? TranscriberError, .unsupportedTranscriptVersion(2))

@@ -2392,3 +2392,45 @@ they are not a substitute for an M1 run.
 - **Consequences:** The phone shows "On your Mac" once the files are verified, before the app
   lands them; a landing that then fails (for example a full disk) leaves that mark set. D6.2 maps
   `background` to the "Paused" state and the other resumable codes to a "Try again" button.
+
+## ADR-073: sc-companion transcribe and locales: details the plan leaves open
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D7.2 helper half; the integrator renumbers
+  this entry if another branch takes the number first). Amends ADR-063 on what `installed`
+  means.
+- **Context:** G.6 names `sc-companion transcribe --wav F --locale L --out J` (writing
+  `{"v":1,"locale":L,"words":[{"start_ns","end_ns","text"}]}`) and `sc-companion locales`, and
+  D7.2 says the helper answers `unsupported` before macOS 26. What the helper prints, how it
+  exits and what `locales` reports are open. On this Mac (macOS 26.7.3) a read-only probe found
+  `SpeechTranscriber.installedLocales` listing en-US and eight other English locales while
+  `AssetInventory.status(forModules:)` answers `supported` for every `SpeechTranscriber`
+  configuration and `AssetInventory.reservedLocales` is empty: the model files are on the Mac,
+  but this process has not reserved them, so `transcribe` (which requires `installed`, ADR-063)
+  refuses.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (85 tests; `SpeechCommandsTests`
+  drive both commands with a fake recognizer, and `testInstalledFollowsModelStatusNotInstalledLocales`
+  covers the case above); the release helper run by hand on a `say`-generated 16 kHz WAV prints
+  `{"code":"model_not_installed","message":"the speech model for en-US is not on this Mac","ok":false}`
+  and writes nothing; `sc-companion locales` lists 30 locales, none installed.
+- **Decision:**
+  - Each command prints one JSON line on stdout: `{"ok":true,...}` and exit 0, or
+    `{"ok":false,"code","message"}` and exit 1 (2 for bad arguments, code `bad_request`).
+    `transcribe` answers `{"ok":true,"locale","words":N}` after writing `--out` atomically; it
+    writes nothing on failure. `locales` answers `{"ok":true,"locales":[{"id","installed"}]}`.
+  - Codes: `unsupported` ("Captions need macOS 26 or later", when `Transcriber.system()` is nil),
+    `unsupported_locale`, `model_not_installed`, `bad_wav`, `recognition`, `io`, `bad_request`,
+    `internal`.
+  - `locale` in the transcript is the BCP 47 form of `--locale` (`en_US` becomes `en-US`).
+  - `LocaleInfo.installed` is now `modelStatus == installed`, the same test `transcribe` applies,
+    instead of membership in `installedLocales`, so the Captions panel never offers Generate for
+    a language `transcribe` will refuse.
+  - The commands live in `SCCompanion.SpeechCommands` (which now depends on `SCSpeech`) so they
+    are tested without the executable; the helper never downloads a model.
+- **Alternatives:** Treating `installedLocales` as installed and letting recognition try (it may
+  fail later, or fetch assets on its own, which trap 32 forbids); exit codes without a JSON line
+  (the app would have to parse stderr).
+- **Consequences:** On this Mac captions need the explicit "Download from Apple" step once
+  (AssetInventory reservation and installation request), which is expected to finish without a
+  large download because the files are already present; until then the by-hand recognition run
+  that D7.2 asks for cannot happen. D7.3 needs a helper command for that button (G.6 names none
+  yet); `Transcriber.download` already implements it.
