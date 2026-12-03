@@ -15,9 +15,9 @@ let usage = """
       probe-link
           Browses _simplecapture._tcp (Bonjour) and prints state and service lines until stdin
           closes. Never run by tests: it can show the Local Network prompt.
-      probe-speech --wav F [--locale L]
+      probe-speech --wav F [--locale L] [--download]
           Transcribes a 16 kHz mono 16-bit WAV with SpeechAnalyzer and prints word timings.
-          Never downloads a speech model.
+          Downloads the speech model from Apple only with --download (owner step, gate D3).
 
     """
 
@@ -98,10 +98,12 @@ func probeLink(_ args: inout ArraySlice<String>) async {
 func probeSpeech(_ args: inout ArraySlice<String>) async {
     var wav: String?
     var localeID = "en-US"
+    var download = false
     while let a = args.popFirst() {
         switch a {
         case "--wav": wav = args.popFirst()
         case "--locale": localeID = args.popFirst() ?? localeID
+        case "--download": download = true
         default: fail("unknown argument \(a)\n\n\(usage)")
         }
     }
@@ -111,7 +113,17 @@ func probeSpeech(_ args: inout ArraySlice<String>) async {
         exit(3)
     }
     let locale = Locale(identifier: localeID)
-    let status = await t.status(locale: locale)
+    var status = await t.status(locale: locale)
+    if download, status != .installed {
+        say("model \(Transcriber.id(locale)) \(status.rawValue); downloading from Apple")
+        do {
+            try await t.download(locale: locale) { f in say(String(format: "download %.0f%%", f * 100)) }
+        } catch {
+            say("download failed \(error)")
+            exit(1)
+        }
+        status = await t.status(locale: locale)
+    }
     say("model \(Transcriber.id(locale)) \(status.rawValue)")
     guard status == .installed else {
         say("model not installed; not downloading it (the owner approves the download)")
