@@ -27,6 +27,16 @@ public enum LocalDevice {
         return id
     }
 
+    /// `sc-companion identity` (Handoff, ADR-081): `{"ok":true,"device_id","device_name"}`, the id
+    /// made once as for the link. Never the key.
+    public static func identityLine(stateDir: URL, name: String) -> JSONValue {
+        do {
+            return ["ok": true, "device_id": .string(try deviceID(stateDir: stateDir)), "device_name": .string(name)]
+        } catch {
+            return ["ok": false, "code": "internal", "message": "this Mac's link identity could not be made"]
+        }
+    }
+
     /// This Mac's long-term link key: what other devices connect to it with.
     static func linkKey(stateDir: URL) throws -> Data {
         let url = stateDir.appendingPathComponent("link_key")

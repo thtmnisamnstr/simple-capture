@@ -282,6 +282,7 @@ impl Core {
         });
         self.editor.poke();
         self.emit("editor-open", json!({ "project_dir": dir }));
+        self.handoff_advertise(dir, &project);
         crate::editor_media::spawn(self, id, dir.to_path_buf(), project);
         self.show_editor_window();
         self.editor_state()
@@ -562,6 +563,7 @@ impl Core {
             p.pause();
         }
         let closed = lock(&self.editor.session).take();
+        self.handoff_stop();
         self.editor.poke();
         if let Some(s) = closed.filter(|_| settle) {
             self.settle_folder(s);

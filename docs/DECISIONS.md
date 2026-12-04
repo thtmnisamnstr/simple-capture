@@ -2793,6 +2793,10 @@ they are not a substitute for an M1 run.
   `SCPAIR2` QR *text*, so a code pasted or received from an older build keeps working, and the
   `SCPAIR1` server path stays for G.5 clients. The phone app takes the code by typing it
   ("Enter a Code") instead of scanning.
+- **Update (2026-12-03, owner, ADR-081):** "Keep sharing while simple-capture is open" (ADR-078)
+  is on by default, so the Mac serves from launch unless the person turned it off; the switch is
+  on at launch for them, and the Local Network prompt can appear at first launch (explained in
+  the recorder and in Permissions). Trap 29 is replaced for that case.
 - **Alternatives:** A separate key per pair (more state and a key choice per connection; the
   owner asked to keep one long-term key); a PAKE such as SPAKE2 or CPace (not in CryptoKit, so a
   new dependency; the X25519-under-the-code design gives the same protection against offline
@@ -2931,6 +2935,9 @@ they are not a substitute for an M1 run.
     access in the sheet; for that person, a Mac that disappears whenever the sheet closes makes
     "copy from my phone to my Mac" fail at the moment they try it. Whether it should be the
     default is the owner's call (asked in docs/STATUS.md).
+- **Update (2026-12-03, owner, ADR-081):** "Keep sharing while simple-capture is open" is on by
+  default: on when `link-prefs.json` is missing or unreadable, off only after the person turns it
+  (or the switch) off. The question in docs/STATUS.md is answered.
 - **Alternatives:** Received videos in a new "From your devices" folder (another place to learn,
   and the Mac would not offer them back to other devices); keeping Save… as the only way out of
   the cache (the reason videos got lost); a QR code for pairing (the owner declined, ADR-076
@@ -3000,3 +3007,75 @@ they are not a substitute for an M1 run.
   `transcribe` runs of the same signed bundle is shown only by the owner's Gate D7 (CP1, CP2), on
   macOS 26 with the real model; the agent never downloads a model. PRIVACY gains a Captions
   paragraph; its network wording (D6.4) is unchanged.
+
+## ADR-081: Handoff between the Mac and the phone; sharing kept by default
+
+- **Status:** Accepted (2026-12-03, the owner's decisions of that day; ADR-079 and ADR-080 are
+  taken by the captions and camera-takes branches, the integrator renumbers if needed). Apple
+  devices only; Windows and Linux do nothing. Replaces, for kept sharing, docs/IOS_PLAN.md trap 29
+  ("spawn on `link_open` only") and ADR-078's "off by default". Provisional until ★ Gate D6.
+- **Context:** The owner wants the iPhone's "Send to Device" to find the Mac without anyone
+  opening Your Devices, and "Continue on Mac" (and on iPhone) for a project open in the editor.
+  Tauri does not expose `application:continueUserActivity:restorationHandler:`; tao's app delegate
+  (`TaoAppDelegateParent`) implements it for web links only and returns NO for other types.
+- **Evidence:** `cargo test --locked -p simple-capture-app handoff:: link::` (the `userInfo`
+  builder and parser, the Library lookup, the receiving rules with a fake link: in the Library →
+  open; paired → pull then open, "Already on this Mac" meanwhile → open that, failed pull → no
+  extra message; not paired → the message, nothing pulled; the built helper's `identity`; the
+  bundle plist's `NSUserActivityTypes`; the loopback run asks `paired` for a listed and an
+  unknown device and `wait_pull` returns the landed folder; "Keep sharing" on when never chosen
+  or unreadable); `swift test --package-path apple/SimpleCaptureKit` (`identity` made once and
+  carrying only the id and name; paired devices listed as soon as browsing reports a state);
+  `pnpm --dir ui test` (kept sharing in the mock, the one-time note, the message shown in the
+  sheet). What Handoff itself does needs a signed bundle (manual HO1 to HO5).
+- **Decision:**
+  - **Kept sharing by default.** `load_keep` answers true unless `link-prefs.json` says false. At
+    launch the app spawns `sc-companion link`, browses and serves (`link_autostart`, after the
+    first-launch recorder window is up). The Local Network prompt can therefore appear at first
+    launch; the recorder shows a one-time note (`SHARING_NOTE`, while sharing is kept; new action
+    `link_status`, which starts nothing) and Permissions has a line (`LOCAL_NETWORK_WHY`). Denied
+    access stays quiet: macOS never asks again, serving fails or finds nobody, Your Devices shows
+    its denied state, and nothing retries. `NSLocalNetworkUsageDescription` is unchanged.
+  - **The activity (the contract both apps implement).** Type `com.simplecapture.project`,
+    declared in `NSUserActivityTypes` of the bundle plist. `title` = the project title.
+    `userInfo`, every value a string:
+
+    | Key | Value |
+    |---|---|
+    | `project_id` | `project.json` `id`; 1–64 of `A-Z a-z 0-9 - _` (required) |
+    | `folder` | the `.sc` folder name, one path segment (sent; optional when read) |
+    | `title` | the project title (falls back to the folder name without `.sc`) |
+    | `device_id` | the advertising device's link device id, lowercase hex (a Mac's is 32 digits; readers accept 8–64) (required) |
+    | `device_name` | the advertising device's name as the link shows it |
+
+    `isEligibleForHandoff` true; not eligible for search or public indexing. Advertised
+    (`becomeCurrent`, and attached to the editor window so AppKit makes it current again when
+    that window is key) while a project is open in the editor; invalidated when the editor
+    closes or another project opens. Unknown keys are ignored when read.
+  - **Receiving.** (1) A Library project whose `id`, else whose `imported_from.project_id`,
+    equals `project_id` opens in the editor (several: the advertised folder name first, then the
+    newest). (2) Otherwise, when the sender is a paired device (in the helper's `devices`, waiting
+    up to 10 s for the list and for it to come online), Your Devices opens over the Library and
+    the project is pulled with the existing link pull (the sender is in front and serving) and
+    landed by `import::land`, with the sheet's progress; then it opens. A pull answered "Already
+    on this Mac" opens the Library's copy. (3) Otherwise Your Devices opens with "Pair <device
+    name> in Your Devices to continue its projects here." Nothing is overwritten.
+  - **This Mac's identity** comes from a new one-shot `sc-companion identity --state-dir D`
+    (`{"ok":true,"device_id","device_name"}`, no network, never the key), the same `device_id`
+    the link uses; the app asks once per launch. The helper now emits `devices` when browsing
+    reports a state, so paired devices are known before any is found.
+  - **macOS plumbing** (`app/src/objc.rs`, no new dependency): `NSUserActivity` is created,
+    made current and invalidated on the main thread; the delegate's
+    `application:continueUserActivity:restorationHandler:` is replaced at `Ready` with
+    `method_setImplementation` (`class_addMethod` when absent), handling our type and calling the
+    original for any other. Nothing activates the app; macOS does when the person accepts
+    Handoff. No entitlement: Handoff between apps of one Team ID (K9LZ5QLRFQ) needs none.
+- **Alternatives:** Serving only while Your Devices is open (the phone could not find the Mac,
+  the owner's reason); asking before the first serve (sharing would not be on by default);
+  a Rust Handoff crate (a new dependency); `webpageURL` / universal links (needs a domain and
+  the internet); copying from an unpaired sender (the link refuses unpaired devices by design).
+- **Consequences:** Every Mac with this build advertises `_simplecapture._tcp` while the app
+  runs unless the person turns sharing off. Handoff works only between signed builds with the
+  same Team ID, signed in to the same Apple Account with Bluetooth and Wi-Fi on; the dev host
+  cannot show it. The iOS app implements the same contract. App Store review notes do not
+  describe when the Local Network prompt appears (the D6.4 wording still waits on PR #17).

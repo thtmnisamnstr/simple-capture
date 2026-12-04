@@ -15,6 +15,7 @@ mod editor;
 mod editor_media;
 mod editor_render;
 mod exports;
+mod handoff;
 mod import;
 mod library;
 mod link;
@@ -212,14 +213,15 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
         RunEvent::Ready => {
             eprintln!("SC_READY");
             document::flush(app);
+            handoff::install(app);
+            if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
+                show_recorder(app);
+            }
             #[cfg(target_os = "macos")]
             if !driver_active()
                 && let Some(core) = app.try_state::<Arc<Core>>()
             {
                 core.link_autostart();
-            }
-            if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
-                show_recorder(app);
             }
             #[cfg(debug_assertions)]
             if let Some(core) = app.try_state::<Arc<Core>>() {

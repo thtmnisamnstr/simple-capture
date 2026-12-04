@@ -215,7 +215,7 @@ export interface LinkSharing {
   port?: number | null;
   peer?: { device?: string | null; name?: string | null; model?: string | null; role?: string | null } | null;
   error?: string | null;
-  /** "Keep sharing while simple-capture is open" (ADR-078): remembered, off by default. */
+  /** "Keep sharing while simple-capture is open" (ADR-078): remembered, on by default (ADR-081). */
   keep?: boolean;
 }
 export interface LinkState {
@@ -233,8 +233,18 @@ export interface LinkState {
 }
 export interface LinkProgress extends LinkTransfer { bps: number }
 
+export interface LinkStatus {
+  available: boolean;
+  on?: boolean;
+  keep?: boolean;
+  active?: boolean;
+  browse?: LinkState['browse'];
+}
+
 export const linkApi = {
   open: () => call<LinkState>('link_open'),
+  /** Whether this Mac shares, without starting the link. */
+  status: () => call<LinkStatus>('link_status'),
   close: () => call<null>('link_close'),
   pairBegin: () => call<null>('link_pair_begin'),
   pairCancel: () => call<null>('link_pair_cancel'),
@@ -278,6 +288,40 @@ export const PHONE_ENTER_CODE = 'Settings › Your Devices › Enter a Code';
 export const VIDEO_PLACE = 'the simple-capture folder';
 export const SEND_VIDEO = 'Send a video…';
 export const LOCAL_NETWORK_DENIED = 'Allow simple-capture under Privacy & Security > Local Network in System Settings, then open this sheet again.';
+export const SHARING_NOTE =
+  'Your Devices is on: your iPhone, iPad and other Macs on the same Wi-Fi can copy recordings with this Mac while simple-capture is open. macOS asks once to allow Local Network access for this; if you don’t allow it, nothing else changes. To stop sharing, turn off “Let Other Devices Copy with This Mac” in Library › Your Devices.';
+export const LOCAL_NETWORK_WHY =
+  'Local Network: macOS also asks once when simple-capture starts, because your iPhone, iPad and other Macs can copy recordings with this Mac while it is open. It is used only between your own devices. Allow or not; the rest of the app works either way, and Library › Your Devices turns sharing off.';
+const SHARING_NOTE_KEY = 'sc.sharing-note-seen';
+type NoteStore = Pick<Storage, 'getItem' | 'setItem'>;
+
+function noteStore(): NoteStore | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The recorder's one-time note, while this Mac keeps sharing (ADR-081). */
+export async function sharingNoteDue(store: NoteStore | null = noteStore()): Promise<boolean> {
+  try {
+    if (!store || store.getItem(SHARING_NOTE_KEY) === '1') return false;
+  } catch {
+    return false;
+  }
+  const s = await linkApi.status().catch(() => null);
+  return !!s?.available && !!s.keep;
+}
+
+export function sharingNoteSeen(store: NoteStore | null = noteStore()) {
+  try {
+    store?.setItem(SHARING_NOTE_KEY, '1');
+  } catch {
+    /* only a convenience */
+  }
+}
+
 export const PAUSED = 'Paused: open simple-capture on your iPhone or iPad with Your Devices on. The copy goes on by itself when it is back.';
 
 export function deviceKind(model: string | undefined | null, role?: string | null): 'iPhone' | 'iPad' | 'Mac' {

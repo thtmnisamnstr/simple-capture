@@ -81,8 +81,13 @@ final class LinkCompanionTests: XCTestCase {
         try await out.wait("state")
         XCTAssertEqual(out.named("state").last, ["ev": "state", "browse": "ready"])
 
+        let listed = try await out.wait("devices")
+        XCTAssertEqual(
+            listed["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false]],
+            "paired devices are listed as soon as browsing starts, before any is found (Handoff, ADR-081)")
+
         announce(phone, port: 10)
-        let devices = try await out.wait("devices")
+        let devices = try await out.wait("devices", count: 2)
         XCTAssertEqual(
             devices,
             [
@@ -90,7 +95,7 @@ final class LinkCompanionTests: XCTestCase {
                 "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true]],
             ])
         transport.send(.services([]))
-        let gone = try await out.wait("devices", count: 2)
+        let gone = try await out.wait("devices", count: 3)
         XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false]])
 
         await send(c, ["cmd": "browse_start"])
@@ -107,6 +112,20 @@ final class LinkCompanionTests: XCTestCase {
         transport.send(.state(.failed("boom")))
         try await out.wait("state", count: 2)
         XCTAssertEqual(out.named("state"), [["ev": "state", "browse": "denied"], ["ev": "state", "browse": "failed"]])
+        try await out.wait("devices", count: 2)
+        XCTAssertEqual(out.named("devices").last, ["ev": "devices", "devices": []], "denied still lists paired devices (none here)")
+    }
+
+    func testIdentityIsMadeOnceAndNeverCarriesTheKey() throws {
+        let line = LocalDevice.identityLine(stateDir: stateDir, name: "Ada’s Mac")
+        XCTAssertEqual(line["ok"], true)
+        XCTAssertEqual(line["device_name"], "Ada’s Mac")
+        let id = try XCTUnwrap(line["device_id"]?.string)
+        XCTAssertTrue(Hex.isLowerHex(id, count: 32))
+        XCTAssertTrue(id.hasPrefix(try LocalDevice.macID(stateDir: stateDir)))
+        XCTAssertEqual(LocalDevice.identityLine(stateDir: stateDir, name: "Ada’s Mac")["device_id"]?.string, id, "made once")
+        XCTAssertEqual(try LocalDevice.deviceID(stateDir: stateDir), id, "the id the link uses")
+        XCTAssertEqual(line, ["ok": true, "device_id": .string(id), "device_name": "Ada’s Mac"], "nothing else, never the key")
     }
 
     func testEndpointModeNeverBrowses() async throws {
