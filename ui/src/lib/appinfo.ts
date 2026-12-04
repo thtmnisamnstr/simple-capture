@@ -266,7 +266,13 @@ export interface LinkPhone {
   warning?: string;
   ended?: string;
 }
-export interface LinkCaptures { available?: boolean; captures?: LinkCapture[]; phones?: Record<string, LinkPhone> }
+export interface LinkCaptures {
+  available?: boolean;
+  captures?: LinkCapture[];
+  phones?: Record<string, LinkPhone>;
+  /** The paired devices the helper lists; `capture` is a phone's TXT `cap` (`m`, `c`, `mc`). */
+  devices?: { id: string; name: string; online: boolean; capture?: string | null }[];
+}
 
 export interface LinkStatus {
   available: boolean;

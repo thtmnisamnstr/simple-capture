@@ -1489,9 +1489,12 @@ mod mac {
 
         fn captures_json(st: &State) -> Value {
             json!({
+                "available": true,
                 "captures": st.captures.iter().map(|c| c.json(st.phones.get(&c.spec.device)))
                     .collect::<Vec<_>>(),
                 "phones": st.phones,
+                "devices": st.devices.iter().map(|d| json!({ "id": d["id"], "name": d["name"],
+                    "online": d["online"], "capture": d["capture"] })).collect::<Vec<_>>(),
             })
         }
 
