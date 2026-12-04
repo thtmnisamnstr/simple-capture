@@ -1,8 +1,13 @@
 <script lang="ts">
   import { api, errorText } from '../../lib/api.ts';
   import {
-    COPY_WITH_PHONE,
+    COPY_HERE,
     ENTER_CODE,
+    KEEP_SHARING,
+    PHONE_ENTER_CODE,
+    SEND_CODE,
+    YOUR_DEVICES,
+    shareAt,
     LOCAL_NETWORK_DENIED,
     PAIR_DEVICE,
     SHARE_SWITCH,
@@ -178,7 +183,7 @@
 <div class="scrim" role="presentation" onclick={onclose}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="link-h">
   <header>
-    <h2 id="link-h"><Icon name="phone" size={15} />{COPY_WITH_PHONE.replace('…', '')}</h2>
+    <h2 id="link-h"><Icon name="phone" size={15} />{YOUR_DEVICES}</h2>
     <span class="spacer"></span>
     <button onclick={onclose}>Done</button>
   </header>
@@ -209,21 +214,22 @@
     <div class="state" aria-live="polite">
       <Icon name="link" size={22} />
       {#if st.pairing.code}<p class="code tnum sel" aria-label="Pairing code {st.pairing.code.split('').join(' ')}">{st.pairing.code}</p>{/if}
-      <p>On the other device, choose Enter a Code and type this code.</p>
-      <p class="caption">On an iPhone or iPad: simple-capture → Copy to Mac → Enter a Code. On another Mac: Copy with Your Devices → {ENTER_CODE.replace('…', '')}. Both need to be on the same Wi-Fi.</p>
+      <p>On the other device, choose Enter a Code and type or paste this code.</p>
+      <p class="caption">On an iPhone or iPad: simple-capture → {PHONE_ENTER_CODE} (or the Library’s Your Devices button). On another Mac: {YOUR_DEVICES} → {ENTER_CODE.replace('…', '')}. Both need to be on the same Wi-Fi.</p>
       <p class="caption tnum">{left > 0 ? `The code works once, for ${countdown(left)}.` : 'The code has expired.'}</p>
       <div class="row center">
         <button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button>
+        {#if left > 0}<button onclick={(e) => { const at = shareAt(e); run(() => linkApi.shareCode(at)); }}>{SEND_CODE}</button>{/if}
         {#if left <= 0}<button class="primary" onclick={() => run(() => linkApi.pairBegin())}>Show a New Code</button>{/if}
       </div>
     </div>
   {:else if entering}
     <form class="state" onsubmit={enterCode}>
       <Icon name="link" size={22} />
-      <label for="link-code">Type the code the other device shows.</label>
-      <input id="link-code" class="code-input tnum" bind:value={typed} autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="40" />
+      <label for="link-code">Type or paste the code the other device shows.</label>
+      <input id="link-code" class="code-input tnum" bind:value={typed} autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="600" />
       {#if pairErrorText(st.pair_error)}<p class="caption bad" role="alert">{pairErrorText(st.pair_error)}</p>{/if}
-      <p class="caption">On the other device, choose Pair a Device. Both need to be on the same Wi-Fi.</p>
+      <p class="caption">On the other device, choose {PAIR_DEVICE.replace('…', '')}. A code sent with AirDrop opens here by itself. Both need to be on the same Wi-Fi.</p>
       <div class="row center">
         <button type="button" onclick={() => (entering = false)}>Cancel</button>
         <button type="submit" class="primary" disabled={!typed.trim()}>Pair</button>
@@ -232,7 +238,7 @@
   {:else}
     <div class="body">
       <aside aria-label="Your devices">
-        <h3>Your devices</h3>
+        <h3>{YOUR_DEVICES}</h3>
         {#if st.browse === 'starting' && !devices.length}
           <p class="caption muted">Looking for your devices…</p>
         {/if}
@@ -258,6 +264,12 @@
           <input type="checkbox" role="switch" checked={sharing.on} onchange={(e) => run(() => linkApi.serve((e.currentTarget as HTMLInputElement).checked))} />
           <span>{SHARE_SWITCH}</span>
         </label>
+        {#if sharing.on || sharing.keep}
+          <label class="share">
+            <input type="checkbox" checked={!!sharing.keep} onchange={(e) => run(() => linkApi.keep((e.currentTarget as HTMLInputElement).checked))} />
+            <span>{KEEP_SHARING}</span>
+          </label>
+        {/if}
         {#if sharing.error}<p class="caption bad" role="alert">{sharing.error}</p>{/if}
         {#if sharing.active}
           <p class="caption" aria-live="polite">{sharing.peer?.name ? `Connected to ${sharing.peer.name}` : 'Your paired devices can copy with this Mac while this sheet is open.'}</p>
@@ -277,7 +289,7 @@
             {#if kind === 'Mac'}
               <p class="caption">On it, open Copy with Your Devices and turn on “{SHARE_SWITCH}”. Both need to be on the same Wi-Fi.</p>
             {:else}
-              <p class="caption">Open simple-capture on it, choose Copy to Mac, and keep it unlocked on the same Wi-Fi.</p>
+              <p class="caption">Open simple-capture on your {kind} with Your Devices on, and keep it unlocked on the same Wi-Fi.</p>
             {/if}
           </div>
         {:else if current}
@@ -305,7 +317,7 @@
                 {#if p.state !== 'ready'}
                   <span class="caption muted">{p.state === 'recording' ? 'Still recording' : `Busy on the ${kind}`}</span>
                 {:else if p.on_mac !== 'same'}
-                  <button disabled={busy} onclick={() => run(() => linkApi.pull(current!.id, p.id))}>{p.on_mac === 'other' ? 'Copy Again' : 'Copy to Mac'}</button>
+                  <button disabled={busy} onclick={() => run(() => linkApi.pull(current!.id, p.id))}>{p.on_mac === 'other' ? 'Copy Again' : COPY_HERE}</button>
                 {/if}
               </li>
             {:else}
@@ -321,7 +333,7 @@
                 <Icon name="film" size={14} />
                 <span class="name" title={v.name}>{v.name}</span>
                 <span class="caption tnum">{whenLabel(v.created_at)} · {formatBytes(v.bytes)}</span>
-                <button disabled={busy} onclick={() => run(() => linkApi.pullExport(current!.id, v.id))}>Copy to Mac</button>
+                <button disabled={busy} onclick={() => run(() => linkApi.pullExport(current!.id, v.id))}>{COPY_HERE}</button>
               </li>
             {:else}
               {#if videos && !videos.error}<p class="caption muted">No exported videos on {current.name}.</p>{/if}
@@ -354,7 +366,8 @@
           <span class="caption">Saved.</span>
           <button onclick={() => api.reveal(saved!)}>{revealLabel()}</button>
         {:else}
-          <button class="primary" onclick={() => saveVideo(result!)}>Save…</button>
+          <button class="primary" onclick={() => api.reveal(result!.path!)}>{revealLabel()}</button>
+          <button onclick={() => saveVideo(result!)}>Save…</button>
         {/if}
       {:else if !result.ok && result.resumable}
         <button onclick={() => retry(result!)}>Try Again</button>
