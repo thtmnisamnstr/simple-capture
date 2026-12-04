@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, formatTime, keyAt, locate, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, type Clip } from '../src/lib/editor.ts';
+import { NS, formatTime, keyAt, locate, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -57,4 +57,35 @@ test('overlapping items stack; the rest share the first row', () => {
   assert.equal(rows, 3);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map((k) => row.get(k)), [0, 1, 0, 2, 0]);
   assert.equal(stackRows([]).rows, 1);
+});
+
+test('undo-step keys differ per item and per control', () => {
+  assert.equal(stepKey('size', 'a'), stepKey('size', 'a'));
+  assert.notEqual(stepKey('size', 'a'), stepKey('size', 'b'));
+  assert.notEqual(stepKey('size', 'a'), stepKey('lh', 'a'));
+});
+
+test('a seal waits for the edit sent before it, even when that edit is slow', async () => {
+  const log: string[] = [];
+  const steps = undoSteps(async () => void log.push('seal'));
+  let finish!: () => void;
+  const slow = steps.track(new Promise<void>((r) => (finish = r)).then(() => void log.push('edit')));
+  const sealed = steps.seal();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(log, []);
+  finish();
+  await Promise.all([slow, sealed]);
+  assert.deepEqual(log, ['edit', 'seal']);
+});
+
+test('a failed edit or seal does not stop later seals', async () => {
+  let seals = 0;
+  const steps = undoSteps(async () => {
+    seals += 1;
+    if (seals === 1) throw new Error('no project open');
+  });
+  await assert.rejects(steps.track(Promise.reject(new Error('bad edit'))));
+  await steps.seal();
+  await steps.seal();
+  assert.equal(seals, 2);
 });
