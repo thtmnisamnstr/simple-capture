@@ -3,12 +3,13 @@
   import { onEvent } from '../lib/events.ts';
   import { isExportProgress, isExportState, isNotice, isObject, isRecordingState } from '../lib/guards.ts';
   import type { DisplayInfo, ExportProgressDto, ExportSizeDto, ExportStateDto, RecorderSettings, SourceList } from '../lib/types.ts';
-  import { basename, formatElapsed, revealLabel } from '../lib/format.ts';
+  import { basename, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { aspectRatio, ratioOf, referenceCanvasSize, type Size } from '../lib/geometry.ts';
   import { sourceSizePx } from '../lib/sources.ts';
   import Icon from '../components/Icon.svelte';
   import { editor } from '../lib/editor.ts';
-  import { appApi, folderName } from '../lib/appinfo.ts';
+  import { appApi, folderName, linkApi, type LinkCaptures } from '../lib/appinfo.ts';
+  import { savedText, waitingFor } from '../lib/capture.ts';
 
   let projectDir = $state<string | null>(null);
   let duration = $state(0);
@@ -26,6 +27,8 @@
   let lastElapsed = 0;
   let title = $state('');
   let titleSaved = '';
+  let capture = $state<LinkCaptures | null>(null);
+  const adding = $derived(savedText(waitingFor(capture, projectDir)));
 
   function loadTitle(dir: string) {
     appApi
@@ -117,7 +120,14 @@
       onEvent('export-state', isExportState, (s) => {
         if (s.id === job) exportState = s;
       }),
+      onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
     ];
+    if (hostOs() === 'macos') {
+      linkApi
+        .captures()
+        .then((c) => (capture = c))
+        .catch(() => undefined);
+    }
     return () => offs.forEach((off) => off());
   });
 
@@ -164,6 +174,10 @@
         <p class="caption tnum">{formatElapsed(duration)}{size ? ` · ${size.w} × ${size.h}` : ''}</p>
       </div>
     </header>
+
+    {#if adding}
+      <p class="caption note" role="status">{adding}</p>
+    {/if}
 
     {#if stoppedFor}
       <p class="warn" role="status">

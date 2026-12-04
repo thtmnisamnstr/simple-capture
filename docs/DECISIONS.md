@@ -3505,6 +3505,9 @@ they are not a substitute for an M1 run.
   `sc-link-fixture --capture` and lands and merges into a temporary Library), `swift test`
   (`CaptureLinkTests`: the helper's link against a canned phone, queued commands delivered once
   it comes back, `cap_failed`).
+  D9: `pnpm --dir ui test` (`tests/capture.test.ts`: the menus' phones, the status line, the
+  chip's colours and reasons, the Saved and editor texts), `pnpm --dir ui check`; device checks
+  docs/MANUAL_TEST.md CP1 to CP11.
 - **Decision:**
   - **Direction.** The Mac is the client of the phone's `LinkServer`; the phone serves while it
     waits ("Record for this Mac"). Pull, `busy` retry and paused copies are reused.
@@ -3615,6 +3618,25 @@ they are not a substitute for an M1 run.
     recording at the recording's `stop_host_ns`. The app tells the UI through `capture-changed`
     (`{captures, phones, devices}`), `capture-refused`, `capture-ready` and `capture-merged`;
     `link_captures` returns the same snapshot and opens a link to each chosen phone.
+  - **UI (D9).** In "Screen + Camera" the Camera menu lists "<iPhone> (simple-capture)" for each
+    paired phone online whose TXT `cap` offers the camera, and the Microphone menu does the same
+    for the microphone (and keeps a chosen phone listed while it is away). Choosing one stores
+    `phone_camera` or `phone_mic` and clears `camera` or `mic`; "Screen + Camera" stays
+    available with only a phone camera. A status line under the menu reads "Ready · front
+    camera" (or "Ready") from the phone's last `cap_state`, otherwise "Open simple-capture on
+    <iPhone> and choose Camera for Mac" (or Mic). A refused start shows its sentence with
+    "Record without <iPhone>", which records this once without the phone (no camera; the Mac's
+    default microphone in place of a phone microphone) and leaves the choice for the next
+    recording. The bar shows a chip per phone: green while it records, amber while it can't be
+    reached (it keeps recording), red once it stopped on its own (with the reason: a call, the
+    phone locked, out of space, lost this Mac). The Saved window says "Adding <iPhone>'s
+    recording…" while it is on its way; the editor's status bar says the same, then
+    "<iPhone>'s recording is ready — Reload" when the copy waits for the editor, or why it could
+    not be added. The Panel asks `link_captures`, which starts the helper only when a phone is
+    chosen (with "Keep sharing" on, the default, it already runs). Not done: the Preview
+    window's placeholder box for a phone camera (spec §1 "Preview"); placement keys still
+    record (D7 `keys_without_camera`), but there is no box to drag until the phone's camera is
+    merged.
 - **Alternatives:** The phone's camera as an ADR-080 take (unlinked: later cuts to the screen
   would not follow, one clip per piece between pauses, its microphone plays only under its own
   clips); correcting drift after the recording (audio is placed by sample count, so it would mean
