@@ -557,7 +557,7 @@ public struct PutCancelOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
-/// Every message of protocol version 1 (the G.5 table, the ADR-074 features and ADR-076 pairing), plus `unknown`
+/// Every message of protocol version 1 (the G.5 table, the ADR-074 features, ADR-076 pairing and the ADR-085 remote), plus `unknown`
 /// for a `t` this side does not know (the receiver answers it with `error unknown_type` and keeps
 /// the connection).
 public enum Message: Equatable, Sendable {
@@ -594,6 +594,12 @@ public enum Message: Equatable, Sendable {
     case putCommitOK(PutCommitOK)
     case putCancel(PutCancel)
     case putCancelOK(PutCancelOK)
+    case remoteState(RemoteStateRequest)
+    case remoteStateOK(RemoteStateOK)
+    case remoteAction(RemoteActionRequest)
+    case remoteActionOK(RemoteActionOK)
+    case remoteSources(RemoteSourcesRequest)
+    case remoteSourcesOK(RemoteSourcesOK)
     case unknown(t: String, id: Int64?)
 
     public static let allTypes: [String] = [
@@ -601,6 +607,7 @@ public enum Message: Equatable, Sendable {
         GetOK.t, GetEnd.t, DoneRequest.t, DoneOK.t, Ping.t, Pong.t, PairRequest.t, PairOK.t,
         PairDone.t, Bye.t, ErrorMessage.t, ExportsRequest.t, ExportsOK.t, GetExportRequest.t, PutBegin.t, PutBeginOK.t,
         PutRequest.t, PutOK.t, PutEnd.t, PutEndOK.t, PutCommit.t, PutCommitOK.t, PutCancel.t, PutCancelOK.t, PairKey.t, PairKeyOK.t,
+        RemoteStateRequest.t, RemoteStateOK.t, RemoteActionRequest.t, RemoteActionOK.t, RemoteSourcesRequest.t, RemoteSourcesOK.t,
     ]
 
     public var t: String {
@@ -638,6 +645,12 @@ public enum Message: Equatable, Sendable {
         case .putCommitOK: PutCommitOK.t
         case .putCancel: PutCancel.t
         case .putCancelOK: PutCancelOK.t
+        case .remoteState: RemoteStateRequest.t
+        case .remoteStateOK: RemoteStateOK.t
+        case .remoteAction: RemoteActionRequest.t
+        case .remoteActionOK: RemoteActionOK.t
+        case .remoteSources: RemoteSourcesRequest.t
+        case .remoteSourcesOK: RemoteSourcesOK.t
         case .unknown(let t, _): t
         }
     }
@@ -660,6 +673,9 @@ public enum Message: Equatable, Sendable {
         case .putEnd(let m): m.id
         case .putCommit(let m): m.id
         case .putCancel(let m): m.id
+        case .remoteState(let m): m.id
+        case .remoteAction(let m): m.id
+        case .remoteSources(let m): m.id
         case .unknown(_, let id): id
         default: nil
         }
@@ -684,6 +700,9 @@ public enum Message: Equatable, Sendable {
         case .putEndOK(let m): m.re
         case .putCommitOK(let m): m.re
         case .putCancelOK(let m): m.re
+        case .remoteStateOK(let m): m.re
+        case .remoteActionOK(let m): m.re
+        case .remoteSourcesOK(let m): m.re
         default: nil
         }
     }
@@ -724,6 +743,12 @@ public enum Message: Equatable, Sendable {
         case .putCommitOK(let m): try Self.encode(m)
         case .putCancel(let m): try Self.encode(m)
         case .putCancelOK(let m): try Self.encode(m)
+        case .remoteState(let m): try Self.encode(m)
+        case .remoteStateOK(let m): try Self.encode(m)
+        case .remoteAction(let m): try Self.encode(m)
+        case .remoteActionOK(let m): try Self.encode(m)
+        case .remoteSources(let m): try Self.encode(m)
+        case .remoteSourcesOK(let m): try Self.encode(m)
         case .unknown(let t, let id): try Self.encode(Unknown(t: t, id: id))
         }
     }
@@ -770,6 +795,12 @@ public enum Message: Equatable, Sendable {
             case PutCommitOK.t: return .putCommitOK(try payload(data))
             case PutCancel.t: return .putCancel(try payload(data))
             case PutCancelOK.t: return .putCancelOK(try payload(data))
+            case RemoteStateRequest.t: return .remoteState(try payload(data))
+            case RemoteStateOK.t: return .remoteStateOK(try payload(data))
+            case RemoteActionRequest.t: return .remoteAction(try payload(data))
+            case RemoteActionOK.t: return .remoteActionOK(try payload(data))
+            case RemoteSourcesRequest.t: return .remoteSources(try payload(data))
+            case RemoteSourcesOK.t: return .remoteSourcesOK(try payload(data))
             default: return .unknown(t: head.t, id: head.id)
             }
         } catch {
