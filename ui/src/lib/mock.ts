@@ -938,6 +938,10 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       ],
       segments: [{ id: 's1', start_rec_ns: 0, end_rec_ns: 75 * S }],
       doc: mockDoc,
+      markers: [
+        { id: 'm1', tl_ns: 6 * S },
+        { id: 'm2', tl_ns: 21 * S, label: 'Intro done' },
+      ],
       revision: mockRevision,
       can_undo: true,
       can_redo: false,

@@ -867,7 +867,9 @@ In the editor with any recording, press ⌘E:
 | R43 | With an iPhone's Continuity Camera stuck or busy, launch simple-capture | The menu bar icon appears within a few seconds; a camera that won't start shows an error after about 8 s instead of freezing the app |
 | R44 | While macOS's camera system is stuck (`system_profiler SPCameraDataType` never finishes), launch simple-capture and click its menu bar icon | The menu opens; the recorder opens and records the screen; the Audio section says the camera system isn't responding and that restarting the Mac fixes it |
 | RM1 | While recording, press ⌥⇧M three times a few seconds apart, once while paused; stop | The project's `recording.markers` lists m1 to m3; the one placed while paused sits where the pause starts |
-| RM2 | Panel → Starting and Shortcuts | "Add a marker" is listed with ⌥⇧M and can be changed like the others |
+| RM2 | Panel → Starting and Shortcuts | "Add a marker" is listed with ⌥⇧M and can be changed like the others; Countdown offers Off, 3, 5 and 10 seconds |
+| RM3 | Open RM1's recording in the editor | Orange flags on the ruler at each marker (hover shows the label); the one from the pause sits on the cut |
+| RM4 | Press `'` and `;` repeatedly; cut out the stretch holding one marker; speed another clip up 2× | The playhead jumps to the next and previous flag; the cut-out marker's flag disappears; the sped-up one moves with its clip |
 | E44 | Open a recording with a camera in the editor; scrub, trim and split the camera track | The camera lane shows frames from the camera, like the screen lane does, and they stay after scrubbing and edits |
 | Y13 | A recording that crashed (end the app from Activity Monitor while recording, start it again) → Library → What Was Recovered… | The sheet says what was kept and left out; Edit opens what was saved |
 | E36 | Record a 16:9 frame from one window, switch to a much wider window; in the editor put the playhead in the second part → Frame → This section → Fill, drag Keep to Left | Only that part changes: it fills the frame and keeps its left side; the first part is unchanged; the export matches |
