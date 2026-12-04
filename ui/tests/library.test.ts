@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  REMOTE_SWITCH,
   ADD_FROM_FOLDER,
   ALREADY_ON_MAC,
   COPY_WITH_PHONE,
@@ -285,7 +286,11 @@ test('mock link: share this Mac, pair another Mac by typing its code', async () 
   assert.deepEqual([s.sharing!.on, s.sharing!.keep], [true, true], 'kept sharing by default (ADR-081)');
   await linkApi.serve(false);
   s = await linkApi.open();
-  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null, keep: false }, 'the switch turns both off');
+  assert.deepEqual(
+    s.sharing,
+    { on: false, active: false, port: null, peer: null, error: null, keep: false, remote: true, remote_connected: false },
+    'the switch turns both off; remote control stays as chosen',
+  );
 
   const connected = linkState((x) => !!x.sharing?.peer);
   await linkApi.serve(true);
@@ -396,4 +401,25 @@ test('Handoff messages open Your Devices with the message in the sheet (ADR-081)
   const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
   assert.match(sheet, /if \(notice\) error = notice;/);
   assert.match(sheet, /\{#if transfer\}/, 'a Handoff copy shows its progress in the sheet');
+});
+
+test('remote control: on by default, a switch in Your Devices, a Remote chip in the bar (ADR-085)', async () => {
+  let s = await linkApi.open();
+  assert.equal(s.sharing!.remote, true, 'on by default');
+  assert.equal((await linkApi.status()).remote, true);
+  await linkApi.remote(false);
+  s = await linkApi.open();
+  assert.equal(s.sharing!.remote, false);
+  assert.equal((await linkApi.status()).remote_connected, false);
+  await linkApi.remote(true);
+  assert.equal((await linkApi.open()).sharing!.remote, true);
+  await linkApi.close();
+  assert.equal(REMOTE_SWITCH, 'Let paired devices control recording');
+  const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
+  assert.match(sheet, /linkApi\.remote\(/);
+  assert.match(sheet, /\{REMOTE_SWITCH\}/);
+  const bar = readFileSync(new URL('../src/routes/Bar.svelte', import.meta.url), 'utf8');
+  assert.match(bar, /onEvent\('remote-peer'/, 'the chip follows the helper');
+  assert.match(bar, /remote_connected/, 'and starts from the link status');
+  assert.match(bar, />Remote<\/span>/);
 });

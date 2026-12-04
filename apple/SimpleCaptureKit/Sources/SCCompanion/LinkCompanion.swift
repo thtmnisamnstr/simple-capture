@@ -31,6 +31,8 @@ public actor LinkCompanion {
         public var servePort: UInt16 = 0
         /// How long a received push waits for the app's `received_done`.
         public var landTimeout: Duration = .seconds(240)
+        /// How long a phone's remote action waits for the app's `remote_done` (ADR-085).
+        public var remoteTimeout: Duration = .seconds(5)
         /// `hello.app` and `hello_ok.app`.
         public var app = "sc-companion 1"
         /// Keeps the Mac from idle sleep while a copy runs or a device is connected (ADR-082):
@@ -53,6 +55,8 @@ public actor LinkCompanion {
     private let emit: Emit
     private let peers: PeerStore
     private let log: @Sendable (String) -> Void
+    /// The recorder paired phones drive while this Mac serves (feature `remote`, ADR-085).
+    private let remote: CompanionRemote
 
     private var browser: (any BrowseHandle)?
     private var services: [DiscoveredService] = []
@@ -84,6 +88,7 @@ public actor LinkCompanion {
         self.emit = emit
         self.log = log
         peers = PeerStore(directory: configuration.stateDir)
+        remote = CompanionRemote(emit: emit, peers: peers, timeout: configuration.remoteTimeout)
     }
 
     /// The first event.
@@ -118,6 +123,15 @@ public actor LinkCompanion {
             await serveStart(
                 library: library, exports: exports, staging: staging, name: cmd["device_name"]?.string ?? Self.defaultMacName())
         case "serve_stop": await serveStop()
+        case "remote_enable": await remote.setEnabled(cmd["on"]?.boolValue == true)
+        case "remote_state":
+            guard let seq = cmd["seq"]?.int, let v = cmd["state"],
+                let state = try? JSONDecoder().decode(RemoteState.self, from: v.line())
+            else { return log("remote_state without seq or a state") }
+            await remote.publish(seq: seq, state: state)
+        case "remote_done":
+            guard let id = cmd["id"]?.string else { return log("remote_done without id") }
+            await remote.done(id: id, cmd)
         case "received_done":
             guard let id = cmd["id"]?.string else { return log("received_done without id") }
             receivedDone(id: id, cmd)
@@ -772,7 +786,7 @@ public actor LinkCompanion {
             }
             server = LinkServer(
                 provider: DirectoryProjectProvider(root: libraryURL), exports: DirectoryExportProvider(folder: URL(fileURLWithPath: exports)),
-                receiver: receiver, stagingRoot: URL(fileURLWithPath: staging), device: me,
+                receiver: receiver, remote: remote, stagingRoot: URL(fileURLWithPath: staging), device: me,
                 configuration: .init(
                     mode: .normal, linkKey: key, port: config.servePort, advertise: !config.loopback, loopbackOnly: config.loopback))
         } catch {
@@ -801,6 +815,7 @@ public actor LinkCompanion {
         servingAwake?()
         servingAwake = nil
         await s.stop()
+        await remote.stop()
         for (_, c) in landings { c.resume(throwing: ReceiverError.io("this Mac stopped sharing")) }
         landings = [:]
         if !quiet { emit(["ev": "serving", "on": false]) }

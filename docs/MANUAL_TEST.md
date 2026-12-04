@@ -870,6 +870,14 @@ In the editor with any recording, press ⌘E:
 | RM2 | Panel → Starting and Shortcuts | "Add a marker" is listed with ⌥⇧M and can be changed like the others; Countdown offers Off, 3, 5 and 10 seconds |
 | RM3 | Open RM1's recording in the editor | Orange flags on the ruler at each marker (hover shows the label); the one from the pause sits on the cut |
 | RM4 | Press `'` and `;` repeatedly; cut out the stretch holding one marker; speed another clip up 2× | The playhead jumps to the next and previous flag; the cut-out marker's flag disappears; the sped-up one moves with its clip |
+| RM5 | Library › Your Devices with sharing on | "Let paired devices control recording" is shown and on; it stays as set after quitting and reopening |
+| RM6 | iPhone (paired, same Wi-Fi) → Your Devices → this Mac → Remote | The phone shows Idle and the Mac's source; the Mac's bar (once recording) shows a Remote chip |
+| RM7 | On the phone, Record | The Mac counts down (the phone shows "Starting in 3…") and records; the phone's timer ticks with the bar's |
+| RM8 | On the phone, Pause, Resume, Mark (long-press: type a label), Camera, Stop | Each happens on the Mac within a moment; Stop shows Saving, then Idle; the editor shows the phone's marker with its label |
+| RM9 | Tap Stop twice quickly on the phone | One stop; the second tap does nothing (it says the recorder changed) |
+| RM10 | With no source chosen on the Mac (fresh settings), tap Record on the phone | The phone says "Choose what to record on the Mac first"; the Mac does not record |
+| RM11 | Switch Source on the phone → another display; then Pick on Mac | The recording switches display; Pick on Mac shows the picker on the Mac |
+| RM12 | Turn "Let paired devices control recording" off; try the phone | The phone says remote control is off on this Mac; Forget the phone on the Mac: it can't control recording any more |
 | E44 | Open a recording with a camera in the editor; scrub, trim and split the camera track | The camera lane shows frames from the camera, like the screen lane does, and they stay after scrubbing and edits |
 | Y13 | A recording that crashed (end the app from Activity Monitor while recording, start it again) → Library → What Was Recovered… | The sheet says what was kept and left out; Edit opens what was saved |
 | E36 | Record a 16:9 frame from one window, switch to a much wider window; in the editor put the playhead in the second part → Frame → This section → Fill, drag Keep to Left | Only that part changes: it fills the frame and keeps its left side; the first part is unchanged; the export matches |

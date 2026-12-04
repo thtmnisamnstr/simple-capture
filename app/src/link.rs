@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{arg, opt_arg};
 
-pub const ACTIONS: [&str; 17] = [
+pub const ACTIONS: [&str; 18] = [
     "link_open",
     "link_close",
     "link_pair_begin",
@@ -31,6 +31,7 @@ pub const ACTIONS: [&str; 17] = [
     "link_keep",
     "link_share_code",
     "link_status",
+    "link_remote",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +85,10 @@ pub enum Request {
     },
     /// Whether this Mac shares, without starting anything (the recorder's first-run note).
     Status,
+    /// "Let paired devices control recording" (ADR-085): remembered, on by default.
+    Remote {
+        on: bool,
+    },
 }
 
 pub fn unavailable() -> Value {
@@ -181,6 +186,9 @@ pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
             on: arg(args, "on")?,
         },
         "link_keep" => Request::Keep {
+            on: arg(args, "on")?,
+        },
+        "link_remote" => Request::Remote {
             on: arg(args, "on")?,
         },
         "link_share_code" => {
@@ -299,21 +307,43 @@ pub fn land_video(src: &Path, folder: &Path) -> Result<(PathBuf, bool), String> 
     Err(format!("no free name for {name}"))
 }
 
-/// The "Keep sharing while simple-capture is open" choice (ADR-078): on unless the person turned
-/// it off (the owner's default, ADR-081), also when the file is missing or unreadable.
-pub fn load_keep(prefs: &Path) -> bool {
+fn read_prefs(prefs: &Path) -> Value {
     std::fs::read(prefs)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["keep_sharing"].as_bool())
-        .unwrap_or(true)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
-pub fn save_keep(prefs: &Path, on: bool) -> Result<(), String> {
+/// Sets one choice in `link-prefs.json`, keeping the others.
+fn save_pref(prefs: &Path, key: &str, on: bool) -> Result<(), String> {
     if let Some(dir) = prefs.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(prefs, json!({ "keep_sharing": on }).to_string()).map_err(|e| e.to_string())
+    let mut v = read_prefs(prefs);
+    v[key] = json!(on);
+    std::fs::write(prefs, v.to_string()).map_err(|e| e.to_string())
+}
+
+/// The "Keep sharing while simple-capture is open" choice (ADR-078): on unless the person turned
+/// it off (the owner's default, ADR-081), also when the file is missing or unreadable.
+pub fn load_keep(prefs: &Path) -> bool {
+    read_prefs(prefs)["keep_sharing"].as_bool().unwrap_or(true)
+}
+
+pub fn save_keep(prefs: &Path, on: bool) -> Result<(), String> {
+    save_pref(prefs, "keep_sharing", on)
+}
+
+/// "Let paired devices control recording" (ADR-085): on unless the person turned it off.
+pub fn load_remote(prefs: &Path) -> bool {
+    read_prefs(prefs)["remote_control"]
+        .as_bool()
+        .unwrap_or(true)
+}
+
+pub fn save_remote(prefs: &Path, on: bool) -> Result<(), String> {
+    save_pref(prefs, "remote_control", on)
 }
 
 pub fn prefs_file(data: &Path) -> PathBuf {
@@ -354,6 +384,8 @@ mod mac {
     const DOWNLOADS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
     type Emit = Box<dyn Fn(&str, Value) + Send + Sync>;
+    type Remote = Box<dyn Fn(&Value) -> Value + Send + Sync>;
+    type RemoteState = Box<dyn Fn() -> Value + Send + Sync>;
     type MakeHelper = Box<dyn Fn() -> Result<Command, String> + Send + Sync>;
     type FreeBytes = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
@@ -367,6 +399,10 @@ mod mac {
         pub free_bytes: FreeBytes,
         /// Where "Keep sharing while simple-capture is open" is remembered.
         pub prefs: PathBuf,
+        /// Runs a paired phone's `remote` event and returns its `remote_done` fields (ADR-085).
+        pub remote: Remote,
+        /// The recorder's state as a paired phone shows it.
+        pub remote_state: RemoteState,
     }
 
     enum Cmd {
@@ -499,12 +535,23 @@ mod mac {
         listed: bool,
         /// The shown code as a `.scpair` file holds it, and this Mac's name: never in a snapshot.
         pair_file: Option<(String, String)>,
+        /// "Let paired devices control recording" (ADR-085): remembered, on by default.
+        remote: bool,
+        /// A paired phone follows the recorder now (the bar's Remote chip).
+        remote_peer: bool,
+        /// The recorder state pushed last, and its number.
+        remote_seq: i64,
+        remote_last: Option<Value>,
     }
 
     pub struct Link {
         cfg: LinkConfig,
         me: Weak<Link>,
         state: Mutex<State>,
+        /// Held while a recorder state is worked out and sent, so states go out in order.
+        pushing: Mutex<()>,
+        /// Wakes the thread that pushes the recorder's state; started by the first poke.
+        poke: Mutex<Option<Sender<()>>>,
     }
 
     fn remove_dir(dir: &Path) {
@@ -546,13 +593,17 @@ mod mac {
     impl Link {
         pub fn new(cfg: LinkConfig) -> Arc<Link> {
             let keep = crate::link::load_keep(&cfg.prefs);
+            let remote = crate::link::load_remote(&cfg.prefs);
             Arc::new_cyclic(|me| Link {
                 cfg,
                 me: me.clone(),
                 state: Mutex::new(State {
                     keep,
+                    remote,
                     ..State::default()
                 }),
+                pushing: Mutex::new(()),
+                poke: Mutex::new(None),
             })
         }
 
@@ -575,6 +626,8 @@ mod mac {
                     "peer": st.serving.as_ref().map(|s| s["peer"].clone()),
                     "error": st.serve_error,
                     "keep": st.keep,
+                    "remote": st.remote,
+                    "remote_connected": st.remote_peer,
                 },
             })
         }
@@ -641,6 +694,7 @@ mod mac {
             st.listed = false;
             st.pairing = None;
             st.serving = None;
+            st.remote_peer = false;
             st.waiters.clear();
         }
 
@@ -679,7 +733,113 @@ mod mac {
                 st,
                 json!({ "cmd": "serve_start", "library_root": library, "exports_dir": library,
                     "staging_dir": staging }),
-            )
+            )?;
+            Self::send(st, json!({ "cmd": "remote_enable", "on": st.remote }))?;
+            if let Some(state) = &st.remote_last {
+                Self::send(
+                    st,
+                    json!({ "cmd": "remote_state", "seq": st.remote_seq, "state": state }),
+                )?;
+            }
+            Ok(())
+        }
+
+        /// "Let paired devices control recording": remembered; tells the helper at once.
+        pub fn remote_enable(&self, on: bool) -> Reply {
+            crate::link::save_remote(&self.cfg.prefs, on)?;
+            let mut st = lock(&self.state);
+            st.remote = on;
+            if !on {
+                st.remote_peer = false;
+            }
+            if st.helper.is_some() {
+                Self::send(&st, json!({ "cmd": "remote_enable", "on": on }))?;
+            }
+            self.changed(&st);
+            Ok(Value::Null)
+        }
+
+        /// The recorder's state changed: the pusher thread sends the new one soon.
+        pub fn remote_poke(&self) {
+            let mut poke = lock(&self.poke);
+            if poke.as_ref().is_some_and(|tx| tx.send(()).is_ok()) {
+                return;
+            }
+            let (tx, rx) = mpsc::channel::<()>();
+            let me = self.me.clone();
+            let started = std::thread::Builder::new()
+                .name("remote-state".into())
+                .spawn(move || {
+                    while rx.recv().is_ok() {
+                        while rx.try_recv().is_ok() {}
+                        let Some(link) = me.upgrade() else {
+                            return;
+                        };
+                        link.push_remote_now();
+                    }
+                });
+            match started {
+                Ok(_) => {
+                    let _ = tx.send(());
+                    *poke = Some(tx);
+                }
+                Err(e) => tracing::warn!("remote state thread: {e}"),
+            }
+        }
+
+        /// Works out the recorder's state and sends it with the next number (also to a helper
+        /// that starts later).
+        fn push_remote_now(&self) {
+            let _order = lock(&self.pushing);
+            let state = (self.cfg.remote_state)();
+            let mut st = lock(&self.state);
+            if st.remote_last.as_ref() == Some(&state) {
+                return;
+            }
+            st.remote_seq += 1;
+            if st.helper.is_some() {
+                let _ = Self::send(
+                    &st,
+                    json!({ "cmd": "remote_state", "seq": st.remote_seq, "state": state }),
+                );
+            }
+            st.remote_last = Some(state);
+        }
+
+        /// A paired phone's action or sources request: answered on its own thread, after the
+        /// recorder's new state, so the phone's reply carries it.
+        fn remote(&self, epoch: u64, v: Value) {
+            let Some(id) = v["id"].as_str().map(str::to_owned) else {
+                return;
+            };
+            if !lock(&self.state).remote {
+                let st = lock(&self.state);
+                let _ = Self::send(
+                    &st,
+                    json!({ "cmd": "remote_done", "id": id, "ok": false, "code": "forbidden",
+                        "message": "remote control is off on this Mac" }),
+                );
+                return;
+            }
+            let me = self.me.clone();
+            let spawned = std::thread::Builder::new()
+                .name("remote".into())
+                .spawn(move || {
+                    let Some(link) = me.upgrade() else {
+                        return;
+                    };
+                    let mut done = (link.cfg.remote)(&v);
+                    link.push_remote_now();
+                    done["cmd"] = json!("remote_done");
+                    done["id"] = json!(id);
+                    let st = lock(&link.state);
+                    if st.epoch == epoch {
+                        let _ = Self::send(&st, done);
+                    }
+                });
+            if let Err(e) = spawned {
+                tracing::warn!("remote: {e}");
+            }
         }
 
         /// The switch: serving starts now (the sheet is open) and stops with the sheet, unless
@@ -976,7 +1136,8 @@ mod mac {
         pub fn status(&self) -> Value {
             let st = lock(&self.state);
             json!({ "available": true, "on": st.share, "keep": st.keep,
-                "active": st.serving.is_some(), "browse": st.browse })
+                "active": st.serving.is_some(), "browse": st.browse, "remote": st.remote,
+                "remote_connected": st.remote_peer })
         }
 
         /// Handoff (ADR-081): whether `device` is paired with this Mac, as the helper lists it.
@@ -1135,6 +1296,15 @@ mod mac {
                             Value::Null
                         };
                     }
+                    self.changed(&st);
+                }
+                "remote" => {
+                    drop(st);
+                    self.remote(epoch, v);
+                }
+                "remote_peer" => {
+                    st.remote_peer = v["connected"] == true && st.remote;
+                    (self.cfg.emit)("remote-peer", json!({ "connected": st.remote_peer }));
                     self.changed(&st);
                 }
                 "received" => {
@@ -1481,6 +1651,123 @@ mod mac {
         }
     }
 
+    /// ADR-085: the helper's `remote` lines come back as `remote_done`, after the new state.
+    #[cfg(test)]
+    mod remote_lines {
+        use super::*;
+
+        struct Lib(PathBuf);
+        impl Drop for Lib {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn link() -> (Arc<Link>, Receiver<Cmd>, Arc<Mutex<Vec<Value>>>, Lib) {
+            let lib =
+                Lib(std::env::temp_dir().join(format!("sc-remote-{}", sc_core::ids::new_id())));
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let log = asked.clone();
+            let pushes = Arc::new(std::sync::atomic::AtomicI64::new(0));
+            let link = Link::new(LinkConfig {
+                library: lib.0.join("Library"),
+                state_dir: lib.0.join("state"),
+                cache_dir: lib.0.join("cache"),
+                helper: Box::new(|| Err("no helper in this test".into())),
+                emit: Box::new(|_, _| {}),
+                free_bytes: Box::new(|_| None),
+                prefs: lib.0.join("prefs.json"),
+                remote: Box::new(move |v| {
+                    lock(&log).push(v.clone());
+                    if v["action"] == "pause" {
+                        json!({ "ok": true, "pending": false })
+                    } else {
+                        json!({ "ok": false, "code": "changed", "message": "the recorder is idle now" })
+                    }
+                }),
+                remote_state: Box::new(move || {
+                    let n = pushes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    json!({ "phase": if n == 0 { "recording" } else { "paused" } })
+                }),
+            });
+            let (tx, rx) = mpsc::channel();
+            lock(&link.state).helper = Some(tx);
+            (link, rx, asked, lib)
+        }
+
+        fn next(rx: &Receiver<Cmd>) -> Value {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Cmd::Send(v)) => return v,
+                    Ok(Cmd::Close) => continue,
+                    Err(e) => panic!("no command: {e}"),
+                }
+            }
+        }
+
+        #[test]
+        fn a_remote_line_is_answered_with_remote_done_after_the_new_state() {
+            let (link, rx, asked, _lib) = link();
+            link.remote_poke();
+            assert_eq!(
+                next(&rx),
+                json!({ "cmd": "remote_state", "seq": 1, "state": { "phase": "recording" } })
+            );
+            link.on_event(
+                0,
+                json!({ "ev": "remote", "id": "r1", "action": "pause", "expect": "recording",
+                    "device": "0123abcd", "device_name": "Ada’s iPhone" }),
+            );
+            assert_eq!(
+                next(&rx),
+                json!({ "cmd": "remote_state", "seq": 2, "state": { "phase": "paused" } }),
+                "the state the action made goes first"
+            );
+            assert_eq!(
+                next(&rx),
+                json!({ "cmd": "remote_done", "id": "r1", "ok": true, "pending": false })
+            );
+            link.on_event(0, json!({ "ev": "remote", "id": "r2", "action": "record" }));
+            assert_eq!(
+                next(&rx),
+                json!({ "cmd": "remote_done", "id": "r2", "ok": false, "code": "changed",
+                    "message": "the recorder is idle now" }),
+                "an unchanged state is not sent again"
+            );
+            let asked = lock(&asked).clone();
+            assert_eq!(asked.len(), 2);
+            assert_eq!(asked[0]["device"], "0123abcd");
+            assert_eq!(asked[0]["expect"], "recording");
+        }
+
+        #[test]
+        fn remote_control_off_is_forbidden_remembered_and_hides_the_chip() {
+            let (link, rx, asked, lib) = link();
+            crate::link::save_keep(&lib.0.join("prefs.json"), false).expect("keep");
+            link.on_event(0, json!({ "ev": "remote_peer", "connected": true }));
+            assert_eq!(link.state()["sharing"]["remote_connected"], true);
+            assert_eq!(link.status()["remote_connected"], true);
+            link.remote_enable(false).expect("off");
+            assert_eq!(next(&rx), json!({ "cmd": "remote_enable", "on": false }));
+            assert_eq!(link.state()["sharing"]["remote"], false);
+            assert_eq!(link.state()["sharing"]["remote_connected"], false);
+            link.on_event(0, json!({ "ev": "remote", "id": "r9", "action": "pause" }));
+            assert_eq!(
+                next(&rx),
+                json!({ "cmd": "remote_done", "id": "r9", "ok": false, "code": "forbidden",
+                    "message": "remote control is off on this Mac" })
+            );
+            assert!(lock(&asked).is_empty(), "the recorder is not asked");
+            let prefs = lib.0.join("prefs.json");
+            assert!(!crate::link::load_remote(&prefs), "remembered");
+            assert!(!crate::link::load_keep(&prefs), "the other choice is kept");
+            assert!(
+                crate::link::load_remote(&lib.0.join("missing.json")),
+                "on by default"
+            );
+        }
+    }
+
     /// ADR-082: a paused copy is tried again while its device is listed online.
     #[cfg(test)]
     mod paused {
@@ -1506,6 +1793,8 @@ mod mac {
                 emit: Box::new(|_, _| {}),
                 free_bytes: Box::new(|_| None),
                 prefs: lib.0.join("prefs.json"),
+                remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+                remote_state: Box::new(|| json!({ "phase": "idle" })),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -1655,7 +1944,7 @@ impl crate::core::Core {
             return;
         }
         match self.link().autostart() {
-            Ok(_) => {}
+            Ok(_) => self.link().remote_poke(),
             Err(e) => tracing::warn!("keep sharing: {e}"),
         }
     }
@@ -1687,6 +1976,18 @@ impl crate::core::Core {
                         .and_then(|core| core.platform.free_disk_bytes(p).ok())
                 }),
                 prefs: prefs_file(&self.data_dir),
+                remote: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |v| match core.upgrade() {
+                        Some(c) => crate::remote::answer(&c, v, crate::remote::ANSWER_WITHIN),
+                        None => json!({ "ok": false, "code": "internal",
+                            "message": "simple-capture is quitting" }),
+                    })
+                },
+                remote_state: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move || core.upgrade().map_or(Value::Null, |c| c.remote_snapshot()))
+                },
             })
         })
     }
@@ -1694,6 +1995,12 @@ impl crate::core::Core {
     #[cfg(target_os = "macos")]
     fn link_request(self: &std::sync::Arc<Self>, req: Request) -> crate::core::Reply {
         let link = self.link();
+        if matches!(
+            req,
+            Request::Open | Request::Serve { on: true } | Request::Keep { on: true }
+        ) {
+            link.remote_poke();
+        }
         match req {
             Request::Open => link.open(),
             Request::Status => Ok(link.status()),
@@ -1703,6 +2010,7 @@ impl crate::core::Core {
             Request::PairEnter { code } => link.pair_enter(&code),
             Request::Serve { on } => link.serve(on),
             Request::Keep { on } => link.keep(on),
+            Request::Remote { on } => link.remote_enable(on),
             Request::ShareCode { at } => {
                 let (text, name) = link
                     .pair_file()
@@ -2188,6 +2496,8 @@ mod loopback {
             }),
             free_bytes: Box::new(|_| None),
             prefs: dir.join("link-prefs.json"),
+            remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+            remote_state: Box::new(|| json!({ "phase": "idle" })),
         });
 
         let status = link.status();
