@@ -90,3 +90,22 @@ export function bannerFor(waiting: LinkCapture[]): { text: string; reload: boole
   if (failed) return { text: failed.error ?? `${failed.name}’s recording could not be added.`, reload: false };
   return null;
 }
+
+/** `stage-phone` (ADR-088). */
+export interface StagePhone {
+  name: string;
+  picture: boolean;
+  lost: boolean;
+}
+
+export function stageHasBubble(st: { camera?: string | null; phone_camera?: string | null; source?: { kind: string } | null }): boolean {
+  return (!!st.camera || !!st.phone_camera) && st.source?.kind !== 'camera';
+}
+
+export function phoneBubbleText(p: StagePhone | null | undefined): { title: string; note: string | null } | null {
+  if (!p || p.picture) return null;
+  return { title: `${p.name} camera`, note: p.lost ? 'No picture' : null };
+}
+
+export const isStagePhone = (v: unknown): v is StagePhone | null =>
+  v === null || (typeof v === 'object' && typeof (v as StagePhone).name === 'string' && typeof (v as StagePhone).picture === 'boolean');

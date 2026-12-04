@@ -4,6 +4,9 @@ import {
   bannerFor,
   chip,
   endedText,
+  isStagePhone,
+  phoneBubbleText,
+  stageHasBubble,
   phoneOf,
   phoneOptions,
   phoneStatus,
@@ -95,3 +98,23 @@ test('the Saved window and the editor follow the recording’s phones', () => {
   assert.equal(savedText([cap({ stage: 'failed' })]), null);
   assert.deepEqual(waitingFor(null, '/L/rec.sc'), []);
 });
+
+test('the Preview window has a camera bubble for a phone camera as for a Mac camera (ADR-088)', () => {
+  const screen = { kind: 'display' };
+  assert.equal(stageHasBubble({ camera: 'FaceTime', phone_camera: null, source: screen }), true);
+  assert.equal(stageHasBubble({ camera: null, phone_camera: 'a', source: screen }), true);
+  assert.equal(stageHasBubble({ camera: null, phone_camera: null, source: screen }), false);
+  assert.equal(stageHasBubble({ camera: 'FaceTime', phone_camera: null, source: { kind: 'camera' } }), false, 'the camera is the main picture');
+  assert.equal(stageHasBubble({ camera: null, phone_camera: 'a', source: null }), true);
+});
+
+test('a phone camera bubble names the phone until its picture shows, and says when it is lost (ADR-088)', () => {
+  assert.deepEqual(phoneBubbleText({ name: 'Ada’s iPhone', picture: false, lost: false }), { title: 'Ada’s iPhone camera', note: null });
+  assert.deepEqual(phoneBubbleText({ name: 'Ada’s iPhone', picture: false, lost: true }), { title: 'Ada’s iPhone camera', note: 'No picture' });
+  assert.equal(phoneBubbleText({ name: 'Ada’s iPhone', picture: true, lost: false }), null, 'the picture speaks for itself');
+  assert.equal(phoneBubbleText(null), null);
+  assert.equal(isStagePhone(null), true);
+  assert.equal(isStagePhone({ name: 'x', picture: true, lost: false }), true);
+  assert.equal(isStagePhone({ name: 3 }), false);
+});
+

@@ -449,3 +449,60 @@ public struct CapListOK: LinkPayload {
         self.captures = captures
     }
 }
+
+// MARK: - Feature "capture_preview" (ADR-088): a small live picture for the Mac's camera bubble
+
+/// What a phone's preview frames should be (ADR-088). Not a quality stream: the recording is
+/// still the phone's own file; this only lets the Mac draw and place the camera bubble.
+public enum CapturePreviewLimits {
+    /// The longest side of a frame, in pixels.
+    public static let maxLongSide = 320
+    /// The Mac asks about this often (about 4 frames a second) while its preview shows.
+    public static let interval: Duration = .milliseconds(250)
+    /// The largest JPEG a phone may send; larger frames are refused (`internal`).
+    public static let maxJPEGBytes = 256 * 1024
+}
+
+/// `cap_preview{since_seq?}`: the phone's newest camera picture. `since_seq` is the `seq` the Mac
+/// already has; a phone without a newer frame may wait up to 500 ms for one, then answers with
+/// what it has. Answered `error not_ready` while the phone has no picture (not in "Record for
+/// this Mac", the camera not offered or not running yet).
+public struct CapPreviewRequest: LinkPayload {
+    public static let t = "cap_preview"
+    public var id: Int64
+    public var sinceSeq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case sinceSeq = "since_seq"
+    }
+
+    public init(id: Int64, sinceSeq: Int64? = nil) {
+        self.id = id
+        self.sinceSeq = sinceSeq
+    }
+}
+
+/// `cap_preview_ok{re, seq, jpeg, width, height, mirrored?}`: one JPEG (base64 in the JSON, as
+/// `JSONEncoder` writes `Data`), at most `CapturePreviewLimits.maxLongSide` on its long side,
+/// upright as the recorded file plays. `seq` grows with every new frame. `mirrored` is true when
+/// the picture is flipped left to right compared with the recorded file (a front camera's
+/// selfie view); the Mac flips it back and applies its own mirror setting, as for its cameras.
+public struct CapPreviewOK: LinkPayload {
+    public static let t = "cap_preview_ok"
+    public var re: Int64
+    public var seq: Int64
+    public var jpeg: Data
+    public var width: Int
+    public var height: Int
+    public var mirrored: Bool?
+
+    public init(re: Int64, seq: Int64, jpeg: Data, width: Int, height: Int, mirrored: Bool? = nil) {
+        self.re = re
+        self.seq = seq
+        self.jpeg = jpeg
+        self.width = width
+        self.height = height
+        self.mirrored = mirrored
+    }
+}

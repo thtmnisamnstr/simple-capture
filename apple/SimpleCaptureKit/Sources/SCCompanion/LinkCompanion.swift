@@ -82,6 +82,8 @@ public actor LinkCompanion {
     private var servingAwake: (@Sendable () -> Void)?
     /// Phones recording for this Mac, by device (`cap_open` to `cap_close`, ADR-086).
     private var captures: [String: CaptureLink] = [:]
+    /// The Mac's preview of a phone's camera, by device (`cap_preview`, ADR-088).
+    private var previews: [String: CapturePreview] = [:]
 
     public init(
         configuration: Configuration, transport: any LinkTransport, emit: @escaping Emit,
@@ -169,7 +171,11 @@ public actor LinkCompanion {
             captureOpen(device: device)
         case "cap_close":
             guard let device = cmd["device"]?.string else { return log("cap_close without device") }
+            await previews.removeValue(forKey: device)?.stop()
             await captures.removeValue(forKey: device)?.close()
+        case "cap_preview":
+            guard let device = cmd["device"]?.string, let on = cmd["on"]?.boolValue else { return log("cap_preview without device or on") }
+            await capturePreview(device: device, on: on)
         case "cap_arm", "cap_sync", "cap_start", "cap_pause", "cap_resume", "cap_stop", "cap_cancel":
             guard let device = cmd["device"]?.string else { return log("\(name) without device") }
             await captureOpen(device: device).enqueue(cmd)
@@ -190,6 +196,8 @@ public actor LinkCompanion {
         await serveStop()
         if let c = pull?.connection { await c.close(reason: .user) }
         pull?.task.cancel()
+        for (_, p) in previews { await p.stop() }
+        previews = [:]
         for (_, c) in captures { await c.close() }
         captures = [:]
     }
@@ -334,6 +342,23 @@ public actor LinkCompanion {
         captures[device] = link
         Task { await link.start() }
         return link
+    }
+
+    /// Starts or stops asking `device` for its camera picture (ADR-088).
+    private func capturePreview(device: String, on: Bool) async {
+        guard on else {
+            await previews.removeValue(forKey: device)?.stop()
+            return
+        }
+        guard previews[device] == nil else { return }
+        let p = CapturePreview(
+            device: device,
+            connect: { [weak self] in
+                guard let self else { throw LinkClientError.transport(.closed) }
+                return try await self.captureConnect(device)
+            }, emit: emit, timing: config.capture, log: log)
+        previews[device] = p
+        await p.start()
     }
 
     private func captureConnect(_ device: String) async throws -> any LinkConnection {

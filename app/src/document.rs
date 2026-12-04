@@ -73,7 +73,7 @@ pub fn pair_file_name(path: &Path, code: &str) -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
-fn base64url(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in text.trim_end_matches('=').bytes() {

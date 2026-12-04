@@ -101,4 +101,44 @@ public protocol CaptureProvider: Sendable {
     func status(from peer: ConnectedPeer) async throws -> CaptureStatusResult
     /// `cap_list`: the captures still on the phone.
     func list(from peer: ConnectedPeer) async throws -> [CaptureSummary]
+    /// Whether `cap_preview` is served (feature `capture_preview`, ADR-088); false by default.
+    var offersPreview: Bool { get }
+    /// `cap_preview` (ADR-088); by default it throws `not_ready`.
+    func preview(sinceSeq: Int64?, from peer: ConnectedPeer) async throws -> CapturePreviewFrame
+}
+
+/// One preview picture for `cap_preview` (ADR-088): a JPEG at most
+/// `CapturePreviewLimits.maxLongSide` on its long side and `CapturePreviewLimits.maxJPEGBytes`
+/// long, upright as the recorded file plays.
+public struct CapturePreviewFrame: Equatable, Sendable {
+    /// Grows with every new picture.
+    public var seq: Int64
+    public var jpeg: Data
+    public var width: Int
+    public var height: Int
+    /// Flipped left to right compared with the recorded file (a front camera's selfie view).
+    public var mirrored: Bool
+
+    public init(seq: Int64, jpeg: Data, width: Int, height: Int, mirrored: Bool = false) {
+        self.seq = seq
+        self.jpeg = jpeg
+        self.width = width
+        self.height = height
+        self.mirrored = mirrored
+    }
+}
+
+/// The preview (feature `capture_preview`, ADR-088) is optional: a provider that does not
+/// implement it is not asked, because the server lists the feature only when `offersPreview`.
+extension CaptureProvider {
+    /// The server lists `capture_preview` in `hello_ok` only when this is true.
+    public var offersPreview: Bool { false }
+
+    /// `cap_preview`: the newest picture. `sinceSeq` is the one the Mac already has; with no newer
+    /// picture yet the provider may wait up to 500 ms for one. Throws `not_ready` while there is
+    /// no picture. The Mac asks about every `CapturePreviewLimits.interval` while its preview
+    /// shows, on a connection of its own, and never stores the pictures.
+    public func preview(sinceSeq: Int64?, from peer: ConnectedPeer) async throws -> CapturePreviewFrame {
+        throw CaptureError(.notReady, "this phone sends no preview")
+    }
 }
