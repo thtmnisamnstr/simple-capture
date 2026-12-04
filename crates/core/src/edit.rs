@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::project::{
-    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, Output, ProjectV1, Redaction,
-    SegmentFraming, Speed, TextItem,
+    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, Marker, Output, ProjectV1,
+    Redaction, SegmentFraming, Speed, TextItem,
 };
 use crate::{Error, Result};
 
@@ -171,6 +171,44 @@ pub fn edl_between_pauses(duration_ns: i64, pauses_rec: &[(i64, i64)]) -> Edl {
         clips,
         extra: Extra::new(),
     }
+}
+
+/// A recording marker where it shows on the edited timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineMarker {
+    pub id: String,
+    pub tl_ns: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Where each marker shows on the timeline of `edl` (the screen clips), sorted by time. A marker
+/// shows inside every clip that isn't hidden and whose source range holds its time, both ends
+/// included (a marker placed while paused sits on the cut the pause left), at `start_tl +
+/// (t_rec − src_in) / speed`; one in a cut-out range doesn't show, and one in a duplicated clip
+/// shows once per copy. The same id at the same time shows once.
+pub fn markers_on_timeline(edl: &Edl, markers: &[Marker]) -> Vec<TimelineMarker> {
+    let st = starts(edl);
+    let mut out: Vec<TimelineMarker> = Vec::new();
+    for m in markers {
+        for (c, start) in edl.clips.iter().zip(&st) {
+            if c.hidden || c.source.is_some() {
+                continue;
+            }
+            if (c.src_in_rec_ns..=c.src_out_rec_ns).contains(&m.t_rec_ns) {
+                let tl_ns = start + tl_of(m.t_rec_ns - c.src_in_rec_ns, c.speed);
+                if !out.iter().any(|o| o.id == m.id && o.tl_ns == tl_ns) {
+                    out.push(TimelineMarker {
+                        id: m.id.clone(),
+                        tl_ns,
+                        label: m.label.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.tl_ns.cmp(&b.tl_ns).then_with(|| a.id.cmp(&b.id)));
+    out
 }
 
 pub fn duration(edl: &Edl) -> i64 {

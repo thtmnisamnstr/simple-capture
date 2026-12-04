@@ -17,6 +17,8 @@
     recSpan,
     starts,
     undoSteps,
+    markerJump,
+    type TimelineMarker,
     type Redaction,
     type Doc,
     type DocUpdate,
@@ -53,6 +55,7 @@
 
   let st = $state<EditorState | null>(null);
   let doc = $state<Doc | null>(null);
+  let markers = $state<TimelineMarker[]>([]);
   let revision = $state(0);
   let canUndo = $state(false);
   let canRedo = $state(false);
@@ -142,6 +145,7 @@
 
   function absorb(u: DocUpdate) {
     if (u.doc) doc = u.doc;
+    if (u.markers) markers = u.markers;
     if (u.revision !== undefined) revision = Math.max(revision, u.revision);
     if (u.can_undo !== undefined) canUndo = u.can_undo;
     if (u.can_redo !== undefined) canRedo = u.can_redo;
@@ -179,6 +183,7 @@
     const sameProject = st?.project_dir === s.project_dir;
     st = s;
     doc = s.doc;
+    markers = s.markers ?? [];
     revision = s.revision;
     canUndo = s.can_undo;
     canRedo = s.can_redo;
@@ -401,6 +406,11 @@
     const eps = NS / fps / 2;
     const next = dir > 0 ? cuts.find((c) => c > playhead + eps) : [...cuts].reverse().find((c) => c < playhead - eps);
     if (next !== undefined) seek(next, true);
+  }
+
+  function jumpMarker(dir: 1 | -1) {
+    const next = markerJump(markers, playhead, dir, NS / fps / 2);
+    if (next !== null) seek(next, true);
   }
 
   const selection = () =>
@@ -677,6 +687,14 @@
       case 'ArrowDown':
         handled();
         jumpCut(1);
+        break;
+      case ';':
+        handled();
+        jumpMarker(-1);
+        break;
+      case "'":
+        handled();
+        jumpMarker(1);
         break;
       case 's':
       case 'S':
@@ -1175,6 +1193,7 @@
           {playhead}
           {selected}
           {range}
+          {markers}
           marks={silencePanel ? silenceMarks : []}
           {blurs}
           {selectedBlur}
