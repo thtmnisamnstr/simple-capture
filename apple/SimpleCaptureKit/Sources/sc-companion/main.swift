@@ -19,7 +19,10 @@ let usage = """
           mono 16-bit WAV. Never downloads a speech model.
       locales
           The languages on-device recognition supports, and whether each model is installed.
-      Both print one JSON line, {"ok":true,...} or {"ok":false,"code","message"};
+      download --locale L
+          Asks macOS to fetch and install the speech model for L from Apple (the Captions
+          panel's "Download from Apple" button only); prints {"progress":F} lines first.
+      Each ends with one JSON line, {"ok":true,...} or {"ok":false,"code","message"};
       "unsupported" before macOS 26.
 
     """
@@ -108,8 +111,9 @@ func run() async {
     var args = CommandLine.arguments.dropFirst()
     switch args.popFirst() {
     case "link": await runLink(args)
-    case let command? where command == "transcribe" || command == "locales":
-        let outcome = await SpeechCommands.run(command, arguments: Array(args), transcriber: Transcriber.system())
+    case let command? where command == "transcribe" || command == "locales" || command == "download":
+        let outcome = await SpeechCommands.run(
+            command, arguments: Array(args), transcriber: Transcriber.system(), progress: { emitLine($0) })
         emitLine(outcome.line)
         exit(outcome.status)
     case "-h", "--help": print(usage, terminator: "")

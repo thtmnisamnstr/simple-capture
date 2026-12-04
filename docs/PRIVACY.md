@@ -66,6 +66,16 @@ On macOS the app carries Apple's outgoing-network entitlement only because the s
 that draws its windows needs it inside the App Sandbox, even though it loads them from
 files inside the app. The app never uses it to connect anywhere.
 
+## Captions (macOS 26 or later)
+
+Captions are made on your Mac by macOS's own speech recognition: the app hands it the sound of
+one track of your recording, and the words come back to the project folder. Your audio is never
+sent anywhere. Recognition needs a speech model for the language you choose; when it is not on
+your Mac yet, macOS may download a speech model from Apple, and only after you press "Download
+from Apple" in the Captions panel. That download is made by macOS, under Apple's privacy policy,
+and carries no recording. A transcript of the speech is kept in the recording's `thumbs` folder
+so captions can be placed again after you edit; it is deleted with the recording.
+
 ## Apple
 
 When you get simple-capture from the Mac App Store, Apple handles the download under Apple's

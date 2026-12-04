@@ -201,6 +201,7 @@ impl Core {
             }
             "background_image" => self.editor_background_image(&arg::<String>(args, "path")?),
             "fonts" => Ok(editor_fonts()),
+            a if a.starts_with("captions_") => self.editor_captions(a, args),
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -211,7 +212,7 @@ impl Core {
         }
     }
 
-    fn with_session<T>(
+    pub(crate) fn with_session<T>(
         &self,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -316,7 +317,7 @@ impl Core {
         })
     }
 
-    fn doc_changed(&self, s: &mut Session) -> Value {
+    pub(crate) fn doc_changed(&self, s: &mut Session) -> Value {
         s.changed_at = Some(Instant::now());
         let dur = s.duration();
         if s.playhead > dur {

@@ -29,7 +29,9 @@ actor FakeRecognizer: Recognizer {
 
     func downloadModel(for locale: Locale, progress: (@Sendable (Double) -> Void)?) async throws {
         downloads += 1
+        progress?(0.5)
         installed.append(locale)
+        progress?(1)
     }
 
     func recognize(wav: URL, locale: Locale) async throws -> [Word] {
@@ -139,6 +141,41 @@ final class SpeechCommandsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: out))
     }
 
+    func testDownloadInstallsTheModelOnlyWhenAskedAndReportsProgress() async throws {
+        let fake = FakeRecognizer(installed: [])
+        let lines = Lines()
+        let r = await SpeechCommands.run(
+            "download", arguments: ["--locale", "en_US"], transcriber: Transcriber(recognizer: fake), progress: { lines.add($0) })
+        XCTAssertEqual(r, .init(status: 0, line: ["ok": true, "locale": "en-US", "installed": true]))
+        XCTAssertEqual(lines.all, [["progress": .double(0.5)], ["progress": .double(1)]])
+        var downloads = await fake.downloads
+        XCTAssertEqual(downloads, 1)
+        let out = dir.appendingPathComponent("t.json")
+        let t = await run(["transcribe", "--wav", try wav().path, "--locale", "en-US", "--out", out.path], fake)
+        XCTAssertEqual(t.status, 0, "the downloaded model is used")
+
+        let again = await run(["download", "--locale", "en-US"], fake)
+        XCTAssertEqual(again.line["ok"], true)
+        downloads = await fake.downloads
+        XCTAssertEqual(downloads, 1, "an installed model is not fetched again")
+    }
+
+    func testDownloadFailures() async {
+        let fake = FakeRecognizer(installed: [])
+        var r = await run(["download", "--locale", "xx-XX"], fake)
+        XCTAssertEqual(r.line["code"], "unsupported_locale")
+        XCTAssertEqual(r.status, 1)
+        r = await run(["download"], fake)
+        XCTAssertEqual(r.line["code"], "bad_request")
+        XCTAssertEqual(r.status, 2)
+        r = await run(["download", "--locale", "en-US", "--wav", "x"], fake)
+        XCTAssertEqual(r.status, 2)
+        r = await run(["download", "--locale", "en-US"], nil)
+        XCTAssertEqual(r.line["code"], "unsupported")
+        let downloads = await fake.downloads
+        XCTAssertEqual(downloads, 0)
+    }
+
     func testLocalesListsSupportedLanguagesWithInstalledFlags() async {
         let r = await run(["locales"], FakeRecognizer(installed: ["fr-FR"]))
         XCTAssertEqual(
@@ -152,4 +189,13 @@ final class SpeechCommandsTests: XCTestCase {
                     ],
                 ]))
     }
+}
+
+/// Progress lines a command printed, in order.
+final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [JSONValue] = []
+
+    func add(_ v: JSONValue) { lock.withLock { lines.append(v) } }
+    var all: [JSONValue] { lock.withLock { lines } }
 }
