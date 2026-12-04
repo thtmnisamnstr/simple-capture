@@ -54,6 +54,7 @@ struct Folded {
     finished: BTreeMap<String, (Option<i64>, u64)>,
     gaps: Vec<(String, i64, i64)>,
     camera_keys: Vec<sc_core::project::CameraKey>,
+    markers: Vec<sc_core::project::Marker>,
 }
 
 /// `None` when there is neither a `project.json` nor a journal `start` to build from.
@@ -165,6 +166,12 @@ pub(super) fn rebuild(
         }
     }
     p.recording.pauses.sort_by_key(|q| q.start_host_ns);
+    for m in f.markers {
+        if !p.recording.markers.iter().any(|q| q.id == m.id) {
+            p.recording.markers.push(m);
+        }
+    }
+    p.recording.markers.sort_by_key(|m| m.t_rec_ns);
     if p.recording.stop_host_ns.is_none() {
         p.recording.stop_host_ns = Some(f.stop_host_ns.unwrap_or_else(|| stop_from_tracks(&p)));
     }
@@ -377,6 +384,19 @@ fn fold_events(p: &mut ProjectV1, journal: &JournalRead, n: &mut Notes) -> Folde
             }
             JournalEvent::Stop { stop_host_ns, .. } => f.stop_host_ns = Some(*stop_host_ns),
             JournalEvent::CameraKeys { keys } => f.camera_keys.extend(keys.iter().cloned()),
+            JournalEvent::Mark {
+                id,
+                t_rec_ns,
+                label,
+                source,
+                ..
+            } => f.markers.push(sc_core::project::Marker {
+                id: id.clone(),
+                t_rec_ns: *t_rec_ns,
+                label: label.clone(),
+                source_device_id: source.clone(),
+                extra: Extra::new(),
+            }),
             _ => {}
         }
     }

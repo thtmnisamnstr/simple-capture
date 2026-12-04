@@ -298,6 +298,35 @@ impl Core {
         }
     }
 
+    /// Flags this moment of the recording (the Mark hotkey, or `source`, a paired device).
+    pub fn mark(&self, label: Option<String>, source: Option<String>) -> Reply {
+        let guard = lock(&self.session);
+        let s = guard.as_ref().ok_or("not recording")?;
+        let m = s.mark(label, source).map_err(|e| e.to_string())?;
+        let count = s.markers();
+        drop(guard);
+        let out = json!({
+            "id": m.id,
+            "t_rec_ns": m.t_rec_ns,
+            "label": m.label,
+            "markers": count,
+        });
+        self.emit("recording-marked", out.clone());
+        Ok(out)
+    }
+
+    /// The recorder's phase as a paired device sees it: `idle`, `countdown`, `recording`,
+    /// `paused` or `stopping`.
+    pub fn recorder_phase(&self) -> &'static str {
+        match self.phase() {
+            Phase::Stopping => "stopping",
+            Phase::Recording | Phase::Switching if self.is_paused() => "paused",
+            Phase::Recording | Phase::Switching => "recording",
+            _ if self.starting() => "countdown",
+            _ => "idle",
+        }
+    }
+
     /// Throws the current recording away and starts a new one with the same request.
     pub fn restart_recording(self: &Arc<Self>) -> Reply {
         let req = lock(&self.last_request)

@@ -100,6 +100,16 @@ pub enum JournalEvent {
     CameraKeys {
         keys: Vec<CameraKey>,
     },
+    /// A marker, already placed in recording time (snapped to the pause start while paused).
+    Mark {
+        host_ns: i64,
+        id: String,
+        t_rec_ns: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     Stop {
         stop_host_ns: i64,
         reason: StopReason,

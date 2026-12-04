@@ -43,7 +43,7 @@ fn every_journal_event_deserializes() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}")))
         .collect();
-    assert_eq!(events.len(), 15);
+    assert_eq!(events.len(), 16);
     for ev in &events {
         let line = serde_json::to_string(ev).expect("serializes");
         let back: JournalEvent = serde_json::from_str(&line).expect("reparses");

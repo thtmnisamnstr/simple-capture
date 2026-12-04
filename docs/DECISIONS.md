@@ -3291,3 +3291,68 @@ they are not a substitute for an M1 run.
   "busy" and can try again. A Mac with a device connected or a copy running does not idle-sleep;
   the activity ends with the copy or the last connection. Half-pushed items older than a week
   are lost (they could not be resumed by then anyway in practice).
+
+## ADR-085: The phone as a remote for the Mac recorder, and recording markers
+
+- **Status:** Accepted (2026-12-04, the owner approved Feature 1 of
+  `build/specs/remote-and-capture.md` in the iOS repo, with the decisions below). Built in four
+  pull requests: D1 markers in recording and one dispatch for hotkeys and the remote, D2 markers
+  in the Mac editor, D3 the remote protocol in SCLink, D4 the bridge from the helper to the
+  recorder. Protocol version stays 1; project `schema_version` stays 1. Apple devices only for
+  the remote; markers work on every OS. Adds to docs/IOS_PLAN.md G.5 (new optional messages
+  behind feature `remote`) and G.2 (optional `recording.markers`); IOS_PLAN.md itself is frozen
+  and not edited. Provisional until the owner's device checks (docs/MANUAL_TEST.md RM1 to RM12).
+- **Context:** Recording a walkthrough at a desk, the owner wants to start, pause and stop the
+  Mac from the phone on the desk, read notes on the phone, and flag the good and bad moments so
+  the edit is quick. The global shortcuts already start, pause, switch and show or hide the
+  camera; a remote that calls different code would drift from them.
+- **Evidence:** `cargo test -p simple-capture-core` (`markers_are_left_out_when_empty_and_round_trip`,
+  the `mark` line in `journal_every_event.jsonl`); `cargo test -p simple-capture-record --test
+  session_synthetic markers_survive_finalize_and_crash_recovery`; `cargo test -p
+  simple-capture-app shortcuts` (`every_shortcut_runs_its_recorder_call`,
+  `a_wrong_expected_phase_is_refused_without_a_call`, `a_failed_call_is_reported`).
+- **Decision:**
+  - **Markers in the project.** `recording.markers?: [{id, t_rec_ns, label?,
+    source_device_id?}]`, ids `m1`, `m2`, … in the order placed, sorted by time, left out when
+    empty; older builds keep the list through `Recording.extra`. Times are recording time
+    (`host − start_host_ns`), like camera keys, so they follow every cut, move and speed change.
+    A marker placed while paused sits at the start of that pause (the paused stretch is cut out,
+    so that is where it lands in the edit). A blank label is no label. Markers can't be edited
+    or deleted in v1 (owner decision).
+  - **Crash safety.** Each marker is journaled when placed: `{"ev":"mark", host_ns, id,
+    t_rec_ns, label?, source?}` (the spec's `Mark{host_ns,label,source}` plus the placed `id`
+    and `t_rec_ns`, so recovery does not have to redo the pause rule). Recovery adds journaled
+    markers the project does not have. An older build counts the line as unreadable and ignores
+    it.
+  - **Recorder API.** `Session::mark(label, source) -> Result<Marker>` (the spec said
+    `Result<i64>`; the whole marker is returned so callers get its id and time) and
+    `Session::markers() -> usize`; `Ctl::Mark` is a new control message. `Session::pause` and
+    `resume` are untouched.
+  - **One dispatch.** `app/src/shortcuts.rs` has `enum Action {Record, Pause, Switch(Option<
+    SourceSpecDto>), Camera, Mark{label, source}, Open}` and `dispatch(controls, &action,
+    expect) -> Result<Value, Refused>`; the hotkey thread and the remote both call it. `expect`
+    names the phase the caller saw (`idle`, `countdown`, `recording`, `paused`, `stopping`,
+    from `Core::recorder_phase`); a different phase is refused as `Refused::Changed` without
+    calling anything, so a double tap can't toggle twice. `Controls` is a trait `Arc<Core>`
+    implements, so tests check the calls with a fake.
+  - **Mark hotkey.** "Add a marker", default ⌥⇧M (`Alt+Shift+KeyM`); `Core::mark` emits
+    `recording-marked {id, t_rec_ns, label, markers}`. Outside a recording it does nothing but
+    log "not recording".
+  - **Owner decisions taken** (spec, "Decisions taken"): (1) remote control is on by default for
+    paired devices, with a "Let paired devices control recording" toggle in Your Devices;
+    (2) the remote is allowed for a device whose id is in the helper's PeerStore. This is best
+    effort: every paired device shares this Mac's link key, so a forgotten device still holds
+    it; changing the key on Forget is not done now; (3) Switch Source on the phone offers the
+    displays plus "Pick on Mac"; (4) a phone that is not ready at Record refuses the start with
+    a "Record without <iPhone>" choice (Feature 2, ADR-086); (5) the phone's capture waiting
+    screen works in the foreground, Mic mode continues in the background once recording,
+    Camera mode needs the app in front (ADR-086); (6) `mac_lost` auto-stop after 10 minutes,
+    merged captures deleted 7 days after `done` (ADR-086); (7) Remote and Capture may run on
+    one phone at once, on separate connections.
+- **Alternatives:** Markers as text items or chapter cuts (they would export or change the
+  edit); markers in editor time (a later cut would move them off their moment); a separate
+  remote code path calling `Core` directly (it would drift from the hotkeys); journaling only
+  the host time (recovery would need the pause rule again).
+- **Consequences:** Every recording made with a marker has `recording.markers`; older builds
+  keep and ignore it. The Mark hotkey takes ⌥⇧M by default; a clash shows the existing
+  "Another app is using it" note in Shortcuts.
