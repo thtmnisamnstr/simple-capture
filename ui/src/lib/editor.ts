@@ -198,6 +198,28 @@ export function wholeNs<T>(v: T): T {
   return v;
 }
 
+/** The undo-step key for one control on one item. Edits with the same key merge into one undo
+ *  step until the step is sealed, so keys never match across items. */
+export const stepKey = (control: string, itemId: string): string => `${control}-${itemId}`;
+
+/** Ends undo steps in order: `seal` waits for the last edit `track` saw, so a drag's final edit
+ *  lands before the step ends instead of merging into the next drag. */
+export function undoSteps(seal: () => Promise<unknown>) {
+  let last: Promise<unknown> = Promise.resolve();
+  return {
+    track<T>(p: Promise<T>): Promise<T> {
+      last = p.catch(() => {});
+      return p;
+    },
+    seal(): Promise<void> {
+      return last.then(seal).then(
+        () => {},
+        () => {},
+      );
+    },
+  };
+}
+
 export const editor = {
   open: (projectDir: string) => call<EditorState>('open', { project_dir: projectDir }),
   state: () => call<EditorState>('state'),

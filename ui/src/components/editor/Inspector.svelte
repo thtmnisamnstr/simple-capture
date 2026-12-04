@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -35,6 +35,7 @@
     ontextorder,
     ontextdelete,
     onpick,
+    onseal,
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -61,6 +62,8 @@
     ontextorder?: (dir: 1 | -1) => void;
     ontextdelete: () => void;
     onpick: () => Promise<Rgba | null>;
+    /** Ends the undo step: a slider or colour drag is released, or a picker closes. */
+    onseal?: () => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -78,7 +81,7 @@
 
   function setKey(patch: Partial<CameraKey>, coalesce?: string) {
     if (!overlay || !key) return;
-    onedit({ op: 'set_camera_key', overlay_id: overlay.id, key: { ...key, ...patch } }, coalesce);
+    onedit({ op: 'set_camera_key', overlay_id: overlay.id, key: { ...key, ...patch } }, coalesce && stepKey(coalesce, overlay.id));
   }
 
   function addKey() {
@@ -97,7 +100,7 @@
     if (!segmentId) return;
     onedit(
       { op: 'set_segment_framing', segment_id: segmentId, framing: fit === 'default' ? null : { fit, focus_norm: focus } },
-      coalesce,
+      coalesce && stepKey(coalesce, segmentId),
     );
   }
 
@@ -119,7 +122,7 @@
   const mix = (id: string) => doc.audio_mix[id] ?? { gain_db: 0, muted: false };
 </script>
 
-<div class="inspector">
+<div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
     {#each [['clip', 'Clip'], ['text', 'Text'], ['camera', 'Camera'], ['audio', 'Audio'], ['frame', 'Frame']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
