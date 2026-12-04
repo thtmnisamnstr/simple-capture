@@ -305,6 +305,11 @@ pub struct Track {
     pub device: Option<DeviceInfo>,
     pub health: TrackHealth,
     pub fragment_interval_s: f64,
+    /// Set on the tracks of a camera take recorded after the recording (ADR-079): the take's
+    /// camera track id, on that camera track and on the microphone recorded with it. Their
+    /// times are the take's own clock, not the recording's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -509,6 +514,10 @@ pub struct Clip {
     /// A gap on its track: it keeps its length but shows and plays nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// On the camera lane, the camera take this clip plays (its camera track id), with
+    /// `src_*_rec_ns` in that take's clock; `None` plays the recording's own camera (ADR-079).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }

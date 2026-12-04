@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, sameSpeed, speedLabel, trackName, tlLen, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -16,6 +16,7 @@
     selected,
     recNs,
     canvasPx,
+    cameraOverlay = undefined,
     segmentId = null,
     segmentCount = 1,
     tab = $bindable('clip'),
@@ -40,6 +41,8 @@
     selected: string[];
     recNs: number;
     canvasPx: { w: number; h: number };
+    /** The overlay of the camera at the playhead (a take's own); the first overlay by default. */
+    cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
     tab?: 'clip' | 'text' | 'camera' | 'audio' | 'frame';
@@ -66,7 +69,8 @@
   const picked = $derived([...doc.edl.clips, ...(doc.camera_edl?.clips ?? [])].filter((c) => selected.includes(c.id)));
   const chosen = $derived(picked.filter((c) => !c.hidden));
   const gaps = $derived(picked.length - chosen.length);
-  const overlay = $derived(doc.camera_layout.overlays[0] ?? null);
+  const overlay = $derived(cameraOverlay === undefined ? (doc.camera_layout.overlays[0] ?? null) : cameraOverlay);
+  const overlayTake = $derived(overlay && tracks.some((t) => t.id === overlay.track_id && t.take === t.id) ? takeLabel(tracks, overlay.track_id) : null);
   const key = $derived(overlay ? keyAt(overlay.keyframes, recNs) : null);
   const keyHere = $derived(!!overlay && overlay.keyframes.some((k) => Math.abs(k.t_rec_ns - recNs) < 1_000_000));
   const audio = $derived(tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'));
@@ -198,8 +202,9 @@
       {/if}
     {:else if tab === 'camera'}
       {#if !overlay || !key}
-        <p class="empty">This recording has no camera.</p>
+        <p class="empty">{doc.camera_layout.overlays.length ? 'No camera shows at the playhead.' : 'This recording has no camera.'}</p>
       {:else}
+        {#if overlayTake}<p class="caption muted take">{overlayTake}: placement of this take</p>{/if}
         <div class="group">
           <div class="grow">
             <span class="glabel">Show camera</span>
@@ -304,12 +309,12 @@
             {@const m = mix(tr.id)}
             <div class="grow stack">
               <span class="row">
-                <span class="glabel">{trackName(tr.kind)}</span>
+                <span class="glabel">{trackLabel(tr, tracks)}</span>
                 <span class="muted tnum">{m.muted ? 'Muted' : `${m.gain_db > 0 ? '+' : ''}${m.gain_db.toFixed(0)} dB`}</span>
                 <input
                   type="checkbox"
                   class="switch"
-                  aria-label="{trackName(tr.kind)} on"
+                  aria-label="{trackLabel(tr, tracks)} on"
                   checked={!m.muted}
                   onchange={(e) => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: m.gain_db, muted: !e.currentTarget.checked })}
                 />
@@ -321,7 +326,7 @@
                 step="1"
                 value={m.gain_db}
                 disabled={m.muted}
-                aria-label="{trackName(tr.kind)} volume"
+                aria-label="{trackLabel(tr, tracks)} volume"
                 oninput={(e) => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: Number(e.currentTarget.value), muted: false }, `gain-${tr.id}`)}
                 ondblclick={() => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: 0, muted: false })}
               />
@@ -444,6 +449,9 @@
   }
   h2 {
     margin: 6px 0 -4px 10px;
+  }
+  .take {
+    margin: 0 0 8px;
   }
   .empty {
     color: var(--label-2);

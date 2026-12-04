@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { NS, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
+import { mockInvoke } from '../src/lib/mock.ts';
+import type { CameraKey } from '../src/lib/types.ts';
+
+const key = { t_rec_ns: 0 } as CameraKey;
+const clip = (id: string, a: number, b: number, extra: Partial<Clip> = {}): Clip => ({
+  id,
+  src_in_rec_ns: a * NS,
+  src_out_rec_ns: b * NS,
+  speed: { num: 1, den: 1 },
+  muted: false,
+  ...extra,
+});
+
+const tracks: EditorTrack[] = [
+  { id: 'screen-0', kind: 'screen' },
+  { id: 'camera', kind: 'camera' },
+  { id: 'mic', kind: 'mic' },
+  { id: 'camera-2', kind: 'camera', take: 'camera-2' },
+  { id: 'mic-2', kind: 'mic', take: 'camera-2' },
+  { id: 'camera-3', kind: 'camera', take: 'camera-3' },
+];
+
+const doc = {
+  edl: { clips: [clip('s', 0, 20)] },
+  camera_edl: { clips: [clip('a', 0, 5), clip('t', 0, 6, { source: 'camera-2' }), clip('g', 0, 2, { hidden: true }), clip('b', 13, 20)] },
+  text: [],
+  camera_layout: {
+    overlays: [
+      { id: 'camera-2', track_id: 'camera-2', keyframes: [key] },
+      { id: 'cam0', track_id: 'camera', keyframes: [key] },
+    ],
+  },
+  audio_mix: {},
+  output: {} as Doc['output'],
+} as Doc;
+
+test('takes are numbered in the order they were added and name their microphones', () => {
+  assert.deepEqual(takeIds(tracks), ['camera-2', 'camera-3']);
+  assert.equal(takeLabel(tracks, 'camera-3'), 'Take 2');
+  assert.equal(trackLabel(tracks[4], tracks), 'Take 1 microphone');
+  assert.equal(trackLabel(tracks[2], tracks), 'Microphone');
+});
+
+test('the overlay at the playhead is the take that plays there', () => {
+  assert.equal(mainOverlay(doc, tracks)?.id, 'cam0', 'not the take, even listed first');
+  assert.equal(overlayAt(doc, tracks, 2 * NS)?.id, 'cam0');
+  assert.equal(overlayAt(doc, tracks, 7 * NS)?.id, 'camera-2');
+  assert.equal(overlayAt(doc, tracks, 12 * NS)?.id, 'cam0', 'a gap falls back to the recording camera');
+  assert.equal(overlayAt(doc, tracks, 2 * NS, 'camera-2')?.id, 'camera-2', 'the renderer knows best');
+});
+
+test('the mock records a take onto the camera lane', async () => {
+  await assert.rejects(mockInvoke('editor', { action: 'take_roll' }));
+  const started = await mockInvoke<{ at_tl_ns: number }>('editor', { action: 'take_start', camera: 'cam', mic: '' });
+  await assert.rejects(mockInvoke('editor', { action: 'take_start' }), /already/);
+  await mockInvoke('editor', { action: 'take_roll', sound: false });
+  const s = await mockInvoke<EditorState>('editor', { action: 'take_stop' });
+  await mockInvoke('editor', { action: 'pause' });
+  assert.deepEqual(takeIds(s.tracks), ['camera-2']);
+  const shown = s.doc.camera_edl?.clips.filter((c) => !c.hidden) ?? [];
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].source, 'camera-2');
+  const at = s.doc.camera_edl!.clips.filter((c) => c.hidden).reduce((n, c) => n + c.src_out_rec_ns - c.src_in_rec_ns, 0);
+  assert.equal(at, started.at_tl_ns);
+  assert.ok(s.doc.camera_layout.overlays.some((o) => o.track_id === 'camera-2'));
+});

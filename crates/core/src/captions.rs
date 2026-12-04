@@ -74,13 +74,13 @@ pub fn lane(doc: &Doc, track: TrackKind) -> &Edl {
 /// belongs to every stretch of clips that holds its midpoint (twice for a duplicated clip) and is
 /// clipped to that stretch; words in hidden or muted clips are not heard and are left out. A
 /// stretch is a run of clips that continue each other at one speed, so a split changes nothing
-/// (as in [`fingerprint`]).
+/// (as in [`fingerprint`]). A camera take's clips play the take's own microphone, not `words`.
 pub fn to_timeline(words: &[Word], doc: &Doc, track: TrackKind) -> Vec<Word> {
     let edl = lane(doc, track);
     let st = starts(edl);
     let mut runs: Vec<Run> = Vec::new();
     for (k, c) in edl.clips.iter().enumerate() {
-        if c.hidden || c.muted {
+        if c.hidden || c.muted || c.source.is_some() {
             continue;
         }
         let speed = reduced(c.speed.num, c.speed.den);
@@ -213,13 +213,15 @@ pub fn fingerprint(doc: &Doc) -> String {
     for (tag, edl) in lanes {
         let Some(edl) = edl else { continue };
         h.update([tag]);
-        let mut runs: Vec<(i64, i64, u32, u32, bool, bool)> = Vec::new();
+        type Run<'a> = (i64, i64, u32, u32, bool, bool, Option<&'a str>);
+        let mut runs: Vec<Run<'_>> = Vec::new();
         for c in &edl.clips {
             let (num, den) = reduced(c.speed.num, c.speed.den);
+            let src = c.source.as_deref();
             match runs.last_mut() {
                 Some(r)
                     if r.1 == c.src_in_rec_ns
-                        && (r.2, r.3, r.4, r.5) == (num, den, c.muted, c.hidden) =>
+                        && (r.2, r.3, r.4, r.5, r.6) == (num, den, c.muted, c.hidden, src) =>
                 {
                     r.1 = c.src_out_rec_ns;
                 }
@@ -230,16 +232,22 @@ pub fn fingerprint(doc: &Doc) -> String {
                     den,
                     c.muted,
                     c.hidden,
+                    src,
                 )),
             }
         }
         h.update((runs.len() as u64).to_le_bytes());
-        for (a, b, num, den, muted, hidden) in runs {
+        for (a, b, num, den, muted, hidden, src) in runs {
             h.update(a.to_le_bytes());
             h.update(b.to_le_bytes());
             h.update(num.to_le_bytes());
             h.update(den.to_le_bytes());
             h.update([u8::from(muted), u8::from(hidden)]);
+            if let Some(src) = src {
+                h.update(b"T");
+                h.update((src.len() as u64).to_le_bytes());
+                h.update(src.as_bytes());
+            }
         }
     }
     crate::sha::hex(&h.finalize())

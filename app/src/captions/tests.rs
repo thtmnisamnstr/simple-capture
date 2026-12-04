@@ -129,7 +129,10 @@ fn captions(d: &Doc) -> Vec<&TextItem> {
         .collect()
 }
 
-const LIM: EditLimits = EditLimits { rec_len_ns: LEN };
+const LIM: EditLimits = EditLimits {
+    rec_len_ns: LEN,
+    takes: std::collections::BTreeMap::new(),
+};
 
 fn generate(dir: &Path, p: &ProjectV1, fake: &Path) -> (Transcript, Vec<String>) {
     let rec = Recognizer::choose(Some(fake.into())).expect("the fake recognizer");
@@ -157,7 +160,7 @@ fn generate_apply_undo_edit_and_remove() {
     let mut h = History::new(sc_player::timeline_doc(&p));
     let mut title = TextItem::new(0, 1_000 * MS, "Title");
     title.id = "title".into();
-    h.apply(&EditOp::UpsertText { item: title }, LIM, None)
+    h.apply(&EditOp::UpsertText { item: title }, &LIM, None)
         .expect("plain text");
     let before = h.doc().clone();
 
@@ -178,7 +181,7 @@ fn generate_apply_undo_edit_and_remove() {
     );
     assert_eq!(status(dir, &p, h.doc())["cached"], json!(["en-US"]));
 
-    let (count, changed) = apply_cached(&mut h, LIM, dir, TrackKind::Mic, "en-US").expect("apply");
+    let (count, changed) = apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "en-US").expect("apply");
     assert!(changed);
     assert_eq!(count, 2);
     let d = h.doc().clone();
@@ -206,7 +209,7 @@ fn generate_apply_undo_edit_and_remove() {
     assert_eq!(st["captions"]["track"], "mic");
     assert_eq!(st["captions"]["locale"], "en-US");
 
-    apply_cached(&mut h, LIM, dir, TrackKind::Mic, "en-US").expect("again");
+    apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "en-US").expect("again");
     assert_eq!(captions(h.doc()).len(), 2, "replaced, not added");
 
     assert!(h.undo());
@@ -217,7 +220,7 @@ fn generate_apply_undo_edit_and_remove() {
 
     let mut item = captions(h.doc())[0].clone();
     item.content = "Hello there, my friend.".into();
-    h.apply(&EditOp::UpsertText { item }, LIM, None)
+    h.apply(&EditOp::UpsertText { item }, &LIM, None)
         .expect("edit");
     let fixed = h
         .doc()
@@ -229,7 +232,7 @@ fn generate_apply_undo_edit_and_remove() {
     assert_eq!(captions(h.doc()).len(), 2);
 
     let with_caps = h.doc().clone();
-    let (removed, changed) = remove_all(&mut h, LIM).expect("remove");
+    let (removed, changed) = remove_all(&mut h, &LIM).expect("remove");
     assert!(changed);
     assert_eq!(removed, 2);
     assert!(captions(h.doc()).is_empty());
@@ -240,8 +243,8 @@ fn generate_apply_undo_edit_and_remove() {
     assert!(!h.doc().output.extra.contains_key("captions"));
     assert!(h.undo());
     assert_eq!(*h.doc(), with_caps, "one undo step brings them back");
-    assert_eq!(remove_all(&mut h, LIM).expect("remove").0, 2);
-    assert_eq!(remove_all(&mut h, LIM).expect("nothing left"), (0, false));
+    assert_eq!(remove_all(&mut h, &LIM).expect("remove").0, 2);
+    assert_eq!(remove_all(&mut h, &LIM).expect("nothing left"), (0, false));
 }
 
 #[test]
@@ -251,18 +254,18 @@ fn a_cut_offers_regenerate_and_the_cache_needs_no_recognizer() {
     let p = project(dir, true);
     let mut h = History::new(sc_player::timeline_doc(&p));
     generate(dir, &p, &fake_transcript(dir));
-    apply_cached(&mut h, LIM, dir, TrackKind::Mic, "en-US").expect("apply");
+    apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "en-US").expect("apply");
     h.apply(
         &EditOp::DeleteRange {
             a_tl_ns: 0,
             b_tl_ns: 1_200 * MS,
         },
-        LIM,
+        &LIM,
         None,
     )
     .expect("cut");
     assert_eq!(status(dir, &p, h.doc())["regenerate"], true);
-    apply_cached(&mut h, LIM, dir, TrackKind::Mic, "en-US").expect("regenerate");
+    apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "en-US").expect("regenerate");
     let st = status(dir, &p, h.doc());
     assert_eq!(st["regenerate"], false);
     let caps = captions(h.doc());
@@ -304,6 +307,21 @@ fn the_wav_is_16k_mono_16_bit_of_the_mic_in_recording_time() {
 }
 
 #[test]
+fn a_camera_take_microphone_is_not_the_recording_sound() {
+    let tmp = Temp::new("take-mic");
+    let dir = &tmp.0;
+    let mut p = project(dir, true);
+    p.recording.tracks[0].take = Some("camera-2".into());
+    assert_eq!(
+        choose_track(&p),
+        None,
+        "a take's microphone runs on its own clock"
+    );
+    let e = write_wav(Arc::new(SctrkDecoder), dir, &p, TrackKind::Mic, LEN).expect_err("no mic");
+    assert!(e.contains("no mic track"), "{e}");
+}
+
+#[test]
 fn no_sound_means_no_track() {
     let tmp = Temp::new("silent");
     let dir = &tmp.0;
@@ -338,7 +356,7 @@ fn a_project_captioned_on_an_iphone_reads_as_captioned() {
     assert_eq!(st["captions"]["locale"], "en-US");
     assert_eq!(st["regenerate"], false);
     let mut h = History::new(doc);
-    assert_eq!(remove_all(&mut h, LIM).expect("remove").0, 1);
+    assert_eq!(remove_all(&mut h, &LIM).expect("remove").0, 1);
 }
 
 #[test]
@@ -352,7 +370,7 @@ fn locales_and_failures() {
     let dir = &tmp.0;
     let p = project(dir, true);
     let mut h = History::new(sc_player::timeline_doc(&p));
-    let e = apply_cached(&mut h, LIM, dir, TrackKind::Mic, "fr-FR").expect_err("nothing cached");
+    let e = apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "fr-FR").expect_err("nothing cached");
     assert!(e.contains("generate captions first"), "{e}");
     let rec = Recognizer::Fake(dir.join("missing.json"));
     let e = transcribe_track(

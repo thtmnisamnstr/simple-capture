@@ -136,6 +136,17 @@ Questions for the owner (companion):
 - ADR-078: should "Keep sharing while simple-capture is open" be on by default? Answered yes by
   the owner (2026-12-03); done in ADR-081.
 
+## Camera takes (2026-12-03, ADR-080)
+
+- [x] More selfie recordings, recorded in the editor (branch `editor/camera-takes`): data model
+  (`Track.take`, `Clip.source`, an overlay per take), `add_camera_take` edit op and the shared
+  entry points in `crates/core/src/takes.rs`, player/export pictures and microphone gating,
+  silence and captions, waveforms and thumbnails, the Mac "Record Camera…" panel. Verified with
+  `cargo test -p simple-capture-core takes::`, `-p simple-capture-player --test takes`,
+  `-p simple-capture-record --test camera_take`, `-p simple-capture-app editor_take::
+  editor_media::`, `pnpm --dir ui test` (`takes.test.ts`) and `just ci-local-fast`. Live camera
+  capture, sync and the iPhone port are open: MANUAL_TEST CT1–CT14 (owner)
+
 ## After M7: the owner's requests (2026-11-21, ADR-050)
 
 | Feature | Where to try it | Verified here |
