@@ -18,6 +18,7 @@ import type {
   CanvasDto,
   CameraKey,
 } from './types.ts';
+import type { StageTake } from './capture.ts';
 
 export const inTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -60,6 +61,7 @@ export const api = {
   reveal: (path: string) => call<void>('reveal', { path }),
   recoveryReport: () => call<RecoveryReportDto[]>('recovery_report'),
   cameraPreview: (active: boolean) => call<{ shown: boolean }>('camera_preview', { active }),
+  previewState: () => call<{ take?: StageTake | null }>('preview_state'),
   cameraKeyLive: (key: CameraKey, last = false) => call<void>('camera_key_live', { key, last }),
   showVideoEffects: () => call<void>('show_video_effects'),
   barDrag: (phase: 'begin' | 'move' | 'end', x: number, y: number) => call<void>('bar_drag', { phase, x, y }),

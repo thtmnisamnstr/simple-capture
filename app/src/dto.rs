@@ -180,6 +180,15 @@ pub fn record_request(
     })
 }
 
+pub fn with_remote(
+    mut request: RecordRequest,
+    remote: Vec<sc_core::remote_capture::RemoteCapture>,
+) -> RecordRequest {
+    request.keys_without_camera = remote.iter().any(|r| r.camera);
+    request.remote = remote;
+    request
+}
+
 pub fn permission_text(s: PermissionStatus) -> &'static str {
     match s {
         PermissionStatus::Granted => "granted",

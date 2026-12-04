@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri, viaMock } from './api.ts';
 import type { Background, CameraKey, PointF } from './types.ts';
+import type { StagePhone } from './capture.ts';
 
 export const NS = 1_000_000_000;
 
@@ -95,6 +96,7 @@ export interface EditorFrame {
   camera_rec_ns?: number | null;
   camera_overlay?: string | null;
   segment?: string | null;
+  phone?: StagePhone | null;
 }
 
 export interface SegmentFraming { fit: 'contain' | 'cover'; focus_norm: PointF }

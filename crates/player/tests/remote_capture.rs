@@ -493,6 +493,7 @@ fn a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys() {
     let c = v.compose(100 * MS, canvas).expect("compose");
     let (shown, placement) = c.camera.as_ref().expect("the stand-in is shown");
     assert_eq!(shown.0.size(), SizePx { w: 64, h: 64 });
+    assert!(c.camera_stand_in, "the editor labels it as the phone's");
     let keys = &before.camera_layout.overlays[0].keyframes;
     assert!(!keys.is_empty(), "keys recorded without a camera");
     assert_eq!(
@@ -534,9 +535,31 @@ fn a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys() {
     v.set_camera_stand_in(Some(still));
     let c = v.compose(100 * MS, canvas).expect("compose");
     let (shown, _) = c.camera.as_ref().expect("the phone's camera");
+    assert!(!c.camera_stand_in);
     assert_ne!(
         shown.0.size(),
         SizePx { w: 64, h: 64 },
         "the merged camera, not the stand-in"
     );
+}
+
+/// "Record without <iPhone>" (ADR-089): the phone left out as the camera, another phone still the
+/// microphone. Nothing waits for a phone camera and no overlay points at its track.
+#[test]
+fn a_recording_without_the_phone_camera_points_no_overlay_at_it() {
+    let root = tmp("without");
+    let p = platform();
+    let mut req = mac_request(&root, true);
+    req.remote[0].camera = false;
+    req.remote[0].lens = None;
+    req.keys_without_camera = false;
+    let mac = record(&p, req, &[300], 0);
+    let project = ProjectV1::load(&mac.dir).expect("load");
+    assert!(project.recording.remote_captures.iter().all(|r| !r.camera));
+    assert!(
+        project.camera_layout.overlays.is_empty(),
+        "{:?}",
+        project.camera_layout.overlays
+    );
+    assert_eq!(main_camera_track(&project, &Doc::of(&project)), None);
 }
