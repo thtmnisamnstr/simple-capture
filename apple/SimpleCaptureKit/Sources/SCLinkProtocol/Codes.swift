@@ -111,6 +111,9 @@ public enum LinkFeature {
     /// Timed pings (ADR-086): `pong` echoes `ping.t1` and adds `t2` and `t3`. Listed with
     /// `capture`; every server of this build times pings that carry `t1`.
     public static let clock = "clock"
+    /// `cap_preview` (ADR-088): a small live picture of the phone's camera for the Mac's preview
+    /// bubble. Listed by a phone whose `CaptureProvider` offers it; the Mac asks no other phone.
+    public static let capturePreview = "capture_preview"
 }
 
 /// The fixed strings of protocol version 1.

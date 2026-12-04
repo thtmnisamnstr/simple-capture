@@ -247,6 +247,17 @@ final class MessageTests: XCTestCase {
             ])),
             #"{"captures":[{"bytes":2700000000,"mac_project_id":"p-42","merged":false,"project":"cap-5f1c2a9e0b7d4c31","session":"5f1c2a9e0b7d4c31","state":"finished"},{"bytes":10,"merged":true,"project":"cap-0123456789abcdef","session":"0123456789abcdef","state":"finished"}],"re":43,"t":"cap_list_ok"}"#
         ),
+        // ADR-088: feature "capture_preview".
+        (.capPreview(CapPreviewRequest(id: 44)), #"{"id":44,"t":"cap_preview"}"#),
+        (.capPreview(CapPreviewRequest(id: 45, sinceSeq: 17)), #"{"id":45,"since_seq":17,"t":"cap_preview"}"#),
+        (
+            .capPreviewOK(CapPreviewOK(re: 45, seq: 18, jpeg: Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9]), width: 320, height: 180, mirrored: true)),
+            #"{"height":180,"jpeg":"/9j/4AAQ/9k=","mirrored":true,"re":45,"seq":18,"t":"cap_preview_ok","width":320}"#
+        ),
+        (
+            .capPreviewOK(CapPreviewOK(re: 46, seq: 1, jpeg: Data([0xFF, 0xD8]), width: 180, height: 320)),
+            #"{"height":320,"jpeg":"/9g=","re":46,"seq":1,"t":"cap_preview_ok","width":180}"#
+        ),
     ]
 
     func testGoldenBytes() throws {
@@ -266,7 +277,7 @@ final class MessageTests: XCTestCase {
     func testEveryTypeIsCovered() {
         let covered = Set(Self.golden.map { $0.0.t })
         XCTAssertEqual(covered, Set(Message.allTypes))
-        XCTAssertEqual(Message.allTypes.count, 55)
+        XCTAssertEqual(Message.allTypes.count, 57)
     }
 
     func testEveryErrorCodeRoundTrips() throws {
@@ -287,13 +298,13 @@ final class MessageTests: XCTestCase {
             Set(requests),
             ["hello", "list", "manifest", "get", "done", "ping", "pair", "exports", "get_export", "put_begin", "put", "put_end", "put_commit",
              "put_cancel", "pair_key", "remote_state", "remote_action", "remote_sources", "cap_hello", "cap_arm", "cap_sync", "cap_start",
-             "cap_pause", "cap_resume", "cap_stop", "cap_cancel", "cap_status", "cap_list"])
+             "cap_pause", "cap_resume", "cap_stop", "cap_cancel", "cap_status", "cap_list", "cap_preview"])
         let replies = Self.golden.filter { $0.0.re != nil }.map(\.0.t)
         XCTAssertEqual(
             Set(replies),
             ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error", "exports_ok", "put_begin_ok",
              "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok", "pair_key_ok", "remote_state_ok", "remote_action_ok",
-             "remote_sources_ok", "cap_hello_ok", "cap_arm_ok", "cap_ok", "cap_stop_ok", "cap_status_ok", "cap_list_ok"])
+             "remote_sources_ok", "cap_hello_ok", "cap_arm_ok", "cap_ok", "cap_stop_ok", "cap_status_ok", "cap_list_ok", "cap_preview_ok"])
     }
 
     func testUnknownKeysAreIgnored() throws {

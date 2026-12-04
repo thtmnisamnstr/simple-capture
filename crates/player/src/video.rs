@@ -36,6 +36,9 @@ pub struct TimelineVideo {
     text_failed: bool,
     clicks: Vec<Click>,
     screen_rects: std::collections::HashMap<String, sc_geometry::RectPt>,
+    /// Drawn in place of the recording's own camera while its track is not in the project yet
+    /// (a phone's camera before the merge, ADR-088). The editor sets it; exports never do.
+    stand_in: Option<FrameBuffer>,
 }
 
 /// A button press from the recording's pointer log, in global points.
@@ -123,7 +126,14 @@ impl TimelineVideo {
                     Some((s.id.clone(), serde_json::from_value(r.clone()).ok()?))
                 })
                 .collect(),
+            stand_in: None,
         })
+    }
+
+    /// A frame to show, placed by the recording's own camera overlay, while that camera's track
+    /// is missing (ADR-088); `None` shows nothing there, as before.
+    pub fn set_camera_stand_in(&mut self, frame: Option<FrameBuffer>) {
+        self.stand_in = frame;
     }
 
     /// Takes up a project whose tracks changed (a camera take was added); cameras reopen when
@@ -194,9 +204,15 @@ impl TimelineVideo {
         let camera_overlay = overlay.map(|o| o.id.clone());
         let keys = overlay.map(|o| o.keyframes.clone());
         let mut camera = None;
+        let stand_in = shown
+            .as_ref()
+            .filter(|(t, _)| self.main_camera.as_ref() == Some(t))
+            .and_then(|_| self.stand_in.clone());
         if let Some((track, cam_rec)) = shown
-            && let Some(src) = self.camera_source(&track)?
-            && let Some(f) = src.frame_at(cam_rec)?
+            && let Some(f) = match self.camera_source(&track)? {
+                Some(src) => src.frame_at(cam_rec)?,
+                None => stand_in,
+            }
         {
             let placement = keys.and_then(|k| camera_at(&k, cam_rec));
             if screen_shown {

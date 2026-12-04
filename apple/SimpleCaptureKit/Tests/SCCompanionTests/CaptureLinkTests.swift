@@ -167,4 +167,74 @@ final class CaptureLinkTests: XCTestCase {
         await c.shutdown()
         await server.stop()
     }
+
+    // MARK: - The camera preview (ADR-088)
+
+    func testPreviewFramesReachTheAppAndStopWhenAsked() async throws {
+        let captures = DirectoryCaptureProvider(
+            template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: .front)
+        let (server, port) = try await phoneServer(captures)
+        let c = companion(port: port)
+        await c.start()
+        let device = Self.phone.deviceID
+        await send(c, ["cmd": "cap_preview", "device": .string(device), "on": true])
+        let third = try await out.wait("cap_preview", count: 3)
+        let frames = out.named("cap_preview")
+        let seqs = frames.compactMap { $0["seq"]?.int }
+        XCTAssertEqual(seqs, seqs.sorted())
+        XCTAssertEqual(Set(seqs).count, seqs.count, "each event is a new frame")
+        XCTAssertEqual(third["device"]?.string, device)
+        XCTAssertEqual(third["width"], 320)
+        XCTAssertEqual(third["height"], 180)
+        XCTAssertEqual(third["mirrored"], true)
+        let jpeg = try XCTUnwrap(third["jpeg"]?.string.flatMap { Data(base64Encoded: $0) })
+        XCTAssertEqual(Array(jpeg.prefix(2)), [0xFF, 0xD8])
+
+        await send(c, ["cmd": "cap_preview", "device": .string(device), "on": false])
+        try await Task.sleep(for: .milliseconds(100))
+        let before = await captures.log
+        try await Task.sleep(for: .milliseconds(800))
+        let after = await captures.log
+        let asked = before.filter { $0 == "cap_preview" }.count
+        let later = after.filter { $0 == "cap_preview" }.count
+        XCTAssertGreaterThanOrEqual(asked, 3)
+        XCTAssertEqual(later, asked, "no more requests once the preview is off")
+        await c.shutdown()
+        await server.stop()
+    }
+
+    func testAnOlderPhoneIsNeverAskedForAPreview() async throws {
+        let captures = DirectoryCaptureProvider(
+            template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: .front,
+            preview: false)
+        let (server, port) = try await phoneServer(captures)
+        let c = companion(port: port)
+        await c.start()
+        let device = Self.phone.deviceID
+        await send(c, ["cmd": "cap_preview", "device": .string(device), "on": true])
+        let none = try await out.wait("cap_preview_none")
+        XCTAssertEqual(none["reason"], "unsupported")
+        let log = await captures.log
+        XCTAssertFalse(log.contains("cap_preview"), "\(log)")
+        XCTAssertTrue(out.named("cap_preview").isEmpty)
+        await send(c, ["cmd": "cap_preview", "device": .string(device), "on": false])
+        await c.shutdown()
+        await server.stop()
+    }
+
+    func testAPreviewThatLosesThePhoneSaysOffline() async throws {
+        let captures = DirectoryCaptureProvider(
+            template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: .back)
+        let (server, port) = try await phoneServer(captures)
+        let c = companion(port: port)
+        await c.start()
+        let device = Self.phone.deviceID
+        await send(c, ["cmd": "cap_preview", "device": .string(device), "on": true])
+        let first = try await out.wait("cap_preview")
+        XCTAssertEqual(first["mirrored"], false, "the back camera")
+        await server.stop()
+        let none = try await out.wait("cap_preview_none", timeout: .seconds(10))
+        XCTAssertEqual(none["reason"], "offline")
+        await c.shutdown()
+    }
 }

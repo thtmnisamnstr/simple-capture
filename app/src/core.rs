@@ -2223,12 +2223,19 @@ impl Core {
             tracing::warn!("device screen preview: {e}");
         }
         let show = active && s.preview_shown && source.is_some();
+        let camera_source = matches!(source, Some(crate::dto::SourceSpecDto::Camera { .. }));
+        let phone_camera = s
+            .phone_camera
+            .clone()
+            .filter(|d| !d.is_empty() && show && !camera_source && cfg!(target_os = "macos"));
         let place = {
             let mut p = lock(&self.preview);
+            p.phone = phone_camera;
             p.key = Some(s.camera_key.clone());
             p.stage = source.filter(|_| show).map(|src| (src, s.canvas.clone()));
             show && !std::mem::replace(&mut p.placed, true)
         };
+        self.phone_preview_follow();
         if show {
             if place {
                 self.place_preview(&s);
@@ -2375,10 +2382,10 @@ impl Core {
 
     /// What the stage renderer draws, or `None` while the stage is hidden.
     pub fn stage_inputs(&self) -> Option<crate::stage::StageInputs> {
-        let (src, canvas, key) = {
+        let (src, canvas, key, phone) = {
             let b = lock(&self.preview);
             let (src, canvas) = b.stage.clone()?;
-            (src, canvas, b.key.clone())
+            (src, canvas, b.key.clone(), b.phone.clone())
         };
         let (background, background_dir) = still::canvas_background(&canvas);
         Some(crate::stage::StageInputs {
@@ -2388,7 +2395,43 @@ impl Core {
             background,
             background_dir,
             key: key.filter(|k| k.visible),
+            phone,
         })
+    }
+
+    /// The phone chosen as the camera, as the Preview window shows it (ADR-088).
+    pub fn phone_view(&self, device: &str) -> crate::phone_cam::PhoneView {
+        #[cfg(target_os = "macos")]
+        if let Some(link) = self.link.get() {
+            return link.phone_view(device);
+        }
+        let _ = device;
+        crate::phone_cam::PhoneView {
+            name: "iPhone".into(),
+            ..Default::default()
+        }
+    }
+
+    /// Tells the link which phone's camera the Preview window shows, so it asks only that one
+    /// for pictures and stops while the window is hidden (ADR-088). Waits for the link to exist.
+    pub(crate) fn phone_preview_follow(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(link) = self.link.get() else {
+                return;
+            };
+            let (want, told) = {
+                let mut p = lock(&self.preview);
+                let want = p.phone.clone();
+                (want.clone(), std::mem::replace(&mut p.phone_told, want))
+            };
+            if let Some(old) = told.filter(|t| Some(t) != want.as_ref()) {
+                link.capture_preview(&old, false);
+            }
+            if let Some(device) = want {
+                link.capture_preview(&device, true);
+            }
+        }
     }
 
     /// Kept current by [`Core::stage_window_changed`]; measured once when unknown.

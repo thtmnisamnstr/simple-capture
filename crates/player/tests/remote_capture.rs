@@ -473,3 +473,70 @@ fn a_phone_camera_with_the_mac_microphone_keeps_its_sound_muted() {
         Some("camera")
     );
 }
+
+#[test]
+fn a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys() {
+    let root = tmp("stand_in");
+    let p = platform();
+    let mac = record(&p, mac_request(&root, false), &[500], 250);
+    let (project, start) = (mac.dir, mac.start);
+    let before = ProjectV1::load(&project).expect("load");
+    let doc = Doc::of(&before);
+    assert_eq!(main_camera_track(&before, &doc).as_deref(), Some("camera"));
+    let canvas = SizePx { w: 320, h: 180 };
+    let still = FrameBuffer(Arc::new(sc_platform::CpuNv12Frame::black(
+        SizePx { w: 64, h: 64 },
+        false,
+    )));
+    let mut v = TimelineVideo::open(&before, &project, p.decoder(), doc.clone()).expect("open");
+    v.set_camera_stand_in(Some(still.clone()));
+    let c = v.compose(100 * MS, canvas).expect("compose");
+    let (shown, placement) = c.camera.as_ref().expect("the stand-in is shown");
+    assert_eq!(shown.0.size(), SizePx { w: 64, h: 64 });
+    let keys = &before.camera_layout.overlays[0].keyframes;
+    assert!(!keys.is_empty(), "keys recorded without a camera");
+    assert_eq!(
+        Some(placement),
+        sc_core::camera::camera_at(keys, c.rec_ns).as_ref()
+    );
+    assert_eq!(c.camera_overlay.as_deref(), Some("cam0"));
+    let at = c.camera_dst(canvas).expect("a bubble to drag");
+
+    let mut moved = keys[0].clone();
+    moved.center_norm = sc_geometry::PointF { x: 0.25, y: 0.3 };
+    let lim = sc_core::edit::Limits {
+        rec_len_ns: i64::MAX / 4,
+        ..Default::default()
+    };
+    let op = sc_core::edit::EditOp::SetCameraKey {
+        overlay_id: "cam0".into(),
+        key: moved,
+    };
+    let dragged = sc_core::edit::apply(&doc, &op, &lim).expect("set_camera_key");
+    v.set_doc(dragged);
+    let c2 = v.compose(100 * MS, canvas).expect("compose");
+    let to = c2.camera_dst(canvas).expect("still shown");
+    assert!(to.x < at.x, "dragged left: {at:?} → {to:?}");
+
+    v.set_camera_stand_in(None);
+    assert!(
+        v.compose(100 * MS, canvas)
+            .expect("compose")
+            .camera
+            .is_none(),
+        "no stand-in, no camera, as before"
+    );
+
+    let phone = phone_capture(&p, &root, start);
+    merge(&p, &project, &phone, start);
+    let after = ProjectV1::load(&project).expect("load");
+    let mut v = TimelineVideo::open(&after, &project, p.decoder(), Doc::of(&after)).expect("open");
+    v.set_camera_stand_in(Some(still));
+    let c = v.compose(100 * MS, canvas).expect("compose");
+    let (shown, _) = c.camera.as_ref().expect("the phone's camera");
+    assert_ne!(
+        shown.0.size(),
+        SizePx { w: 64, h: 64 },
+        "the merged camera, not the stand-in"
+    );
+}

@@ -24,6 +24,11 @@ pub struct PreviewState {
     pub moved_to: Option<sc_geometry::PointF>,
     pub frames: u64,
     pub last: Option<StageFrame>,
+    /// The phone chosen as the camera while the Preview window shows its bubble (ADR-088).
+    pub phone: Option<String>,
+    /// The phone the link was last told to send pictures for.
+    #[cfg(target_os = "macos")]
+    pub phone_told: Option<String>,
     pub page: Option<StagePage>,
     #[cfg(target_os = "macos")]
     pub view: Option<usize>,

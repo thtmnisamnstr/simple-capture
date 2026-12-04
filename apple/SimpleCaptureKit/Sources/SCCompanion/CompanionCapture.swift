@@ -13,6 +13,13 @@ public struct CaptureTiming: Sendable {
     public var syncEvery: Duration = .seconds(15)
     public var burstPings = 8
     public var burstGap: Duration = .milliseconds(20)
+    /// `cap_preview` this often while the Mac's preview shows a phone camera (ADR-088).
+    public var previewEvery: Duration = CapturePreviewLimits.interval
+    /// After `not_ready`, ask again this much later.
+    public var previewNotReady: Duration = .seconds(1)
+    /// A phone that does not list `capture_preview` is not asked; its connection is tried again
+    /// this much later, in case the app on it was updated.
+    public var previewUnsupported: Duration = .seconds(30)
 
     public init() {}
 }

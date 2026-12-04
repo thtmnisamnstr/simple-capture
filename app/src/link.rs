@@ -784,6 +784,13 @@ mod mac {
         phones: BTreeMap<String, Value>,
         /// Devices asked for their captures since the helper started.
         pending_asked: BTreeSet<String>,
+        /// Phones whose camera the Preview window shows (ADR-088): the helper asks them for a
+        /// picture. Kept across helper restarts and sent again.
+        preview_want: BTreeSet<String>,
+        /// Each phone's newest preview picture, in memory only, and whether it is still coming.
+        pictures: BTreeMap<String, crate::phone_cam::PhonePicture>,
+        /// Why a phone has no picture now (`not_ready`, `unsupported`, `offline`).
+        picture_none: BTreeMap<String, String>,
     }
 
     pub struct Link {
@@ -916,7 +923,14 @@ mod mac {
                 .map_err(|e| e.to_string())?;
             st.helper = Some(tx);
             st.browse = Some("starting".into());
-            Self::send(st, json!({ "cmd": "browse_start" }))
+            Self::send(st, json!({ "cmd": "browse_start" }))?;
+            for device in &st.preview_want {
+                Self::send(
+                    st,
+                    json!({ "cmd": "cap_preview", "device": device, "on": true }),
+                )?;
+            }
+            Ok(())
         }
 
         fn send(st: &State, v: Value) -> Result<(), String> {
@@ -941,6 +955,7 @@ mod mac {
             st.waiters.clear();
             st.phones.clear();
             st.pending_asked.clear();
+            st.picture_none.clear();
         }
 
         fn maybe_stop(st: &mut State) {
@@ -1523,6 +1538,81 @@ mod mac {
             self.ensure_helper(&mut st)?;
             Self::send(&st, json!({ "cmd": "cap_open", "device": device }))?;
             Ok(Value::Null)
+        }
+
+        /// Remembered while the helper is not running, and sent again when it starts (ADR-088).
+        pub fn capture_preview(&self, device: &str, on: bool) {
+            let mut st = lock(&self.state);
+            let changed = if on {
+                st.preview_want.insert(device.to_owned())
+            } else {
+                st.preview_want.remove(device)
+            };
+            if changed && st.helper.is_some() {
+                let _ = Self::send(
+                    &st,
+                    json!({ "cmd": "cap_preview", "device": device, "on": on }),
+                );
+            }
+        }
+
+        /// What the Preview window shows for `device`'s camera: its newest picture, whether it is
+        /// still coming, and whether the phone is lost.
+        pub fn phone_view(&self, device: &str) -> crate::phone_cam::PhoneView {
+            let st = lock(&self.state);
+            let none = st.picture_none.get(device).map(String::as_str);
+            let away = st
+                .phones
+                .get(device)
+                .is_some_and(|p| p["connected"] == false);
+            let picture = st.pictures.get(device).cloned();
+            let live = none.is_none()
+                && !away
+                && picture
+                    .as_ref()
+                    .is_some_and(|p| p.at.elapsed() < crate::phone_cam::STALE_AFTER);
+            crate::phone_cam::PhoneView {
+                name: st
+                    .devices
+                    .iter()
+                    .find(|d| d["id"] == device)
+                    .and_then(|d| d["name"].as_str())
+                    .unwrap_or("iPhone")
+                    .to_owned(),
+                picture,
+                live,
+                lost: away || none == Some("offline"),
+            }
+        }
+
+        fn on_preview_event(st: &mut State, ev: &str, v: &Value) {
+            let Some(device) = v["device"].as_str().map(str::to_owned) else {
+                return;
+            };
+            if ev == "cap_preview_none" {
+                let reason = v["reason"].as_str().unwrap_or("not_ready").to_owned();
+                st.picture_none.insert(device, reason);
+                return;
+            }
+            let (Some(seq), Some(jpeg)) = (v["seq"].as_i64(), v["jpeg"].as_str()) else {
+                return;
+            };
+            let Some(bytes) = crate::document::base64url(jpeg)
+                .filter(|b| b.len() <= crate::phone_cam::MAX_JPEG_BYTES)
+            else {
+                tracing::debug!("camera preview: a picture that does not read");
+                return;
+            };
+            st.picture_none.remove(&device);
+            st.pictures.insert(
+                device,
+                crate::phone_cam::PhonePicture {
+                    seq,
+                    jpeg: Arc::new(bytes),
+                    mirrored: v["mirrored"] == true,
+                    at: Instant::now(),
+                },
+            );
         }
 
         /// Closes the capture link to `device` unless a capture still needs it.
@@ -2133,6 +2223,7 @@ mod mac {
                 "cap_state" | "cap_samples" | "cap_stopped" | "cap_failed" | "cap_list" => {
                     self.on_capture_event(&mut st, &ev, &v);
                 }
+                "cap_preview" | "cap_preview_none" => Self::on_preview_event(&mut st, &ev, &v),
                 "pair_code" => {
                     st.pairing = Some(
                         json!({ "mode": "show", "code": v["code"], "expires_s": v["expires_s"] }),
@@ -2978,6 +3069,107 @@ mod mac {
             assert_eq!(cmds[1]["session"], "0000000000000001");
             assert_eq!(cmds[2]["project"], format!("cap-{SESSION}"));
         }
+
+        /// ADR-088: the Preview window asks the helper for a phone's pictures only while it
+        /// shows that phone's camera, once per change.
+        #[test]
+        fn the_preview_asks_for_pictures_only_while_shown() {
+            let t = link();
+            t.link.capture_preview(DEV, true);
+            t.link.capture_preview(DEV, true);
+            let cmds = sent(&t.rx);
+            assert_eq!(
+                cmds,
+                vec![json!({ "cmd": "cap_preview", "device": DEV, "on": true })]
+            );
+            t.link.capture_preview(DEV, false);
+            t.link.capture_preview(DEV, false);
+            let cmds = sent(&t.rx);
+            assert_eq!(
+                cmds,
+                vec![json!({ "cmd": "cap_preview", "device": DEV, "on": false })]
+            );
+
+            t.link.capture_preview(DEV, true);
+            let _ = sent(&t.rx);
+            let mut st = lock(&t.link.state);
+            Link::stop_helper(&mut st);
+            assert!(st.preview_want.contains(DEV), "kept for the next helper");
+        }
+
+        /// ADR-088: pictures from the helper are kept in memory and shown while they keep coming;
+        /// `cap_preview_none` and a lost phone bring the placeholder back.
+        #[test]
+        fn pictures_reach_the_preview_and_a_lost_phone_shows_the_placeholder() {
+            let t = link();
+            let none = t.link.phone_view(DEV);
+            assert_eq!(none.name, "Ada’s iPhone");
+            assert!(none.picture.is_none() && !none.live && !none.lost);
+
+            let jpeg = include_bytes!("fixtures/phone_preview.jpg");
+            let b64 = b64(jpeg);
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_preview", "device": DEV, "seq": 7, "jpeg": b64,
+                    "width": 64, "height": 32, "mirrored": true }),
+            );
+            let v = t.link.phone_view(DEV);
+            let p = v.picture.clone().expect("a picture");
+            assert_eq!((p.seq, p.mirrored), (7, true));
+            assert_eq!(p.jpeg.as_slice(), jpeg.as_slice());
+            assert!(v.live && !v.lost);
+            assert!(
+                lock(&t.seen).iter().all(|(ev, _)| ev != "cap_preview"),
+                "pictures are not sent to the pages"
+            );
+
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_preview_none", "device": DEV, "reason": "not_ready" }),
+            );
+            let v = t.link.phone_view(DEV);
+            assert!(!v.live && !v.lost);
+            assert_eq!(
+                v.picture.map(|p| p.seq),
+                Some(7),
+                "the last picture is kept"
+            );
+
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_preview", "device": DEV, "seq": 8, "jpeg": b64,
+                    "width": 64, "height": 32 }),
+            );
+            assert!(t.link.phone_view(DEV).live);
+            state(&t, json!({ "connected": false }));
+            let v = t.link.phone_view(DEV);
+            assert!(!v.live && v.lost, "the phone is away");
+
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_preview", "device": DEV, "seq": 9, "jpeg": "not base64!" }),
+            );
+            assert_eq!(t.link.phone_view(DEV).picture.map(|p| p.seq), Some(8));
+        }
+
+        fn b64(bytes: &[u8]) -> String {
+            const A: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for c in bytes.chunks(3) {
+                let n = (u32::from(c[0]) << 16)
+                    | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                    | u32::from(*c.get(2).unwrap_or(&0));
+                for i in 0..4 {
+                    if i <= c.len() {
+                        out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                    } else {
+                        out.push('=');
+                    }
+                }
+            }
+            out
+        }
     }
 
     /// ADR-085: the helper's `remote` lines come back as `remote_done`, after the new state.
@@ -3362,6 +3554,7 @@ impl crate::core::Core {
                 for (device, _, _) in crate::capture::phones(&self.current_settings()) {
                     link.capture_open(&device)?;
                 }
+                self.phone_preview_follow();
                 Ok(link.captures())
             }
             Request::CaptureReload { project_dir } => {
@@ -4351,6 +4544,24 @@ mod loopback {
         })
         .expect("arm");
         link.capture_wait_armed(WAIT).expect("armed");
+
+        link.capture_preview(PHONE, true);
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut seqs = Vec::new();
+        while seqs.len() < 2 && std::time::Instant::now() < deadline {
+            let v = link.phone_view(PHONE);
+            if let Some(p) = v.picture.filter(|_| v.live)
+                && seqs.last() != Some(&p.seq)
+            {
+                assert_eq!(&p.jpeg[..2], &[0xff, 0xd8], "a JPEG");
+                seqs.push(p.seq);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(seqs.len(), 2, "two pictures from the phone");
+        assert!(seqs[1] > seqs[0], "{seqs:?}");
+        link.capture_preview(PHONE, false);
+
         link.capture_started(&project_dir, START);
         link.capture_event(CaptureEvent::Pause(START + 1_000_000_000));
         link.capture_event(CaptureEvent::Resume(START + 2_000_000_000));

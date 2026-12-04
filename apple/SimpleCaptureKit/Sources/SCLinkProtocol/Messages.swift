@@ -574,7 +574,7 @@ public struct PutCancelOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
-/// Every message of protocol version 1 (the G.5 table, the ADR-074 features, ADR-076 pairing, the ADR-085 remote and the ADR-086 capture), plus `unknown`
+/// Every message of protocol version 1 (the G.5 table, the ADR-074 features, ADR-076 pairing, the ADR-085 remote, the ADR-086 capture and the ADR-088 preview), plus `unknown`
 /// for a `t` this side does not know (the receiver answers it with `error unknown_type` and keeps
 /// the connection).
 public enum Message: Equatable, Sendable {
@@ -633,6 +633,8 @@ public enum Message: Equatable, Sendable {
     case capStatusOK(CapStatusOK)
     case capList(CapListRequest)
     case capListOK(CapListOK)
+    case capPreview(CapPreviewRequest)
+    case capPreviewOK(CapPreviewOK)
     case unknown(t: String, id: Int64?)
 
     public static let allTypes: [String] = [
@@ -643,6 +645,7 @@ public enum Message: Equatable, Sendable {
         RemoteStateRequest.t, RemoteStateOK.t, RemoteActionRequest.t, RemoteActionOK.t, RemoteSourcesRequest.t, RemoteSourcesOK.t,
         CapHelloRequest.t, CapHelloOK.t, CapArmRequest.t, CapArmOK.t, CapSyncRequest.t, CapOK.t, CapStartRequest.t, CapPauseRequest.t,
         CapResumeRequest.t, CapStopRequest.t, CapStopOK.t, CapCancelRequest.t, CapStatusRequest.t, CapStatusOK.t, CapListRequest.t, CapListOK.t,
+        CapPreviewRequest.t, CapPreviewOK.t,
     ]
 
     public var t: String {
@@ -702,6 +705,8 @@ public enum Message: Equatable, Sendable {
         case .capStatusOK: CapStatusOK.t
         case .capList: CapListRequest.t
         case .capListOK: CapListOK.t
+        case .capPreview: CapPreviewRequest.t
+        case .capPreviewOK: CapPreviewOK.t
         case .unknown(let t, _): t
         }
     }
@@ -737,6 +742,7 @@ public enum Message: Equatable, Sendable {
         case .capCancel(let m): m.id
         case .capStatus(let m): m.id
         case .capList(let m): m.id
+        case .capPreview(let m): m.id
         case .unknown(_, let id): id
         default: nil
         }
@@ -770,6 +776,7 @@ public enum Message: Equatable, Sendable {
         case .capStopOK(let m): m.re
         case .capStatusOK(let m): m.re
         case .capListOK(let m): m.re
+        case .capPreviewOK(let m): m.re
         default: nil
         }
     }
@@ -832,6 +839,8 @@ public enum Message: Equatable, Sendable {
         case .capStatusOK(let m): try Self.encode(m)
         case .capList(let m): try Self.encode(m)
         case .capListOK(let m): try Self.encode(m)
+        case .capPreview(let m): try Self.encode(m)
+        case .capPreviewOK(let m): try Self.encode(m)
         case .unknown(let t, let id): try Self.encode(Unknown(t: t, id: id))
         }
     }
@@ -900,6 +909,8 @@ public enum Message: Equatable, Sendable {
             case CapStatusOK.t: return .capStatusOK(try payload(data))
             case CapListRequest.t: return .capList(try payload(data))
             case CapListOK.t: return .capListOK(try payload(data))
+            case CapPreviewRequest.t: return .capPreview(try payload(data))
+            case CapPreviewOK.t: return .capPreviewOK(try payload(data))
             default: return .unknown(t: head.t, id: head.id)
             }
         } catch {

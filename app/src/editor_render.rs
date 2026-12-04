@@ -12,6 +12,7 @@ use sc_render::{Backend, Compositor};
 use serde_json::json;
 
 use crate::core::Core;
+use crate::phone_cam::Feed;
 use crate::sink::Sink;
 
 const CLEAR: [u8; 3] = [0, 0, 0];
@@ -73,6 +74,7 @@ pub fn render_loop(core: Weak<Core>) {
     let mut shown: Option<Shown> = None;
     let mut told: Option<serde_json::Value> = None;
     let mut last_emit = Instant::now();
+    let mut phone_feed = Feed::default();
     loop {
         let Some(core) = core.upgrade() else { return };
         if core.exiting() {
@@ -88,6 +90,7 @@ pub fn render_loop(core: Weak<Core>) {
             continue;
         };
         if let Some(doc) = snap.doc.clone() {
+            let main = sc_player::video::main_camera_track(&snap.project, &doc);
             match video.as_mut() {
                 Some((id, v)) if *id == snap.id => {
                     v.set_project(&snap.project);
@@ -107,6 +110,9 @@ pub fn render_loop(core: Weak<Core>) {
                         }
                     };
                 }
+            }
+            if let Some((_, v)) = video.as_mut() {
+                v.set_camera_stand_in(phone_stand_in(&core, &snap.project, main, &mut phone_feed));
             }
             seen = Some((snap.id, snap.revision));
         }
@@ -270,6 +276,25 @@ pub fn render_loop(core: Weak<Core>) {
             }
         }
     }
+}
+
+/// Between Stop and the merge, a phone chosen as the camera has no track in the project yet: its
+/// last picture, or the placeholder, stands in so the bubble shows and can be placed (ADR-088).
+fn phone_stand_in(
+    core: &Core,
+    project: &sc_core::project::ProjectV1,
+    main: Option<String>,
+    feed: &mut Feed,
+) -> Option<sc_platform::FrameBuffer> {
+    let main = main?;
+    if project.recording.tracks.iter().any(|t| t.id == main) {
+        return None;
+    }
+    let r =
+        project.recording.remote_captures.iter().find(|r| {
+            r.camera && r.state == sc_core::remote_capture::RemoteCaptureState::Pending
+        })?;
+    Some(feed.frame(&core.phone_view(&r.device_id), true).0)
 }
 
 pub fn spawn(core: &Arc<Core>) {

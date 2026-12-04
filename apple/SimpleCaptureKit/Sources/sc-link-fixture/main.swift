@@ -15,7 +15,8 @@ let usage = """
     features capture and clock) offering --capture-roles (default mc, the camera being the
     front one): at cap_stop it copies TEMPLATE (tracks/... and capture.json) to
     DIR/.sc-captures/<session>/ with the session, Mac and times filled in, and serves it as
-    project cap-<session>. Runs until killed.
+    project cap-<session>; with a camera it also answers cap_preview (ADR-088, feature
+    capture_preview) with a small one-colour JPEG per request. Runs until killed.
 
     """
 
