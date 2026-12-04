@@ -55,9 +55,10 @@ final class CaptureTests: XCTestCase {
         return o
     }
 
-    private func phone(free: Int64 = 64_000_000_000, camera: CaptureLens? = .front) -> DirectoryCaptureProvider {
+    private func phone(free: Int64 = 64_000_000_000, camera: CaptureLens? = .front, preview: Bool = true) -> DirectoryCaptureProvider {
         DirectoryCaptureProvider(
-            template: template, root: root.appendingPathComponent(".sc-captures"), device: Fixture.device, camera: camera, freeBytes: free)
+            template: template, root: root.appendingPathComponent(".sc-captures"), device: Fixture.device, camera: camera, freeBytes: free,
+            preview: preview)
     }
 
     private func serve(_ captures: DirectoryCaptureProvider, clock: @escaping @Sendable () -> Int64 = HostClock.nowNs) async throws
@@ -115,7 +116,7 @@ final class CaptureTests: XCTestCase {
         let (server, port) = try await serve(captures)
         let client = try await Fixture.connect(port, options: mac())
         let features = await client.peer.features
-        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock])
+        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock, LinkFeature.capturePreview])
         await client.close()
         await server.stop()
 
@@ -313,4 +314,146 @@ final class CaptureTests: XCTestCase {
         XCTAssertEqual(third, ["v": "1", "id": Fixture.device.serviceID])
         await server.stop()
     }
+
+    // MARK: - Feature "capture_preview" (ADR-088)
+
+    func testPreviewFramesComeWithAGrowingSeqBesideACapture() async throws {
+        let captures = phone()
+        let (server, port) = try await serve(captures)
+        let control = try await Fixture.connect(port, options: mac())
+        let viewer = try await Fixture.connect(port, options: mac())
+        _ = try await control.capArm(session: Self.session, mic: true, camera: .front)
+        var seqs: [Int64] = []
+        var since: Int64?
+        for _ in 0..<4 {
+            let f = try await viewer.capPreview(sinceSeq: since)
+            XCTAssertEqual(Array(f.jpeg.prefix(2)), [0xFF, 0xD8], "a JPEG")
+            XCTAssertLessThanOrEqual(f.jpeg.count, CapturePreviewLimits.maxJPEGBytes)
+            XCTAssertLessThanOrEqual(max(f.width, f.height), CapturePreviewLimits.maxLongSide)
+            XCTAssertEqual(f.mirrored, true, "the front camera")
+            seqs.append(f.seq)
+            since = f.seq
+        }
+        XCTAssertEqual(seqs, seqs.sorted())
+        XCTAssertEqual(Set(seqs).count, 4)
+        let state = try await control.capStart(session: Self.session, startMacNs: 1_000)
+        XCTAssertEqual(state, .recording)
+        let during = try await viewer.capPreview(sinceSeq: since)
+        XCTAssertGreaterThan(during.seq, since ?? 0)
+        await viewer.close()
+        await control.close()
+        await server.stop()
+    }
+
+    func testPreviewIsNotReadyWithoutACameraOrOutsideTheMode() async throws {
+        let captures = phone(camera: nil)
+        let (server, port) = try await serve(captures)
+        let client = try await Fixture.connect(port, options: mac())
+        do {
+            _ = try await client.capPreview()
+            XCTFail("no camera offered")
+        } catch {
+            XCTAssertEqual(code(error), .notReady)
+        }
+        await client.close()
+        await server.stop()
+
+        let front = phone()
+        await front.setReady(false)
+        let (s2, p2) = try await serve(front)
+        let c2 = try await Fixture.connect(p2, options: mac())
+        do {
+            _ = try await c2.capPreview()
+            XCTFail("not in Record for this Mac")
+        } catch {
+            XCTAssertEqual(code(error), .notReady)
+        }
+        await c2.close()
+        await s2.stop()
+    }
+
+    /// A provider that implements nothing of the preview: the server does not list the feature,
+    /// answers a `cap_preview` sent anyway with `unknown_type`, and the default answers `not_ready`.
+    func testAProviderWithoutPreviewIsNotAskedAndItsDefaultIsNotReady() async throws {
+        let plain = NoPreviewProvider()
+        XCTAssertFalse(plain.offersPreview)
+        do {
+            _ = try await plain.preview(sinceSeq: nil, from: ConnectedPeer(role: "mac", app: "t"))
+            XCTFail("the default has no picture")
+        } catch let e as CaptureError {
+            XCTAssertEqual(e.code, .notReady)
+        }
+
+        let (server, port, _) = try await Fixture.server(DirectoryProjectProvider(root: root), capture: plain)
+        let client = try await Fixture.connect(port, options: mac())
+        let features = await client.peer.features
+        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock])
+        await client.close()
+
+        let nw = NWConnection(
+            to: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
+            using: LinkTLS.parameters(identity: LinkConstants.linkIdentity, key: Fixture.linkKey))
+        let conn = FramedConnection(nw)
+        try await conn.start(timeout: .seconds(5))
+        try await conn.send(.hello(Hello(id: 1, app: "raw")))
+        _ = try await RawPhone.message(conn)
+        try await conn.send(.capPreview(CapPreviewRequest(id: 2)))
+        guard case .error(let e) = try await RawPhone.message(conn) else { return XCTFail("an error") }
+        XCTAssertEqual(e.re, 2)
+        XCTAssertEqual(e.code, .unknownType)
+        conn.cancel()
+        await server.stop()
+    }
+
+    func testTheClientNeverAsksAPhoneWithoutTheFeature() async throws {
+        let captures = phone(preview: false)
+        let (server, port) = try await serve(captures)
+        let client = try await Fixture.connect(port, options: mac())
+        let features = await client.peer.features
+        XCTAssertFalse(features.contains(LinkFeature.capturePreview))
+        do {
+            _ = try await client.capPreview()
+            XCTFail("an older phone is not asked")
+        } catch {
+            XCTAssertEqual(code(error), .unknownType)
+        }
+        _ = try await client.capHello()
+        let log = await captures.log
+        XCTAssertEqual(log, ["cap_hello"], "the request never reached the phone")
+        await client.close()
+        await server.stop()
+
+        let raw = try await RawPhone()
+        async let accepted = raw.accept(features: [LinkFeature.capture, LinkFeature.clock])
+        let c2 = try await Fixture.connect(raw.port)
+        let conn = try await accepted
+        do {
+            _ = try await c2.capPreview(sinceSeq: 3)
+            XCTFail("not listed")
+        } catch {
+            XCTAssertEqual(code(error), .unknownType)
+        }
+        async let listed = c2.list()
+        guard case .list(let req) = try await RawPhone.message(conn) else { return XCTFail("the next request is the list, not a cap_preview") }
+        try await conn.send(.listOK(ListOK(re: req.id, projects: [])))
+        _ = try await listed
+        await c2.close()
+        conn.cancel()
+        raw.stop()
+    }
+}
+
+/// A capture provider written before ADR-088: it implements none of the preview.
+private struct NoPreviewProvider: CaptureProvider {
+    private func no() -> CaptureError { CaptureError(.notReady, "not in Record for this Mac") }
+    func hello(from peer: ConnectedPeer) async throws -> CaptureOffer { throw no() }
+    func arm(_ request: CapArmRequest, from peer: ConnectedPeer) async throws -> [CaptureTrackInfo] { throw no() }
+    func sync(_ request: CapSyncRequest, from peer: ConnectedPeer) async throws -> CaptureState { throw no() }
+    func start(_ request: CapStartRequest, from peer: ConnectedPeer) async throws -> CaptureState { throw no() }
+    func pause(_ request: CapPauseRequest, from peer: ConnectedPeer) async throws -> CaptureState { throw no() }
+    func resume(_ request: CapResumeRequest, from peer: ConnectedPeer) async throws -> CaptureState { throw no() }
+    func stop(_ request: CapStopRequest, from peer: ConnectedPeer) async throws -> CaptureStopResult { throw no() }
+    func cancel(_ request: CapCancelRequest, from peer: ConnectedPeer) async throws -> CaptureState { throw no() }
+    func status(from peer: ConnectedPeer) async throws -> CaptureStatusResult { throw no() }
+    func list(from peer: ConnectedPeer) async throws -> [CaptureSummary] { throw no() }
 }

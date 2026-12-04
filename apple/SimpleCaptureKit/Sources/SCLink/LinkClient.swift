@@ -546,6 +546,19 @@ public actor LinkClient {
         return m.captures
     }
 
+    /// `cap_preview` (ADR-088): the phone's newest camera picture. A phone that does not list
+    /// `capture_preview` is never asked: this throws `remote(.unknownType, …)` without sending.
+    /// Throws `remote(.notReady, …)` while the phone has no picture. Run it on a connection of its
+    /// own so it never holds up a capture command.
+    public func capPreview(sinceSeq: Int64? = nil) async throws -> CapPreviewOK {
+        guard peer.features.contains(LinkFeature.capturePreview) else {
+            throw LinkClientError.remote(.unknownType, "this device sends no camera preview")
+        }
+        let reply = try await request(timeout: options.requestTimeout) { .capPreview(CapPreviewRequest(id: $0, sinceSeq: sinceSeq)) }
+        guard case .capPreviewOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
     private func capOK(_ make: (Int64) -> Message) async throws -> CaptureState {
         let reply = try await request(timeout: options.requestTimeout, make)
         guard case .capOK(let m) = reply else { throw unexpected(reply) }

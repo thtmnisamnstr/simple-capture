@@ -3636,7 +3636,7 @@ they are not a substitute for an M1 run.
     chosen (with "Keep sharing" on, the default, it already runs). Not done: the Preview
     window's placeholder box for a phone camera (spec §1 "Preview"); placement keys still
     record (D7 `keys_without_camera`), but there is no box to drag until the phone's camera is
-    merged.
+    merged. (Done since in ADR-088: the bubble and a live low-rate picture.)
 - **Alternatives:** The phone's camera as an ADR-080 take (unlinked: later cuts to the screen
   would not follow, one clip per piece between pauses, its microphone plays only under its own
   clips); correcting drift after the recording (audio is placed by sample count, so it would mean
@@ -3649,7 +3649,8 @@ they are not a substitute for an M1 run.
   phone, with lip sync within a few milliseconds on a LAN. A late pause leaks media that is never
   played; a late resume or start loses up to the one-way delay at that edge. There is no live
   phone picture on the Mac while recording: the preview shows a placeholder and placement keys
-  still record (D7 `keys_without_camera`). Until the merge, the player shows no camera.
+  still record (D7 `keys_without_camera`). Until the merge, the player shows no camera. (ADR-088 adds the bubble, a
+  low-rate picture and the editor's stand-in.)
 
 ## ADR-087: One look with the phone app
 
@@ -3724,3 +3725,98 @@ they are not a substitute for an M1 run.
   the menu bar; while a menu is open its items have their keys, as in any menu. If the editor
   ever wants a key that is not a menu item, it adds it to `editorkeys.ts` and, to show it, to
   both menus' tables (`appmenu.rs` and `ui/tests/editor_menu.json`, which the tests keep equal).
+
+## ADR-088: A live picture of the phone's camera in the Mac's preview bubble
+
+- **Status:** Accepted (2026-12-04, owner request: "Can you make the Mac's preview show a box for
+  the phone's camera like it would a regular camera"). Completes what ADR-086 left out ("the
+  Preview window's placeholder box for a phone camera"). Protocol version stays 1; the new
+  request is optional and behind a feature. Provisional until the Feature 2 device gate.
+- **Context:** With a phone chosen as the camera (ADR-086) the Mac records no camera of its own,
+  so the Preview window had no bubble: placement keys still recorded (D7
+  `keys_without_camera`), but there was nothing to see, drag or resize until the phone's file was
+  merged after Stop. A phone used as an ordinary camera source (Continuity) always had a bubble.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes
+  for `cap_preview` and `cap_preview_ok`; `CaptureTests`: frames with a growing `seq` on a second
+  connection beside an armed and recording capture, `not_ready` without a camera or outside the
+  mode, a provider without the preview is not listed, answers `unknown_type` and its default is
+  `not_ready`, the client never sends `cap_preview` to a phone without `capture_preview`;
+  `CaptureLinkTests`: frames reach the app as `cap_preview` events and stop when the app says
+  off, an older phone is never asked and gives `cap_preview_none unsupported`, a lost phone gives
+  `offline`). `cargo test -p simple-capture-app` (`phone_cam::tests::*`: the placeholder, decoding
+  and flipping a mirrored picture, live/stale/lost; `stage::phone_tests::*`: the bubble for a
+  phone camera has a Mac camera's rectangle and is filled by the placeholder or the picture;
+  `link::mac::capture_lines::the_preview_asks_for_pictures_only_while_shown`,
+  `pictures_reach_the_preview_and_a_lost_phone_shows_the_placeholder`; with the release helper
+  built, `link::loopback::a_phone_records_for_a_recording_and_lands_in_it` also gets two pictures
+  from `sc-link-fixture --capture` through `sc-companion`). `cargo test -p
+  simple-capture-player --test remote_capture` (`a_stand_in_shows_the_phone_camera_until_the_merge
+  _and_follows_its_keys`). `pnpm --dir ui test` (`tests/capture.test.ts`: the bubble rule and its
+  words). Device checks: docs/MANUAL_TEST.md CP12 to CP15.
+- **Decision:**
+  - **Protocol (feature `capture_preview`).** `cap_preview{id, since_seq?}` →
+    `cap_preview_ok{re, seq, jpeg, width, height, mirrored?}`, or `error not_ready` while the
+    phone has no picture (not in "Record for this Mac", the camera not offered or not started).
+    `jpeg` is the JPEG's bytes in standard base64 inside the JSON (Swift's `JSONEncoder` writes
+    `Data` that way), not a data frame: a frame is at most 256 KiB (`CapturePreviewLimits.
+    maxJPEGBytes`, about 340 KiB of base64, far under the 1 MiB JSON frame limit), so one JSON
+    reply keeps the client's one-request-one-reply matching by `re` with no stream state, and the
+    helper hands the same base64 string to the app on stdout without re-encoding. `get`'s
+    `get_ok` + data frames + `get_end` exist for files of any size; a preview frame is not one.
+    `seq` grows with every new picture; `since_seq` is the one the Mac has, and a phone without a
+    newer picture may wait up to 500 ms before answering with what it has. A server lists
+    `capture_preview` in `hello_ok.features` only when its `CaptureProvider.offersPreview` is
+    true, and the Mac's `LinkClient.capPreview` throws `unknown_type` without sending to a phone
+    that does not list it, so older phones are never asked. `CaptureProvider` gains `var
+    offersPreview: Bool` (default `false`) and `func preview(sinceSeq:from:) async throws ->
+    CapturePreviewFrame` (default: throws `CaptureError(.notReady, …)`), so the iPhone app
+    compiles unchanged until it implements them. A request that names no session takes no
+    `capture:` key, so it runs on its own connection beside the capture.
+  - **What the phone sends.** At most 320 px on the long side, upright as the recorded file
+    plays, JPEG quality around 0.6, about 4 a second (the Mac asks every 250 ms and never faster;
+    a phone may answer the same picture again or wait for the next). `mirrored: true` when the
+    picture is the front camera's selfie view (flipped compared with the file); the Mac flips it
+    back and applies its own mirror setting, as for its cameras. The phone keeps serving pictures
+    while it records, below the recording in priority.
+  - **On the Mac.** The helper runs one `CapturePreview` per phone (`cap_preview{device, on}`) on
+    a connection of its own, apart from the capture link, so a picture never delays an arm,
+    start, pause or stop. It emits `cap_preview{device, seq, jpeg, width, height, mirrored}` for
+    each new picture and `cap_preview_none{device, reason}` (`not_ready`, `unsupported`,
+    `offline`) once per change; after `not_ready` it asks again in 1 s, an older phone again in
+    30 s (in case its app was updated), a lost one at the capture link's reconnect pace. The app
+    asks for pictures only while the Preview window shows a phone camera's bubble (shown, a phone
+    chosen as the camera, the camera not the main source) and says off when it hides, keeps the
+    newest picture per phone in memory, and draws it through the same camera layer as a Mac
+    camera (`stage::camera_layer`), so the bubble's shape, size, corners, border, shadow, handles,
+    drag, resize, wheel zoom and recorded keys (`camera_key_live`, overlay `cam0` → track
+    `camera`) are those of a regular camera before and during the recording. A picture older than
+    2 s, a `cap_preview_none` or a lost phone brings back the placeholder: a square neutral fill
+    (#3a3a3c) with a phone glyph, cropped by the bubble's shape, and over it the words
+    "<iPhone> camera" (and "No picture", with the glyph struck through, while the phone is lost),
+    never an empty hole. The page learns which from `stage-phone{name, picture, lost}`.
+  - **Editor before the merge.** While a recording's phone camera is `pending` and its track is
+    not in the project (D9's Reload path), the editor's timeline draws a stand-in in its place:
+    the phone's last picture, else the placeholder, placed by `cam0`'s keys
+    (`TimelineVideo::set_camera_stand_in`), so the bubble shows and can be dragged
+    (`set_camera_key`). Exports never draw it; once merged, the phone's own frames win.
+  - **Why it is not a quality stream.** The recording is still the phone's own file, copied and
+    merged after Stop (ADR-086); the picture only lets the person see and place the bubble. A
+    320 px JPEG (10 to 25 KB) at 4 fps is about 50 to 130 KB/s with base64 on the local
+    network, cheap for the phone while it records 1080p, and needs no codec, jitter buffer or
+    clock alignment.
+  - **Privacy.** Pictures travel only over the paired, encrypted device link on the local
+    network, are kept in memory for the bubble and the editor's stand-in, and are never written to
+    disk, logged or sent to a page as an event (the page gets only `stage-phone`'s three fields;
+    the native renderer draws the picture).
+- **Alternatives:** A data frame after `cap_preview_ok` (as `get` streams files): needs a second
+  read per request and a stream state in the client and helper for no gain at this size. A video
+  stream (HEVC over the link): far more code on both sides and battery on the phone, for a
+  picture that only places a bubble. Drawing the picture in the page (`<img>` in the bubble's
+  box): the border, shadow and mirror would be a second copy of the compositor's, and the native
+  Preview draws under the page. A placeholder only: the owner asked for it to look like a camera.
+- **Consequences:** With a phone chosen as the camera the Preview window shows a bubble that
+  looks and moves like a regular camera's, with a live low-rate picture once the iPhone app
+  implements `cap_preview` (until then, and for older phones, the placeholder). The picture lags
+  the phone by up to about 250 ms plus the link's delay. The editor shows the bubble between Stop
+  and the merge. A recording started with "Record without <iPhone>" still shows the phone's
+  bubble in the Preview window, because the choice stays in the settings.

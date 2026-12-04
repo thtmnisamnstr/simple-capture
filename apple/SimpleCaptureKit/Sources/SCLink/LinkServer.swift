@@ -638,9 +638,11 @@ actor ServerSession {
             }
         case .capHello, .capArm, .capSync, .capStart, .capPause, .capResume, .capStop, .capCancel, .capStatus, .capList:
             try await handleCapture(message)
+        case .capPreview(let m):
+            try await handlePreview(m)
         case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .pairKeyOK, .error, .exportsOK, .putBeginOK, .putOK,
             .putEndOK, .putCommitOK, .putCancelOK, .remoteStateOK, .remoteActionOK, .remoteSourcesOK, .capHelloOK, .capArmOK, .capOK,
-            .capStopOK, .capStatusOK, .capListOK:
+            .capStopOK, .capStatusOK, .capListOK, .capPreviewOK:
             break
         }
     }
@@ -711,12 +713,36 @@ actor ServerSession {
         }
     }
 
+    /// `cap_preview` (ADR-088): `unknown_type` unless the capture provider offers it. It names no
+    /// session, so it takes no key and runs beside a capture on another connection.
+    private func handlePreview(_ m: CapPreviewRequest) async throws {
+        guard try await normalMode(m.id), let capture = try await feature(capture?.offersPreview == true ? capture : nil, m.id, CapPreviewRequest.t),
+            let client
+        else { return }
+        do {
+            let f = try await capture.preview(sinceSeq: m.sinceSeq, from: client)
+            guard f.jpeg.count <= CapturePreviewLimits.maxJPEGBytes else {
+                return try await fail(m.id, .internal, "the preview frame is too large")
+            }
+            try await send(
+                .capPreviewOK(CapPreviewOK(re: m.id, seq: f.seq, jpeg: f.jpeg, width: f.width, height: f.height, mirrored: f.mirrored)))
+        } catch let e as LinkTransportError {
+            throw e
+        } catch {
+            try await fail(m.id, Self.code(error), Self.message(error))
+        }
+    }
+
     /// `hello_ok.features`: the ADR-074 features this server was given, `remote` while its
-    /// provider is enabled, and `capture` and `clock` with a capture provider.
+    /// provider is enabled, `capture` and `clock` with a capture provider, and `capture_preview`
+    /// when that provider offers it (ADR-088).
     private func features() async -> [String] {
         var out = (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
         if let remote, await remote.isEnabled() { out.append(LinkFeature.remote) }
-        if capture != nil { out += [LinkFeature.capture, LinkFeature.clock] }
+        if let capture {
+            out += [LinkFeature.capture, LinkFeature.clock]
+            if capture.offersPreview { out.append(LinkFeature.capturePreview) }
+        }
         return out
     }
 

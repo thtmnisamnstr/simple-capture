@@ -26,6 +26,7 @@ mod live;
 mod meter;
 #[cfg(target_os = "macos")]
 mod objc;
+mod phone_cam;
 mod preview;
 mod protocol;
 mod remote;

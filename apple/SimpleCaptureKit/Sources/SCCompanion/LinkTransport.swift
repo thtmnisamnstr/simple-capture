@@ -58,6 +58,9 @@ public protocol LinkConnection: Sendable {
     func capCancel(session: String) async throws -> CaptureState
     func capStatus() async throws -> CapStatusOK
     func capList() async throws -> [CaptureSummary]
+    /// Feature "capture_preview" (ADR-088): throws `remote(.unknownType, …)` without asking a
+    /// phone that does not list it.
+    func capPreview(sinceSeq: Int64?) async throws -> CapPreviewOK
 }
 
 /// A connection without the capture feature answers every capture request as an older phone
@@ -79,6 +82,7 @@ extension LinkConnection {
     public func capCancel(session: String) async throws -> CaptureState { throw noCapture }
     public func capStatus() async throws -> CapStatusOK { throw noCapture }
     public func capList() async throws -> [CaptureSummary] { throw noCapture }
+    public func capPreview(sinceSeq: Int64?) async throws -> CapPreviewOK { throw noCapture }
 }
 
 /// What the helper needs from the device link; tests swap in a fake.
@@ -188,4 +192,5 @@ struct ClientConnection: LinkConnection {
     func capCancel(session: String) async throws -> CaptureState { try await client.capCancel(session: session) }
     func capStatus() async throws -> CapStatusOK { try await client.capStatus() }
     func capList() async throws -> [CaptureSummary] { try await client.capList() }
+    func capPreview(sinceSeq: Int64?) async throws -> CapPreviewOK { try await client.capPreview(sinceSeq: sinceSeq) }
 }

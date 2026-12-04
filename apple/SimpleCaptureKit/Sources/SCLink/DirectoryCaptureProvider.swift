@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import SCLinkProtocol
 
 /// A canned phone in "Record for this Mac" (ADR-086), for tests and `sc-link-fixture --capture`:
@@ -8,7 +10,9 @@ import SCLinkProtocol
 /// It follows the rules the iPhone app's `MacCaptureSession` must: the session belongs to the
 /// device that armed it (the same device may arm again or take it over), a pause or resume at an
 /// instant it already has changes nothing, a stop or cancel of a capture already stopped answers
-/// as before, and arming needs 2 GB free with a camera and 500 MB without.
+/// as before, and arming needs 2 GB free with a camera and 500 MB without. With `preview` on
+/// (the default) it answers `cap_preview` (ADR-088) with a 320×180 JPEG of one colour that
+/// changes with each frame, mirrored for the front camera, while it offers a camera and is ready.
 public actor DirectoryCaptureProvider: CaptureProvider {
     public static let minFreeWithCamera: Int64 = 2_000_000_000
     public static let minFreeMicOnly: Int64 = 500_000_000
@@ -20,6 +24,8 @@ public actor DirectoryCaptureProvider: CaptureProvider {
     private let offerCamera: CaptureLens?
     private var freeBytes: Int64
     private var ready = true
+    public nonisolated let offersPreview: Bool
+    private var previewSeq: Int64 = 0
 
     private struct Current {
         var session: String
@@ -42,8 +48,10 @@ public actor DirectoryCaptureProvider: CaptureProvider {
     public private(set) var log: [String] = []
 
     public init(
-        template: URL, root: URL, device: DeviceInfo, mic: Bool = true, camera: CaptureLens? = .front, freeBytes: Int64 = 64_000_000_000
+        template: URL, root: URL, device: DeviceInfo, mic: Bool = true, camera: CaptureLens? = .front, freeBytes: Int64 = 64_000_000_000,
+        preview: Bool = true
     ) {
+        offersPreview = preview
         self.template = template
         self.root = root
         self.device = device
@@ -199,6 +207,34 @@ public actor DirectoryCaptureProvider: CaptureProvider {
                     merged: merged.contains(session)))
         }
         return out
+    }
+
+    /// `cap_preview`: a new frame on every request, so `seq` grows by one each time.
+    public func preview(sinceSeq: Int64?, from peer: ConnectedPeer) async throws -> CapturePreviewFrame {
+        log.append("cap_preview")
+        guard ready, offerCamera != nil else { throw CaptureError(.notReady, "the phone has no camera picture") }
+        previewSeq += 1
+        let (w, h) = (320, 180)
+        guard let jpeg = Self.jpeg(width: w, height: h, seq: previewSeq) else { throw CaptureError(.internal, "cannot encode the preview") }
+        return CapturePreviewFrame(seq: previewSeq, jpeg: jpeg, width: w, height: h, mirrored: offerCamera == .front)
+    }
+
+    /// A one-colour JPEG whose colour follows `seq`.
+    static func jpeg(width: Int, height: Int, seq: Int64) -> Data? {
+        guard
+            let ctx = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        let g = CGFloat(seq % 8) / 7
+        ctx.setFillColor(CGColor(red: 0.8, green: g, blue: 0.2, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = ctx.makeImage() else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     // MARK: - Internals

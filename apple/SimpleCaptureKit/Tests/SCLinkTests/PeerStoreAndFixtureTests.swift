@@ -126,7 +126,7 @@ final class FixtureBinaryTests: XCTestCase {
         options.identity = DeviceInfo(deviceID: "8d0f6c1e00000000000000000000aaaa", deviceName: "Mac", model: "Mac", app: "t", role: "mac")
         let client = try await Fixture.connect(port, options: options)
         let features = await client.peer.features
-        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock])
+        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock, LinkFeature.capturePreview])
         let hello = try await client.capHello()
         XCTAssertTrue(hello.mic)
         XCTAssertNil(hello.camera)
