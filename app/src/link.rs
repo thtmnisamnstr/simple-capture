@@ -1663,7 +1663,9 @@ mod mac {
             }
         }
 
-        fn link() -> (Arc<Link>, Receiver<Cmd>, Arc<Mutex<Vec<Value>>>, Lib) {
+        type Asked = Arc<Mutex<Vec<Value>>>;
+
+        fn link() -> (Arc<Link>, Receiver<Cmd>, Asked, Lib) {
             let lib =
                 Lib(std::env::temp_dir().join(format!("sc-remote-{}", sc_core::ids::new_id())));
             let asked = Arc::new(Mutex::new(Vec::new()));
