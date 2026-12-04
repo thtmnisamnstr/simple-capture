@@ -166,11 +166,19 @@ fn each_camera_clip_shows_its_own_camera_at_its_own_time() {
     let (dir, p, doc) = setup();
     let doc = add_take(&doc, &p, "camera-2", 200, 100, 400);
     let doc = add_take(&doc, &p, "camera-3", 600, 0, 200);
-    let mut v = TimelineVideo::open(&p, dir.path(), Arc::new(SctrkDecoder), doc.clone())
-        .expect("open");
-    assert_eq!(camera_at(&mut v, 100), Some((10, 100)), "the recording's camera");
+    let mut v =
+        TimelineVideo::open(&p, dir.path(), Arc::new(SctrkDecoder), doc.clone()).expect("open");
+    assert_eq!(
+        camera_at(&mut v, 100),
+        Some((10, 100)),
+        "the recording's camera"
+    );
     assert_eq!(camera_at(&mut v, 250), Some((20, 150)), "take 2, 50 ms in");
-    assert_eq!(camera_at(&mut v, 550), Some((10, 550)), "back to the recording");
+    assert_eq!(
+        camera_at(&mut v, 550),
+        Some((10, 550)),
+        "back to the recording"
+    );
     assert_eq!(camera_at(&mut v, 700), Some((30, 100)), "take 3");
     assert_eq!(camera_at(&mut v, 900), Some((10, 900)));
     let c = v
@@ -220,14 +228,22 @@ fn a_take_mic_plays_only_under_its_own_clips() {
     let out = heard(&mut a, 1000);
     let at = |ms: i64| out[(ms * 48) as usize];
     let near = |got: f32, want: f32| (got - want).abs() < 1e-4;
-    assert!(near(at(100), 100.0 * 48.0 / 1e6), "the recording's mic: {}", at(100));
+    assert!(
+        near(at(100), 100.0 * 48.0 / 1e6),
+        "the recording's mic: {}",
+        at(100)
+    );
     assert!(
         near(at(250), 0.2 + 150.0 * 48.0 / 1e6),
         "take 2's mic alone at its own time: {}",
         at(250)
     );
     assert!(near(at(550), 550.0 * 48.0 / 1e6), "back: {}", at(550));
-    assert!(near(at(700), 0.4 + 100.0 * 48.0 / 1e6), "take 3: {}", at(700));
+    assert!(
+        near(at(700), 0.4 + 100.0 * 48.0 / 1e6),
+        "take 3: {}",
+        at(700)
+    );
     assert!(near(at(900), 900.0 * 48.0 / 1e6), "{}", at(900));
 }
 
@@ -243,7 +259,10 @@ fn take_mics_stay_silent_while_the_camera_is_linked() {
     );
     let out = heard(&mut a, 500);
     let v = out[(300 * 48) as usize];
-    assert!((v - 300.0 * 48.0 / 1e6).abs() < 1e-4, "only the recording's mic: {v}");
+    assert!(
+        (v - 300.0 * 48.0 / 1e6).abs() < 1e-4,
+        "only the recording's mic: {v}"
+    );
 }
 
 #[test]

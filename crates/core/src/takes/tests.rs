@@ -113,10 +113,16 @@ fn a_take_over_the_middle_cuts_the_recorded_camera_around_it() {
         ]
     );
     let o = &d.camera_layout.overlays[1];
-    assert_eq!((o.id.as_str(), o.track_id.as_str()), ("camera-2", "camera-2"));
+    assert_eq!(
+        (o.id.as_str(), o.track_id.as_str()),
+        ("camera-2", "camera-2")
+    );
     assert_eq!(o.keyframes.len(), 1);
     assert_eq!(o.keyframes[0].t_rec_ns, 0);
-    assert_eq!(o.keyframes[0].center_norm.x, 0.1, "placed like the camera it covers");
+    assert_eq!(
+        o.keyframes[0].center_norm.x, 0.1,
+        "placed like the camera it covers"
+    );
 }
 
 #[test]
@@ -141,10 +147,19 @@ fn a_take_in_a_project_without_a_camera_starts_the_camera_lane() {
 fn a_take_is_cut_at_the_end_of_the_timeline_and_refused_past_it() {
     let l = lim(&[("camera-2", 30 * S)]);
     let d = add(&doc(true), "camera-2", 15 * S, 0, 30 * S, &l).expect("add");
-    assert_eq!(lane(&d).last(), Some(&(15 * S, 20 * S, Some("camera-2"), 0, 5 * S)));
+    assert_eq!(
+        lane(&d).last(),
+        Some(&(15 * S, 20 * S, Some("camera-2"), 0, 5 * S))
+    );
     assert!(add(&doc(true), "camera-2", 20 * S, 0, 3 * S, &l).is_err());
-    assert!(add(&doc(true), "camera-9", 0, 0, 3 * S, &l).is_err(), "not a take");
-    assert!(add(&doc(true), "camera-2", 0, 0, S / 1000, &l).is_err(), "too short");
+    assert!(
+        add(&doc(true), "camera-9", 0, 0, 3 * S, &l).is_err(),
+        "not a take"
+    );
+    assert!(
+        add(&doc(true), "camera-2", 0, 0, S / 1000, &l).is_err(),
+        "too short"
+    );
 }
 
 #[test]
@@ -219,7 +234,10 @@ fn take_clips_split_slide_trim_speed_duplicate_and_delete_like_camera_clips() {
         &l,
     )
     .expect("duplicate");
-    assert_eq!(lane(&d)[2], (11 * S, 15 * S, Some("camera-2"), 2 * S, 6 * S));
+    assert_eq!(
+        lane(&d)[2],
+        (11 * S, 15 * S, Some("camera-2"), 2 * S, 6 * S)
+    );
     let d = apply(
         &d,
         &EditOp::SetSpeed {
@@ -381,13 +399,29 @@ fn importing_moves_the_files_under_fresh_ids_and_marks_the_tracks() {
     let got = import_take(&mut p, &s.0, &take).expect("import");
     assert_eq!(got.camera_track, "camera-2");
     assert_eq!(got.mic_track.as_deref(), Some("mic-3"));
-    let cam = p.recording.tracks.iter().find(|t| t.id == "camera-2").expect("cam");
+    let cam = p
+        .recording
+        .tracks
+        .iter()
+        .find(|t| t.id == "camera-2")
+        .expect("cam");
     assert_eq!(cam.file, "tracks/camera-2.mov");
     assert_eq!(cam.take.as_deref(), Some("camera-2"));
-    let mic = p.recording.tracks.iter().find(|t| t.id == "mic-3").expect("mic");
-    assert_eq!((mic.file.as_str(), mic.take.as_deref()), ("tracks/mic-3.mov", Some("camera-2")));
+    let mic = p
+        .recording
+        .tracks
+        .iter()
+        .find(|t| t.id == "mic-3")
+        .expect("mic");
+    assert_eq!(
+        (mic.file.as_str(), mic.take.as_deref()),
+        ("tracks/mic-3.mov", Some("camera-2"))
+    );
     assert_eq!(mic.first_sample_offset_ns, 10_000_000);
-    assert_eq!(std::fs::read(s.0.join("tracks/camera-2.mov")).expect("moved"), b"camera");
+    assert_eq!(
+        std::fs::read(s.0.join("tracks/camera-2.mov")).expect("moved"),
+        b"camera"
+    );
     assert!(!take.camera_from.exists());
     let l = Limits::of(&p, 60 * S);
     assert_eq!(l.takes.get("camera-2"), Some(&(4 * S)));
@@ -450,7 +484,9 @@ fn a_camera_only_recording_becomes_a_take() {
     let rec = s.0.join("take.sc");
     std::fs::create_dir_all(rec.join("tracks")).expect("rec");
     let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example");
-    p.recording.tracks.retain(|t| t.id == "screen-0" || t.id == "mic");
+    p.recording
+        .tracks
+        .retain(|t| t.id == "screen-0" || t.id == "mic");
     p.recording.screen.segments.truncate(1);
     p.recording.screen.segments[0].source = SourceDescriptor::Camera {
         device_id: "cam-1".into(),
@@ -465,7 +501,10 @@ fn a_camera_only_recording_becomes_a_take() {
         Some("cam-1")
     );
     assert_eq!(take.camera_from, rec.join("tracks/screen-000.mov"));
-    assert_eq!(take.mic.as_ref().map(|m| m.1.clone()), Some(rec.join("tracks/mic.mov")));
+    assert_eq!(
+        take.mic.as_ref().map(|m| m.1.clone()),
+        Some(rec.join("tracks/mic.mov"))
+    );
     assert_eq!((take.t0_rec_ns, take.end_rec_ns), (0, 60_100_000_000));
 }
 

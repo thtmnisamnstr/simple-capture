@@ -12,6 +12,8 @@
     locate,
     newRedaction,
     onTimeline,
+    overlayAt,
+    takeIds,
     recSpan,
     starts,
     type Redaction,
@@ -33,6 +35,7 @@
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { CAPTIONS_BUTTON } from '../lib/captions.ts';
+  import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
   import { SHARE, appApi, folderName, shareAt } from '../lib/appinfo.ts';
   import {
     fontFaceCss,
@@ -80,6 +83,10 @@
   let silencePanel = $state(false);
   let captionsPanel = $state(false);
   const mac = hostOs() === 'macos';
+  let takePanel = $state(false);
+  let takeBusy = $state(false);
+  let takeThumbs = $state<Record<string, Thumbs>>({});
+  let takePeaks = $state<Record<string, Uint8Array>>({});
   let selectedBlur = $state<string | null>(null);
   let silenceMarks = $state<[number, number][]>([]);
 
@@ -116,7 +123,9 @@
   const st0 = $derived(starts(clips));
   const duration = $derived(st0[st0.length - 1] ?? 0);
   const fps = $derived(st?.fps ?? 30);
-  const overlay = $derived(doc?.camera_layout.overlays[0] ?? null);
+  const takes = $derived(st ? takeIds(st.tracks) : []);
+  const overlay = $derived(doc && st ? overlayAt(doc, st.tracks, Math.min(playhead, duration - 1), frame?.camera_overlay) : null);
+  const hasCamera = $derived(!!doc?.camera_layout.overlays.length);
   const linked = $derived(!doc?.camera_edl);
   const camClips = $derived(doc?.camera_edl?.clips ?? clips);
   const recNs = $derived(frame?.rec_ns ?? locate(clips, st0, Math.min(playhead, duration - 1))?.rec_ns ?? 0);
@@ -176,6 +185,8 @@
     range = null;
     thumbs = null;
     cameraThumbs = null;
+    takeThumbs = {};
+    takePeaks = {};
     peaks = null;
     micPeaks = null;
     systemPeaks = null;
@@ -210,6 +221,10 @@
       }
     };
     [peaks, micPeaks, systemPeaks] = await Promise.all([get('v1'), get('mic'), get('system')]);
+    const got = await Promise.all(takes.map(async (t) => [t, await get(`take-${encodeURIComponent(t)}`)] as const));
+    const next: Record<string, Uint8Array> = {};
+    for (const [t, p] of got) if (p) next[t] = p;
+    takePeaks = next;
   }
 
   $effect(() => {
@@ -223,7 +238,7 @@
       onEvent('editor-frame', isObject, (f) => (frame = f as unknown as EditorFrame)),
       onEvent('editor-media', isObject, (m) => {
         type Ready = { step_ms: number; count: number; w: number; h: number; ready: number[] };
-        const v = m as { peaks?: boolean; thumbs?: Ready; camera_thumbs?: Ready };
+        const v = m as { peaks?: boolean; thumbs?: Ready; camera_thumbs?: Ready; take_thumbs?: Ready & { take: string } };
         if (v.peaks) void loadPeaks();
         const merge = (had: Thumbs | null, t: Ready): Thumbs => {
           const ready = had && had.step_ms === t.step_ms ? new Set(had.ready) : new Set<number>();
@@ -232,6 +247,7 @@
         };
         if (v.thumbs) thumbs = merge(thumbs, v.thumbs);
         if (v.camera_thumbs) cameraThumbs = merge(cameraThumbs, v.camera_thumbs);
+        if (v.take_thumbs) takeThumbs = { ...takeThumbs, [v.take_thumbs.take]: merge(takeThumbs[v.take_thumbs.take] ?? null, v.take_thumbs) };
       }),
       onEvent('editor-open', isObject, () => void load()),
       onEvent('project-renamed', isObject, (r) => {
@@ -1054,6 +1070,7 @@
           tracks={st.tracks}
           {selected}
           recNs={camRecNs}
+          cameraOverlay={overlay}
           segmentId={frame?.segment ?? null}
           segmentCount={st.segments.length}
           canvasPx={frame?.canvas_px ?? { w: 1920, h: 1080 }}
@@ -1079,6 +1096,14 @@
   </main>
 
   <section class="bottom">
+    {#if takePanel}
+      <CameraTakePanel
+        {playhead}
+        onbusy={(b) => (takeBusy = b)}
+        onadded={() => void load()}
+        onclose={() => (takePanel = false)}
+      />
+    {/if}
     {#if silencePanel}
       <SilencePanel
         {revision}
@@ -1105,8 +1130,14 @@
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title="Paste at playhead (⌘V)">Paste</button>
       <button class="plain" onclick={addText} title="Add text at the playhead (T)"><span class="tglyph">T</span> Text</button>
       <button class="plain" onclick={addBlur} disabled={!doc} title="Hide part of the screen from the playhead (B)"><span class="tglyph">▦</span> Blur</button>
-      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false))} aria-expanded={silencePanel} disabled={!doc} title="Find the pauses and cut them out">Remove Silences…</button>
-      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false))} aria-expanded={captionsPanel} disabled={!doc} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
+      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
+      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
+      <button
+        class="plain"
+        onclick={() => ((takePanel = !takePanel), (silencePanel = false), (captionsPanel = false))}
+        aria-expanded={takePanel}
+        disabled={!doc || takeBusy}
+        title="Record yourself with the camera from the playhead while the video plays"><Icon name="camera" size={14} /> Record Camera…</button>
       <span class="spacer"></span>
       {#if range}<span class="badge">Range {formatTime(Math.abs(range[1] - range[0]))}</span>{/if}
       {#if selected.length}<span class="badge">{selected.length} selected</span>{/if}
@@ -1127,6 +1158,10 @@
           {clips}
           text={doc.text}
           keys={overlay?.keyframes ?? []}
+          keysSource={overlay && takes.includes(overlay.track_id) ? overlay.track_id : null}
+          {takes}
+          {takeThumbs}
+          {takePeaks}
           {playhead}
           {selected}
           {range}
@@ -1142,8 +1177,8 @@
           {thumbs}
           {cameraThumbs}
           {snapping}
-          peaks={overlay ? systemPeaks : peaks}
-          cameraClips={overlay ? camClips : null}
+          peaks={hasCamera ? systemPeaks : peaks}
+          cameraClips={hasCamera ? camClips : null}
           cameraPeaks={micPeaks}
           {linked}
           onlink={(l) => void setLinked(l)}

@@ -71,16 +71,29 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 /// timeline; a failed move puts back what was moved.
 pub fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<ImportedTake> {
     if take.camera.kind != TrackKind::Camera {
-        return Err(Error::Invalid("a take's picture must be a camera track".into()));
+        return Err(Error::Invalid(
+            "a take's picture must be a camera track".into(),
+        ));
     }
-    if take.mic.as_ref().is_some_and(|(m, _)| m.kind != TrackKind::Mic) {
-        return Err(Error::Invalid("a take's sound must be a microphone track".into()));
+    if take
+        .mic
+        .as_ref()
+        .is_some_and(|(m, _)| m.kind != TrackKind::Mic)
+    {
+        return Err(Error::Invalid(
+            "a take's sound must be a microphone track".into(),
+        ));
     }
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| Error::io_at(e, "create folder", &tracks))?;
     let cam_ext = ext_of(&take.camera_from);
     let cam_id = fresh_id(p, dir, "camera", &cam_ext, 2);
-    let mut plan = vec![(take.camera.clone(), take.camera_from.clone(), cam_id.clone(), cam_ext)];
+    let mut plan = vec![(
+        take.camera.clone(),
+        take.camera_from.clone(),
+        cam_id.clone(),
+        cam_ext,
+    )];
     if let Some((m, from)) = &take.mic {
         let ext = ext_of(from);
         let mut q = p.clone();
@@ -88,7 +101,12 @@ pub fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<Impo
             id: cam_id.clone(),
             ..take.camera.clone()
         });
-        plan.push((m.clone(), from.clone(), fresh_id(&q, dir, "mic", &ext, 2), ext));
+        plan.push((
+            m.clone(),
+            from.clone(),
+            fresh_id(&q, dir, "mic", &ext, 2),
+            ext,
+        ));
     }
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut added = Vec::new();

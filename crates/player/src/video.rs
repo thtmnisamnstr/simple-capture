@@ -126,6 +126,15 @@ impl TimelineVideo {
         })
     }
 
+    /// Takes up a project whose tracks changed (a camera take was added); cameras reopen when
+    /// next shown.
+    pub fn set_project(&mut self, project: &ProjectV1) {
+        if self.project.recording.tracks != project.recording.tracks {
+            self.project = project.clone();
+            self.cameras.clear();
+        }
+    }
+
     pub fn set_doc(&mut self, doc: Doc) {
         self.main_camera = main_camera_track(&self.project, &doc);
         self.starts = starts(&doc.edl);
@@ -229,8 +238,12 @@ impl TimelineVideo {
 
     fn camera_source(&mut self, track: &str) -> Result<Option<&mut TrackFrameSource>> {
         if !self.cameras.contains_key(track) {
-            let src =
-                TrackFrameSource::open(&self.project, &self.project_dir, self.decoder.clone(), track)?;
+            let src = TrackFrameSource::open(
+                &self.project,
+                &self.project_dir,
+                self.decoder.clone(),
+                track,
+            )?;
             self.cameras.insert(track.to_string(), src);
         }
         Ok(self.cameras.get_mut(track).and_then(Option::as_mut))

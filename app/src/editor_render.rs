@@ -89,7 +89,10 @@ pub fn render_loop(core: Weak<Core>) {
         };
         if let Some(doc) = snap.doc.clone() {
             match video.as_mut() {
-                Some((id, v)) if *id == snap.id => v.set_doc(doc),
+                Some((id, v)) if *id == snap.id => {
+                    v.set_project(&snap.project);
+                    v.set_doc(doc);
+                }
                 _ => {
                     video = match TimelineVideo::open(
                         &snap.project,
@@ -117,7 +120,7 @@ pub fn render_loop(core: Weak<Core>) {
                 .as_ref()
                 .map_or(snap.playhead, |p| p.now_tl());
             if now >= snap.duration {
-                let _ = core.editor_pause();
+                core.editor_reached_end();
                 tl = snap.duration;
             } else {
                 tl = now;

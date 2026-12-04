@@ -202,10 +202,16 @@ pub fn loudness_db(
     project: &ProjectV1,
     tracks: &[String],
 ) -> Result<Vec<f32>, String> {
-    Ok(window_peaks(core, dir, project, tracks, project.duration_ns().unwrap_or(0))?
-        .into_iter()
-        .map(|p| 20.0 * p.max(1e-6).log10())
-        .collect())
+    Ok(window_peaks(
+        core,
+        dir,
+        project,
+        tracks,
+        project.duration_ns().unwrap_or(0),
+    )?
+    .into_iter()
+    .map(|p| 20.0 * p.max(1e-6).log10())
+    .collect())
 }
 
 fn window_peaks(

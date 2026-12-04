@@ -117,11 +117,7 @@ impl TimelineAudio {
             .tracks
             .iter()
             .any(|t| LaneKind::Camera.plays(&t.kind) && t.take.is_none())
-            || doc
-                .camera_clips()
-                .clips
-                .iter()
-                .any(|c| c.source.is_some());
+            || doc.camera_clips().clips.iter().any(|c| c.source.is_some());
         let mut v = vec![LaneKind::Screen];
         if mic {
             v.push(LaneKind::Camera);

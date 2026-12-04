@@ -50,8 +50,18 @@
     linked = true,
     onlink,
     onslide,
+    takes = [],
+    takeThumbs = {},
+    takePeaks = {},
+    keysSource = null,
     height = $bindable(150),
   }: {
+    /** The camera takes' camera track ids, in order (ADR-080). */
+    takes?: string[];
+    takeThumbs?: Record<string, Thumbs>;
+    takePeaks?: Record<string, Uint8Array>;
+    /** Whose keyframes `keys` are: a take's camera track, or null for the recording's camera. */
+    keysSource?: string | null;
     cameraClips?: Clip[] | null;
     cameraPeaks?: Uint8Array | null;
     linked?: boolean;
@@ -151,10 +161,19 @@
   const failures = new Map<string, number>();
   let imageTick = $state(0);
 
-  function thumbImage(lane: Lane, i: number): HTMLImageElement | null {
-    const set = lane === 'camera' ? cameraThumbs : thumbs;
+  const TAKE_COLORS = ['rgba(175,82,222,0.34)', 'rgba(255,149,0,0.34)', 'rgba(255,45,85,0.30)', 'rgba(52,199,89,0.32)'];
+  const takeIndex = (src: string | null | undefined) => (src ? takes.indexOf(src) : -1);
+  const takeName = (src: string) => `Take ${takeIndex(src) + 1}`;
+
+  function thumbSet(lane: Lane, src?: string | null): Thumbs | null {
+    if (lane === 'camera' && src) return takeThumbs[src] ?? null;
+    return lane === 'camera' ? cameraThumbs : thumbs;
+  }
+
+  function thumbImage(lane: Lane, i: number, src?: string | null): HTMLImageElement | null {
+    const set = thumbSet(lane, src);
     if (!set || !set.ready.has(i)) return null;
-    const key = `${lane}:${set.step_ms}:${i}`;
+    const key = `${lane}:${src ?? ''}:${set.step_ms}:${i}`;
     let img = images.get(key);
     if (!img) {
       img = new Image();
@@ -167,7 +186,10 @@
           setTimeout(() => imageTick++, 500);
         }
       };
-      img.src = `${scUrl(lane === 'camera' ? 'cthumb' : 'thumb')}/${set.step_ms}/${i}.png`;
+      img.src =
+        lane === 'camera' && src
+          ? `${scUrl('kthumb')}/${encodeURIComponent(src)}/${set.step_ms}/${i}.png`
+          : `${scUrl(lane === 'camera' ? 'cthumb' : 'thumb')}/${set.step_ms}/${i}.png`;
       images.set(key, img);
     }
     return img.complete && img.naturalWidth > 0 ? img : null;
@@ -393,8 +415,12 @@
     return out;
   });
 
+  /** Clips of `list` that play `src` (null: the recording's own camera), others as gaps. */
+  const playingSrc = (list: Clip[], src: string | null) => list.map((c) => ((c.source ?? null) === src && !c.hidden ? c : { ...c, src_in_rec_ns: 0, src_out_rec_ns: 0 }));
   const keyMarks = $derived(
-    cameraClips ? keys.flatMap((k) => recToTl(cameraClips, camSt, k.t_rec_ns)) : keys.flatMap((k) => recToTl(clips, st, k.t_rec_ns)),
+    cameraClips
+      ? keys.flatMap((k) => recToTl(playingSrc(cameraClips, keysSource), camSt, k.t_rec_ns))
+      : keys.flatMap((k) => recToTl(clips, st, k.t_rec_ns)),
   );
 
   function draw() {
@@ -406,7 +432,6 @@
   function paint(cv: HTMLCanvasElement, lane: Lane, H: number) {
     const clips = laneClips(lane);
     const st = laneSt(lane);
-    const wave = lane === 'camera' ? cameraPeaks : peaks;
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, viewW);
     const pw = Math.round(w * dpr);
@@ -418,10 +443,12 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, H);
     const thumbH = 42;
-    const set = lane === 'camera' ? cameraThumbs : thumbs;
-    const tileW = set ? Math.max(24, (set.w / set.h) * thumbH) : 76;
     clips.forEach((c, i) => {
       if (c.hidden) return;
+      const src = lane === 'camera' ? (c.source ?? null) : null;
+      const set = thumbSet(lane, src);
+      const tileW = set ? Math.max(24, (set.w / set.h) * thumbH) : 76;
+      const wave = lane === 'camera' ? (src ? (takePeaks[src] ?? null) : cameraPeaks) : peaks;
       const x0 = x(st[i]) - scrollX;
       const x1 = x(Math.min(st[i + 1], lane === 'camera' ? duration : Infinity)) - scrollX;
       if (x1 < 0 || x0 > w || x1 <= x0) return;
@@ -429,14 +456,14 @@
       g.beginPath();
       g.roundRect(x0 + 1, 2, Math.max(1, x1 - x0 - 2), H - 4, 6);
       g.clip();
-      g.fillStyle = lane === 'camera' ? 'rgba(48,176,199,0.32)' : 'rgba(128,128,140,0.28)';
+      g.fillStyle = src ? TAKE_COLORS[Math.max(0, takeIndex(src)) % TAKE_COLORS.length] : lane === 'camera' ? 'rgba(48,176,199,0.32)' : 'rgba(128,128,140,0.28)';
       g.fillRect(x0, 0, x1 - x0, H);
       for (let tx = Math.max(x0, x0 + Math.floor((0 - x0) / tileW) * tileW); set && tx < Math.min(x1, w); tx += tileW) {
         const mid = st[i] + ((tx + tileW / 2 - x0) / pxPerSec) * NS;
         const loc = locate(clips, st, Math.min(mid, st[i + 1] - 1));
         if (!loc) continue;
         const idx = Math.min(set.count - 1, Math.max(0, Math.round(loc.rec_ns / (set.step_ms * 1e6))));
-        const img = thumbImage(lane, idx);
+        const img = thumbImage(lane, idx, src);
         if (img) g.drawImage(img, tx, 2, tileW, thumbH);
       }
       if (wave) {
@@ -466,7 +493,7 @@
   }
 
   $effect(() => {
-    void [clips, cameraClips, camCanvas, scrollX, viewW, pxPerSec, thumbs, cameraThumbs, peaks, cameraPeaks, imageTick];
+    void [clips, cameraClips, camCanvas, scrollX, viewW, pxPerSec, thumbs, cameraThumbs, peaks, cameraPeaks, imageTick, takes, takeThumbs, takePeaks];
     draw();
   });
 </script>
@@ -488,13 +515,14 @@
         style:width="{Math.max(2, x(e0) - x(s0))}px"
         role="button"
         tabindex="-1"
-        aria-label={c.hidden ? 'Gap' : `${lane === 'camera' ? 'Camera' : 'Screen'} clip ${i + 1}`}
+        aria-label={c.hidden ? 'Gap' : c.source ? `Camera ${takeName(c.source)} clip ${i + 1}` : `${lane === 'camera' ? 'Camera' : 'Screen'} clip ${i + 1}`}
         title={c.hidden ? 'Gap: nothing plays here. Delete it to close it up.' : undefined}
         onpointerdown={(e) => onClipDown(e, c, i, lane)}
       >
         {#if c.hidden}
           <span class="gaplabel">Gap</span>
         {:else}
+          {#if c.source}<span class="badge chip take">{takeName(c.source)}</span>{/if}
           {#if c.speed.num !== c.speed.den}<span class="badge chip">{speedLabel(c.speed)}</span>{/if}
           {#if c.muted}<span class="badge chip">Muted</span>{/if}
           <span class="edge l" role="presentation" onpointerdown={(e) => onEdgeDown(e, c, i, 'start', lane)}></span>

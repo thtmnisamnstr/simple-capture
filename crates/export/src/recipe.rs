@@ -111,7 +111,6 @@ pub fn default_out_path(project_dir: &Path) -> Result<PathBuf> {
     )))
 }
 
-
 /// One output frame of the edited timeline: background, screen segment, camera.
 pub struct FrameRenderer {
     video: TimelineVideo,

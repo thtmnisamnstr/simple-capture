@@ -161,8 +161,7 @@ pub(super) fn set_linked(d: &mut Doc, linked: bool, lim: &Limits) -> Result<()> 
         unlink(d, lim);
         return Ok(());
     }
-    if d
-        .camera_clips()
+    if d.camera_clips()
         .clips
         .iter()
         .any(|c| !c.hidden && c.source.is_some())
