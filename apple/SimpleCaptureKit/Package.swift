@@ -21,7 +21,7 @@ let package = Package(
         .testTarget(name: "SCLinkProtocolTests", dependencies: ["SCLinkProtocol"]),
         .testTarget(name: "SCLinkTests", dependencies: ["SCLink", "SCLinkProtocol", "sc-link-fixture"]),
         .testTarget(name: "SCSpeechTests", dependencies: ["SCSpeech"]),
-        .testTarget(name: "SCCompanionTests", dependencies: ["SCCompanion", "SCLink", "SCLinkProtocol", "SCSpeech"]),
+        .testTarget(name: "SCCompanionTests", dependencies: ["SCCompanion", "SCLink", "SCLinkProtocol", "SCSpeech", "sc-companion"]),
     ],
     swiftLanguageModes: [.v6]
 )

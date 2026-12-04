@@ -5,7 +5,7 @@
   import type { NoticeDto, RecordingState } from '../lib/types.ts';
   import { formatBytes, formatElapsed } from '../lib/format.ts';
   import { beginPick, showWindow } from '../lib/windows.ts';
-  import { call as appCall } from '../lib/appinfo.ts';
+  import { call as appCall, linkApi } from '../lib/appinfo.ts';
   import { isObject } from '../lib/guards.ts';
   import type { HealthDto } from '../lib/types.ts';
   import Icon from '../components/Icon.svelte';
@@ -68,6 +68,7 @@
   let error = $state<string | null>(null);
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
   let hint = $state<string | null>(null);
+  let remote = $state(false);
 
   const hints = $derived({
     grip: 'Drag to move this bar',
@@ -160,6 +161,9 @@
       onEvent('settings-changed', isObject, (st) => {
         debug = st.debug_overlay === true;
       }),
+      onEvent('remote-peer', isObject, (p) => {
+        remote = p.connected === true;
+      }),
       onEvent('notice', isNotice, (n) => {
         if (n.kind === 'source_lost') {
           sourceLost = true;
@@ -173,6 +177,10 @@
     api
       .getSettings()
       .then((st) => (debug = st.debug_overlay === true))
+      .catch(() => {});
+    linkApi
+      .status()
+      .then((s) => (remote = s.remote_connected === true))
       .catch(() => {});
     const tick = setInterval(() => {
       if (base.running && !paused) elapsed = base.ns + (performance.now() - base.at) * 1e6;
@@ -224,6 +232,9 @@
   </span>
   <span class="rec" class:live={live && !paused} aria-hidden="true"></span>
   <span class="timer" role="timer" aria-label="Elapsed">{formatElapsed(elapsed)}</span>
+  {#if remote}
+    <span class="remote" role="status" title="A paired phone is controlling this recording" aria-label="Remote: a paired phone is controlling this recording"><Icon name="phone" size={12} />Remote</span>
+  {/if}
   {#if micDb !== null && live && !paused}
     <span class="mic" role="meter" aria-label="Microphone level" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(micDb)}>
       {#each [-48, -36, -24, -12, -4] as step (step)}<i class:on={micDb >= step} class:hot={step === -4 && micDb >= step}></i>{/each}
@@ -344,6 +355,17 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.01em;
     min-width: 52px;
+  }
+  .remote {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
   }
   .mic {
     display: flex;

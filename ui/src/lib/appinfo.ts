@@ -217,6 +217,10 @@ export interface LinkSharing {
   error?: string | null;
   /** "Keep sharing while simple-capture is open" (ADR-078): remembered, on by default (ADR-081). */
   keep?: boolean;
+  /** "Let paired devices control recording" (ADR-085): remembered, on by default. */
+  remote?: boolean;
+  /** A paired phone follows the recorder now. */
+  remote_connected?: boolean;
 }
 export interface LinkState {
   available: boolean;
@@ -239,6 +243,8 @@ export interface LinkStatus {
   keep?: boolean;
   active?: boolean;
   browse?: LinkState['browse'];
+  remote?: boolean;
+  remote_connected?: boolean;
 }
 
 export const linkApi = {
@@ -254,6 +260,8 @@ export const linkApi = {
   serve: (on: boolean) => call<null>('link_serve', { on }),
   /** "Keep sharing while simple-capture is open": remembered across launches. */
   keep: (on: boolean) => call<null>('link_keep', { on }),
+  /** "Let paired devices control recording" (ADR-085): remembered across launches. */
+  remote: (on: boolean) => call<null>('link_remote', { on }),
   /** "Send Code with AirDrop…": the share menu for the shown code as a `.scpair` file. */
   shareCode: (at: SharePoint) => call<null>('link_share_code', { window: 'library', ...at }),
   projects: (device: string) => call<LinkListing<LinkProject> | LinkState>('link_projects', { device }),
@@ -278,6 +286,7 @@ export const YOUR_DEVICES = 'Your Devices';
 export const SEND_TO_PHONE = 'Send to Device…';
 export const COPY_HERE = 'Copy Here';
 export const SHARE_SWITCH = 'Let Other Devices Copy with This Mac';
+export const REMOTE_SWITCH = 'Let paired devices control recording';
 export const KEEP_SHARING = 'Keep sharing while simple-capture is open';
 export const PAIR_DEVICE = 'Show a Code…';
 export const ENTER_CODE = 'Enter a Code…';

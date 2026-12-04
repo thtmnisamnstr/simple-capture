@@ -11,6 +11,7 @@
     LOCAL_NETWORK_DENIED,
     PAIR_DEVICE,
     SHARE_SWITCH,
+    REMOTE_SWITCH,
     PAUSED,
     SEND_VIDEO,
     ALREADY_ON_MAC,
@@ -277,6 +278,10 @@
           <label class="share">
             <input type="checkbox" checked={!!sharing.keep} onchange={(e) => run(() => linkApi.keep((e.currentTarget as HTMLInputElement).checked))} />
             <span>{KEEP_SHARING}</span>
+          </label>
+          <label class="share">
+            <input type="checkbox" checked={sharing.remote !== false} onchange={(e) => run(() => linkApi.remote((e.currentTarget as HTMLInputElement).checked))} />
+            <span>{REMOTE_SWITCH}</span>
           </label>
         {/if}
         {#if sharing.error}<p class="caption bad" role="alert">{sharing.error}</p>{/if}

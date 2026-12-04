@@ -3314,7 +3314,14 @@ they are not a substitute for an M1 run.
   test -p simple-capture-core edit::tests` (`markers_in_cut_out_ranges_are_dropped`,
   `a_marker_at_a_pause_sits_on_the_cut_once`, `speed_is_applied_and_copies_show_each_marker`),
   `editor::tests::editor_markers_follow_the_edited_timeline`, `pnpm --dir ui test` (the `;`
-  and `'` jumps).
+  and `'` jumps). D3: `swift
+  test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes for the six remote
+  messages and the new codes, `RemoteTests` loopback). D4: `cargo test -p simple-capture-app`
+  (`remote::tests`, among them `the_remote_and_the_hotkeys_make_the_same_recorder_calls`;
+  `link::mac::remote_lines`), `RemoteBridgeTests` and
+  `LoopbackCompanionTests.testTheHelperBinaryBridgesAPhoneRemoteToItsStdio` (the built
+  `sc-companion` serving on 127.0.0.1, stdin scripted as the app, a `LinkClient` as the phone),
+  `pnpm --dir ui test` (the switch and the chip).
 - **Decision:**
   - **Markers in the project.** `recording.markers?: [{id, t_rec_ns, label?,
     source_device_id?}]`, ids `m1`, `m2`, … in the order placed, sorted by time, left out when
@@ -3352,6 +3359,47 @@ they are not a substitute for an M1 run.
     the tooltip and accessible name); `;` and `'` jump to the marker before and after the
     playhead, like ↑ and ↓ do for cuts. Also in D2: the recorder's Countdown option "None" reads
     "Off", as the iPhone app says.
+  - **The remote protocol (D3).** Feature `remote` in `hello_ok.features`, served by the Mac
+    (protocol version stays 1). `remote_state{id, since, wait_ms}` → `remote_state_ok{re, seq,
+    state}`, answered at once when `seq > since`, else held until the state changes or
+    `min(wait_ms, 20000)` ms pass (under the 30 s request and 45 s idle timeouts).
+    `remote_action{id, action, expect?, label?, source?}` → `remote_action_ok{re, seq, state,
+    pending}`. `remote_sources{id}` → `remote_sources_ok{re, sources: [{kind: "display", id,
+    name, current}], pick_on_mac}`. `state = {phase, countdown_left?, elapsed_ns, source_name?,
+    camera: {present, visible}, can: {record, pause, switch, camera, mark}, markers, error?}`;
+    `phase` is idle, countdown, recording, paused, stopping or failed; `action` is record, stop,
+    pause, resume, camera, mark or switch (`switch` without `source` opens the picker on the
+    Mac). New `LinkErrorCode`s `forbidden` and `no_space` (Feature 2). `LinkServer(remote:)`
+    takes a `RemoteControlProvider` (`isEnabled`, `allows(deviceID:)`, `state(since:waitMs:)`,
+    `action(_:from:)`, `sources`): `remote` is listed only while it is enabled; with none the
+    requests are `unknown_type` as on an older Mac; while off, or for a device the provider does
+    not allow, `forbidden`. The PeerStore check sits behind `allows` (the spec put it in
+    `ServerSession`, which has no PeerStore). The phone long-polls on one connection and sends
+    actions on another, since a connection carries one request at a time. `LinkFeature.clock`
+    and the ping times are left to Feature 2 (D6), which uses them.
+  - **The bridge (D4).** In the helper, `CompanionRemote` keeps the latest `(seq, state)` the
+    app pushed (`remote_state{seq, state}`; an older `seq` is ignored), wakes long polls, and
+    is enabled by `remote_enable{on}`. A phone's action or sources request becomes the event
+    `remote{id, action, device?, device_name?, expect?, label?, source?}` (`action: "sources"`
+    for `remote_sources`) and waits up to 5 s for `remote_done{id, ok, pending?, code?,
+    message?, sources?, pick_on_mac?}`; no answer is `internal` "the Mac app did not answer".
+    `remote_peer{connected}` reports a phone that long-polls (gone 3 s after its last poll
+    ends). In the app, `remote::answer` checks the phase (`record` needs idle; `stop`
+    countdown, recording or paused, so Stop during the countdown cancels it; `pause` recording;
+    `resume` paused; the rest recording or paused; a missing `expect` means the phase now, and
+    any mismatch is `changed` "the recorder is <phase> now"), refuses Record without a saved
+    source as `not_ready` "Choose what to record on the Mac first", then runs
+    `shortcuts::dispatch` on its own thread and waits 1.5 s: still running (a countdown, a
+    save) answers `pending: true`. The new state is pushed before `remote_done`, so the reply
+    carries it. `Core::emit` notes `recording-state`, `recording-paused`, `countdown`,
+    `settings-changed` and `recording-marked` and pokes a thread that works out
+    `Core::remote_snapshot` and sends it with the next `seq` (kept across helper restarts).
+    `source_name` is the display's name, "Part of <display>", "A window", "An app", "The picked
+    source" or "Camera"; a failed start shows `phase: "failed"` with its error until the next
+    start. "Let paired devices control recording" in Your Devices (`link_remote{on}`,
+    `remote_control` in `link-prefs.json`, which now keeps every choice when one changes) is on
+    by default and shown with the sharing switches; the bar shows a "Remote" chip while a phone
+    follows it.
   - **Owner decisions taken** (spec, "Decisions taken"): (1) remote control is on by default for
     paired devices, with a "Let paired devices control recording" toggle in Your Devices;
     (2) the remote is allowed for a device whose id is in the helper's PeerStore. This is best
