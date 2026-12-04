@@ -15,6 +15,9 @@ export interface Clip {
   speed: Speed;
   muted: boolean;
   hidden?: boolean;
+  /** On the camera lane, the camera take this clip plays (its camera track id); absent for the
+   *  recording's own camera (ADR-080). */
+  source?: string | null;
 }
 export interface CameraOverlay { id: string; track_id: string; keyframes: CameraKey[] }
 export interface AudioMixEntry { gain_db: number; muted: boolean }
@@ -43,7 +46,12 @@ export interface Doc {
   audio_mix: Record<string, AudioMixEntry>;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
-export interface EditorTrack { id: string; kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio' }
+export interface EditorTrack {
+  id: string;
+  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio';
+  /** The camera take this track belongs to (its camera track id). */
+  take?: string | null;
+}
 export interface EditorState {
   project_dir: string;
   title: string;
@@ -76,6 +84,7 @@ export interface EditorFrame {
   screen?: { x: number; y: number; w: number; h: number } | null;
   rec_ns: number;
   camera_rec_ns?: number | null;
+  camera_overlay?: string | null;
   segment?: string | null;
 }
 
@@ -102,7 +111,8 @@ export type EditOp =
   | { op: 'upsert_text'; item: TextItem }
   | { op: 'delete_text'; ids: string[] }
   | { op: 'upsert_redaction'; item: Redaction }
-  | { op: 'delete_redactions'; ids: string[] };
+  | { op: 'delete_redactions'; ids: string[] }
+  | { op: 'add_camera_take'; track_id: string; at_tl_ns: number; src_in_rec_ns: number; src_out_rec_ns: number; key?: CameraKey | null };
 
 export type RedactStyle = 'pixelate' | 'black';
 export interface Redaction {
@@ -216,7 +226,52 @@ export const editor = {
   rename: (title: string) => call<string>('rename', { title }),
   silences: (thresholdDb: number | null, minMs: number) =>
     call<Silences>('silences', { threshold_db: thresholdDb, min_ms: minMs }),
+  /** Starts the camera and microphone for a take at the playhead; resolves once they record. */
+  takeStart: (camera: string | null, mic: string | null) => call<{ at_tl_ns: number }>('take_start', { camera, mic }),
+  /** Plays the timeline from the take's start; `sound` plays it aloud (headphones). */
+  takeRoll: (sound: boolean) => call<void>('take_roll', { sound }),
+  takeStop: () => call<EditorState>('take_stop'),
+  takeCancel: () => call<void>('take_cancel'),
 };
+
+/** The camera tracks of the takes recorded in the editor, in the order they were added. */
+export function takeIds(tracks: EditorTrack[]): string[] {
+  return tracks.filter((t) => t.kind === 'camera' && t.take === t.id).map((t) => t.id);
+}
+
+/** "Take 1", "Take 2", … by the order the takes were added. */
+export function takeLabel(tracks: EditorTrack[], take: string): string {
+  const i = takeIds(tracks).indexOf(take);
+  return i < 0 ? 'Take' : `Take ${i + 1}`;
+}
+
+/** A track's name in the Audio list: a take's microphone says which take. */
+export function trackLabel(t: EditorTrack, tracks: EditorTrack[]): string {
+  return t.take ? `${takeLabel(tracks, t.take)} ${trackName(t.kind).toLowerCase()}` : trackName(t.kind);
+}
+
+/** The overlay of the recording's own camera: the first that is not a take's. */
+export function mainOverlay(doc: Doc, tracks: EditorTrack[]): CameraOverlay | null {
+  const takes = new Set(takeIds(tracks));
+  return doc.camera_layout.overlays.find((o) => !takes.has(o.track_id)) ?? null;
+}
+
+/** The overlay placing the camera shown at `tl`: the renderer's word for it when known, else
+ *  the overlay of the camera clip there, else the recording's own camera's. */
+export function overlayAt(doc: Doc, tracks: EditorTrack[], tl: number, shown?: string | null): CameraOverlay | null {
+  const overlays = doc.camera_layout.overlays;
+  if (shown) {
+    const o = overlays.find((x) => x.id === shown);
+    if (o) return o;
+  }
+  const cam = doc.camera_edl?.clips;
+  if (cam) {
+    const at = locate(cam, starts(cam), tl);
+    const src = at && !cam[at.index].hidden ? cam[at.index].source : null;
+    if (src) return overlays.find((o) => o.track_id === src) ?? null;
+  }
+  return mainOverlay(doc, tracks);
+}
 
 export interface Silences {
   ranges: [number, number][];

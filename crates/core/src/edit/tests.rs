@@ -12,6 +12,7 @@ fn clip(a: i64, b: i64) -> Clip {
         speed: Speed::ONE,
         muted: false,
         hidden: false,
+        source: None,
         extra: Extra::new(),
     }
 }
@@ -37,7 +38,10 @@ fn doc(clips: Vec<Clip>) -> Doc {
     Doc::of(&p)
 }
 
-const LIM: Limits = Limits { rec_len_ns: 60 * S };
+const LIM: Limits = Limits {
+    rec_len_ns: 60 * S,
+    takes: BTreeMap::new(),
+};
 
 fn ranges(d: &Doc) -> Vec<(i64, i64)> {
     d.edl
@@ -83,7 +87,7 @@ fn split_makes_two_clips_and_snaps_near_edges() {
             at_tl_ns: 4 * S,
             track: None,
         },
-        LIM,
+        &LIM,
     )
     .expect("split");
     assert_eq!(ranges(&d1), vec![(0, 4 * S), (4 * S, 10 * S)]);
@@ -94,7 +98,7 @@ fn split_makes_two_clips_and_snaps_near_edges() {
             at_tl_ns: 4 * S + 5_000_000,
             track: None,
         },
-        LIM,
+        &LIM,
     )
     .expect("snap");
     assert_eq!(ranges(&near), ranges(&d1));
@@ -115,7 +119,7 @@ fn ripple_delete_closes_the_gap_and_moves_text() {
             a_tl_ns: 3 * S,
             b_tl_ns: 6 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("delete");
     assert_eq!(ranges(&d1), vec![(0, 3 * S), (6 * S, 10 * S)]);
@@ -127,7 +131,7 @@ fn ripple_delete_closes_the_gap_and_moves_text() {
 fn deleting_clips_removes_them_in_any_order() {
     let d = doc(vec![clip(0, S), clip(S, 2 * S), clip(2 * S, 3 * S)]);
     let gone = ids(&d, &[2, 0]);
-    let d1 = apply(&d, &EditOp::DeleteClips { ids: gone }, LIM).expect("delete");
+    let d1 = apply(&d, &EditOp::DeleteClips { ids: gone }, &LIM).expect("delete");
     assert_eq!(ranges(&d1), vec![(S, 2 * S)]);
 }
 
@@ -144,7 +148,7 @@ fn cut_and_paste_moves_a_piece_with_its_text() {
             a_tl_ns: 2 * S,
             b_tl_ns: 4 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("cut");
     assert!(cut.text.is_empty());
@@ -154,7 +158,7 @@ fn cut_and_paste_moves_a_piece_with_its_text() {
             at_tl_ns: 6 * S,
             clipboard: cb,
         },
-        LIM,
+        &LIM,
     )
     .expect("paste");
     assert_eq!(
@@ -178,7 +182,7 @@ fn paste_shifts_text_that_starts_at_or_after_the_playhead() {
             at_tl_ns: 2 * S,
             clipboard: cb,
         },
-        LIM,
+        &LIM,
     )
     .expect("paste");
     assert_eq!(spans(&d1), vec![(S, 3 * S), (7 * S, 8 * S)]);
@@ -188,7 +192,7 @@ fn paste_shifts_text_that_starts_at_or_after_the_playhead() {
 #[test]
 fn duplicate_inserts_a_copy_after_the_clip() {
     let d = doc(vec![clip(0, 2 * S), clip(5 * S, 6 * S)]);
-    let d1 = apply(&d, &EditOp::Duplicate { ids: ids(&d, &[0]) }, LIM).expect("dup");
+    let d1 = apply(&d, &EditOp::Duplicate { ids: ids(&d, &[0]) }, &LIM).expect("dup");
     assert_eq!(ranges(&d1), vec![(0, 2 * S), (0, 2 * S), (5 * S, 6 * S)]);
     let all: std::collections::HashSet<_> = d1.edl.clips.iter().map(|c| &c.id).collect();
     assert_eq!(all.len(), 3);
@@ -201,15 +205,15 @@ fn the_last_clip_cannot_be_deleted() {
         a_tl_ns: 0,
         b_tl_ns: S,
     };
-    assert!(apply(&d, &all, LIM).is_err());
-    assert!(apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, LIM).is_err());
+    assert!(apply(&d, &all, &LIM).is_err());
+    assert!(apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, &LIM).is_err());
 }
 
 #[test]
 fn move_clip_reorders() {
     let d = doc(vec![clip(0, S), clip(S, 2 * S), clip(2 * S, 3 * S)]);
     let id = d.edl.clips[0].id.clone();
-    let d1 = apply(&d, &EditOp::MoveClip { id, to_index: 2 }, LIM).expect("move");
+    let d1 = apply(&d, &EditOp::MoveClip { id, to_index: 2 }, &LIM).expect("move");
     assert_eq!(ranges(&d1), vec![(S, 2 * S), (2 * S, 3 * S), (0, S)]);
 }
 
@@ -225,7 +229,7 @@ fn trim_start_and_end_ripple_text() {
             edge: Edge::Start,
             rec_ns: 3 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("trim start");
     assert_eq!(ranges(&d1)[0], (3 * S, 8 * S));
@@ -237,7 +241,7 @@ fn trim_start_and_end_ripple_text() {
             edge: Edge::End,
             rec_ns: 10 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("trim end out");
     assert_eq!(ranges(&d2)[0], (3 * S, 10 * S));
@@ -249,7 +253,7 @@ fn trim_start_and_end_ripple_text() {
             edge: Edge::Start,
             rec_ns: -5 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("clamp");
     assert_eq!(ranges(&d3)[0], (0, 10 * S));
@@ -260,7 +264,7 @@ fn trim_start_and_end_ripple_text() {
             edge: Edge::End,
             rec_ns: 99 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("clamp end");
     assert_eq!(ranges(&past_end)[1], (20 * S, LIM.rec_len_ns));
@@ -279,7 +283,7 @@ fn speed_changes_length_and_retimes_text() {
             ids: ids(&d, &[0]),
             speed: Speed { num: 2, den: 1 },
         },
-        LIM,
+        &LIM,
     )
     .expect("speed");
     assert_eq!(d1.duration(), 6 * S);
@@ -290,7 +294,7 @@ fn speed_changes_length_and_retimes_text() {
             ids: ids(&d, &[1]),
             speed: Speed { num: 1, den: 2 },
         },
-        LIM,
+        &LIM,
     )
     .expect("slow");
     assert_eq!(half.duration(), 12 * S);
@@ -302,7 +306,7 @@ fn speed_changes_length_and_retimes_text() {
                 ids: ids(&d, &[1]),
                 speed: Speed { num: 0, den: 1 },
             },
-            LIM
+            &LIM
         )
         .is_err()
     );
@@ -320,7 +324,7 @@ fn camera_keys_are_set_deleted_and_flattened() {
             overlay_id: "cam".into(),
             key: k.clone(),
         },
-        LIM,
+        &LIM,
     )
     .expect("key");
     assert_eq!(d1.camera_layout.overlays[0].keyframes.len(), 2);
@@ -330,7 +334,7 @@ fn camera_keys_are_set_deleted_and_flattened() {
             overlay_id: "cam".into(),
             t_rec_ns: 5 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("delete key");
     assert_eq!(d2.camera_layout.overlays[0].keyframes.len(), 1);
@@ -340,7 +344,7 @@ fn camera_keys_are_set_deleted_and_flattened() {
             overlay_id: "cam".into(),
             key: k,
         },
-        LIM,
+        &LIM,
     )
     .expect("static");
     let keys = &flat.camera_layout.overlays[0].keyframes;
@@ -354,7 +358,7 @@ fn camera_keys_are_set_deleted_and_flattened() {
             overlay_id: "cam".into(),
             t_rec_ns: 0,
         },
-        LIM,
+        &LIM,
     )
     .expect("keeps one");
     assert_eq!(last.camera_layout.overlays[0].keyframes.len(), 1);
@@ -370,7 +374,7 @@ fn history_undoes_redoes_and_coalesces() {
                 at_tl_ns: 5 * S,
                 track: None
             },
-            LIM,
+            &LIM,
             None
         )
         .expect("split")
@@ -383,7 +387,7 @@ fn history_undoes_redoes_and_coalesces() {
                 gain_db: g,
                 muted: false,
             },
-            LIM,
+            &LIM,
             Some("mic-gain"),
         )
         .expect("gain");
@@ -404,7 +408,7 @@ fn history_undoes_redoes_and_coalesces() {
                 at_tl_ns: 0,
                 track: None
             },
-            LIM,
+            &LIM,
             None
         )
         .expect("no-op")
@@ -521,7 +525,7 @@ fn random_edits_keep_invariants_and_undo_back_to_every_state() {
                 cb = copy_range(h.doc(), a, a + S);
             }
             let op = random_op(&mut r, h.doc(), &cb);
-            if let Ok(true) = h.apply(&op, LIM, None) {
+            if let Ok(true) = h.apply(&op, &LIM, None) {
                 check_invariants(h.doc());
                 seen.push(h.doc().clone());
             }
@@ -545,7 +549,7 @@ fn every_timeline_instant_maps_inside_its_clip() {
     let cb = copy_range(&d, 0, 3 * S);
     for _ in 0..40 {
         let op = random_op(&mut r, &d, &cb);
-        if let Ok(next) = apply(&d, &op, LIM) {
+        if let Ok(next) = apply(&d, &op, &LIM) {
             d = next;
         }
     }
@@ -591,7 +595,7 @@ fn delete_ranges_removes_several_spans_as_one_edit() {
             (4 * S, 5 * S + S / 2),
         ],
     };
-    let d1 = apply(&d, &op, LIM).expect("delete");
+    let d1 = apply(&d, &op, &LIM).expect("delete");
     assert_eq!(
         ranges(&d1),
         vec![(0, S), (2 * S, 3 * S), (11 * S / 2, 6 * S), (7 * S, 10 * S)]
@@ -601,7 +605,7 @@ fn delete_ranges_removes_several_spans_as_one_edit() {
     let all = EditOp::DeleteRanges {
         ranges: vec![(0, 5 * S), (5 * S, 10 * S)],
     };
-    assert!(apply(&d, &all, LIM).is_err());
+    assert!(apply(&d, &all, &LIM).is_err());
 }
 
 fn blur(id: &str, a: i64, b: i64) -> crate::project::Redaction {
@@ -628,7 +632,7 @@ fn blur_boxes_keep_their_recording_time_through_edits() {
         &EditOp::UpsertRedaction {
             item: blur("b", 6 * S, 8 * S),
         },
-        LIM,
+        &LIM,
     )
     .expect("add");
     let ops = [
@@ -643,10 +647,10 @@ fn blur_boxes_keep_their_recording_time_through_edits() {
     ];
     let mut e = d.clone();
     for op in &ops {
-        e = apply(&e, op, LIM).expect("edit");
+        e = apply(&e, op, &LIM).expect("edit");
     }
     let id = e.edl.clips[1].id.clone();
-    let e = apply(&e, &EditOp::MoveClip { id, to_index: 0 }, LIM).expect("move");
+    let e = apply(&e, &EditOp::MoveClip { id, to_index: 0 }, &LIM).expect("move");
     assert_eq!(
         (e.redactions[0].start_rec_ns, e.redactions[0].end_rec_ns),
         (6 * S, 8 * S)
@@ -656,7 +660,7 @@ fn blur_boxes_keep_their_recording_time_through_edits() {
         &EditOp::DeleteRedactions {
             ids: vec!["b".into()],
         },
-        LIM,
+        &LIM,
     )
     .expect("remove");
     assert!(gone.redactions.is_empty());
@@ -667,14 +671,14 @@ fn blur_boxes_are_checked_and_capped_at_eight_at_once() {
     let d = doc(vec![clip(0, 10 * S)]);
     let mut flat = blur("f", 0, S);
     flat.rect_norm.w = 0.0;
-    assert!(apply(&d, &EditOp::UpsertRedaction { item: flat }, LIM).is_err());
+    assert!(apply(&d, &EditOp::UpsertRedaction { item: flat }, &LIM).is_err());
     assert!(
         apply(
             &d,
             &EditOp::UpsertRedaction {
                 item: blur("s", S, S + S / 20)
             },
-            LIM
+            &LIM
         )
         .is_err()
     );
@@ -685,7 +689,7 @@ fn blur_boxes_are_checked_and_capped_at_eight_at_once() {
         w: 5.0,
         h: 0.9,
     };
-    let c = apply(&d, &EditOp::UpsertRedaction { item: wide }, LIM).expect("clamped");
+    let c = apply(&d, &EditOp::UpsertRedaction { item: wide }, &LIM).expect("clamped");
     let r = &c.redactions[0];
     assert_eq!((r.start_rec_ns, r.end_rec_ns), (0, 60 * S));
     assert!((r.rect_norm.x - 0.8).abs() < 1e-9 && (r.rect_norm.w - 0.2).abs() < 1e-9);
@@ -697,7 +701,7 @@ fn blur_boxes_are_checked_and_capped_at_eight_at_once() {
             &EditOp::UpsertRedaction {
                 item: blur(&format!("b{k}"), k * S / 10, 5 * S),
             },
-            LIM,
+            &LIM,
         )
         .expect("fits");
     }
@@ -707,7 +711,7 @@ fn blur_boxes_are_checked_and_capped_at_eight_at_once() {
             &EditOp::UpsertRedaction {
                 item: blur("ninth", 2 * S, 3 * S)
             },
-            LIM
+            &LIM
         )
         .is_err()
     );
@@ -717,13 +721,13 @@ fn blur_boxes_are_checked_and_capped_at_eight_at_once() {
             &EditOp::UpsertRedaction {
                 item: blur("later", 5 * S, 6 * S)
             },
-            LIM
+            &LIM
         )
         .is_ok()
     );
     let moved = blur("b0", 0, 4 * S);
     assert!(
-        apply(&e, &EditOp::UpsertRedaction { item: moved }, LIM).is_ok(),
+        apply(&e, &EditOp::UpsertRedaction { item: moved }, &LIM).is_ok(),
         "editing one of the eight"
     );
 }
@@ -740,7 +744,7 @@ fn shown(edl: &Edl) -> Vec<(i64, i64, i64)> {
 
 fn unlinked() -> Doc {
     let d = doc(vec![clip(0, 4 * S), clip(4 * S, 10 * S)]);
-    apply(&d, &EditOp::SetLinked { linked: false }, LIM).expect("unlink")
+    apply(&d, &EditOp::SetLinked { linked: false }, &LIM).expect("unlink")
 }
 
 fn cam_ids(d: &Doc) -> Vec<String> {
@@ -761,7 +765,7 @@ fn unlinking_gives_the_camera_its_own_copy_and_linking_drops_it() {
             .iter()
             .all(|c| d.edl.clips.iter().all(|s| s.id != c.id))
     );
-    let back = apply(&d, &EditOp::SetLinked { linked: true }, LIM).expect("link");
+    let back = apply(&d, &EditOp::SetLinked { linked: true }, &LIM).expect("link");
     assert!(back.linked());
     assert_eq!(ranges(&back), ranges(&d));
 }
@@ -770,19 +774,19 @@ fn unlinking_gives_the_camera_its_own_copy_and_linking_drops_it() {
 fn unlinking_needs_a_camera() {
     let mut d = doc(vec![clip(0, 4 * S)]);
     d.camera_layout.overlays.clear();
-    assert!(apply(&d, &EditOp::SetLinked { linked: false }, LIM).is_err());
+    assert!(apply(&d, &EditOp::SetLinked { linked: false }, &LIM).is_err());
 }
 
 #[test]
 fn deleting_a_camera_clip_leaves_a_gap_and_the_screen_alone() {
     let d = unlinked();
     let ids = vec![cam_ids(&d)[0].clone()];
-    let d1 = apply(&d, &EditOp::DeleteClips { ids }, LIM).expect("lift");
+    let d1 = apply(&d, &EditOp::DeleteClips { ids }, &LIM).expect("lift");
     assert_eq!(shown(&d1.edl), shown(&d.edl));
     assert_eq!(shown(d1.camera_clips()), vec![(4 * S, 10 * S, 4 * S)]);
     assert_eq!(d1.duration(), 10 * S);
     let gap = vec![cam_ids(&d1)[0].clone()];
-    let d2 = apply(&d1, &EditOp::DeleteClips { ids: gap }, LIM).expect("close");
+    let d2 = apply(&d1, &EditOp::DeleteClips { ids: gap }, &LIM).expect("close");
     assert_eq!(shown(d2.camera_clips()), vec![(0, 6 * S, 4 * S)]);
     assert_eq!(shown(&d2.edl), shown(&d.edl));
 }
@@ -791,7 +795,7 @@ fn deleting_a_camera_clip_leaves_a_gap_and_the_screen_alone() {
 fn a_screen_gap_deleted_takes_its_time_out_of_every_track() {
     let mut d = unlinked();
     d.text.push(TextItem::new(6 * S, 7 * S, "t"));
-    let d1 = apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, LIM).expect("lift");
+    let d1 = apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, &LIM).expect("lift");
     assert_eq!(shown(&d1.edl), vec![(4 * S, 10 * S, 4 * S)]);
     assert_eq!(spans(&d1), vec![(6 * S, 7 * S)]);
     let d2 = apply(
@@ -799,7 +803,7 @@ fn a_screen_gap_deleted_takes_its_time_out_of_every_track() {
         &EditOp::DeleteClips {
             ids: ids(&d1, &[0]),
         },
-        LIM,
+        &LIM,
     )
     .expect("close");
     assert_eq!(shown(&d2.edl), vec![(0, 6 * S, 4 * S)]);
@@ -816,7 +820,7 @@ fn sliding_stops_at_the_neighbours() {
         &EditOp::DeleteClips {
             ids: vec![ids[0].clone()],
         },
-        LIM,
+        &LIM,
     )
     .expect("lift");
     let later = cam_ids(&lifted)[1].clone();
@@ -826,7 +830,7 @@ fn sliding_stops_at_the_neighbours() {
             id: later.clone(),
             by_tl_ns: -1_000 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("slide");
     assert_eq!(shown(back.camera_clips()), vec![(0, 6 * S, 4 * S)]);
@@ -836,7 +840,7 @@ fn sliding_stops_at_the_neighbours() {
             id: later,
             by_tl_ns: 3 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("slide");
     assert_eq!(shown(fwd.camera_clips()), vec![(3 * S, 9 * S, 4 * S)]);
@@ -848,7 +852,7 @@ fn sliding_stops_at_the_neighbours() {
                 id: ids[0].clone(),
                 by_tl_ns: S
             },
-            LIM
+            &LIM
         )
         .map(|x| shown(x.camera_clips()))
         .expect("blocked")
@@ -867,7 +871,7 @@ fn trimming_an_unlinked_clip_moves_nothing_else() {
             edge: Edge::End,
             rec_ns: 3 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("trim");
     assert_eq!(
@@ -881,7 +885,7 @@ fn trimming_an_unlinked_clip_moves_nothing_else() {
             edge: Edge::End,
             rec_ns: 9 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("trim");
     assert_eq!(shown(d2.camera_clips()), shown(d.camera_clips()));
@@ -897,7 +901,7 @@ fn a_range_delete_cuts_both_tracks() {
             a_tl_ns: 2 * S,
             b_tl_ns: 5 * S,
         },
-        LIM,
+        &LIM,
     )
     .expect("cut");
     assert_eq!(shown(&d1.edl), vec![(0, 2 * S, 0), (2 * S, 7 * S, 5 * S)]);
@@ -913,7 +917,7 @@ fn splitting_one_track_leaves_the_other() {
             at_tl_ns: 2 * S,
             track: Some(Track::Camera),
         },
-        LIM,
+        &LIM,
     )
     .expect("split");
     assert_eq!(d1.camera_clips().clips.len(), 3);
@@ -923,8 +927,8 @@ fn splitting_one_track_leaves_the_other() {
 #[test]
 fn linking_closes_the_screen_gaps() {
     let d = unlinked();
-    let d1 = apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, LIM).expect("lift");
-    let d2 = apply(&d1, &EditOp::SetLinked { linked: true }, LIM).expect("link");
+    let d1 = apply(&d, &EditOp::DeleteClips { ids: ids(&d, &[0]) }, &LIM).expect("lift");
+    let d2 = apply(&d1, &EditOp::SetLinked { linked: true }, &LIM).expect("link");
     assert!(d2.linked());
     assert_eq!(ranges(&d2), vec![(4 * S, 10 * S)]);
 }
@@ -940,7 +944,7 @@ fn pasting_camera_clips_keeps_the_screen_in_step_with_a_gap() {
             at_tl_ns: 4 * S,
             clipboard: cb,
         },
-        LIM,
+        &LIM,
     )
     .expect("paste");
     assert_eq!(
@@ -953,7 +957,7 @@ fn pasting_camera_clips_keeps_the_screen_in_step_with_a_gap() {
 #[test]
 fn unlinked_projects_round_trip_and_old_ones_still_read() {
     let u = unlinked();
-    let d = apply(&u, &EditOp::DeleteClips { ids: ids(&u, &[0]) }, LIM).expect("lift");
+    let d = apply(&u, &EditOp::DeleteClips { ids: ids(&u, &[0]) }, &LIM).expect("lift");
     let json = serde_json::to_string(&d).expect("ser");
     assert_eq!(serde_json::from_str::<Doc>(&json).expect("de"), d);
     let linked = doc(vec![clip(0, S)]);
@@ -976,7 +980,7 @@ fn a_section_gets_its_own_framing_and_can_go_back_to_the_default() {
                 segment_id: "s1".into(),
                 framing,
             },
-            LIM,
+            &LIM,
         )
         .expect("framing")
     };

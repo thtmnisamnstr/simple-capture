@@ -43,7 +43,8 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `sc://thumb/<step_ms>/<index>.png` (`cthumb` for the camera) and `sc://peaks/v1` of the project open in the editor.
+/// `sc://thumb/<step_ms>/<index>.png` (`cthumb` for the camera, `kthumb/<take>/…` for a camera
+/// take) and `sc://peaks/v1` of the project open in the editor.
 fn editor_file(
     core: &Core,
     host: Option<&str>,
@@ -140,6 +141,21 @@ fn editor_file(
             let index: i64 = parts.next()?.strip_suffix(".png")?.parse().ok()?;
             (
                 crate::editor_media::lane_thumb_path(&dir, lane, step, index),
+                "image/png",
+            )
+        }
+        "kthumb" => {
+            let mut parts = path.trim_start_matches('/').split('/');
+            let take = parts.next().filter(|t| crate::editor_media::plain_id(t))?;
+            let step: i64 = parts.next()?.parse().ok()?;
+            let index: i64 = parts.next()?.strip_suffix(".png")?.parse().ok()?;
+            (
+                crate::editor_media::lane_thumb_path(
+                    &dir,
+                    crate::editor_media::Lane::Take(take),
+                    step,
+                    index,
+                ),
                 "image/png",
             )
         }

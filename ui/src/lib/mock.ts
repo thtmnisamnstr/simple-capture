@@ -729,6 +729,26 @@ function setPlaying(on: boolean) {
   }, 33);
 }
 let mockRevision = 3;
+let mockTakes: string[] = [];
+let takeAt: number | null = null;
+
+/** A take recorded from `at` for 4 s: its clip over the camera lane there (ADR-080). */
+function mockAddTake(at: number) {
+  const id = `camera-${mockTakes.length + 2}`;
+  mockTakes.push(id);
+  const d = mockDoc as unknown as {
+    edl: { clips: { src_in_rec_ns: number; src_out_rec_ns: number }[] };
+    camera_edl?: { clips: Record<string, unknown>[] } | null;
+    camera_layout: { overlays: { id: string; track_id: string; keyframes: unknown[] }[] };
+  };
+  const total = d.edl.clips.reduce((n, c) => n + c.src_out_rec_ns - c.src_in_rec_ns, 0);
+  const len = Math.min(4 * S, total - at);
+  const before = at > 0 ? [{ id: `${id}-gap`, src_in_rec_ns: 0, src_out_rec_ns: at, speed: { num: 1, den: 1 }, muted: false, hidden: true }] : [];
+  const clip = { id: `${id}-clip`, src_in_rec_ns: 0, src_out_rec_ns: len, speed: { num: 1, den: 1 }, muted: false, source: id };
+  d.camera_edl = { clips: [...before, clip] };
+  d.camera_layout.overlays.push({ id, track_id: id, keyframes: [{ ...settings.camera_key, t_rec_ns: 0 }] });
+  mockRevision += 1;
+}
 
 const captionsMock = {
   installed: new Set(['en-US']),
@@ -910,16 +930,46 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         { id: 'camera', kind: 'camera' },
         { id: 'mic', kind: 'mic' },
         { id: 'system_audio', kind: 'system_audio' },
+        ...mockTakes.flatMap((t, i) => [
+          { id: t, kind: 'camera', take: t },
+          { id: `mic-${i + 2}`, kind: 'mic', take: t },
+        ]),
       ],
       segments: [{ id: 's1', start_rec_ns: 0, end_rec_ns: 75 * S }],
       doc: mockDoc,
-      revision: 3,
+      revision: mockRevision,
       can_undo: true,
       can_redo: false,
       playhead_tl_ns: playheadNs,
       playing: playTimer !== undefined,
       clipboard_ns: 0,
     };
+  }
+  if (action === 'take_start') {
+    if (takeAt !== null) throw new Error('The camera is already recording.');
+    takeAt = playheadNs;
+    busEmit('editor-take', { state: 'ready', at_tl_ns: takeAt });
+    return { at_tl_ns: takeAt };
+  }
+  if (action === 'take_roll') {
+    if (takeAt === null) throw new Error('the camera is not recording');
+    setPlaying(true);
+    busEmit('editor-take', { state: 'recording', at_tl_ns: takeAt });
+    return null;
+  }
+  if (action === 'take_cancel') {
+    takeAt = null;
+    setPlaying(false);
+    busEmit('editor-take', { state: 'cancelled' });
+    return null;
+  }
+  if (action === 'take_stop') {
+    if (takeAt === null) throw new Error('the camera is not recording');
+    setPlaying(false);
+    mockAddTake(takeAt);
+    takeAt = null;
+    busEmit('editor-take', { state: 'added' });
+    return mockEditor('state');
   }
   if (action === 'play' || action === 'pause') {
     setPlaying(action === 'play');

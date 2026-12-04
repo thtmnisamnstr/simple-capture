@@ -759,6 +759,7 @@ impl Control {
             device: None,
             health: empty_health(),
             fragment_interval_s: self.req.tuning.fragment_interval_s,
+            take: None,
             extra: Extra::new(),
         }
     }

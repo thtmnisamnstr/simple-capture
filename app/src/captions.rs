@@ -79,9 +79,12 @@ fn parse_track(s: &str) -> Result<TrackKind, String> {
 }
 
 pub fn choose_track(p: &ProjectV1) -> Option<TrackKind> {
-    TRACK_ORDER
-        .into_iter()
-        .find(|k| p.recording.tracks.iter().any(|t| t.kind == *k))
+    TRACK_ORDER.into_iter().find(|k| {
+        p.recording
+            .tracks
+            .iter()
+            .any(|t| t.kind == *k && t.take.is_none())
+    })
 }
 
 fn resolve_track(p: &ProjectV1, asked: Option<&str>) -> Result<TrackKind, String> {
@@ -208,7 +211,7 @@ pub fn with_captions(
     doc: &Doc,
     items: &[TextItem],
     marker: Option<&OutputCaptions>,
-    lim: sc_core::edit::Limits,
+    lim: &sc_core::edit::Limits,
 ) -> Result<Doc, String> {
     let mut next = doc.clone();
     let old = caption_ids(doc);
@@ -239,7 +242,7 @@ fn commit(h: &mut History, next: Doc) -> bool {
 /// and whether the document changed.
 pub fn apply_cached(
     h: &mut History,
-    lim: sc_core::edit::Limits,
+    lim: &sc_core::edit::Limits,
     dir: &Path,
     track: TrackKind,
     locale: &str,
@@ -253,7 +256,7 @@ pub fn apply_cached(
     Ok((items.len(), commit(h, next)))
 }
 
-pub fn remove_all(h: &mut History, lim: sc_core::edit::Limits) -> Result<(usize, bool), String> {
+pub fn remove_all(h: &mut History, lim: &sc_core::edit::Limits) -> Result<(usize, bool), String> {
     let doc = h.doc().clone();
     let removed = caption_ids(&doc).len();
     let next = with_captions(&doc, &[], None, lim)?;
@@ -291,7 +294,7 @@ pub fn write_wav(
         .recording
         .tracks
         .iter()
-        .filter(|t| t.kind == track)
+        .filter(|t| t.kind == track && t.take.is_none())
         .map(|t| t.id.as_str())
         .collect();
     if ids.is_empty() {
@@ -620,7 +623,7 @@ impl crate::core::Core {
         self.with_session(|s| {
             let track = resolve_track(&s.project, track)?;
             let dir = s.dir.clone();
-            let (count, changed) = apply_cached(&mut s.history, s.limits, &dir, track, locale)?;
+            let (count, changed) = apply_cached(&mut s.history, &s.limits, &dir, track, locale)?;
             let mut v = self.doc_update(s, changed);
             v["count"] = json!(count);
             v["locale"] = json!(locale.replace('_', "-"));
@@ -632,7 +635,7 @@ impl crate::core::Core {
     #[cfg(target_os = "macos")]
     fn captions_remove(&self) -> crate::core::Reply {
         self.with_session(|s| {
-            let (removed, changed) = remove_all(&mut s.history, s.limits)?;
+            let (removed, changed) = remove_all(&mut s.history, &s.limits)?;
             let mut v = self.doc_update(s, changed);
             v["removed"] = json!(removed);
             Ok(v)

@@ -324,7 +324,10 @@ fn record(
 fn edit(dir: &Path) -> Result<((), String), String> {
     let mut project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
     let len = project.duration_ns().ok_or("no duration")?;
-    let lim = Limits { rec_len_ns: len };
+    let lim = Limits {
+        rec_len_ns: len,
+        ..Limits::default()
+    };
     let doc = sc_player::timeline_doc(&project);
     let doc = apply(
         &doc,
@@ -332,11 +335,11 @@ fn edit(dir: &Path) -> Result<((), String), String> {
             a_tl_ns: S,
             b_tl_ns: 2 * S,
         },
-        lim,
+        &lim,
     )
     .map_err(|e| e.to_string())?;
     let item = TextItem::new(0, S, "SELF-TEST");
-    let doc = apply(&doc, &EditOp::UpsertText { item }, lim).map_err(|e| e.to_string())?;
+    let doc = apply(&doc, &EditOp::UpsertText { item }, &lim).map_err(|e| e.to_string())?;
     doc.apply_to(&mut project);
     project.save(dir).map_err(|e| e.to_string())?;
     Ok((

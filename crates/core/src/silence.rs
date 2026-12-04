@@ -46,13 +46,17 @@ pub fn quiet_spans(levels_db: &[f32], window_ns: i64, rule: QuietRule) -> Vec<(i
 }
 
 /// Where recording-time `spans` fall on the timeline of `edl`: sorted, touching ranges merged,
-/// ranges under [`MIN_CUT_NS`] dropped.
+/// ranges under [`MIN_CUT_NS`] dropped. A camera take's clip is never quiet: its sound is not in
+/// the recording's loudness.
 pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     let st = starts(edl);
     let mut found = Vec::new();
     for (k, c) in edl.clips.iter().enumerate() {
         if c.hidden {
             found.push((st[k], st[k + 1]));
+            continue;
+        }
+        if c.source.is_some() {
             continue;
         }
         for &(a, b) in spans {
@@ -140,6 +144,7 @@ mod tests {
             speed,
             muted: false,
             hidden: false,
+            source: None,
             extra: Default::default(),
         }
     }

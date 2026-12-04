@@ -3008,6 +3008,144 @@ they are not a substitute for an M1 run.
   macOS 26 with the real model; the agent never downloads a model. PRIVACY gains a Captions
   paragraph; its network wording (D6.4) is unchanged.
 
+## ADR-080: Camera takes: more selfie recordings, recorded in the editor
+
+- **Status:** Accepted (2026-12-03, from the owner's request: "you should be able to record
+  additional selfie/camera recordings in the edit screen … having multiple, possibly cut and
+  placed selfie recordings should be 100% possible on both MacOS and iOS. The same isn't
+  necessary for screen recordings."). Extends the unlinked camera lane (`camera_edl`) and the
+  phone's "Add yourself afterward" (iOS G.1 `add_tracks`). This is the spec the iOS repo mirrors.
+  The integrator renumbers this entry if another branch takes the number first. Live camera
+  capture from the editor is an owner gate item (MANUAL_TEST CT1 to CT14).
+- **Context:** A project had one camera: the `camera` track recorded with the screen (or added
+  once on the phone), placed by the first overlay, and, once unlinked, cut and moved on its own
+  lane. Takes recorded later cannot share the recording's clock: they are recorded while the
+  edited timeline plays, through cuts, speed changes and moved clips, so no single offset maps
+  them into recording time, and they can run past the recording's end.
+- **Evidence:** `cargo test -p simple-capture-core takes::` (16: a take over the middle, at the
+  end, past the end, in a project without a camera; a later take overwriting an earlier one;
+  split, slide, trim to the take's own length, duplicate, speed and delete of take clips; a range
+  cut through a take; linking refused until the takes are gone; one undo step; JSON shapes that
+  are optional and round-trip; importing under fresh ids, rollback on a failed move;
+  `add_camera_take` saving the project and refusing a take past the end without moving a file;
+  a camera-only recording turned into a take; silence and captions leaving take clips alone).
+  `cargo test -p simple-capture-player --test takes` (each camera clip shows its own camera at
+  its own time, a deleted take leaves a gap, a take's microphone plays only under its clips,
+  take microphones stay silent while linked, a project whose only sound is a take still has
+  sound). `cargo test -p simple-capture-record --test camera_take` (a synthetic camera-only
+  recording in `.takes/` added to a recorded project: files moved, readable, on the lane).
+  `cargo test -p simple-capture-app editor_take:: editor_media::` (timing, paths).
+  `pnpm --dir ui test` (`takes.test.ts`: take numbering, the overlay at the playhead, the mock's
+  take flow).
+- **Decision:**
+  - **A take is its own clock.** A take is a camera track recorded after the recording, plus
+    the microphone recorded with it. Its times (`first_sample_offset_ns`, its clips'
+    `src_in_rec_ns`/`src_out_rec_ns`, its overlay's keyframes) count from the take's own zero
+    (the start of the take recording), not the recording's. Exported, copied and phone projects
+    carry them unchanged.
+  - **Project format (version 1, optional fields only):**
+    - `Track.take: string?` — on a take's camera track (its own id) and on the microphone
+      recorded with it (the camera track's id). Absent on every other track.
+    - `Clip.source: string?` — on the camera lane, the take a clip plays (its camera track id);
+      absent plays the recording's own camera. Screen-lane clips never have it.
+    - Each take has its own overlay in `camera_layout.overlays`: `{ "id": "<take id>",
+      "track_id": "<take id>", "keyframes": [...] }`, appended after the recording camera's,
+      keyframes in the take's time. Its first key copies the placement in effect where the take
+      was put (else the recording camera's first key, else `CameraKey::default_placement`),
+      at `t_rec_ns: 0`, visible.
+    - The recording's own camera is the track of the first overlay that is not a take's (in a
+      project without takes, `overlays[0]`, as before).
+    - Ids: the take's camera is the first free of `camera-2`, `camera-3`, …; its microphone the
+      first free of `mic-2`, `mic-3`, … (free: no track uses it and no `tracks/<id>.<ext>`
+      exists). Files move to `tracks/<id>.<ext>`.
+    - Older builds keep the new keys through `extra` and play the first overlay's camera at the
+      clips' times (wrong pictures for take clips, nothing lost).
+  - **Edit op (`EditOp`, JSON `op: "add_camera_take"`):**
+    `{ "op": "add_camera_take", "track_id": "camera-2", "at_tl_ns": 12000000000,
+    "src_in_rec_ns": 85000000, "src_out_rec_ns": 30085000000, "key": CameraKey? }`.
+    It unlinks the camera first (a copy of the screen's clips when the recording has a camera,
+    an empty lane when it has none), then puts one clip `source: track_id` on the camera lane at
+    `at_tl_ns`, cut short at the end of the timeline, **overwriting** whatever camera was in that
+    span (clips across its edges are cut; pieces under 10 ms go; nothing ripples; the screen and
+    the timeline's length never change), and adds the take's overlay if it has none. Refused when
+    `track_id` is not a take, when `at_tl_ns` is within 10 ms of the end, or when less than 10 ms
+    of the take is left. It is one undo step; undo leaves the take's tracks and files in the
+    project (unreferenced and silent), and redo puts it back.
+  - **Every camera-lane edit works on take clips** unchanged (`split`, `trim`, `delete_clips`,
+    `slide_clip`, `duplicate`, `set_speed`, `set_muted`, copy/cut/paste, `delete_range(s)`): the
+    clip's `source` rides along. `trim` of a take clip's end stops at the take's length.
+    `set_linked{linked:true}` is refused while a visible camera clip has a `source` ("delete them
+    to link the camera to the screen again"). Placement edits (`set_camera_key`,
+    `delete_camera_key`, `set_camera_static`) name the take's overlay id and use take time.
+  - **`Limits`** (the facts edits are checked against) now has `takes: {camera track id:
+    length}` from `Limits::of(project, rec_len)` / `Limits::for_project(project, doc)`, and is no
+    longer `Copy`: `apply(doc, op, &limits)` and `History::apply(op, &limits, coalesce)` take it by
+    reference.
+  - **Picture:** the player (`TimelineVideo`, hence the preview, thumbnails' renderer and every
+    export) shows, at each moment, the camera of the camera-lane clip there: its `source` track
+    (or the recording camera) at the clip's time, placed by that track's overlay.
+    `Composed.camera_overlay` and the editor's `editor-frame.camera_overlay` say which overlay.
+  - **Sound:** a take's microphone plays only under the camera-lane clips of that take, at the
+    clip's time, speed and mute, with the usual cut fades; the recording's own microphones play
+    only under clips without a `source`. While linked, take microphones never play. So
+    overlapping takes never double: one clip holds each moment of the lane.
+    `audio_track_ids(project)` lists the recording's own audio only (loudness, silence finding);
+    `has_audio(project)` says whether anything can be heard (export).
+  - **Silence finding and captions** count the recording's sound only: a take clip is never
+    quiet (no cut is suggested where a take plays), and the recording microphone's words are not
+    placed under take clips. The captions fingerprint adds a take clip's `source` (projects
+    without takes hash as before). Captioning a take's own microphone is not offered: the Mac
+    captions (ADR-079, `app/src/captions.rs`) pick and mix only the recording's own tracks.
+  - **Waveforms and thumbnails:** `thumbs/peaks-take-<id>-v1.bin` (`sc://peaks/take-<id>`) and
+    `thumbs/k-<id>-<step>-<i>.png` (`sc://kthumb/<id>/<step>/<i>.png`, event
+    `editor-media.take_thumbs{take,…}`), in the take's time; the recording's microphone waveform
+    leaves take microphones out.
+  - **Shared engine entry points (crates/core/src/takes.rs):**
+    - `NewTake { camera: Track (kind camera), camera_from: PathBuf, mic: Option<(Track,
+      PathBuf)>, t0_rec_ns, end_rec_ns }` — the take as recorded; tracks keep their recorded
+      `first_sample_offset_ns`, codec, video/audio info and health; `t0_rec_ns` is the take time
+      at which the timeline started being heard (the clip's start), `end_rec_ns` where it stopped.
+    - `import_take(&mut ProjectV1, dir, &NewTake) -> ImportedTake { camera_track, mic_track }`:
+      moves the files under fresh ids, appends the marked tracks; does not save; a failed move
+      puts back what moved. For a session that keeps an undo history (the Mac editor, the phone
+      editor): import, set `limits.takes`, then apply `take_op(&imported, &take, at_tl_ns, key)`
+      through `History::apply`, and reopen playback with the new project.
+    - `add_camera_take(dir, &NewTake, at_tl_ns, key) -> ImportedTake`: for a project no editor
+      has open — load (state finalized or recovered), import, apply the op to `timeline_doc`,
+      save; not undoable; on any failure the files go back and `project.json` is unchanged. The
+      phone's "Add yourself afterward" becomes `add_camera_take(dir, take, 0, Some(key))` with
+      `t0_rec_ns` from its G.3 timing (host time the clip started playing minus the take
+      recording's start), replacing the `camera`-must-not-exist refusal.
+    - `from_camera_recording(rec_dir) -> NewTake`: a finished camera-only recording (the
+      recorder with `SourceSpec::Camera`) as a take: its first picture track becomes the camera
+      (kind camera, its segment's device), its first microphone the sound, `t0_rec_ns: 0`,
+      `end_rec_ns` its length.
+  - **Mac editor:** "Record Camera…" in the timeline bar opens a panel (camera, microphone or
+    None, "Play the video's sound (use headphones…)", off by default). Record starts a
+    camera-only recording into `<project>/.takes/` through the normal recorder and its permission
+    checks (`take_start`, returns once the camera and microphone deliver), counts down 3-2-1,
+    then plays the timeline from the playhead, muted unless chosen (`take_roll`, which records
+    the host time at which playback is first heard). Stop, Space, pause, or the end of the
+    timeline stop it (`take_stop`): the take is imported and placed at the playhead where it
+    started, as one undo step, the project is saved, and `.takes/` is removed. Cancel (or Escape
+    during the countdown, closing or switching projects) discards it. Edits, seeks and play are
+    refused while a take records. No window is brought forward. The camera lane colours and
+    labels each take ("Take 1", "Take 2", …, in the order added); the Camera tab edits the
+    placement of whichever camera shows at the playhead; the Audio tab lists "Take N
+    microphone" for each take's volume and mute.
+- **Alternatives:** Placing takes in recording time with an offset (breaks as soon as the
+  timeline has cuts, speed or moved clips, and takes past the end have no recording time);
+  one overlay for the whole lane (its keyframes are in one clock, and takes have their own);
+  a lane per take (more UI, and two cameras at once is not asked for); inserting a take with a
+  ripple (would move the screen; the request is to place selfies over the video); undoable track
+  removal (track files outside the undo history are simpler and nothing is lost).
+- **Consequences:** The iOS repo ports `add_tracks` onto `add_camera_take` and adds the same
+  editor action after its `engine-bump`; its `Clip`/`Track` literals gain `source: None` /
+  `take: None`, and its `Limits` use changes to `&Limits`. Take files stay in the project after
+  their clips are deleted (no garbage collection). Sync between the take and the timeline is
+  measured from when playback is first heard; drift over long takes and Bluetooth output latency
+  are owner checks (CT6, CT13).
+
 ## ADR-081: Handoff between the Mac and the phone; sharing kept by default
 
 - **Status:** Accepted (2026-12-03, the owner's decisions of that day; ADR-079 and ADR-080 are

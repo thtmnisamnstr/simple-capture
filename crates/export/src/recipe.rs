@@ -111,8 +111,6 @@ pub fn default_out_path(project_dir: &Path) -> Result<PathBuf> {
     )))
 }
 
-pub(crate) use sc_player::audio::audio_track_ids;
-
 /// One output frame of the edited timeline: background, screen segment, camera.
 pub struct FrameRenderer {
     video: TimelineVideo,

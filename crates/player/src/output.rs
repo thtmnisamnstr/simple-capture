@@ -33,6 +33,7 @@ struct Clock {
 
 struct Shared {
     playing: AtomicBool,
+    muted: AtomicBool,
     generation: AtomicU64,
     rate: AtomicU64,
     device: AtomicBool,
@@ -56,6 +57,7 @@ impl Playback {
     ) -> Playback {
         let shared = Arc::new(Shared {
             playing: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             rate: AtomicU64::new(48_000),
             device: AtomicBool::new(false),
@@ -100,6 +102,11 @@ impl Playback {
 
     pub fn set_doc(&self, doc: Doc) {
         let _ = self.tx.send(Cmd::SetDoc(Box::new(doc)));
+    }
+
+    /// Keeps time without making a sound (while the camera and microphone record a take).
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::SeqCst);
     }
 
     pub fn playing(&self) -> bool {
@@ -205,7 +212,12 @@ fn fill_device(s: &Shared, data: &mut [f32], channels: usize, info: &cpal::Outpu
             }
         }
     }
-    data[n * channels..].fill(0.0);
+    let silent = if s.muted.load(Ordering::Relaxed) {
+        0
+    } else {
+        n
+    };
+    data[silent * channels..].fill(0.0);
 }
 
 fn run(

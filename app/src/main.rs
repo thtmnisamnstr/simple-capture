@@ -14,6 +14,7 @@ mod dto;
 mod editor;
 mod editor_media;
 mod editor_render;
+mod editor_take;
 mod exports;
 mod handoff;
 mod import;

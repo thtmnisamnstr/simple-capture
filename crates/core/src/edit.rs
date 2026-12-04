@@ -161,6 +161,7 @@ pub fn edl_between_pauses(duration_ns: i64, pauses_rec: &[(i64, i64)]) -> Edl {
                 speed: Speed::ONE,
                 muted: false,
                 hidden: false,
+                source: None,
                 extra: Extra::new(),
             });
         }
@@ -326,15 +327,77 @@ pub enum EditOp {
         segment_id: String,
         framing: Option<SegmentFraming>,
     },
+    /// Puts a camera take (ADR-079) on the camera lane at `at_tl_ns`, over whatever camera was
+    /// there: its `src_in_rec_ns..src_out_rec_ns` (the take's clock), cut short at the end of the
+    /// timeline. Unlinks the camera first. The take gets its own overlay, placed by `key` or, by
+    /// default, like the camera it covers.
+    AddCameraTake {
+        track_id: String,
+        at_tl_ns: i64,
+        src_in_rec_ns: i64,
+        src_out_rec_ns: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<CameraKey>,
+    },
 }
 
 /// Fixed facts the edits are checked against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Limits {
     pub rec_len_ns: i64,
+    /// Each camera take's length in its own clock, by its camera track id (ADR-079).
+    pub takes: BTreeMap<String, i64>,
 }
 
-pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
+impl Limits {
+    /// The recording's length and the project's camera takes.
+    pub fn of(p: &ProjectV1, rec_len_ns: i64) -> Limits {
+        Limits {
+            rec_len_ns,
+            takes: p
+                .recording
+                .tracks
+                .iter()
+                .filter(|t| t.take.as_deref() == Some(t.id.as_str()))
+                .map(|t| {
+                    let len = t
+                        .duration_ns
+                        .map_or(i64::MAX, |d| t.first_sample_offset_ns.saturating_add(d));
+                    (t.id.clone(), len)
+                })
+                .collect(),
+        }
+    }
+
+    /// The limits an editor of `doc` works within: the recording's length (at least as long as
+    /// any clip of the recording reaches) and the project's camera takes.
+    pub fn for_project(p: &ProjectV1, doc: &Doc) -> Limits {
+        let rec_len = p.duration_ns().unwrap_or_else(|| doc.duration()).max(
+            doc.edl
+                .clips
+                .iter()
+                .chain(doc.camera_clips().clips.iter())
+                .filter(|c| !c.hidden && c.source.is_none())
+                .map(|c| c.src_out_rec_ns)
+                .max()
+                .unwrap_or(0),
+        );
+        Limits::of(p, rec_len)
+    }
+
+    /// How far a clip playing `source` may reach in that source's clock.
+    pub fn src_len(&self, source: Option<&str>) -> i64 {
+        source
+            .and_then(|s| self.takes.get(s).copied())
+            .unwrap_or(self.rec_len_ns)
+    }
+
+    pub fn is_take(&self, track_id: &str) -> bool {
+        self.takes.contains_key(track_id)
+    }
+}
+
+pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
     let mut d = doc.clone();
     match op {
         EditOp::Split { at_tl_ns, track } => {
@@ -453,7 +516,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
         EditOp::DeleteText { ids } => d.text.retain(|t| !ids.contains(&t.id)),
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
-        EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked)?,
+        EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked, lim)?,
         EditOp::SlideClip { id, by_tl_ns } => tracks::slide(&mut d, id, *by_tl_ns)?,
         EditOp::SetSegmentFraming {
             segment_id,
@@ -482,6 +545,23 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
                 d.output.segment_framing = None;
             }
         }
+        EditOp::AddCameraTake {
+            track_id,
+            at_tl_ns,
+            src_in_rec_ns,
+            src_out_rec_ns,
+            key,
+        } => tracks::add_take(
+            &mut d,
+            tracks::NewTakeClip {
+                track_id,
+                at: *at_tl_ns,
+                src_in: *src_in_rec_ns,
+                src_out: *src_out_rec_ns,
+                key: key.as_ref(),
+            },
+            lim,
+        )?,
     }
     if d.edl.clips.is_empty() && !doc.edl.clips.is_empty() {
         return Err(Error::Invalid(
@@ -568,7 +648,7 @@ fn delete_range(d: &mut Doc, a: i64, b: i64) {
 /// Blur boxes showing at one moment that the renderer draws.
 pub const MAX_REDACTIONS: usize = 8;
 
-fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: Limits) -> Result<()> {
+fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: &Limits) -> Result<()> {
     let mut item = item.clone();
     item.start_rec_ns = item.start_rec_ns.clamp(0, lim.rec_len_ns);
     item.end_rec_ns = item.end_rec_ns.clamp(0, lim.rec_len_ns);
@@ -746,7 +826,7 @@ fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
     d.text.extend(within(&cb.text, i64::MIN, i64::MAX, -at));
 }
 
-fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: Limits) -> Result<()> {
+fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<()> {
     let i = index_of(&d.edl, id)?;
     let st = starts(&d.edl);
     let c = d.edl.clips[i].clone();
@@ -892,7 +972,7 @@ impl History {
         !self.redo.is_empty()
     }
 
-    pub fn apply(&mut self, op: &EditOp, lim: Limits, coalesce: Option<&str>) -> Result<bool> {
+    pub fn apply(&mut self, op: &EditOp, lim: &Limits, coalesce: Option<&str>) -> Result<bool> {
         let next = apply(&self.doc, op, lim)?;
         Ok(self.commit(next, coalesce))
     }

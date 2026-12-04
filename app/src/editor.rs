@@ -71,6 +71,7 @@ pub struct EditorHost {
     #[cfg(target_os = "macos")]
     pub view: Mutex<Option<usize>>,
     pub frames: AtomicU64,
+    pub take: Mutex<Option<crate::editor_take::TakeRec>>,
     next_id: AtomicU64,
     scan: Mutex<()>,
 }
@@ -115,7 +116,7 @@ fn track_json(p: &ProjectV1) -> Value {
         p.recording
             .tracks
             .iter()
-            .map(|t| json!({ "id": t.id, "kind": kind(t.kind) }))
+            .map(|t| json!({ "id": t.id, "kind": kind(t.kind), "take": t.take }))
             .collect(),
     )
 }
@@ -163,7 +164,17 @@ impl Core {
     }
 
     pub fn editor(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
+        if self.take_active()
+            && matches!(
+                action,
+                "edit" | "undo" | "redo" | "cut" | "paste" | "seek" | "play" | "silences"
+            )
+        {
+            return Err("Stop recording the camera first.".into());
+        }
         match action {
+            "pause" if self.take_active() => self.editor_take("take_stop", args),
+            a if a.starts_with("take_") => self.editor_take(a, args),
             "open" => self.editor_open(Path::new(&arg::<String>(args, "project_dir")?)),
             "state" => self.editor_state(),
             "edit" => self.editor_edit(
@@ -222,6 +233,7 @@ impl Core {
     }
 
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
+        self.take_cancel();
         let project = ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
         if project.state == ProjectState::Recording {
             return Err("this recording is still in progress".into());
@@ -229,16 +241,7 @@ impl Core {
         missing_files_error(&project, dir)?;
         self.editor_save_now();
         let doc = sc_player::timeline_doc(&project);
-        let rec_len = project.duration_ns().unwrap_or_else(|| doc.duration()).max(
-            doc.edl
-                .clips
-                .iter()
-                .chain(doc.camera_clips().clips.iter())
-                .filter(|c| !c.hidden)
-                .map(|c| c.src_out_rec_ns)
-                .max()
-                .unwrap_or(0),
-        );
+        let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
         let project = Arc::new(project);
         if let Some(p) = lock(&self.editor.playback).take() {
@@ -265,9 +268,7 @@ impl Core {
             dir: dir.to_path_buf(),
             project: project.clone(),
             history: History::new(doc),
-            limits: Limits {
-                rec_len_ns: rec_len,
-            },
+            limits,
             clipboard: Clipboard::default(),
             playhead: 0,
             playing: false,
@@ -343,7 +344,7 @@ impl Core {
         self.with_session(|s| {
             let changed = s
                 .history
-                .apply(op, s.limits, coalesce)
+                .apply(op, &s.limits, coalesce)
                 .map_err(|e| e.to_string())?;
             Ok(if changed {
                 self.doc_changed(s)
@@ -385,7 +386,7 @@ impl Core {
             if cut {
                 s.history.seal();
                 s.history
-                    .apply(&del, s.limits, None)
+                    .apply(&del, &s.limits, None)
                     .map_err(|e| e.to_string())?;
                 let mut v = self.doc_changed(s);
                 v["clipboard_ns"] = json!(len);
@@ -406,13 +407,13 @@ impl Core {
             };
             s.history.seal();
             s.history
-                .apply(&op, s.limits, None)
+                .apply(&op, &s.limits, None)
                 .map_err(|e| e.to_string())?;
             Ok(self.doc_changed(s))
         })
     }
 
-    fn editor_play(&self, from: Option<i64>) -> Reply {
+    pub(crate) fn editor_play(&self, from: Option<i64>) -> Reply {
         let start = self.with_session(|s| {
             let dur = s.duration();
             let mut at = from.unwrap_or(s.playhead).clamp(0, dur);
@@ -557,6 +558,7 @@ impl Core {
     /// `settle`: move a renamed project's folder to its title; skipped when the folder is about
     /// to go to the Trash.
     pub fn editor_close_then(&self, settle: bool) -> Reply {
+        self.take_cancel();
         let _ = self.editor_pause();
         self.editor_save_now();
         if let Some(p) = lock(&self.editor.playback).take() {
