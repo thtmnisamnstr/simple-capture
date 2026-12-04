@@ -124,7 +124,7 @@
 
 <div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['camera', 'Camera'], ['audio', 'Audio'], ['frame', 'Frame']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>

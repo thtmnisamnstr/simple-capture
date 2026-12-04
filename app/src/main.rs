@@ -177,6 +177,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     core.configure_windows()?;
+    #[cfg(target_os = "macos")]
+    appmenu::editor_keys_display_only();
     stage::spawn(&core);
     editor_render::spawn(&core);
     let tray = tray::Tray::build(app.handle(), core.clone())?;
@@ -299,6 +301,12 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(focused),
+            ..
+        } if label == "editor" => appmenu::editor_focused(app, focused),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if !driver_active() => show_recorder(app),
         #[cfg(target_os = "macos")]

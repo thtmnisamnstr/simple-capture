@@ -542,6 +542,10 @@
 <div class="tl">
   <div class="heads" aria-hidden={!cameraClips}>
     <div style:height="{RULER_H}px"></div>
+    <div class="head" style:height="{textLaneH}px" style:margin-top="6px"><span>Text</span></div>
+    {#if blurItems.length}
+      <div class="head" style:height="{blurLaneH}px" style:margin-top="6px"><span>Blur</span></div>
+    {/if}
     <div class="head" style:height="{TRACK_H}px" style:margin-top="6px">
       <span>{cameraClips ? 'Screen' : 'Video'}</span>
       <span class="sub">{cameraClips ? 'System audio' : 'and sound'}</span>
@@ -550,7 +554,7 @@
       <button
         class="link"
         class:off={!linked}
-        style:top="{RULER_H + 6 + TRACK_H - 8}px"
+        style:top="{RULER_H + 6 + textLaneH + (blurItems.length ? 6 + blurLaneH : 0) + 6 + TRACK_H - 8}px"
         aria-pressed={linked}
         aria-label={linked ? 'Screen and camera are linked' : 'Screen and camera are separate'}
         title={linked
@@ -564,10 +568,6 @@
         <span>Camera</span>
         <span class="sub">Microphone</span>
       </div>
-    {/if}
-    <div class="head" style:height="{textLaneH}px" style:margin-top="6px"><span>Text</span></div>
-    {#if blurItems.length}
-      <div class="head" style:height="{blurLaneH}px" style:margin-top="6px"><span>Blur</span></div>
     {/if}
   </div>
 <div
@@ -585,25 +585,6 @@
         <span class="flag" style:left="{x(m.tl_ns)}px" title={m.label ? `Marker: ${m.label}` : 'Marker'} aria-label={m.label ? `Marker: ${m.label}` : 'Marker'} role="img"></span>
       {/each}
     </div>
-    <div class="track main" style:height="{TRACK_H}px" role="presentation" onpointerdown={onTrackDown}>
-      <canvas class="paint" bind:this={canvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{TRACK_H}px"></canvas>
-      {@render boxes('screen', clips, st)}
-      {#if !cameraClips}
-        {#each keyMarks as k, i (i)}
-          <span class="key" style:left="{x(k)}px" title="Camera keyframe"></span>
-        {/each}
-      {/if}
-      {#if dropAt !== null}<span class="drop" style:left="{x(st[dropAt])}px"></span>{/if}
-    </div>
-    {#if cameraClips}
-      <div class="track cam" style:height="{CAM_H}px" role="presentation" onpointerdown={onTrackDown}>
-        <canvas class="paint" bind:this={camCanvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{CAM_H}px"></canvas>
-        {@render boxes('camera', cameraClips, camSt)}
-        {#each keyMarks as k, i (i)}
-          <span class="key" style:left="{x(k)}px" title="Camera keyframe"></span>
-        {/each}
-      </div>
-    {/if}
     <div class="track text" style:height="{textLaneH}px" role="presentation" onpointerdown={onTrackDown}>
       {#each text as it (it.id)}
         {@const g = textGhost && textGhost.id === it.id ? textGhost : null}
@@ -645,6 +626,25 @@
             <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start', 'blur')}></span>
             <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end', 'blur')}></span>
           </div>
+        {/each}
+      </div>
+    {/if}
+    <div class="track main" style:height="{TRACK_H}px" role="presentation" onpointerdown={onTrackDown}>
+      <canvas class="paint" bind:this={canvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{TRACK_H}px"></canvas>
+      {@render boxes('screen', clips, st)}
+      {#if !cameraClips}
+        {#each keyMarks as k, i (i)}
+          <span class="key" style:left="{x(k)}px" title="Camera keyframe"></span>
+        {/each}
+      {/if}
+      {#if dropAt !== null}<span class="drop" style:left="{x(st[dropAt])}px"></span>{/if}
+    </div>
+    {#if cameraClips}
+      <div class="track cam" style:height="{CAM_H}px" role="presentation" onpointerdown={onTrackDown}>
+        <canvas class="paint" bind:this={camCanvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{CAM_H}px"></canvas>
+        {@render boxes('camera', cameraClips, camSt)}
+        {#each keyMarks as k, i (i)}
+          <span class="key" style:left="{x(k)}px" title="Camera keyframe"></span>
         {/each}
       </div>
     {/if}

@@ -30,6 +30,7 @@
   import { shapeAspect } from '../lib/camera.ts';
   import { LiveView } from '../lib/live.ts';
   import { hashParams } from '../lib/router.ts';
+  import { keyCommand, menuCommand, type EditorCommand } from '../lib/editorkeys.ts';
   import type { CameraKey, ExportProgressDto, ExportStateDto } from '../lib/types.ts';
   import Icon from '../components/Icon.svelte';
   import Timeline, { type Thumbs } from '../components/editor/Timeline.svelte';
@@ -292,6 +293,10 @@
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
       onEvent('editor-export-sheet', isObject, () => (exportSheet = true)),
+      onEvent('editor-command', isObject, (p) => {
+        const cmd = menuCommand(p);
+        if (cmd) commands[cmd]();
+      }),
       onEvent('export-progress', isExportProgress, (p) => {
         if (p.id === exportJob) exportProgress = p;
       }),
@@ -664,111 +669,50 @@
     if (mod && k === 'v') return handled(), void paste();
     if (mod && k === 'd') return handled(), duplicate();
     if (mod && k === 'a') return handled(), (selected = clips.map((c) => c.id));
-    if (mod && k === 'e') return handled(), (exportSheet = true);
-    if (mod && (k === '=' || k === '+')) return handled(), (pxPerSec = Math.min(pxPerSec * 1.4, 600));
-    if (mod && k === '-') return handled(), (pxPerSec = Math.max(pxPerSec / 1.4, 2));
-    if (mod) return;
-    switch (e.key) {
-      case ' ':
-        handled();
-        void togglePlay();
-        break;
-      case 'n':
-      case 'N':
-        if (e.metaKey || e.ctrlKey) return;
-        handled();
-        toggleSnapping();
-        break;
-      case 'k':
-      case 'K':
-        handled();
-        void shuttle(0);
-        break;
-      case 'l':
-      case 'L':
-        handled();
-        void shuttle(1);
-        break;
-      case 'j':
-      case 'J':
-        handled();
-        void shuttle(-1);
-        break;
-      case 'ArrowLeft':
-        handled();
-        if (e.shiftKey) seek(playhead - NS, true);
-        else stepFrames(-1);
-        break;
-      case 'ArrowRight':
-        handled();
-        if (e.shiftKey) seek(playhead + NS, true);
-        else stepFrames(1);
-        break;
-      case 'ArrowUp':
-        handled();
-        jumpCut(-1);
-        break;
-      case 'ArrowDown':
-        handled();
-        jumpCut(1);
-        break;
-      case ';':
-        handled();
-        jumpMarker(-1);
-        break;
-      case "'":
-        handled();
-        jumpMarker(1);
-        break;
-      case 's':
-      case 'S':
-        handled();
-        split();
-        break;
-      case 'i':
-      case 'I':
-        handled();
-        range = [playhead, range ? Math.max(range[1], playhead) : duration];
-        break;
-      case 'o':
-      case 'O':
-        handled();
-        range = [range ? Math.min(range[0], playhead) : 0, playhead];
-        break;
-      case 'Delete':
-      case 'Backspace':
-        handled();
-        if (selectedBlur && !selected.length && !range) deleteBlur();
-        else if (selectedText && !selected.length && !range) deleteText();
-        else void deleteSelection();
-        break;
-      case 't':
-      case 'T':
-        handled();
-        addText();
-        break;
-      case 'b':
-      case 'B':
-        handled();
-        addBlur();
-        break;
-      case 'Escape':
-        selected = [];
-        range = null;
-        selectedText = null;
-        selectedBlur = null;
-        editingText = null;
-        break;
-      case 'Home':
-        handled();
-        seek(0, true);
-        break;
-      case 'End':
-        handled();
-        seek(duration, true);
-        break;
-    }
+    const cmd = keyCommand(e);
+    if (!cmd) return;
+    if (cmd !== 'clear') handled();
+    commands[cmd]();
   }
+
+  /** What each editor command does, from its key or from the Playback and Timeline menus. */
+  const commands: Record<EditorCommand, () => void> = {
+    play_pause: () => void togglePlay(),
+    shuttle_back: () => void shuttle(-1),
+    shuttle_stop: () => void shuttle(0),
+    shuttle_forward: () => void shuttle(1),
+    frame_back: () => stepFrames(-1),
+    frame_forward: () => stepFrames(1),
+    second_back: () => seek(playhead - NS, true),
+    second_forward: () => seek(playhead + NS, true),
+    previous_cut: () => jumpCut(-1),
+    next_cut: () => jumpCut(1),
+    previous_marker: () => jumpMarker(-1),
+    next_marker: () => jumpMarker(1),
+    start: () => seek(0, true),
+    end: () => seek(duration, true),
+    split: () => split(),
+    delete: () => {
+      if (selectedBlur && !selected.length && !range) deleteBlur();
+      else if (selectedText && !selected.length && !range) deleteText();
+      else void deleteSelection();
+    },
+    mark_in: () => (range = [playhead, range ? Math.max(range[1], playhead) : duration]),
+    mark_out: () => (range = [range ? Math.min(range[0], playhead) : 0, playhead]),
+    clear: () => {
+      selected = [];
+      range = null;
+      selectedText = null;
+      selectedBlur = null;
+      editingText = null;
+    },
+    add_text: () => addText(),
+    add_blur: () => addBlur(),
+    zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
+    zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
+    snapping: () => toggleSnapping(),
+    export: () => (exportSheet = true),
+  };
 
   type CamDrag = { corner: [number, number] | null; x: number; y: number; start: CameraKey };
   let camDrag: CamDrag | null = null;
@@ -1180,8 +1124,8 @@
       <button class="plain" onclick={() => void copy(true)} disabled={!selected.length && !range} title="Cut (⌘X)">Cut</button>
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title="Copy (⌘C)">Copy</button>
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title="Paste at playhead (⌘V)">Paste</button>
-      <button class="plain" onclick={addText} title="Add text at the playhead (T)"><span class="tglyph">T</span> Text</button>
-      <button class="plain" onclick={addBlur} disabled={!doc} title="Hide part of the screen from the playhead (B)"><span class="tglyph">▦</span> Blur</button>
+      <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
+      <button class="plain" onclick={addBlur} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
       {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
       <button
@@ -1486,10 +1430,6 @@
   }
   .guide.h {
     height: 1px;
-  }
-  .tglyph {
-    font-family: Georgia, serif;
-    font-weight: 700;
   }
   .side {
     background: var(--window);
