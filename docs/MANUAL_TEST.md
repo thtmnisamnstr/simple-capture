@@ -754,6 +754,27 @@ stop. The editor opens by itself. Check, in order:
 | E34 | Add text; select it | The dashed box sits exactly on the drawn text; the camera and blur boxes sit exactly on the camera and the blurred area |
 | E35 | Text tab | Text colour and Background (box, colour, opacity, corners) are separate sections |
 
+
+Camera takes (ADR-080, owner): record yourself again in the editor. Use a recording with screen,
+camera and mic, and one with screen only. Headphones help for CT5.
+
+| # | Step | Expected |
+|---|---|---|
+| CT1 | Screen-only recording → editor → put the playhead at 0:05 → Record Camera… | A panel with Camera, Microphone (or None) and "Play the video's sound" (off); no window jumps forward |
+| CT2 | Record | "Starting the camera…", then 3, 2, 1 (the camera light is already on), then the video plays from 0:05 with no sound and "● Recording 0:00" counts up |
+| CT3 | Talk for 8 s, then Stop | "Saving the take…", then the panel closes; a Camera lane appears with a coloured "Take 1" clip from 0:05, a gap before it; the take shows as a bubble from 0:05 and its voice plays only there |
+| CT4 | ⌘Z, then ⇧⌘Z | The take leaves the lane in one step and comes back |
+| CT5 | Record Camera… again at 0:09 with "Play the video's sound" on (headphones), for 6 s | "Take 2" from 0:09 replaces the end of Take 1 from there on; at no moment do two voices play |
+| CT6 | Play across 0:05 and 0:09 | Each take's lips match its voice; the bubble switches cleanly between takes; the video under them is unchanged |
+| CT7 | Select Take 1's clip: S (split), drag the right half later, drag its right edge, 2× in Clip, ⌘D, ⌫ | Each works as on a camera clip; trimming stops at the take's end; deleting leaves a gap with no picture and no voice |
+| CT8 | Camera tab with the playhead over Take 2; change shape and size, drag the bubble | Only Take 2's bubble changes; it says "Take 2: placement of this take"; over the recording's own camera the tab edits that camera |
+| CT9 | Audio tab | "Take 1 microphone" and "Take 2 microphone" have their own volume and mute, which playback and the export follow |
+| CT10 | Click the chain to link | Refused with a message until the take clips are deleted |
+| CT11 | Export MP4 | The export matches the preview: each take's picture and voice where its clips are |
+| CT12 | Recording with screen + camera: Record Camera… at 0:10 for 5 s | Take 1 replaces the recorded camera from 0:10 to 0:15 only; the recorded camera and mic continue after it |
+| CT13 | Record a take until the end of the video | It stops by itself at the end and is added |
+| CT14 | Start a take and press Cancel during the countdown; then start one and close the editor while recording | Nothing is added either time; no `.takes` folder is left in the project; reopening shows the project as before |
+
 ## 10d. Text (M4)
 
 In the editor with any recording:
