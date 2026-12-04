@@ -1,0 +1,68 @@
+{
+  "v": 1,
+  "session": "5f1c2a9e0b7d4c31",
+  "mac_device_id": "8d0f6c1e-2b7a-4e55-9c3d-6a1b2c3d4e5f",
+  "start_mac_ns": 1000000000000,
+  "stop_mac_ns": 1093500000000,
+  "pauses_mac": [
+    [
+      1020000000000,
+      1025000000000
+    ],
+    [
+      1050000000000,
+      1052500000000
+    ]
+  ],
+  "device": {
+    "name": "iPhone",
+    "model": "iPhone16,1",
+    "id": "3c9e7b2a-1f4d-4a8e-b6c5-0d2e4f6a8b1c"
+  },
+  "tracks": [
+    {
+      "kind": "camera",
+      "file": "tracks/camera.mov",
+      "codec": "hevc",
+      "first_sample_rec_ns": 12000000,
+      "duration_ns": 93488000000,
+      "video": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 30
+      },
+      "health": {
+        "frames": 2580,
+        "dropped": 1
+      }
+    },
+    {
+      "kind": "mic",
+      "file": "tracks/mic.m4a",
+      "codec": "aac",
+      "first_sample_rec_ns": 3000000,
+      "duration_ns": 93497000000,
+      "audio": {
+        "sample_rate": 48000,
+        "channels": 1
+      },
+      "health": {
+        "frames": 4031,
+        "dropped": 0
+      }
+    }
+  ],
+  "applied": [
+    {
+      "at_phone_ns": 6999950000000,
+      "at_mac_ns": 999950000000,
+      "slope": 0.99996
+    },
+    {
+      "at_phone_ns": 7045000000000,
+      "at_mac_ns": 1044998200000,
+      "slope": 0.9999582
+    }
+  ],
+  "ended": "stopped"
+}

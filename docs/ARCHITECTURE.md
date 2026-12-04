@@ -447,6 +447,15 @@ type ProjectV1 = {
     tracks: Track[];                // one per file: every screen segment, camera, mic, system audio
     system_audio: "off" | "all" | "app";        // "app" follows the active segment's app (ADR-035)
     permission_host?: string;       // dev builds only (com.simplecapture.dev)
+    remote_captures?: {             // phones recording for this recording (ADR-086)
+      device_id: string; device_name: string; model: string; session: string;
+      mic: boolean; camera: boolean; lens?: "front" | "back";
+      state: "pending" | "merged" | "failed" | "discarded";
+      tracks: string[];             // ids of the tracks merged from the phone
+      ended?: string;
+      sync?: { anchor_mac_ns: number; offset_ns: number; skew_ppm: number; rtt_ns: number;
+               residual_ns: number; correction_ns: number; bursts: number };
+    }[];
     recovery?: {                    // written by the recovery scan (M1)
       dropped: { track_id: string; file: string; reason: string; segment_id?: string }[];
       notes: string[];
