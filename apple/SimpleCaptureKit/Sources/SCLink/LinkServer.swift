@@ -90,11 +90,16 @@ public actor LinkServer {
         /// Connections served at once in `.normal` mode (ADR-082); one more is answered `busy`.
         /// A pairing listener always serves one.
         public var maxSessions: Int
+        /// More Bonjour TXT keys, such as `cap` (ADR-086); `v`, `id` and `pair` are the server's
+        /// own and cannot be replaced. Change them while listening with `setTXT`.
+        public var txt: [String: String]
+        /// The host clock that times pings (`pong.t2`, `t3`); tests give it an offset.
+        public var clock: @Sendable () -> Int64
 
         public init(
             mode: Mode = .normal, linkKey: Data, port: UInt16 = 0, advertise: Bool = true, loopbackOnly: Bool = false,
             maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45), maxFailedPairingHandshakes: Int = 3,
-            maxSessions: Int = 4
+            maxSessions: Int = 4, txt: [String: String] = [:], clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
         ) {
             self.mode = mode
             self.linkKey = linkKey
@@ -105,6 +110,8 @@ public actor LinkServer {
             self.idleTimeout = idleTimeout
             self.maxFailedPairingHandshakes = maxFailedPairingHandshakes
             self.maxSessions = maxSessions
+            self.txt = txt
+            self.clock = clock
         }
     }
 
@@ -114,9 +121,11 @@ public actor LinkServer {
     private let exports: (any ExportProvider)?
     private let receiver: (any LinkReceiver)?
     private let remote: (any RemoteControlProvider)?
+    private let capture: (any CaptureProvider)?
     private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let config: Configuration
+    private var txt: [String: String]
     private let queue = DispatchQueue(label: "sclink.listener")
     private var listener: NWListener?
     private var sessions: [ServerSession] = []
@@ -126,22 +135,26 @@ public actor LinkServer {
     private var failedHandshakes = 0
 
     /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074), `remote`
-    /// feature `remote` while it is enabled (ADR-085); `hello_ok` lists the features present.
+    /// feature `remote` while it is enabled (ADR-085), `capture` features `capture` and `clock`
+    /// (ADR-086); `hello_ok` lists the features present.
     /// Pushes are staged under `stagingRoot` (default: a folder in the temporary directory); put
     /// it on the receiver's volume so landing is a rename.
     public init(
         provider: any ProjectProvider, exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
-        remote: (any RemoteControlProvider)? = nil, stagingRoot: URL? = nil, device: DeviceInfo, configuration: Configuration
+        remote: (any RemoteControlProvider)? = nil, capture: (any CaptureProvider)? = nil, stagingRoot: URL? = nil,
+        device: DeviceInfo, configuration: Configuration
     ) {
         self.provider = provider
         self.exports = exports
         self.receiver = receiver
         self.remote = remote
+        self.capture = capture
         inbox = receiver.map { _ in
             StagingInbox(root: stagingRoot ?? FileManager.default.temporaryDirectory.appendingPathComponent("sc-link-staging"))
         }
         self.device = device
         self.config = configuration
+        txt = configuration.txt
         (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
 
@@ -166,14 +179,7 @@ public actor LinkServer {
             params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
         }
         let listener = config.loopbackOnly ? try NWListener(using: params) : try NWListener(using: params, on: port)
-        if config.advertise {
-            var txt = NWTXTRecord()
-            txt["v"] = "\(LinkConstants.protocolVersion)"
-            txt["id"] = device.serviceID
-            if case .pairing = config.mode { txt["pair"] = "1" }
-            listener.service = NWListener.Service(
-                name: device.deviceName, type: LinkConstants.serviceType, domain: LinkConstants.serviceDomain, txtRecord: txt)
-        }
+        if config.advertise { listener.service = service() }
         listener.newConnectionHandler = { [weak self] conn in
             Task { await self?.accept(conn) }
         }
@@ -195,6 +201,31 @@ public actor LinkServer {
         }
         emit(.listening(port: bound))
         return bound
+    }
+
+    /// The Bonjour TXT record the server advertises (or would, with `advertise` off).
+    public func advertisedTXT() -> [String: String] {
+        var out = txt
+        out["v"] = "\(LinkConstants.protocolVersion)"
+        out["id"] = device.serviceID
+        out["pair"] = nil
+        if case .pairing = config.mode { out["pair"] = "1" }
+        return out
+    }
+
+    /// Replaces the extra TXT keys (`Configuration.txt`) and, while advertising, the Bonjour
+    /// service with them, for example `["cap": "mc"]` while the phone waits for a Mac and `[:]`
+    /// after.
+    public func setTXT(_ extra: [String: String]) {
+        txt = extra
+        if config.advertise, let listener { listener.service = service() }
+    }
+
+    private func service() -> NWListener.Service {
+        var record = NWTXTRecord()
+        for (k, v) in advertisedTXT() { record[k] = v }
+        return NWListener.Service(
+            name: device.deviceName, type: LinkConstants.serviceType, domain: LinkConstants.serviceDomain, txtRecord: record)
     }
 
     /// Says `bye{reason}` on every open connection and closes them; keeps listening.
@@ -244,8 +275,8 @@ public actor LinkServer {
             return
         }
         let s = ServerSession(
-            conn: conn, provider: provider, exports: exports, receiver: receiver, remote: remote, inbox: inbox, device: device,
-            mode: config.mode,
+            conn: conn, provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture, inbox: inbox,
+            device: device, mode: config.mode, clock: config.clock,
             linkKey: config.linkKey,
             maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
             consumePairing: { [weak self] in await self?.consumePairing() ?? false },
@@ -316,9 +347,13 @@ actor ServerSession {
     private let exports: (any ExportProvider)?
     private let receiver: (any LinkReceiver)?
     private let remote: (any RemoteControlProvider)?
+    private let capture: (any CaptureProvider)?
     private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let mode: LinkServer.Mode
+    private let clock: @Sendable () -> Int64
+    /// Host time right after the request being handled arrived (`pong.t2`).
+    private var receivedAt: Int64 = 0
     private let linkKey: Data
     private let maxChunk: Int
     private let idleTimeout: Duration
@@ -337,7 +372,9 @@ actor ServerSession {
 
     init(
         conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
-        remote: (any RemoteControlProvider)? = nil, inbox: StagingInbox?, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data, maxChunk: Int, idleTimeout: Duration,
+        remote: (any RemoteControlProvider)? = nil, capture: (any CaptureProvider)? = nil, inbox: StagingInbox?, device: DeviceInfo,
+        mode: LinkServer.Mode, clock: @escaping @Sendable () -> Int64 = HostClock.nowNs, linkKey: Data, maxChunk: Int,
+        idleTimeout: Duration,
         consumePairing: @escaping @Sendable () async -> Bool,
         claim: @escaping @Sendable (String, ServerSession, String?) async -> Bool = { _, _, _ in true },
         release: @escaping @Sendable (ServerSession) async -> Void = { _ in },
@@ -348,9 +385,11 @@ actor ServerSession {
         self.exports = exports
         self.receiver = receiver
         self.remote = remote
+        self.capture = capture
         self.inbox = inbox
         self.device = device
         self.mode = mode
+        self.clock = clock
         self.linkKey = linkKey
         self.maxChunk = maxChunk
         self.idleTimeout = idleTimeout
@@ -366,6 +405,7 @@ actor ServerSession {
             let frame: Frame
             do {
                 frame = try await conn.receiveFrame(maxChunk: maxChunk, timeout: idleTimeout)
+                receivedAt = clock()
             } catch LinkTransportError.frame(let e) {
                 try? await conn.send(.error(ErrorMessage(re: nil, code: e.code, message: "bad frame")))
                 break
@@ -451,7 +491,11 @@ actor ServerSession {
                     maxChunk: maxChunk, features: await features(), role: device.role)))
             onEvent(.identified(peer))
         case .ping(let m):
-            try await send(.pong(Pong(re: m.id)))
+            if let t1 = m.t1 {
+                try await send(.pong(Pong(re: m.id, t1: t1, t2: receivedAt, t3: clock())))
+            } else {
+                try await send(.pong(Pong(re: m.id)))
+            }
         case .bye:
             throw LinkTransportError.closed
         case .unknown(let t, let id):
@@ -592,17 +636,87 @@ actor ServerSession {
             } catch {
                 try await fail(m.id, Self.code(error), Self.message(error))
             }
+        case .capHello, .capArm, .capSync, .capStart, .capPause, .capResume, .capStop, .capCancel, .capStatus, .capList:
+            try await handleCapture(message)
         case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .pairKeyOK, .error, .exportsOK, .putBeginOK, .putOK,
-            .putEndOK, .putCommitOK, .putCancelOK, .remoteStateOK, .remoteActionOK, .remoteSourcesOK:
+            .putEndOK, .putCommitOK, .putCancelOK, .remoteStateOK, .remoteActionOK, .remoteSourcesOK, .capHelloOK, .capArmOK, .capOK,
+            .capStopOK, .capStatusOK, .capListOK:
             break
         }
     }
 
-    /// `hello_ok.features`: the ADR-074 features this server was given, and `remote` while its
-    /// provider is enabled.
+    /// The `cap_*` requests (ADR-086): `unknown_type` without a capture provider, `bad_request`
+    /// for a malformed session id. A request naming a session takes `capture:<session>` for this
+    /// connection the way a transfer takes its item (ADR-082), so the same Mac on a new
+    /// connection closes its dead one and another device hears `busy`.
+    private func handleCapture(_ message: Message) async throws {
+        guard let id = message.id, try await normalMode(id), let capture = try await feature(capture, id, message.t), let client else {
+            return
+        }
+        let session: String? =
+            switch message {
+            case .capArm(let m): m.session
+            case .capSync(let m): m.session
+            case .capStart(let m): m.session
+            case .capPause(let m): m.session
+            case .capResume(let m): m.session
+            case .capStop(let m): m.session
+            case .capCancel(let m): m.session
+            default: nil
+            }
+        if let session {
+            guard CaptureSessionID.isValid(session) else { return try await fail(id, .badRequest, "bad session") }
+            guard await claimKey("capture:" + session, self, client.deviceID) else {
+                return try await fail(id, .busy, "another device is recording with this phone")
+            }
+        }
+        do {
+            let reply: Message
+            switch message {
+            case .capHello:
+                let o = try await capture.hello(from: client)
+                reply = .capHelloOK(
+                    CapHelloOK(re: id, mic: o.mic, camera: o.camera, state: o.state, session: o.session, freeBytes: o.freeBytes))
+            case .capArm(let m):
+                reply = .capArmOK(CapArmOK(re: id, tracks: try await capture.arm(m, from: client)))
+            case .capSync(let m):
+                reply = .capOK(CapOK(re: id, state: try await capture.sync(m, from: client)))
+            case .capStart(let m):
+                reply = .capOK(CapOK(re: id, state: try await capture.start(m, from: client)))
+            case .capPause(let m):
+                reply = .capOK(CapOK(re: id, state: try await capture.pause(m, from: client)))
+            case .capResume(let m):
+                reply = .capOK(CapOK(re: id, state: try await capture.resume(m, from: client)))
+            case .capStop(let m):
+                let r = try await capture.stop(m, from: client)
+                reply = .capStopOK(CapStopOK(re: id, project: r.project, totalBytes: r.totalBytes, ended: r.ended))
+            case .capCancel(let m):
+                reply = .capOK(CapOK(re: id, state: try await capture.cancel(m, from: client)))
+            case .capStatus:
+                let r = try await capture.status(from: client)
+                reply = .capStatusOK(
+                    CapStatusOK(
+                        re: id, state: r.state, session: r.session, elapsedNs: r.elapsedNs, freeBytes: r.freeBytes, warning: r.warning,
+                        ended: r.ended))
+            case .capList:
+                reply = .capListOK(CapListOK(re: id, captures: try await capture.list(from: client)))
+            default:
+                return
+            }
+            try await send(reply)
+        } catch let e as LinkTransportError {
+            throw e
+        } catch {
+            try await fail(id, Self.code(error), Self.message(error))
+        }
+    }
+
+    /// `hello_ok.features`: the ADR-074 features this server was given, `remote` while its
+    /// provider is enabled, and `capture` and `clock` with a capture provider.
     private func features() async -> [String] {
         var out = (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
         if let remote, await remote.isEnabled() { out.append(LinkFeature.remote) }
+        if capture != nil { out += [LinkFeature.capture, LinkFeature.clock] }
         return out
     }
 
@@ -841,11 +955,13 @@ actor ServerSession {
         if let e = error as? ProviderError { return e.code }
         if let e = error as? ReceiverError { return e.code }
         if let e = error as? RemoteControlError { return e.code }
+        if let e = error as? CaptureError { return e.code }
         return .internal
     }
 
     private static func message(_ error: any Error) -> String {
         if let e = error as? RemoteControlError { return e.message }
+        if let e = error as? CaptureError { return e.message }
         return "\(error)"
     }
 }

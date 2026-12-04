@@ -104,6 +104,13 @@ public enum LinkFeature {
     /// `remote_state`, `remote_action`, `remote_sources` (ADR-085): a paired device drives this
     /// Mac's recorder. Listed only while remote control is on.
     public static let remote = "remote"
+    /// `cap_hello`, `cap_arm`, `cap_sync`, `cap_start`, `cap_pause`, `cap_resume`, `cap_stop`,
+    /// `cap_cancel`, `cap_status`, `cap_list` (ADR-086): the phone records sound or picture for
+    /// a Mac recording. Listed by a phone that can; `cap_hello` says whether it is ready now.
+    public static let capture = "capture"
+    /// Timed pings (ADR-086): `pong` echoes `ping.t1` and adds `t2` and `t3`. Listed with
+    /// `capture`; every server of this build times pings that carry `t1`.
+    public static let clock = "clock"
 }
 
 /// The fixed strings of protocol version 1.
