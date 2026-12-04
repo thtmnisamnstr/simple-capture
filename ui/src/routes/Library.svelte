@@ -292,7 +292,7 @@
             {#if i.unreadable}<span class="state bad">Can’t Open</span>
             {:else if i.state === 'recording'}<span class="state live">Recording</span>
             {:else if i.state === 'recovered'}<span class="state">Recovered</span>
-            {:else if i.state === 'damaged'}<span class="state bad">Damaged</span>{/if}
+            {:else if i.state === 'damaged'}<span class="state damaged">Damaged</span>{/if}
           </div>
           <div class="meta">
             {#if renaming === i.dir}
@@ -340,7 +340,7 @@
 
   <footer>
     <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
-    {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="phone" size={14} />{COPY_WITH_PHONE}</button>{/if}
+    {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="devices" size={14} />{COPY_WITH_PHONE}</button>{/if}
     {#if current?.unreadable}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
@@ -535,7 +535,8 @@
     font-size: 10.5px;
     font-weight: 600;
   }
-  .state.live {
+  .state.live,
+  .state.damaged {
     background: var(--red, #d93025);
   }
   .state.bad {

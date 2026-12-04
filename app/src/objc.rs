@@ -22,6 +22,8 @@ unsafe extern "C" {
         types: *const std::ffi::c_char,
     ) -> bool;
     fn method_setImplementation(m: Id, imp: *const c_void) -> *const c_void;
+    fn objc_allocateClassPair(superclass: Id, name: *const std::ffi::c_char, extra: usize) -> Id;
+    fn objc_registerClassPair(cls: Id);
 }
 
 unsafe extern "C" {
@@ -411,6 +413,205 @@ pub unsafe fn install_continue_hook(handler: ContinueHandler) {
         } else {
             let original = method_setImplementation(method, imp);
             CONTINUE_ORIGINAL.store(original as usize, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// The keys of the display-only menus' items: `(item, key equivalent, modifier mask)`, the
+/// item and string retained for the whole run.
+static SHOWN_KEYS: std::sync::Mutex<Vec<(usize, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Puts back (`show`) or takes off the keys of the items of `menu` (null: every display-only
+/// menu).
+unsafe fn show_keys(menu: Id, show: bool) {
+    let keys = SHOWN_KEYS.lock().map(|k| k.clone()).unwrap_or_default();
+    unsafe {
+        let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id =
+            std::mem::transmute(objc_msgSend as *const ());
+        let send_mask: unsafe extern "C" fn(Id, Sel, usize) =
+            std::mem::transmute(objc_msgSend as *const ());
+        let empty = ns_string("");
+        for (item, key, mask) in keys {
+            let item = item as Id;
+            if !menu.is_null() && send0(item, c"menu") != menu {
+                continue;
+            }
+            send_id(
+                item,
+                sel(c"setKeyEquivalent:"),
+                if show { key as Id } else { empty },
+            );
+            send_mask(
+                item,
+                sel(c"setKeyEquivalentModifierMask:"),
+                if show { mask } else { 0 },
+            );
+        }
+    }
+}
+
+extern "C" fn menu_will_open(_: Id, _: Sel, menu: Id) {
+    unsafe { show_keys(menu, true) };
+}
+
+extern "C" fn menu_did_close(_: Id, _: Sel, menu: Id) {
+    unsafe { show_keys(menu, false) };
+}
+
+/// Makes the main menu's submenus titled `titles` show their items' keys without taking them
+/// (ADR-087). AppKit performs a menu item's key equivalent before the key window sees the key
+/// (and a delegate answering NO to `menuHasKeyEquivalent:…` does not stop it), so the items
+/// carry their keys only while their menu is open: set in `menuWillOpen:`, taken off in
+/// `menuDidClose:`. A click still runs an item; a key press goes on to the key window (the
+/// editor's web view), which ignores editor keys while a text field has focus.
+///
+/// # Safety
+/// Main thread only, after the app menu is installed.
+pub unsafe fn menus_keys_display_only(titles: &[&str]) {
+    unsafe {
+        let app = send0(
+            objc_getClass(c"NSApplication".as_ptr()),
+            c"sharedApplication",
+        );
+        if !app.is_null() {
+            submenus_keys_display_only(send0(app, c"mainMenu"), titles);
+        }
+    }
+}
+
+/// The delegate is never released: NSMenu holds its delegate weakly.
+unsafe fn submenus_keys_display_only(menu: Id, titles: &[&str]) {
+    static DELEGATE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if menu.is_null() {
+        return;
+    }
+    unsafe {
+        let mut delegate = DELEGATE.load(std::sync::atomic::Ordering::SeqCst) as Id;
+        if delegate.is_null() {
+            let name = c"SCDisplayOnlyKeysMenuDelegate";
+            let mut class = objc_getClass(name.as_ptr());
+            if class.is_null() {
+                class =
+                    objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), name.as_ptr(), 0);
+                if class.is_null() {
+                    return;
+                }
+                class_addMethod(
+                    class,
+                    sel(c"menuWillOpen:"),
+                    menu_will_open as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    class,
+                    sel(c"menuDidClose:"),
+                    menu_did_close as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                objc_registerClassPair(class);
+            }
+            delegate = send0(send0(class, c"alloc"), c"init");
+            DELEGATE.store(delegate as usize, std::sync::atomic::Ordering::SeqCst);
+        }
+        let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id =
+            std::mem::transmute(objc_msgSend as *const ());
+        let send_at: unsafe extern "C" fn(Id, Sel, isize) -> Id =
+            std::mem::transmute(objc_msgSend as *const ());
+        let count: unsafe extern "C" fn(Id, Sel) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+        let mask: unsafe extern "C" fn(Id, Sel) -> usize =
+            std::mem::transmute(objc_msgSend as *const ());
+        for title in titles {
+            let holder = send_id(menu, sel(c"itemWithTitle:"), ns_string(title));
+            let sub = if holder.is_null() {
+                holder
+            } else {
+                send0(holder, c"submenu")
+            };
+            if sub.is_null() {
+                continue;
+            }
+            let mut keys = Vec::new();
+            for i in 0..count(sub, sel(c"numberOfItems")) {
+                let item = send_at(sub, sel(c"itemAtIndex:"), i);
+                let key = send0(item, c"keyEquivalent");
+                if item.is_null() || key.is_null() || count(key, sel(c"length")) == 0 {
+                    continue;
+                }
+                send0(item, c"retain");
+                send0(key, c"retain");
+                keys.push((
+                    item as usize,
+                    key as usize,
+                    mask(item, sel(c"keyEquivalentModifierMask")),
+                ));
+            }
+            if let Ok(mut all) = SHOWN_KEYS.lock() {
+                all.extend(keys);
+            }
+            send_id(sub, sel(c"setDelegate:"), delegate);
+            show_keys(sub, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn new(class: &CStr) -> Id {
+        unsafe { send0(send0(objc_getClass(class.as_ptr()), c"alloc"), c"init") }
+    }
+
+    /// Adds a submenu titled `title` holding one item whose key is a plain `key` to `bar`;
+    /// returns the submenu and the item.
+    unsafe fn submenu(bar: Id, title: &str, key: &str) -> (Id, Id) {
+        unsafe {
+            let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id =
+                std::mem::transmute(objc_msgSend as *const ());
+            let send_mask: unsafe extern "C" fn(Id, Sel, usize) =
+                std::mem::transmute(objc_msgSend as *const ());
+            let sub = new(c"NSMenu");
+            let item = new(c"NSMenuItem");
+            send_id(item, sel(c"setTitle:"), ns_string("Split at Playhead"));
+            send_id(item, sel(c"setKeyEquivalent:"), ns_string(key));
+            send_mask(item, sel(c"setKeyEquivalentModifierMask:"), 0);
+            send_id(sub, sel(c"addItem:"), item);
+            let holder = new(c"NSMenuItem");
+            send_id(holder, sel(c"setTitle:"), ns_string(title));
+            send_id(holder, sel(c"setSubmenu:"), sub);
+            send_id(bar, sel(c"addItem:"), holder);
+            (sub, item)
+        }
+    }
+
+    unsafe fn key(item: Id) -> Option<String> {
+        unsafe { string_value(send0(item, c"keyEquivalent")) }
+    }
+
+    /// AppKit's key handling needs the main thread, which test threads are not, so this checks
+    /// only that the keys come and go with the menu; MANUAL_TEST UX8 checks the key presses.
+    #[test]
+    fn display_only_menus_carry_their_keys_only_while_open() {
+        unsafe {
+            let bar = new(c"NSMenu");
+            let (_, edit_item) = submenu(bar, "Edit", "e");
+            let (timeline, split) = submenu(bar, "Timeline", "s");
+            submenus_keys_display_only(bar, &["Timeline"]);
+            assert_eq!(
+                key(edit_item).as_deref(),
+                Some("e"),
+                "other menus keep their keys"
+            );
+            assert_eq!(key(split).as_deref(), Some(""), "closed: no key to take");
+            let delegate = send0(timeline, c"delegate");
+            assert!(!delegate.is_null());
+            let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id =
+                std::mem::transmute(objc_msgSend as *const ());
+            send_id(delegate, sel(c"menuWillOpen:"), timeline);
+            assert_eq!(key(split).as_deref(), Some("s"), "open: the key shows");
+            send_id(delegate, sel(c"menuDidClose:"), timeline);
+            assert_eq!(key(split).as_deref(), Some(""));
         }
     }
 }

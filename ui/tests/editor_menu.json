@@ -1,0 +1,37 @@
+{
+  "Playback": [
+    ["play_pause", "Play or Pause", "Space"],
+    "-",
+    ["shuttle_back", "Play Backward", "J"],
+    ["shuttle_stop", "Stop", "K"],
+    ["shuttle_forward", "Play Forward", "L"],
+    "-",
+    ["frame_back", "Back One Frame", "Left"],
+    ["frame_forward", "Forward One Frame", "Right"],
+    ["second_back", "Back One Second", "Shift+Left"],
+    ["second_forward", "Forward One Second", "Shift+Right"],
+    ["previous_cut", "Previous Cut", "Up"],
+    ["next_cut", "Next Cut", "Down"],
+    ["previous_marker", "Previous Marker", "Semicolon"],
+    ["next_marker", "Next Marker", "Quote"],
+    ["start", "Go to Start", "Home"],
+    ["end", "Go to End", "End"]
+  ],
+  "Timeline": [
+    ["split", "Split at Playhead", "S"],
+    ["delete", "Delete", "Backspace"],
+    "-",
+    ["mark_in", "Mark In", "I"],
+    ["mark_out", "Mark Out", "O"],
+    ["clear", "Clear Selection", "Escape"],
+    "-",
+    ["add_text", "Add Text", "T"],
+    ["add_blur", "Add Blur Box", "B"],
+    "-",
+    ["zoom_in", "Zoom In", "CmdOrCtrl+Equal"],
+    ["zoom_out", "Zoom Out", "CmdOrCtrl+Minus"],
+    ["snapping", "Snapping", "N"],
+    "-",
+    ["export", "Export…", "CmdOrCtrl+E"]
+  ]
+}

@@ -718,7 +718,7 @@ stop. The editor opens by itself. Check, in order:
 
 | # | Step | Expected |
 |---|---|---|
-| E1 | Look at the editor | Preview of the composed video on top; inspector on the right (Clip, Camera, Audio, Frame); timeline with thumbnails and a waveform filling in within a few seconds |
+| E1 | Look at the editor | Preview of the composed video on top; inspector on the right (Clip, Text, Camera, Frame, Audio); timeline with thumbnails and a waveform filling in within a few seconds |
 | E2 | Space; Space again after a few seconds | Plays with sound from the playhead, picture and sound in step; pauses |
 | E3 | Click and drag on the ruler | The playhead follows and the preview shows that moment |
 | E4 | Put the playhead somewhere and press S | The clip splits there |
@@ -743,7 +743,7 @@ stop. The editor opens by itself. Check, in order:
 | E23 | Change the frame to 9:16 or add padding | The box stays on the same screen content |
 | E24 | Drag the Blur item's edges on the timeline; cut a range before it; ⌘Z | It moves and ripples like text; undo restores it |
 | E25 | Export | The exported video hides the area for exactly that stretch |
-| E26 | Record 30 s with screen, camera and mic; open the editor | The timeline shows Screen (system audio waveform), Camera (microphone waveform), Text and, once there is one, Blur; the chain button between Screen and Camera is on (linked) |
+| E26 | Record 30 s with screen, camera and mic; open the editor | The timeline shows, top to bottom, Text, Blur (once there is one), Screen (system audio waveform) and Camera (microphone waveform), as on the phone; the chain button between Screen and Camera is on (linked) |
 | E27 | Linked: split, delete a clip, drag a clip | Both tracks change together, as before |
 | E28 | Click the chain to unlink; select a camera clip, ⌫ | A striped gap is left; the screen does not move; playing over it shows the screen with no camera and no mic |
 | E29 | Drag the camera clip after the gap left | It slides in time and stops at the start; the camera's mouth and voice stay in step |
@@ -1084,6 +1084,25 @@ and Activity Monitor open on the Network tab. Write any prompt in §12.
 | CP6 | Export MP4, then GIF | The captions are in both exports, in step with the speech |
 | CP7 | Remove Captions; then ⌘Z. Then open a recording with no microphone or system sound → Captions… | "Removed N captions."; other text stays; ⌘Z brings the captions back. The silent recording says "This recording has no sound to caption." |
 | CP8 | Copy a project captioned on the iPhone or iPad to this Mac (DL4), open it → Captions…; cut a clip → Regenerate. Then on macOS 14 or 15 open any recording → Captions…; on Windows or Linux open the same phone project | The Mac shows the phone's captions ("N captions.", the phone's language) and regenerates them (recognizing again if no transcript came with the project). macOS 14/15: "Captions need macOS 26 or later." and no Generate. Windows/Linux: no Captions… button; the phone's captions still show, play and export as text |
+
+## 10k. One look with the phone (ADR-087)
+
+The Mac follows the iPhone and iPad app's order and names (iOS ADR-072). Open a recording with
+screen, camera and mic in the editor; have a text field ready (a text item's content box in the
+Text tab).
+
+| # | Step | Expected |
+|---|---|---|
+| UX1 | Look at the inspector tabs | Clip, Text, Camera, Frame, Audio |
+| UX2 | Look at the timeline; add text (T) and a blur box (B) | Lanes top to bottom: Text, Blur, Screen, Camera; the chain button still sits between Screen and Camera; dragging and trimming text, blur and clips works in every lane |
+| UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
+| UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
+| UX5 | Library with a damaged project (killtest) | Its badge is red "Damaged"; Recovered stays orange, Recording red, Can't Open grey |
+| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
+| UX7 | Choose a few items from the menus (Play or Pause, Split at Playhead, Add Text, Zoom In, Export…) | Each does what its key does |
+| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
+| UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
+| UX10 | Bring the Library or the recorder panel to the front; open Playback | Its items are greyed out |
 
 ## 11. Results log
 
