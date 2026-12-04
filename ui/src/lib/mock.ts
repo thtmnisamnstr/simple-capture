@@ -374,6 +374,7 @@ const SHORTCUT_ACTIONS: [string, string, string][] = [
   ['pause', 'Pause or resume', 'Alt+Shift+KeyP'],
   ['switch', 'Switch source', 'Alt+Shift+KeyS'],
   ['camera', 'Show or hide the camera', 'Alt+Shift+KeyC'],
+  ['mark', 'Add a marker', 'Alt+Shift+KeyM'],
   ['open', 'Open the recorder', 'Alt+Shift+KeyO'],
 ];
 const mockShortcuts: Record<string, string> = Object.fromEntries(SHORTCUT_ACTIONS.map(([id, , k]) => [id, k]));

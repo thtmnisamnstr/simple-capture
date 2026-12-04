@@ -89,6 +89,23 @@ pub struct Recording {
     pub system_audio: SystemAudioMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_host: Option<String>,
+    /// Moments flagged while recording (the Mark hotkey or a paired phone), in recording order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A moment flagged while recording. A marker placed while paused sits at the pause's start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: String,
+    pub t_rec_ns: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The paired device that placed it; `None` for the Mac itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_device_id: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -782,6 +799,7 @@ impl ProjectV1 {
                 tracks: Vec::new(),
                 system_audio: SystemAudioMode::Off,
                 permission_host: None,
+                markers: Vec::new(),
                 extra: Extra::new(),
             },
             camera_layout: CameraLayout {
@@ -1109,5 +1127,40 @@ mod tests {
             t.path_in(&dir.0).expect("inside"),
             dir.0.join("tracks/screen-001.mov")
         );
+    }
+
+    #[test]
+    fn markers_are_left_out_when_empty_and_round_trip() {
+        let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
+        assert!(p.recording.markers.is_empty());
+        let v = serde_json::to_value(&p).expect("ser");
+        assert!(v["recording"].get("markers").is_none(), "no empty list");
+        p.recording.markers = vec![
+            Marker {
+                id: "m1".into(),
+                t_rec_ns: 1_500_000_000,
+                label: None,
+                source_device_id: None,
+                extra: Extra::new(),
+            },
+            Marker {
+                id: "m2".into(),
+                t_rec_ns: 2_000_000_000,
+                label: Some("Intro done".into()),
+                source_device_id: Some("phone-1".into()),
+                extra: Extra::new(),
+            },
+        ];
+        let v = serde_json::to_value(&p).expect("ser");
+        assert_eq!(
+            v["recording"]["markers"],
+            serde_json::json!([
+                {"id": "m1", "t_rec_ns": 1_500_000_000_i64},
+                {"id": "m2", "t_rec_ns": 2_000_000_000_i64, "label": "Intro done",
+                 "source_device_id": "phone-1"}
+            ])
+        );
+        let back: ProjectV1 = serde_json::from_value(v).expect("de");
+        assert_eq!(back.recording.markers, p.recording.markers);
     }
 }

@@ -1587,6 +1587,71 @@ fn camera_keys_are_recorded_journaled_and_recovered() {
 }
 
 #[test]
+fn markers_survive_finalize_and_crash_recovery() {
+    let dir = tmp("markers");
+    let p = platform(Scenario::new().screen(
+        "main",
+        ScreenScript {
+            size: size(320, 180),
+            ..Default::default()
+        },
+    ));
+    let s = Session::start(
+        as_dyn(&p),
+        request(&dir, display_spec("main", None)),
+        Arc::new(Obs::default()),
+    )
+    .expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 300 * MS);
+    let m1 = s.mark(None, None).expect("mark");
+    assert_eq!(m1.id, "m1");
+    assert!(m1.t_rec_ns >= 300 * MS, "{m1:?}");
+    sleep_host(&*p, 200 * MS);
+    s.pause().expect("pause");
+    sleep_host(&*p, 300 * MS);
+    let m2 = s
+        .mark(Some("Intro done".into()), Some("phone-1".into()))
+        .expect("mark while paused");
+    s.resume().expect("resume");
+    sleep_host(&*p, 200 * MS);
+    let m3 = s.mark(Some("  ".into()), None).expect("mark");
+    assert_eq!(s.markers(), 3);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let pause = &proj.recording.pauses[0];
+    let start = proj.recording.start_host_ns;
+    assert_eq!(
+        m2.t_rec_ns,
+        pause.start_host_ns - start,
+        "a marker placed while paused sits at the pause's start"
+    );
+    assert_eq!(m2.label.as_deref(), Some("Intro done"));
+    assert_eq!(m2.source_device_id.as_deref(), Some("phone-1"));
+    assert_eq!(m3.label, None, "a blank label is no label");
+    assert!(m3.t_rec_ns > pause.end_host_ns - start, "{m3:?}");
+    assert_eq!(proj.recording.markers, vec![m1, m2, m3]);
+    let journaled = journal(&pdir)
+        .iter()
+        .filter(|e| matches!(e, JournalEvent::Mark { .. }))
+        .count();
+    assert_eq!(journaled, 3, "every marker reaches the journal");
+
+    let mut crashed = proj.clone();
+    crashed.state = ProjectState::Recording;
+    crashed.recording.markers.clear();
+    crashed.save(&pdir).expect("save");
+    let r = recover_project(&pdir, &*p.decoder()).expect("recover");
+    assert_eq!(r.outcome, Outcome::Recovered, "{r:?}");
+    let back = ProjectV1::load(&pdir).expect("load");
+    assert_eq!(
+        back.recording.markers, proj.recording.markers,
+        "rebuilt from the journal"
+    );
+}
+
+#[test]
 fn pause_cuts_the_paused_time_out_of_the_timeline() {
     let dir = tmp("pause");
     let p = platform(

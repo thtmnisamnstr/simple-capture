@@ -169,6 +169,7 @@ pub struct Session {
     sh: Arc<Shared>,
     ctl: Sender<Ctl>,
     thread: Option<JoinHandle<()>>,
+    marks: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for Session {
@@ -195,6 +196,7 @@ impl Session {
             ctl: started.sh.ctl.clone(),
             sh: started.sh,
             thread: Some(started.thread),
+            marks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -240,6 +242,33 @@ impl Session {
             .send(Ctl::Resume(tx))
             .map_err(|_| Error::State(ENDED.into()))?;
         rx.recv().map_err(|_| Error::State(ENDED.into()))?
+    }
+
+    /// Flags this moment of the recording (the start of the pause while paused) with an
+    /// optional label and the paired device that asked for it. Returns the marker as placed.
+    pub fn mark(
+        &self,
+        label: Option<String>,
+        source: Option<String>,
+    ) -> Result<sc_core::project::Marker> {
+        self.check_live()?;
+        let (tx, rx) = mpsc::channel();
+        self.ctl
+            .send(Ctl::Mark {
+                label,
+                source,
+                sent: self.sh.now(),
+                reply: tx,
+            })
+            .map_err(|_| Error::State(ENDED.into()))?;
+        let m = rx.recv().map_err(|_| Error::State(ENDED.into()))??;
+        self.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(m)
+    }
+
+    /// How many markers this recording has so far.
+    pub fn markers(&self) -> usize {
+        self.marks.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn paused(&self) -> bool {
