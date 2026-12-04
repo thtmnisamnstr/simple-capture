@@ -3650,3 +3650,77 @@ they are not a substitute for an M1 run.
   played; a late resume or start loses up to the one-way delay at that edge. There is no live
   phone picture on the Mac while recording: the preview shows a placeholder and placement keys
   still record (D7 `keys_without_camera`). Until the merge, the player shows no camera.
+
+## ADR-087: One look with the phone app
+
+- **Status:** Accepted (2026-12-04, the owner's request to align the two apps' design wherever
+  desktop and touch need not differ). The iPhone and iPad half is iOS ADR-072 (iOS commit
+  e0686df); this is the Mac half it lists under Consequences.
+- **Context:** The owner asked that a colour scheme, layout, font, control or icon design, or
+  menu and settings order used in one app be used in the other where sensible. The iOS app
+  took the Mac's green accent, take colours and numbering, waveform, marker colour, icons and
+  labels (iOS ADR-072). An audit of the Mac app against the phone's found five differences in
+  the other direction: the inspector tabs were Clip, Text, Camera, Audio, Frame where the
+  phone's tools go Clip, Text, Blur, Camera, Frame, Audio; a Damaged project's badge was grey
+  (the phone's is red); the editor toolbar drew Text and Blur as a typed "T" and "▦" (the phone
+  uses SF Symbols `textformat` and `mosaic`) and Your Devices used the phone icon (the phone
+  uses `laptopcomputer.and.iphone`); the phone's keyboard commands are menus (Playback and
+  Timeline, iOS `EditorCommands`) while the Mac's keys were only in tooltips; and the Mac's
+  timeline lanes were Screen, Camera, Text, Blur where the phone's are Text, Blur, Screen,
+  Camera.
+- **Evidence:** `cargo test -p simple-capture-app appmenu` (the Playback and Timeline items
+  in the phone's order, and equal to `ui/tests/editor_menu.json`) and `objc` (the display-only
+  menus carry their keys only while open; other menus keep theirs). `pnpm --dir ui test`
+  (`editorkeys.test.ts`: for every menu item, the key it shows and the menu event run the same
+  editor action; the editor's other keys unchanged). A Swift check on the main thread
+  (`NSMenu.performKeyEquivalent`) showed a menu item takes its plain key even when its menu's
+  delegate answers NO to `menuHasKeyEquivalent:forEvent:target:action:`, and does not once the
+  item has no key equivalent. `pnpm --dir ui check`. MANUAL_TEST §10k UX1 to UX10.
+- **Decision:**
+  - Inspector tabs: Clip, Text, Camera, Frame, Audio (the phone's order without its Blur,
+    Silences and Captions tools, which on the Mac are the toolbar's Blur, Remove Silences… and
+    Captions… buttons).
+  - Library badges: Damaged is red like Recording; Recovered stays orange and Can't Open grey.
+  - Icons (`Icon.svelte`, 16-unit line icons, stroke 1.35): `text` (a large and a small A, like
+    `textformat`), `blur` (a grid of squares, like `mosaic`) and `devices` (a laptop and a phone,
+    like `laptopcomputer.and.iphone`). The toolbar's Text and Blur use them; Your Devices (the
+    Library button, the sheet's title and empty state, and the recorder's sharing note) uses
+    `devices`; a single phone (bar chip, Panel menus) keeps `phone`.
+  - Menu bar: Playback and Timeline menus between Edit and Window with the phone's names, order,
+    separators and keys (iOS `EditorKey`): Playback — Play or Pause (Space), Play Backward (J),
+    Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←),
+    Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker
+    ('), Go to Start (Home), Go to End (End); Timeline — Split at Playhead (S), Delete (⌫), Mark
+    In (I), Mark Out (O), Clear Selection (Esc), Add Text (T), Add Blur Box (B), Zoom In (⌘=),
+    Zoom Out (⌘-), Snapping (N), Export… (⌘E). They are enabled only while the editor window is
+    focused. A click sends `editor-command` `{command}` to the editor, which runs the same
+    function as the key (`ui/src/lib/editorkeys.ts` maps keys and menu events to one command
+    table in `Editor.svelte`).
+  - The keys stay with the editor: the two menus only show them. AppKit performs a menu item's
+    key equivalent before the web view sees the key, so a plain S, Space or ← as a real
+    accelerator would split or play while someone types in a text field. The items carry their
+    keys only while their menu is open (`menuWillOpen:` puts them on, `menuDidClose:` takes
+    them off; `objc::menus_keys_display_only`), so a key press always reaches the editor's own
+    handler, which ignores editor keys while an input, textarea, select or editable element has
+    focus (`typing()`), as before. ⌘E also stays in File (macOS's place for Export…), where it is
+    a real accelerator as before.
+  - Timeline lanes, top to bottom: Text, Blur (when there is one), Screen, Camera. The chain
+    button stays between Screen and Camera; hit testing is per lane element, so no index
+    changes.
+  - Kept different on purpose: the sidebar inspector (the phone uses tool sheets and an iPad
+    column), hover tooltips, native macOS controls, fixed 13 px text (the phone uses Dynamic
+    Type), the floating recorder (the phone's Record screen is full screen), Move to Trash (the
+    phone deletes into Recently Deleted), Export… in File as well as Timeline, and Edit's
+    standard Undo, Redo, Cut, Copy, Paste and Select All (the phone's Duplicate stays ⌘D in the
+    editor, as before).
+- **Alternatives:** Real accelerators routed through the menu and back to the editor (a key
+  typed into a text field would be taken by the menu before the field sees it, and there is no
+  way to give it back); menus without keys shown (the phone's menus show them, and the Mac's
+  were hidden in tooltips); a delegate answering NO to `menuHasKeyEquivalent:…` (AppKit performs
+  the key anyway, checked above); disabling the menus while a field has focus (a race with the
+  key press, and the items would grey out while typing).
+- **Consequences:** The two apps list the same editor tools in the same order with the same
+  names, keys and icons. The Playback and Timeline items show their keys only when opened from
+  the menu bar; while a menu is open its items have their keys, as in any menu. If the editor
+  ever wants a key that is not a menu item, it adds it to `editorkeys.ts` and, to show it, to
+  both menus' tables (`appmenu.rs` and `ui/tests/editor_menu.json`, which the tests keep equal).

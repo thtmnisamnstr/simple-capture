@@ -193,7 +193,7 @@
 <div class="scrim" role="presentation" onclick={onclose}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="link-h">
   <header>
-    <h2 id="link-h"><Icon name="phone" size={15} />{YOUR_DEVICES}</h2>
+    <h2 id="link-h"><Icon name="devices" size={15} />{YOUR_DEVICES}</h2>
     <span class="spacer"></span>
     <button onclick={onclose}>Done</button>
   </header>
@@ -295,7 +295,7 @@
       <section class="main">
         {#if !devices.length}
           <div class="state">
-            <Icon name="phone" size={22} />
+            <Icon name="devices" size={22} />
             <p>No device is paired with this Mac.</p>
             <p class="caption">Choose “{PAIR_DEVICE}” here and type the code it shows on your iPhone, iPad or other Mac. Both need to be on the same Wi-Fi.</p>
           </div>

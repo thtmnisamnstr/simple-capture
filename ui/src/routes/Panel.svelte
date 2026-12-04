@@ -515,7 +515,7 @@
 
     {#if sharingNote}
       <p class="warn" role="status">
-        <Icon name="phone" size={14} />
+        <Icon name="devices" size={14} />
         <span>
           {SHARING_NOTE}
           <button class="link" onclick={() => ((sharingNote = false), sharingNoteSeen())}>OK</button>
