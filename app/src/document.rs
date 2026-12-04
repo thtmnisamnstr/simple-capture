@@ -1,0 +1,236 @@
+//! Sending with AirDrop and the share sheet (ADR-077). A `.sc` project folder is a document
+//! package (`com.simplecapture.project`, declared in app/macos/Info.bundle.plist), so Finder,
+//! AirDrop and Messages treat it as one item. Opening one (double-click, or AirDrop's "Open")
+//! copies it into the Library the way "Add from folder…" does; it is never overwritten or
+//! merged. "Share…" shows the system share menu for a Library project or an exported file. Off
+//! the Mac the share actions answer `{"available": false}` and nothing opens packages.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use crate::core::{Core, Reply, lock};
+
+const SHARE_WINDOWS: [&str; 2] = ["library", "editor"];
+
+/// Packages opened before the app finished starting; handled at `Ready`.
+static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub fn packages(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    paths
+        .into_iter()
+        .filter(|p| sc_core::folder::is_project_dir(p))
+        .collect()
+}
+
+/// Copies the project package `src` into the Library at `root` through `.sc-incoming` and lands
+/// it (`import::import_folder`, the "Add from folder…" path): `total × 1.1` must fit in `free`
+/// when known; never overwrites; "Already on this Mac" when that copy is already there.
+pub fn import_package(src: &Path, root: &Path, free: Option<u64>) -> Result<PathBuf, String> {
+    let need = crate::import::project_bytes(src)?;
+    if let Some(free) = free
+        && need.saturating_add(need / 10) > free
+    {
+        return Err("There isn't enough free space for this recording.".into());
+    }
+    crate::import::sweep(root);
+    crate::import::import_folder(src, root)
+}
+
+/// `RunEvent::Opened`: the files macOS asked the app to open.
+pub fn opened(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
+    use tauri::Manager;
+    let found = packages(paths);
+    if found.is_empty() {
+        return;
+    }
+    match app.try_state::<Arc<Core>>() {
+        Some(core) => {
+            let core = core.inner().clone();
+            std::thread::spawn(move || core.open_packages(&found));
+        }
+        None => lock(&PENDING).extend(found),
+    }
+}
+
+pub fn flush(app: &tauri::AppHandle) {
+    let waiting = std::mem::take(&mut *lock(&PENDING));
+    if !waiting.is_empty() {
+        opened(app, waiting);
+    }
+}
+
+pub fn share_args(args: &Value) -> Result<(String, f64, f64), String> {
+    let window = args
+        .get("window")
+        .and_then(Value::as_str)
+        .ok_or("missing argument \"window\"")?;
+    if !SHARE_WINDOWS.contains(&window) {
+        return Err(format!(
+            "argument \"window\": {window:?} has no Share button"
+        ));
+    }
+    let num = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or(format!("argument {k:?}: not a position"))
+    };
+    Ok((window.to_owned(), num("x")?, num("y")?))
+}
+
+impl Core {
+    /// Lands each opened package in the Library, reports each with `library-opened`
+    /// (`{dir}` or `{path, error}`), and shows the Library: the person opened a document.
+    pub fn open_packages(&self, paths: &[PathBuf]) {
+        let root = self.projects_dir();
+        for src in paths {
+            let free = self.platform.free_disk_bytes(&root).ok();
+            match import_package(src, &root, free) {
+                Ok(dir) => {
+                    self.emit("library-changed", json!({}));
+                    self.emit("library-opened", json!({ "dir": dir }));
+                }
+                Err(e) => {
+                    tracing::warn!(path = %src.display(), "open a project package: {e}");
+                    self.emit("library-opened", json!({ "path": src, "error": e }));
+                }
+            }
+        }
+        if let Err(e) = self.show_window("library", true) {
+            tracing::warn!("show the Library: {e}");
+        }
+    }
+
+    /// Share…: the system share menu for `path` under the button at `x, y` in `window`.
+    pub fn share_path(&self, path: &Path, args: &Value) -> Reply {
+        let (window, x, y) = share_args(args)?;
+        if !path.is_absolute() || !path.exists() {
+            return Err(format!("{} is not there any more", path.display()));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, x, y);
+            Ok(crate::link::unavailable())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Manager;
+            let _ = crate::sandbox::reach_export_folder(&self.data_dir, path);
+            let w = self
+                .app
+                .get_webview_window(&window)
+                .ok_or("that window is not open")?;
+            let raw = w.ns_window().map_err(|e| e.to_string())? as usize;
+            let scale = w.scale_factor().map_err(|e| e.to_string())?;
+            let height = f64::from(w.inner_size().map_err(|e| e.to_string())?.height) / scale;
+            let p = path.to_string_lossy().into_owned();
+            w.run_on_main_thread(move || unsafe {
+                crate::objc::show_share_picker(raw as *mut std::ffi::c_void, &p, x, y, height)
+            })
+            .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::project::{ProjectState, ProjectV1};
+
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tmp(name: &str) -> Tmp {
+        let d = std::env::temp_dir().join(format!("sc-doc-{name}-{}", sc_core::ids::new_id()));
+        std::fs::create_dir_all(&d).expect("tmp");
+        Tmp(d)
+    }
+
+    fn package(dir: &Path, id: &str) {
+        std::fs::create_dir_all(dir.join("tracks")).expect("tracks");
+        let mut p = ProjectV1::new_recording(
+            id.into(),
+            "From my iPhone".into(),
+            "2026-12-03T10:00:00-08:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.state = ProjectState::Finalized;
+        p.save(dir).expect("save");
+    }
+
+    #[test]
+    fn an_opened_package_lands_in_the_library_once_and_stays_where_it_was() {
+        let downloads = tmp("downloads");
+        let library = tmp("library");
+        let src = downloads.0.join("From my iPhone.sc");
+        package(&src, "0f6a2c1e-5b7d-4e3f-9a8b-1c2d3e4f5a6b");
+        std::fs::write(downloads.0.join("notes.txt"), b"x").expect("file");
+        let found = packages([
+            src.clone(),
+            downloads.0.join("notes.txt"),
+            downloads.0.join("missing.sc"),
+            downloads.0.clone(),
+        ]);
+        assert_eq!(found, vec![src.clone()]);
+
+        let dir = import_package(&src, &library.0, None).expect("lands");
+        assert_eq!(dir.parent(), Some(library.0.as_path()));
+        let p = ProjectV1::load(&dir).expect("loads");
+        assert_eq!(p.id, "0f6a2c1e-5b7d-4e3f-9a8b-1c2d3e4f5a6b");
+        assert!(src.join("project.json").is_file(), "the original stays");
+        assert_eq!(crate::library::list(&library.0).len(), 1);
+
+        assert_eq!(
+            import_package(&src, &library.0, None),
+            Err(crate::import::ALREADY_HERE.into()),
+            "never twice, never overwritten"
+        );
+        assert_eq!(crate::library::list(&library.0).len(), 1);
+        assert!(
+            import_package(&src, &library.0, Some(0))
+                .expect_err("no room")
+                .contains("free space")
+        );
+    }
+
+    #[test]
+    fn share_arguments_are_checked() {
+        assert_eq!(
+            share_args(&json!({ "window": "library", "x": 10.5, "y": 300 })),
+            Ok(("library".into(), 10.5, 300.0))
+        );
+        for bad in [
+            json!({ "x": 1, "y": 1 }),
+            json!({ "window": "panel", "x": 1, "y": 1 }),
+            json!({ "window": "editor", "x": -1, "y": 1 }),
+            json!({ "window": "editor", "x": 1 }),
+        ] {
+            assert!(share_args(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_bundle_declares_the_project_package() {
+        let plist = include_str!("../macos/Info.bundle.plist");
+        for want in [
+            "<string>com.simplecapture.project</string>",
+            "<string>com.apple.package</string>",
+            "<string>public.composite-content</string>",
+            "<string>simple-capture project</string>",
+            "<key>LSHandlerRank</key>\n            <string>Owner</string>",
+            "<key>CFBundleTypeRole</key>\n            <string>Editor</string>",
+            "<key>public.filename-extension</key>\n                <array>\n                    <string>sc</string>",
+        ] {
+            assert!(plist.contains(want), "Info.bundle.plist lacks {want}");
+        }
+    }
+}

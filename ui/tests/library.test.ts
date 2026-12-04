@@ -11,7 +11,10 @@ import {
   SHARE_SWITCH,
   SEND_TO_PHONE,
   SEND_VIDEO,
+  SHARE,
+  openedText,
   addFromFolder,
+  appApi,
   clickSelect,
   countdown,
   deviceKind,
@@ -279,4 +282,21 @@ test('mock link: share this Mac, pair another Mac by typing its code', async () 
   assert.equal(listed.device, mac.id);
   await linkApi.forget(mac.id);
   await linkApi.close();
+});
+
+test('Share… (macOS only) opens the share menu for a recording or an exported file', async () => {
+  const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
+  assert.match(lib, /\{#if mac\}<button[^\n]*appApi\.shareProject\([^\n]*\{SHARE\}<\/button>\{\/if\}/);
+  assert.match(lib, /onEvent\('library-opened'/);
+  const ed = readFileSync(new URL('../src/routes/Editor.svelte', import.meta.url), 'utf8');
+  assert.match(ed, /\{#if hostOs\(\) === 'macos'\}<button[^\n]*appApi\.shareFile\(toast!, 'editor'/);
+  assert.equal(SHARE, 'Share…');
+  const { shared } = await import('../src/lib/mock.ts');
+  const first = (await appApi.library()).items[0];
+  await appApi.shareProject(folderName(first.dir), 'library', { x: 10, y: 400 });
+  await appApi.shareFile('/Users/me/Movies/Demo.mp4', 'editor', { x: 0, y: 0 });
+  assert.deepEqual(shared.slice(-2), [folderName(first.dir), '/Users/me/Movies/Demo.mp4']);
+  await assert.rejects(appApi.shareProject('nope.sc', 'library', { x: 1, y: 1 }), /no such recording/);
+  assert.equal(openedText({ dir: '/x/a.sc' }), null);
+  assert.equal(openedText({ path: '/Users/me/Downloads/Trip.sc', error: 'Already on this Mac' }), '“Trip” couldn’t be added: Already on this Mac');
 });

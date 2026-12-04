@@ -17,7 +17,8 @@
 #   scripts/mas-check.sh --entitlements
 #     only the entitlement files (any OS): entitlements.appstore.plist is entitlements.plist plus
 #     exactly the application and team identifiers; the app has network.client and network.server
-#     (ADR-076); helpers get exactly app-sandbox + inherit
+#     (ADR-076); helpers get exactly app-sandbox + inherit; app/macos/Info.bundle.plist exports
+#     com.simplecapture.project (.sc, a package) and owns it as an Editor (ADR-077)
 set -euo pipefail
 adhoc=0
 dmg=0
@@ -70,6 +71,31 @@ mode, *args = sys.argv[1:]
 load = lambda p: plistlib.load(open(p, "rb"))
 problems = []
 
+
+def doc_type_problems(info, what):
+    """ADR-077: a .sc folder is one document package that simple-capture owns."""
+    out = []
+    uti = "com.simplecapture.project"
+    types = [t for t in info.get("UTExportedTypeDeclarations", []) if t.get("UTTypeIdentifier") == uti]
+    if len(types) != 1:
+        return [f"{what} does not export {uti}"]
+    t = types[0]
+    if set(t.get("UTTypeConformsTo", [])) != {"com.apple.package", "public.composite-content"}:
+        out.append(f"{what} {uti} conforms to {t.get('UTTypeConformsTo')!r}, expected com.apple.package and public.composite-content")
+    if t.get("UTTypeTagSpecification", {}).get("public.filename-extension") != ["sc"]:
+        out.append(f"{what} {uti} is not the .sc extension")
+    if t.get("UTTypeDescription") != "simple-capture project":
+        out.append(f"{what} {uti} description is {t.get('UTTypeDescription')!r}")
+    docs = [d for d in info.get("CFBundleDocumentTypes", []) if uti in d.get("LSItemContentTypes", [])]
+    if len(docs) != 1:
+        out.append(f"{what} has no CFBundleDocumentTypes entry for {uti}")
+    else:
+        d = docs[0]
+        if d.get("CFBundleTypeRole") != "Editor" or d.get("LSHandlerRank") != "Owner" or d.get("LSTypeIsPackage") is not True:
+            out.append(f"{what} {uti} document type is {d!r}, expected role Editor, rank Owner, a package")
+    return out
+
+
 if mode == "same":
     want, got, what = load(args[0]), load(args[1]), args[2]
     for k in sorted(set(want) | set(got)):
@@ -120,6 +146,9 @@ elif mode == "info":
             problems.append(f"Info.plist has no {k}")
     if info.get("NSBonjourServices") != ["_simplecapture._tcp"]:
         problems.append(f"Info.plist NSBonjourServices is {info.get('NSBonjourServices')!r}, expected ['_simplecapture._tcp']")
+    problems += doc_type_problems(info, "Info.plist")
+elif mode == "doctypes":
+    problems += doc_type_problems(load(args[0]), args[0])
 elif mode == "profile":
     prof, team, app_id, ent_path = load(args[0]), args[1], args[2], args[3]
     signers = [s.lower() for s in args[4:]]
@@ -158,8 +187,9 @@ PY
 
 plist_check entitlements "$APP_ENTS" "$STORE_ENTS" "$HELPER_ENTS" "$TEAM" "$BUNDLE_ID" || fail=1
 if [ $ents_only = 1 ]; then
+  plist_check doctypes app/macos/Info.bundle.plist || fail=1
   [ $fail = 0 ] || { echo "mas-check: FAILED" >&2; exit 1; }
-  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree"
+  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree; app/macos/Info.bundle.plist declares the .sc package"
   exit 0
 fi
 

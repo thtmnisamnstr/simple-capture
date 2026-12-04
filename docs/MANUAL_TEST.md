@@ -961,6 +961,17 @@ devices copy with this Mac" is on.
 | DL21 | Phone 1 shows its pairing code; phone 2 types it. Then copy a project from phone 1 to phone 2 and back | Both phones list each other; copies land on each side (this checks the iOS adoption, not this repo alone) |
 | DL22 | Mac A paired with a phone before this build (DL1 on an older build): open the sheet with this build | The phone is still listed and copies still work (old `peers.json` entries read as phones) |
 
+AirDrop and the share sheet, no pairing (ADR-077). Needs this build installed (so Launch Services
+knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the same type.
+
+| # | Step | Expected |
+|---|---|---|
+| DL23 | Finder → ~/Movies/simple-capture | Each recording shows as one item (a document icon, kind "simple-capture project"), not a folder; double-clicking one already in the Library adds nothing and the Library says "…couldn’t be added: Already on this Mac" |
+| DL24 | Library → select a recording → Share… → AirDrop → your iPhone | A share menu appears under the button (no window jumps forward before the click); the phone receives one item and offers to open it in simple-capture, where it appears in its Library and plays |
+| DL25 | On another Mac: AirDrop a recording to this Mac, then Open (or double-click it in ~/Downloads) | simple-capture comes forward with the Library and the recording selected; it plays in the editor; the copy in ~/Downloads is still there; opening it again says "Already on this Mac" |
+| DL26 | On the iPhone: share a project to this Mac with AirDrop | As DL25: it lands in the Library and plays |
+| DL27 | Editor → export an MP4 → in the "Exported …" toast press Share… → AirDrop → your iPhone | The video arrives in the phone's Photos and plays; Messages and Mail appear in the same menu |
+
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 
 | # | Step | Expected |
