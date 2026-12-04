@@ -433,6 +433,7 @@ impl Recognizer {
         let mut p = progress;
         match self {
             Recognizer::Fake(_) => {
+                let _ = locale;
                 p(1.0);
                 Ok(())
             }
