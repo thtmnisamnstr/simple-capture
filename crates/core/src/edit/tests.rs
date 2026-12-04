@@ -415,6 +415,39 @@ fn history_undoes_redoes_and_coalesces() {
     );
 }
 
+#[test]
+fn history_steps_end_on_a_new_key_or_a_seal() {
+    let d = doc(vec![clip(0, 10 * S)]);
+    let mut h = History::new(d.clone());
+    let gain = |h: &mut History, track: &str, g: f64, key: &str| {
+        h.apply(
+            &EditOp::SetTrackMix {
+                track_id: track.into(),
+                gain_db: g,
+                muted: false,
+            },
+            &LIM,
+            Some(key),
+        )
+        .expect("gain")
+    };
+    gain(&mut h, "mic", -6.0, "gain-mic");
+    gain(&mut h, "mic", -3.0, "gain-mic");
+    let after_mic = h.doc().clone();
+    gain(&mut h, "system", -6.0, "gain-system");
+    let after_system = h.doc().clone();
+    h.seal();
+    gain(&mut h, "system", -9.0, "gain-system");
+    gain(&mut h, "system", -12.0, "gain-system");
+    assert!(h.undo());
+    assert_eq!(h.doc(), &after_system);
+    assert!(h.undo());
+    assert_eq!(h.doc(), &after_mic);
+    assert!(h.undo());
+    assert_eq!(h.doc(), &d);
+    assert!(!h.undo());
+}
+
 struct Rng(u64);
 
 impl Rng {

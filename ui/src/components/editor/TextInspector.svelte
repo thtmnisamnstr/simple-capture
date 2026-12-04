@@ -1,6 +1,6 @@
 <script lang="ts">
   import { hexToRgba, rgbaToHex, SOLID_PALETTE } from '../../lib/backgrounds.ts';
-  import { formatTime } from '../../lib/editor.ts';
+  import { formatTime, stepKey } from '../../lib/editor.ts';
   import {
     EASINGS,
     EMPHASIS,
@@ -44,6 +44,7 @@
   } = $props();
 
   let recent = $state<TextStyle[]>(recentStyles());
+  const key = (control: string) => stepKey(control, item.id);
   const s = $derived(item.style);
   const font = $derived(fonts.find((f) => f.name.toLowerCase() === s.font_family.toLowerCase()) ?? null);
   const weights = $derived(
@@ -121,7 +122,7 @@
     <textarea
       rows="3"
       value={item.content}
-      oninput={(e) => onchange({ ...item, content: e.currentTarget.value }, `text-${item.id}`)}
+      oninput={(e) => onchange({ ...item, content: e.currentTarget.value }, key('text'))}
       placeholder="Type something"
     ></textarea>
   </label>
@@ -174,7 +175,7 @@
     </div>
     <div class="grow">
       <span class="glabel">Size</span>
-      <span class="gcontrol"><input type="range" min="20" max="320" step="1" value={s.size_1080} oninput={(e) => setStyle({ size_1080: Number(e.currentTarget.value) }, 'size')} /><span class="num tnum">{Math.round(s.size_1080)}</span></span>
+      <span class="gcontrol"><input type="range" min="20" max="320" step="1" value={s.size_1080} oninput={(e) => setStyle({ size_1080: Number(e.currentTarget.value) }, key('size'))} /><span class="num tnum">{Math.round(s.size_1080)}</span></span>
     </div>
     <div class="grow">
       <span class="glabel">Align</span>
@@ -188,15 +189,15 @@
     </div>
     <div class="grow">
       <span class="glabel">Line height</span>
-      <span class="gcontrol"><input type="range" min="0.8" max="2" step="0.05" value={s.line_height} oninput={(e) => setStyle({ line_height: Number(e.currentTarget.value) }, 'lh')} /><span class="num tnum">{s.line_height.toFixed(2)}</span></span>
+      <span class="gcontrol"><input type="range" min="0.8" max="2" step="0.05" value={s.line_height} oninput={(e) => setStyle({ line_height: Number(e.currentTarget.value) }, key('lh'))} /><span class="num tnum">{s.line_height.toFixed(2)}</span></span>
     </div>
     <div class="grow">
       <span class="glabel">Letter spacing</span>
-      <span class="gcontrol"><input type="range" min="-10" max="40" step="0.5" value={s.letter_spacing} oninput={(e) => setStyle({ letter_spacing: Number(e.currentTarget.value) }, 'ls')} /><span class="num tnum">{s.letter_spacing}</span></span>
+      <span class="gcontrol"><input type="range" min="-10" max="40" step="0.5" value={s.letter_spacing} oninput={(e) => setStyle({ letter_spacing: Number(e.currentTarget.value) }, key('ls'))} /><span class="num tnum">{s.letter_spacing}</span></span>
     </div>
     <div class="grow">
       <span class="glabel">Opacity</span>
-      <span class="gcontrol"><input type="range" min="0.05" max="1" step="0.01" value={s.opacity} oninput={(e) => setStyle({ opacity: Number(e.currentTarget.value) }, 'op')} /><span class="num tnum">{Math.round(s.opacity * 100)}%</span></span>
+      <span class="gcontrol"><input type="range" min="0.05" max="1" step="0.01" value={s.opacity} oninput={(e) => setStyle({ opacity: Number(e.currentTarget.value) }, key('op'))} /><span class="num tnum">{Math.round(s.opacity * 100)}%</span></span>
     </div>
   </div>
 
@@ -207,7 +208,7 @@
         {#each [...SOLID_PALETTE, '#ffd60a', '#ff2d55', '#32d74b'] as c (c)}
           <button class="swatch" aria-label={c} aria-pressed={hex(fillColor(s.fill)) === c} style:background={c} onclick={() => setColor(hexToRgba(c))}></button>
         {/each}
-        <input type="color" aria-label="Custom text colour" value={hex(fillColor(s.fill))} oninput={(e) => setColor(hexToRgba(e.currentTarget.value), 'fill')} />
+        <input type="color" aria-label="Custom text colour" value={hex(fillColor(s.fill))} oninput={(e) => setColor(hexToRgba(e.currentTarget.value), key('fill'))} />
         <button class="plain icon" title="Pick a colour from the screen" aria-label="Eyedropper" onclick={() => pick('fill')}>⌖</button>
       </div>
     </div>
@@ -216,9 +217,9 @@
       <span class="gcontrol">
         {#if 'linear' in s.fill}
           {@const lin = s.fill.linear}
-          <input type="color" aria-label="Gradient end" value={hex(lin.stops[1])} oninput={(e) => setStyle({ fill: { linear: { ...lin, stops: [lin.stops[0], hexToRgba(e.currentTarget.value)] } } }, 'g2')} />
+          <input type="color" aria-label="Gradient end" value={hex(lin.stops[1])} oninput={(e) => setStyle({ fill: { linear: { ...lin, stops: [lin.stops[0], hexToRgba(e.currentTarget.value)] } } }, key('g2'))} />
           <button class="plain icon" title="Pick the end colour" aria-label="Eyedropper for the gradient end" onclick={() => pick('end')}>⌖</button>
-          <input type="range" min="0" max="360" step="15" value={lin.angle_deg} aria-label="Angle" oninput={(e) => setStyle({ fill: { linear: { ...lin, angle_deg: Number(e.currentTarget.value) } } }, 'ga')} />
+          <input type="range" min="0" max="360" step="15" value={lin.angle_deg} aria-label="Angle" oninput={(e) => setStyle({ fill: { linear: { ...lin, angle_deg: Number(e.currentTarget.value) } } }, key('ga'))} />
         {/if}
         <input type="checkbox" class="switch" checked={gradient} onchange={(e) => setGradient(e.currentTarget.checked)} aria-label="Gradient" />
       </span>
@@ -232,8 +233,8 @@
       <span class="gcontrol">
         {#if s.outline}
           {@const o = s.outline}
-          <input type="range" min="1" max="20" step="0.5" value={o.width_1080} aria-label="Outline width" oninput={(e) => setStyle({ outline: { ...o, width_1080: Number(e.currentTarget.value) } }, 'ow')} />
-          <input type="color" aria-label="Outline colour" value={hex(o.color)} oninput={(e) => setStyle({ outline: { ...o, color: hexToRgba(e.currentTarget.value) } }, 'oc')} />
+          <input type="range" min="1" max="20" step="0.5" value={o.width_1080} aria-label="Outline width" oninput={(e) => setStyle({ outline: { ...o, width_1080: Number(e.currentTarget.value) } }, key('ow'))} />
+          <input type="color" aria-label="Outline colour" value={hex(o.color)} oninput={(e) => setStyle({ outline: { ...o, color: hexToRgba(e.currentTarget.value) } }, key('oc'))} />
         {/if}
         <input type="checkbox" class="switch" checked={!!s.outline} onchange={(e) => setStyle({ outline: e.currentTarget.checked ? { width_1080: 5, color: [0, 0, 0, 1] } : null })} aria-label="Outline" />
       </span>
@@ -243,9 +244,9 @@
       <span class="gcontrol">
         {#if s.shadow}
           {@const sh = s.shadow}
-          <input type="range" min="0" max="30" step="0.5" value={sh.blur_1080} aria-label="Shadow blur" oninput={(e) => setStyle({ shadow: { ...sh, blur_1080: Number(e.currentTarget.value) } }, 'sb')} />
-          <input type="range" min="-20" max="20" step="1" value={sh.offset_1080.y} aria-label="Shadow offset" oninput={(e) => setStyle({ shadow: { ...sh, offset_1080: { x: sh.offset_1080.x, y: Number(e.currentTarget.value) } } }, 'so')} />
-          <input type="color" aria-label="Shadow colour" value={hex(sh.color)} oninput={(e) => setStyle({ shadow: { ...sh, color: [...hexToRgba(e.currentTarget.value).slice(0, 3), sh.color[3]] as Rgba } }, 'sc')} />
+          <input type="range" min="0" max="30" step="0.5" value={sh.blur_1080} aria-label="Shadow blur" oninput={(e) => setStyle({ shadow: { ...sh, blur_1080: Number(e.currentTarget.value) } }, key('sb'))} />
+          <input type="range" min="-20" max="20" step="1" value={sh.offset_1080.y} aria-label="Shadow offset" oninput={(e) => setStyle({ shadow: { ...sh, offset_1080: { x: sh.offset_1080.x, y: Number(e.currentTarget.value) } } }, key('so'))} />
+          <input type="color" aria-label="Shadow colour" value={hex(sh.color)} oninput={(e) => setStyle({ shadow: { ...sh, color: [...hexToRgba(e.currentTarget.value).slice(0, 3), sh.color[3]] as Rgba } }, key('sc'))} />
         {/if}
         <input type="checkbox" class="switch" checked={!!s.shadow} onchange={(e) => setStyle({ shadow: e.currentTarget.checked ? { blur_1080: 6, offset_1080: { x: 0, y: 3 }, color: [0, 0, 0, 0.5] } : null })} aria-label="Shadow" />
       </span>
@@ -255,8 +256,8 @@
       <span class="gcontrol">
         {#if s.glow}
           {@const g = s.glow}
-          <input type="range" min="2" max="40" step="1" value={g.radius_1080} aria-label="Glow size" oninput={(e) => setStyle({ glow: { ...g, radius_1080: Number(e.currentTarget.value) } }, 'gr')} />
-          <input type="color" aria-label="Glow colour" value={hex(g.color)} oninput={(e) => setStyle({ glow: { ...g, color: hexToRgba(e.currentTarget.value) } }, 'gc')} />
+          <input type="range" min="2" max="40" step="1" value={g.radius_1080} aria-label="Glow size" oninput={(e) => setStyle({ glow: { ...g, radius_1080: Number(e.currentTarget.value) } }, key('gr'))} />
+          <input type="color" aria-label="Glow colour" value={hex(g.color)} oninput={(e) => setStyle({ glow: { ...g, color: hexToRgba(e.currentTarget.value) } }, key('gc'))} />
         {/if}
         <input type="checkbox" class="switch" checked={!!s.glow} onchange={(e) => setStyle({ glow: e.currentTarget.checked ? { radius_1080: 14, color: fillColor(s.fill) } : null })} aria-label="Glow" />
       </span>
@@ -292,16 +293,16 @@
           {#each ['#000000', '#ffffff', ...SOLID_PALETTE.filter((c) => c !== '#000000' && c !== '#ffffff'), '#ffd60a'] as c (c)}
             <button class="swatch" aria-label="Background {c}" aria-pressed={hex(b.color) === c} style:background={c} onclick={() => setStyle({ background: { ...b, color: [...hexToRgba(c).slice(0, 3), b.color[3]] as Rgba } })}></button>
           {/each}
-          <input type="color" aria-label="Custom background colour" value={hex(b.color)} oninput={(e) => setStyle({ background: { ...b, color: [...hexToRgba(e.currentTarget.value).slice(0, 3), b.color[3]] as Rgba } }, 'bc')} />
+          <input type="color" aria-label="Custom background colour" value={hex(b.color)} oninput={(e) => setStyle({ background: { ...b, color: [...hexToRgba(e.currentTarget.value).slice(0, 3), b.color[3]] as Rgba } }, key('bc'))} />
         </div>
       </div>
       <div class="grow">
         <span class="glabel">Opacity</span>
-        <span class="gcontrol"><input type="range" min="0.1" max="1" step="0.05" value={b.color[3]} aria-label="Background opacity" oninput={(e) => setStyle({ background: { ...b, color: [b.color[0], b.color[1], b.color[2], Number(e.currentTarget.value)] } }, 'ba')} /><span class="num tnum">{Math.round(b.color[3] * 100)}%</span></span>
+        <span class="gcontrol"><input type="range" min="0.1" max="1" step="0.05" value={b.color[3]} aria-label="Background opacity" oninput={(e) => setStyle({ background: { ...b, color: [b.color[0], b.color[1], b.color[2], Number(e.currentTarget.value)] } }, key('ba'))} /><span class="num tnum">{Math.round(b.color[3] * 100)}%</span></span>
       </div>
       <div class="grow">
         <span class="glabel">Corners</span>
-        <span class="gcontrol"><input type="range" min="0" max="40" step="1" value={b.radius_1080} aria-label="Background corners" oninput={(e) => setStyle({ background: { ...b, radius_1080: Number(e.currentTarget.value) } }, 'br')} /><span class="num tnum">{b.radius_1080}</span></span>
+        <span class="gcontrol"><input type="range" min="0" max="40" step="1" value={b.radius_1080} aria-label="Background corners" oninput={(e) => setStyle({ background: { ...b, radius_1080: Number(e.currentTarget.value) } }, key('br'))} /><span class="num tnum">{b.radius_1080}</span></span>
       </div>
     {/if}
   </div>
@@ -320,11 +321,11 @@
     </div>
     <div class="grow">
       <span class="glabel">Scale</span>
-      <span class="gcontrol"><input type="range" min="0.2" max="4" step="0.01" value={item.transform.scale} oninput={(e) => onchange({ ...item, transform: { ...item.transform, scale: Number(e.currentTarget.value) } }, 'scale')} /><span class="num tnum">{item.transform.scale.toFixed(2)}×</span></span>
+      <span class="gcontrol"><input type="range" min="0.2" max="4" step="0.01" value={item.transform.scale} oninput={(e) => onchange({ ...item, transform: { ...item.transform, scale: Number(e.currentTarget.value) } }, key('scale'))} /><span class="num tnum">{item.transform.scale.toFixed(2)}×</span></span>
     </div>
     <div class="grow">
       <span class="glabel">Rotation</span>
-      <span class="gcontrol"><input type="range" min="-180" max="180" step="1" value={item.transform.rotation_deg} oninput={(e) => onchange({ ...item, transform: { ...item.transform, rotation_deg: Number(e.currentTarget.value) } }, 'rot')} /><span class="num tnum">{Math.round(item.transform.rotation_deg)}°</span></span>
+      <span class="gcontrol"><input type="range" min="-180" max="180" step="1" value={item.transform.rotation_deg} oninput={(e) => onchange({ ...item, transform: { ...item.transform, rotation_deg: Number(e.currentTarget.value) } }, key('rot'))} /><span class="num tnum">{Math.round(item.transform.rotation_deg)}°</span></span>
     </div>
   </div>
 
@@ -343,7 +344,7 @@
         {#if a}
           <span class="row">
             <span class="caption">Duration</span>
-            <input type="range" min="0.1" max={Math.max(0.1, lenS)} step="0.05" value={Math.min(a.duration_s, lenS)} aria-label="{label} duration" oninput={(e) => patchAnim(which as 'in' | 'out', { duration_s: Number(e.currentTarget.value) }, `${which}-d`)} />
+            <input type="range" min="0.1" max={Math.max(0.1, lenS)} step="0.05" value={Math.min(a.duration_s, lenS)} aria-label="{label} duration" oninput={(e) => patchAnim(which as 'in' | 'out', { duration_s: Number(e.currentTarget.value) }, key(`${which}-d`))} />
             <span class="num tnum">{Math.min(a.duration_s, lenS).toFixed(2)} s</span>
             <select value={a.easing} onchange={(e) => patchAnim(which as 'in' | 'out', { easing: e.currentTarget.value })} aria-label="{label} easing">
               {#each EASINGS as [k, name] (k)}<option value={k}>{name}</option>{/each}
@@ -374,7 +375,7 @@
         {@const em = item.anim.emphasis}
         <span class="row">
           <span class="caption">Every</span>
-          <input type="range" min="0.3" max="4" step="0.1" value={em.period_s} oninput={(e) => onchange({ ...item, anim: { ...item.anim, emphasis: { ...em, period_s: Number(e.currentTarget.value) } } }, 'em')} />
+          <input type="range" min="0.3" max="4" step="0.1" value={em.period_s} oninput={(e) => onchange({ ...item, anim: { ...item.anim, emphasis: { ...em, period_s: Number(e.currentTarget.value) } } }, key('em'))} />
           <span class="num tnum">{em.period_s.toFixed(1)} s</span>
         </span>
       {/if}

@@ -16,6 +16,7 @@
     takeIds,
     recSpan,
     starts,
+    undoSteps,
     type Redaction,
     type Doc,
     type DocUpdate,
@@ -159,10 +160,18 @@
     }
   }
 
+  const steps = undoSteps(editor.seal);
+
   async function edit(op: EditOp, coalesce?: string) {
-    const u = await run(editor.edit(op, coalesce));
+    const u = await run(steps.track(editor.edit(op, coalesce)));
     if (u) absorb(u);
   }
+
+  const selectionKey = $derived(`${selected.join(',')}|${selectedText ?? ''}|${selectedBlur ?? ''}`);
+  $effect(() => {
+    void selectionKey;
+    void steps.seal();
+  });
 
   async function load() {
     const s = await run(editor.state());
@@ -1086,6 +1095,7 @@
           ontextorder={orderText}
           ontextdelete={deleteText}
           onpick={pickColor}
+          onseal={() => void steps.seal()}
           onedit={(op, c) => void edit(op, c)}
           onsplit={split}
           onduplicate={duplicate}
