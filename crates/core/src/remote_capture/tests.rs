@@ -118,7 +118,11 @@ fn the_golden_capture_reads_and_writes_back_the_same() {
     assert_eq!(serde_json::to_value(&m).expect("serializes"), golden_v);
     let mut pretty = serde_json::to_string_pretty(&golden()).expect("serializes");
     pretty.push('\n');
-    assert_eq!(pretty, GOLDEN, "field order and spelling are the contract");
+    assert_eq!(
+        pretty,
+        GOLDEN.replace("\r\n", "\n"),
+        "field order and spelling are the contract (a Windows checkout may add CRs)"
+    );
 }
 
 #[test]
