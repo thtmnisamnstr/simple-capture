@@ -3818,5 +3818,65 @@ they are not a substitute for an M1 run.
   looks and moves like a regular camera's, with a live low-rate picture once the iPhone app
   implements `cap_preview` (until then, and for older phones, the placeholder). The picture lags
   the phone by up to about 250 ms plus the link's delay. The editor shows the bubble between Stop
-  and the merge. A recording started with "Record without <iPhone>" still shows the phone's
-  bubble in the Preview window, because the choice stays in the settings.
+  and the merge. (Since ADR-089: the editor's stand-in carries the same words as the Preview
+  window's placeholder, and a recording started with "Record without <iPhone>" no longer shows
+  the phone's bubble.)
+
+## ADR-089: The Preview window shows the recording's own camera
+
+- **Status:** Accepted (2026-12-04, owner request: two leftovers of ADR-088). Provisional until
+  the Feature 2 device gate.
+- **Context:** ADR-088's Consequences left two gaps. Between Stop and the merge the editor's
+  stand-in for a phone camera showed the phone glyph without the "<iPhone> camera" words of the
+  Preview window's placeholder (`Editor.svelte` was not touched while #44 was open). And after a
+  refused start, "Record without <iPhone>" (ADR-086 D9) recorded without the phone, but the
+  Preview window kept the phone's bubble for the whole recording, because the bubble followed
+  `RecorderSettings.phone_camera` and that choice stays for the next recording.
+- **Evidence:** `cargo test -p simple-capture-app` (`preview::bubble_tests::
+  a_recording_without_the_phone_shows_no_phone_bubble_and_the_next_one_does`;
+  `capture::tests::a_recording_without_the_camera_phone_lists_no_phone_camera`: the settings
+  the Panel sends for "Record without" give a request with `keys_without_camera` false and no
+  `remote` entry with `camera`; `editor_render::tests::the_stand_in_carries_the_preview_windows_words`).
+  `cargo test -p simple-capture-player --test remote_capture`
+  (`a_recording_without_the_phone_camera_points_no_overlay_at_it`: no camera overlay, no main
+  camera track; `a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys` now also
+  checks `Composed::camera_stand_in`). `pnpm --dir ui test` (`tests/capture.test.ts`:
+  `withoutPhone`, `stageSettings`, `isStageTake`, the stand-in's words). Device checks:
+  docs/MANUAL_TEST.md CP16 and CP17.
+- **Decision:**
+  - **The bubble follows the recording, the setting stays.** "Record without <iPhone>" keeps
+    working as ADR-086 D9 has it: the Panel sends this one recording's settings with the refused
+    phone left out (`capture.ts` `withoutPhone`: no phone camera and no Mac camera, since a phone
+    choice replaces the Mac camera in the menu; the Mac's default microphone for a phone
+    microphone) and never saves them, so the choice comes back for the next recording. What
+    changes is the Preview window: from Record (its countdown included) until the recording
+    ends, the bubble's phone is the recording's own (`preview::bubble_phone`), taken from the
+    request's settings at Record and from its `remote` entries once they are armed
+    (`PreviewState.take_phone`); otherwise it is the settings' choice. A start that is cancelled
+    or fails drops it and the chosen phone's bubble comes back at once. With a Mac camera chosen
+    nothing changes: its bubble shows as before.
+  - **The page learns it from the app.** `stage-take` (`{phone_camera}` during a start or
+    recording, `null` otherwise; `preview_state.take` gives it at load) tells the Preview page
+    which phone the recording has, and the page reads its settings through it
+    (`capture.ts` `stageSettings`) for the bubble's outline, handles and words. The link is told
+    to stop asking the left-out phone for pictures as the bubble goes.
+  - **The request.** No change was needed, and it is now tested: with the phone left out,
+    `capture_prepare` arms no phone camera, so `dto::with_remote` sets `keys_without_camera`
+    false and `remote` lists no camera, and the recorder's layout points no overlay at the
+    phone's `camera` track (D7 `set_camera_layout`). Nothing is pending for a phone camera, so
+    the editor shows no stand-in.
+  - **The editor's stand-in words.** `editor-frame` carries `phone{name, picture, lost}` (the
+    `stage-phone` fields) while the drawn camera is the stand-in (`Composed::camera_stand_in`),
+    and the editor draws the Preview window's label (`PhoneBubbleLabel.svelte`, shared by both
+    pages) over the bubble, playing or not: "<iPhone> camera", with "No picture" over the
+    struck-through glyph while the phone is lost, and no words over its last picture. The name
+    is the one the recording saved for the phone. The stand-in is looked up every render pass
+    instead of only on edits, so a phone that is lost or found redraws it.
+- **Alternatives:** Clearing `phone_camera` in the settings on "Record without": simpler, but
+  silently drops a choice ADR-086 D9 promises to keep. Deciding in the page from the recording
+  state alone: the page cannot know which phones were armed. Copying the label's markup into the
+  editor: two copies to keep equal.
+- **Consequences:** During a recording the Preview window shows the camera actually recorded.
+  The bubble of a recording without the phone disappears at Record (not only at the start), and
+  the phone's bubble returns when the recording ends or the start is cancelled. The editor's
+  stand-in reads the same as the Preview window's placeholder.

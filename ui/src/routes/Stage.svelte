@@ -14,30 +14,37 @@
   } from '../lib/geometry.ts';
   import { shapeAspect } from '../lib/camera.ts';
   import { LiveView } from '../lib/live.ts';
-  import { isStagePhone, phoneBubbleText, stageHasBubble, type StagePhone } from '../lib/capture.ts';
+  import { isStagePhone, isStageTake, stageHasBubble, stageSettings, type StagePhone, type StageTake } from '../lib/capture.ts';
   import { linkApi } from '../lib/appinfo.ts';
+  import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let frame = $state({ w: 0, h: 0 });
   let native = $state(false);
   let key = $state<CameraKey | null>(null);
   let cornerCamera = $state(false);
-  const corner = (st: RecorderSettings) => stageHasBubble(st);
   let phone = $state<StagePhone | null>(null);
-  const phoneText = $derived(phoneBubbleText(phone));
+  let saved: RecorderSettings | null = null;
+  /** The recording's own phone camera while one starts or records (ADR-089). */
+  let take: StageTake | null = null;
+  const shown = () => (saved ? stageSettings(saved, take) : null);
 
-  /** A phone chosen as the camera (ADR-088): its name until the renderer says more. */
-  function followPhone(st: RecorderSettings) {
-    if (!st.phone_camera || !stageHasBubble(st)) {
+  /** The bubble follows what is recorded; a phone camera (ADR-088) shows its name until the renderer says more. */
+  function follow() {
+    const st = shown();
+    if (!st) return;
+    cornerCamera = stageHasBubble(st);
+    if (!st.phone_camera || !cornerCamera) {
       phone = null;
       return;
     }
+    if (phone) return;
     const id = st.phone_camera;
     linkApi
       .captures()
       .then((c) => {
         const name = (c.devices ?? []).find((d) => d.id === id)?.name;
-        if (!phone) phone = { name: name ?? 'iPhone', picture: false, lost: false };
+        if (!phone && shown()?.phone_camera === id) phone = { name: name ?? 'iPhone', picture: false, lost: false };
       })
       .catch(() => undefined);
   }
@@ -61,10 +68,11 @@
 
   async function load() {
     try {
-      const st = await api.getSettings();
+      const [st, ps] = await Promise.all([api.getSettings(), api.previewState().catch(() => null)]);
       key = st.camera_key;
-      cornerCamera = corner(st);
-      followPhone(st);
+      saved = st;
+      take = isStageTake(ps?.take ?? null) ? (ps?.take ?? null) : null;
+      follow();
     } catch (e) {
       error = errorText(e);
     }
@@ -79,17 +87,22 @@
     load();
     const off = onEvent('settings-changed', isObject, (s) => {
       const st = s as unknown as RecorderSettings;
-      cornerCamera = corner(st);
-      if (!st.phone_camera) phone = null;
+      saved = st;
+      follow();
       if (!drag) key = st.camera_key;
     });
     const offPhone = onEvent('stage-phone', isStagePhone, (p) => (phone = p));
+    const offTake = onEvent('stage-take', isStageTake, (t) => {
+      take = t;
+      follow();
+    });
     const onResize = () => (view = { w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => {
       stream.stop();
       off();
       offPhone();
+      offTake();
       window.removeEventListener('resize', onResize);
     };
   });
@@ -190,12 +203,7 @@
         onpointerdown={(e) => down(e, null)}
         {onwheel}
       >
-        {#if phoneText}
-          <span class="phone-label" role="img" aria-label={phoneText.note ? `${phoneText.title}, ${phoneText.note}` : phoneText.title}>
-            <span class="phone-name">{phoneText.title}</span>
-            {#if phoneText.note}<span class="phone-note">{phoneText.note}</span>{/if}
-          </span>
-        {/if}
+        <PhoneBubbleLabel {phone} />
         {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
           <span
             class="handle"
@@ -241,30 +249,6 @@
   }
   .cam.round {
     border-radius: 50%;
-  }
-  .phone-label {
-    position: absolute;
-    left: 12%;
-    right: 12%;
-    bottom: 14%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    pointer-events: none;
-    color: #f2f2f7;
-    font-size: clamp(9px, 0.75rem, 13px);
-    line-height: 1.2;
-    text-align: center;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-  }
-  .phone-name {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .phone-note {
-    opacity: 0.75;
   }
   .handle {
     position: absolute;

@@ -45,7 +45,7 @@
   import BackgroundEditor from '../components/BackgroundEditor.svelte';
   import Icon from '../components/Icon.svelte';
   import { call as appCall, linkApi, SHARING_NOTE, sharingNoteDue, sharingNoteSeen, type LinkCaptures } from '../lib/appinfo.ts';
-  import { phoneOf, phoneOptions, phoneStatus, phoneValue, type CapturePhone } from '../lib/capture.ts';
+  import { phoneOf, phoneOptions, phoneStatus, phoneValue, withoutPhone, type CapturePhone } from '../lib/capture.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let caps = $state<CapabilitiesDto | null>(null);
@@ -449,16 +449,7 @@
   /** "Record without <iPhone>": this recording leaves the phone out; the choice stays for the next. */
   async function recordWithout() {
     if (!settings?.source || !refused) return;
-    const snap = $state.snapshot(settings) as RecorderSettings;
-    if (snap.phone_camera === refused.device) {
-      snap.phone_camera = null;
-      snap.camera = null;
-    }
-    if (snap.phone_mic === refused.device) {
-      snap.phone_mic = null;
-      snap.mic = fallbackMic?.id ?? null;
-    }
-    await start(snap, false);
+    await start(withoutPhone($state.snapshot(settings) as RecorderSettings, refused.device, fallbackMic?.id ?? null), false);
   }
 
   async function start(snap: RecorderSettings, save: boolean) {

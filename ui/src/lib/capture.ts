@@ -98,6 +98,34 @@ export interface StagePhone {
   lost: boolean;
 }
 
+export interface StageTake {
+  phone_camera: string | null;
+}
+
+export const isStageTake = (v: unknown): v is StageTake | null =>
+  v === null || (typeof v === 'object' && (typeof (v as StageTake).phone_camera === 'string' || (v as StageTake).phone_camera === null));
+
+export function stageSettings<T extends { phone_camera?: string | null }>(st: T, take: StageTake | null | undefined): T {
+  return take ? { ...st, phone_camera: take.phone_camera } : st;
+}
+
+export function withoutPhone<T extends { camera?: string | null; mic?: string | null; phone_camera?: string | null; phone_mic?: string | null }>(
+  snap: T,
+  device: string,
+  fallbackMic: string | null,
+): T {
+  const out = { ...snap };
+  if (out.phone_camera === device) {
+    out.phone_camera = null;
+    out.camera = null;
+  }
+  if (out.phone_mic === device) {
+    out.phone_mic = null;
+    out.mic = fallbackMic;
+  }
+  return out;
+}
+
 export function stageHasBubble(st: { camera?: string | null; phone_camera?: string | null; source?: { kind: string } | null }): boolean {
   return (!!st.camera || !!st.phone_camera) && st.source?.kind !== 'camera';
 }

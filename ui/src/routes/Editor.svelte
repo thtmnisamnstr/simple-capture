@@ -40,6 +40,7 @@
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { CAPTIONS_BUTTON } from '../lib/captions.ts';
   import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
+  import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
   import { SHARE, appApi, folderName, linkApi, shareAt, type LinkCaptures } from '../lib/appinfo.ts';
   import { bannerFor, waitingFor } from '../lib/capture.ts';
   import {
@@ -1032,6 +1033,18 @@
             </div>
           {/each}
         {/if}
+        {#if camRect && frame?.phone && previewEl}
+          {@const origin = previewEl.getBoundingClientRect()}
+          <div
+            class="stand-in"
+            style:left="{frame.rect.x - origin.left + camRect.x}px"
+            style:top="{frame.rect.y - origin.top + camRect.y}px"
+            style:width="{camRect.w}px"
+            style:height="{camRect.h}px"
+          >
+            <PhoneBubbleLabel phone={frame.phone} />
+          </div>
+        {/if}
         {#if camRect && camKey?.visible && !playing && previewEl}
           {@const origin = previewEl.getBoundingClientRect()}
           <div
@@ -1368,6 +1381,10 @@
   }
   .cam.round {
     border-radius: 50%;
+  }
+  .stand-in {
+    position: absolute;
+    pointer-events: none;
   }
   .handle {
     position: absolute;

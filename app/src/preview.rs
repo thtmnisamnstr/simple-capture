@@ -26,6 +26,9 @@ pub struct PreviewState {
     pub last: Option<StageFrame>,
     /// The phone chosen as the camera while the Preview window shows its bubble (ADR-088).
     pub phone: Option<String>,
+    /// The phone camera of the recording being started or made (`Some(None)`: none, as after
+    /// "Record without <iPhone>"); see [`bubble_phone`] (ADR-089).
+    pub take_phone: Option<Option<String>>,
     /// The phone the link was last told to send pictures for.
     #[cfg(target_os = "macos")]
     pub phone_told: Option<String>,
@@ -70,6 +73,19 @@ pub fn display_for<'a>(
         .or(displays.first())
 }
 
+/// The phone whose camera the Preview window's bubble shows (ADR-088): while a recording starts
+/// or records, the one that recording has as its camera, so a recording made with "Record
+/// without <iPhone>" shows none even though the phone stays chosen for the next (ADR-089);
+/// otherwise the one chosen in the settings.
+pub fn bubble_phone(chosen: Option<&str>, take: Option<Option<&str>>) -> Option<String> {
+    match take {
+        Some(phone) => phone,
+        None => chosen,
+    }
+    .filter(|d| !d.is_empty())
+    .map(str::to_owned)
+}
+
 /// A `size` with about the same area at `ratio` (width / height), grown to `min` and then shrunk
 /// to `max` without changing the ratio.
 pub fn reshaped(size: (f64, f64), ratio: f64, min: (f64, f64), max: (f64, f64)) -> (f64, f64) {
@@ -101,5 +117,37 @@ mod reshape_tests {
         assert!((w / h - 9.0 / 16.0).abs() < 1e-9);
         let (w, h) = reshaped((100.0, 100.0), 16.0 / 9.0, (240.0, 160.0), (2000.0, 1000.0));
         assert!(w >= 240.0 - 1e-9 && h >= 160.0 - 1e-9, "{w}×{h}");
+    }
+}
+
+#[cfg(test)]
+mod bubble_tests {
+    use super::bubble_phone;
+
+    #[test]
+    fn a_recording_without_the_phone_shows_no_phone_bubble_and_the_next_one_does() {
+        let chosen = Some("phone-a");
+        assert_eq!(
+            bubble_phone(chosen, None).as_deref(),
+            Some("phone-a"),
+            "before Record"
+        );
+        assert_eq!(
+            bubble_phone(chosen, Some(Some("phone-a"))).as_deref(),
+            Some("phone-a"),
+            "recording with it"
+        );
+        assert_eq!(
+            bubble_phone(chosen, Some(None)),
+            None,
+            "\"Record without\": the setting stays, the bubble goes"
+        );
+        assert_eq!(
+            bubble_phone(chosen, None).as_deref(),
+            Some("phone-a"),
+            "after the recording: back for the next"
+        );
+        assert_eq!(bubble_phone(None, None), None);
+        assert_eq!(bubble_phone(Some(""), None), None);
     }
 }
