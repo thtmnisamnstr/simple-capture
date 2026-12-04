@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{arg, opt_arg};
 
-pub const ACTIONS: [&str; 18] = [
+pub const ACTIONS: [&str; 20] = [
     "link_open",
     "link_close",
     "link_pair_begin",
@@ -32,6 +32,8 @@ pub const ACTIONS: [&str; 18] = [
     "link_share_code",
     "link_status",
     "link_remote",
+    "link_captures",
+    "link_capture_reload",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +90,13 @@ pub enum Request {
     /// "Let paired devices control recording" (ADR-085): remembered, on by default.
     Remote {
         on: bool,
+    },
+    /// The phones chosen as the camera or microphone (ADR-086) and the recordings' captures;
+    /// keeps a capture link open to each chosen phone.
+    Captures,
+    /// The editor's "Reload": saves, adds the phones' copied recordings, reopens.
+    CaptureReload {
+        project_dir: PathBuf,
     },
 }
 
@@ -190,6 +199,11 @@ pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
         },
         "link_remote" => Request::Remote {
             on: arg(args, "on")?,
+        },
+        "link_captures" => Request::Captures,
+        "link_capture_reload" => Request::CaptureReload {
+            project_dir: absolute(args, "project_dir")?
+                .ok_or("missing argument \"project_dir\"")?,
         },
         "link_share_code" => {
             crate::document::share_args(args)?;
@@ -357,17 +371,61 @@ pub fn file_name(p: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{Link, LinkConfig};
+pub use mac::{CaptureEvent, CaptureSpec, Link, LinkConfig, PendingCapture};
+
+/// `<project>/.sync/<device>.jsonl`, where a phone's capture keeps its commands and clock
+/// samples (ADR-086); nil for a device id that is not a plain name.
+#[cfg(target_os = "macos")]
+pub fn sync_file(project_dir: &Path, device: &str) -> Option<PathBuf> {
+    let plain = !device.is_empty()
+        && device.len() <= 128
+        && device
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    plain.then(|| project_dir.join(".sync").join(format!("{device}.jsonl")))
+}
+
+#[cfg(target_os = "macos")]
+pub fn append_line(file: &Path, line: &Value) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .map_err(|e| format!("open {}: {e}", file.display()))?;
+    writeln!(f, "{line}").map_err(|e| format!("write {}: {e}", file.display()))
+}
+
+/// Every clock sample in a sync file; lines that do not read are skipped.
+#[cfg(target_os = "macos")]
+pub fn read_samples(file: &Path) -> Vec<sc_core::clocksync::SyncSample> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| serde_json::from_value::<Vec<_>>(v.get("samples")?.clone()).ok())
+        .flatten()
+        .collect()
+}
+
+/// A capture session id: 16 lowercase hex digits.
+#[cfg(target_os = "macos")]
+pub fn capture_session_id() -> String {
+    sc_core::ids::new_id().replace('-', "")[..16].to_owned()
+}
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
     use std::sync::{Arc, Mutex, Weak};
     use std::time::{Duration, Instant};
 
+    use sc_core::clocksync::{ClockFit, SyncSample};
     use sc_helpers::JsonLines;
     use serde_json::{Value, json};
 
@@ -388,6 +446,9 @@ mod mac {
     type RemoteState = Box<dyn Fn() -> Value + Send + Sync>;
     type MakeHelper = Box<dyn Fn() -> Result<Command, String> + Send + Sync>;
     type FreeBytes = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+    type Merge =
+        Box<dyn Fn(&Path, &Path, Option<&ClockFit>) -> Result<Value, String> + Send + Sync>;
+    type Editing = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
     pub struct LinkConfig {
         pub library: PathBuf,
@@ -403,6 +464,172 @@ mod mac {
         pub remote: Remote,
         /// The recorder's state as a paired phone shows it.
         pub remote_state: RemoteState,
+        /// Adds a copied capture folder to its project with the final clock fit (ADR-086,
+        /// `sc_core::remote_capture::merge_capture`); returns its report.
+        pub merge: Merge,
+        /// The editor has this project open, so a merge waits for its Reload.
+        pub editing: Editing,
+    }
+
+    /// What the Mac's recorder did, for the phones recording with it (ADR-086), after the start
+    /// (`Link::capture_started`). Times are host times, such as the instants `Session::pause`
+    /// and `resume` return.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CaptureEvent {
+        Pause(i64),
+        Resume(i64),
+        Stop(i64),
+        Cancel,
+    }
+
+    /// A phone asked to record for the next recording.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CaptureSpec {
+        pub device: String,
+        pub name: String,
+        pub model: String,
+        /// 16 lowercase hex digits; the phone serves the result as `cap-<session>`.
+        pub session: String,
+        /// The phone is the recording's microphone (otherwise its sound is a muted backup).
+        pub mic: bool,
+        /// `front` or `back` when the phone is the recording's camera.
+        pub camera: Option<String>,
+    }
+
+    /// A capture a Library project still waits for (found at launch), with when its recording
+    /// stopped.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PendingCapture {
+        pub spec: CaptureSpec,
+        pub project_dir: PathBuf,
+        pub stop_ns: Option<i64>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Stage {
+        /// `cap_arm` sent; the start waits for the phone's answer.
+        Arming,
+        Armed,
+        Recording,
+        /// `cap_stop` sent.
+        Stopping,
+        /// The phone's files are complete; the copy waits for its turn (or to be tried again).
+        Stopped {
+            project: String,
+            total: u64,
+        },
+        Pulling,
+        /// Copied, waiting for the editor to let go of the project (its Reload banner).
+        Pulled,
+        Merged,
+        Failed(String),
+        Cancelled,
+    }
+
+    impl Stage {
+        fn name(&self) -> &'static str {
+            match self {
+                Stage::Arming => "arming",
+                Stage::Armed => "armed",
+                Stage::Recording => "recording",
+                Stage::Stopping => "stopping",
+                Stage::Stopped { .. } => "stopped",
+                Stage::Pulling => "pulling",
+                Stage::Pulled => "pulled",
+                Stage::Merged => "merged",
+                Stage::Failed(_) => "failed",
+                Stage::Cancelled => "cancelled",
+            }
+        }
+
+        /// The phone still records or has files to send.
+        fn open(&self) -> bool {
+            !matches!(self, Stage::Merged | Stage::Failed(_) | Stage::Cancelled)
+        }
+    }
+
+    /// One phone recording for one Mac recording: the commands sent (replayed when the phone
+    /// comes back), the clock samples, and where its files are.
+    struct Capture {
+        spec: CaptureSpec,
+        project_dir: Option<PathBuf>,
+        log: Vec<Value>,
+        samples: Vec<SyncSample>,
+        fit: Option<ClockFit>,
+        stage: Stage,
+        /// The phone was unreachable since its first command: replay the log when it is back.
+        lost: bool,
+        ended: Option<String>,
+        /// A copy that failed in a way that may pass: when to try again, and since when it fails.
+        retry_at: Option<Instant>,
+        failing_since: Option<Instant>,
+        done_bytes: u64,
+    }
+
+    impl Capture {
+        fn new(spec: CaptureSpec) -> Capture {
+            Capture {
+                spec,
+                project_dir: None,
+                log: Vec::new(),
+                samples: Vec::new(),
+                fit: None,
+                stage: Stage::Arming,
+                lost: false,
+                ended: None,
+                retry_at: None,
+                failing_since: None,
+                done_bytes: 0,
+            }
+        }
+
+        fn json(&self, phone: Option<&Value>) -> Value {
+            let (total, error) = match &self.stage {
+                Stage::Stopped { total, .. } => (Some(*total), None),
+                Stage::Failed(e) => (None, Some(e.clone())),
+                _ => (None, None),
+            };
+            json!({
+                "device": self.spec.device,
+                "name": self.spec.name,
+                "session": self.spec.session,
+                "mic": self.spec.mic,
+                "camera": self.spec.camera,
+                "project_dir": self.project_dir,
+                "stage": self.stage.name(),
+                "connected": phone.is_some_and(|p| p["connected"] == true),
+                "phone": phone.cloned().unwrap_or(Value::Null),
+                "ended": self.ended,
+                "error": error,
+                "done_bytes": self.done_bytes,
+                "total_bytes": total,
+            })
+        }
+
+        /// `<project>/.sync/<device>.jsonl`: every command and burst, one per line, so a merge
+        /// after a crash still has the clock samples.
+        fn sync_file(&self) -> Option<PathBuf> {
+            let dir = self.project_dir.as_ref()?;
+            crate::link::sync_file(dir, &self.spec.device)
+        }
+
+        fn persist(&self, line: &Value) {
+            let Some(file) = self.sync_file() else {
+                return;
+            };
+            if let Err(e) = crate::link::append_line(&file, line) {
+                tracing::warn!("capture: {e}");
+            }
+        }
+
+        fn part(&self) -> Option<PathBuf> {
+            Some(
+                self.project_dir
+                    .as_ref()?
+                    .join(".sync")
+                    .join(format!("cap-{}.part", self.spec.session)),
+            )
+        }
     }
 
     enum Cmd {
@@ -424,6 +651,12 @@ mod mac {
             kind: &'static str,
             path: PathBuf,
             staged: Option<PathBuf>,
+        },
+        /// A phone's capture folder, copied into its Mac project's `.sync` (ADR-086).
+        PullCapture {
+            project: String,
+            part: PathBuf,
+            session: String,
         },
     }
 
@@ -468,6 +701,7 @@ mod mac {
                 Op::Pull { .. } => "pull",
                 Op::PullExport { .. } => "pull_export",
                 Op::Push { .. } => "push",
+                Op::PullCapture { .. } => "pull_capture",
             }
         }
 
@@ -476,6 +710,7 @@ mod mac {
                 Op::Pull { project, .. } => (project.clone(), None),
                 Op::PullExport { export, .. } => (export.clone(), None),
                 Op::Push { kind, path, .. } => (path.to_string_lossy().into_owned(), Some(*kind)),
+                Op::PullCapture { project, .. } => (project.clone(), None),
             };
             json!({
                 "op": self.op_name(),
@@ -542,6 +777,13 @@ mod mac {
         /// The recorder state pushed last, and its number.
         remote_seq: i64,
         remote_last: Option<Value>,
+        /// Phones recording for this Mac (ADR-086), the current recording's and those still
+        /// to copy, oldest first.
+        captures: Vec<Capture>,
+        /// Each opened phone's last `cap_state`.
+        phones: BTreeMap<String, Value>,
+        /// Devices asked for their captures since the helper started.
+        pending_asked: BTreeSet<String>,
     }
 
     pub struct Link {
@@ -583,6 +825,7 @@ mod mac {
         match &t.op {
             Op::Pull { part, .. } if !keep => remove_dir(part),
             Op::PullExport { dir, .. } if !keep => remove_dir(dir),
+            Op::PullCapture { part, .. } if !keep => remove_dir(part),
             Op::Push {
                 staged: Some(dir), ..
             } => remove_dir(dir),
@@ -696,10 +939,13 @@ mod mac {
             st.serving = None;
             st.remote_peer = false;
             st.waiters.clear();
+            st.phones.clear();
+            st.pending_asked.clear();
         }
 
         fn maybe_stop(st: &mut State) {
-            if !st.open && st.transfer.is_none() && !(st.keep && st.share) {
+            let capturing = st.captures.iter().any(|c| c.stage.open());
+            if !st.open && st.transfer.is_none() && !(st.keep && st.share) && !capturing {
                 Self::stop_helper(st);
             }
         }
@@ -1239,6 +1485,629 @@ mod mac {
             Ok(json!({ "path": to }))
         }
 
+        // MARK: Phones recording for this Mac (ADR-086)
+
+        fn captures_json(st: &State) -> Value {
+            json!({
+                "captures": st.captures.iter().map(|c| c.json(st.phones.get(&c.spec.device)))
+                    .collect::<Vec<_>>(),
+                "phones": st.phones,
+            })
+        }
+
+        fn captures_changed(&self, st: &State) {
+            (self.cfg.emit)("capture-changed", Self::captures_json(st));
+        }
+
+        /// The phones' last capture states and this recording's captures.
+        pub fn captures(&self) -> Value {
+            Self::captures_json(&lock(&self.state))
+        }
+
+        /// A paired device's name and model, as the helper lists it.
+        pub fn device_info(&self, device: &str) -> Option<(String, String)> {
+            let st = lock(&self.state);
+            let d = st.devices.iter().find(|d| d["id"] == device)?;
+            Some((
+                d["name"].as_str().unwrap_or("iPhone").to_owned(),
+                d["model"].as_str().unwrap_or("").to_owned(),
+            ))
+        }
+
+        /// Keeps a capture link to `device` open, so its state is known before Record.
+        pub fn capture_open(&self, device: &str) -> Reply {
+            let mut st = lock(&self.state);
+            self.ensure_helper(&mut st)?;
+            Self::send(&st, json!({ "cmd": "cap_open", "device": device }))?;
+            Ok(Value::Null)
+        }
+
+        /// Closes the capture link to `device` unless a capture still needs it.
+        pub fn capture_close(&self, device: &str) {
+            let mut st = lock(&self.state);
+            if st
+                .captures
+                .iter()
+                .any(|c| c.spec.device == device && c.stage.open())
+            {
+                return;
+            }
+            st.phones.remove(device);
+            if st.helper.is_some() {
+                let _ = Self::send(&st, json!({ "cmd": "cap_close", "device": device }));
+            }
+        }
+
+        /// Before Record: waits up to `wait` for `device` to be reachable and in "Record for this
+        /// Mac" offering the roles asked for. Returns its state, or the sentence to show.
+        pub fn capture_ready(
+            &self,
+            device: &str,
+            name: &str,
+            mic: bool,
+            camera: bool,
+            wait: Duration,
+        ) -> Result<Value, String> {
+            self.capture_open(device)?;
+            let role = match (mic, camera) {
+                (true, true) => "Camera and Mic for Mac",
+                (false, true) => "Camera for Mac",
+                _ => "Mic for Mac",
+            };
+            let deadline = Instant::now() + wait;
+            loop {
+                {
+                    let st = lock(&self.state);
+                    if let Some(p) = st.phones.get(device)
+                        && p["connected"] == true
+                        && p["ready"] == true
+                        && (!mic || p["mic"] == true)
+                        && (!camera || p["camera"].is_string())
+                        && !matches!(
+                            p["state"].as_str(),
+                            Some("armed" | "recording" | "paused" | "finishing")
+                        )
+                    {
+                        return Ok(p.clone());
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("Open simple-capture on {name} and choose {role}."));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        /// Asks the phone to get ready (during the countdown); its first clock burst follows.
+        pub fn capture_arm(&self, spec: CaptureSpec) -> Reply {
+            let mut st = lock(&self.state);
+            self.ensure_helper(&mut st)?;
+            st.captures.retain(|c| {
+                c.project_dir.is_some() || (c.stage.open() && c.spec.device != spec.device)
+            });
+            let mut c = Capture::new(spec);
+            Self::send(&st, json!({ "cmd": "cap_open", "device": c.spec.device }))?;
+            let arm = json!({ "cmd": "cap_arm", "session": c.spec.session, "mic": c.spec.mic,
+                "camera": c.spec.camera });
+            Self::cap_send(&st, &mut c, arm)?;
+            st.captures.push(c);
+            self.captures_changed(&st);
+            Ok(Value::Null)
+        }
+
+        /// Waits until every phone armed for the coming recording has answered: an error names
+        /// the first that refused or did not answer.
+        pub fn capture_wait_armed(&self, wait: Duration) -> Result<(), String> {
+            let deadline = Instant::now() + wait;
+            loop {
+                {
+                    let st = lock(&self.state);
+                    let coming = st.captures.iter().filter(|c| c.project_dir.is_none());
+                    let mut waiting = None;
+                    for c in coming {
+                        match &c.stage {
+                            Stage::Failed(e) => return Err(e.clone()),
+                            Stage::Arming => waiting = Some(c.spec.name.clone()),
+                            _ => {}
+                        }
+                    }
+                    let Some(name) = waiting else {
+                        return Ok(());
+                    };
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "{name} did not answer. Check that simple-capture is open on it."
+                        ));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The coming recording started: its folder and recording time 0.
+        pub fn capture_started(&self, project_dir: &Path, start_ns: i64) {
+            let mut st = lock(&self.state);
+            let st = &mut *st;
+            for c in st
+                .captures
+                .iter_mut()
+                .filter(|c| c.project_dir.is_none() && c.stage.open())
+            {
+                c.project_dir = Some(project_dir.to_path_buf());
+                for line in &c.log {
+                    c.persist(line);
+                }
+                if !c.samples.is_empty() {
+                    c.persist(&json!({ "samples": c.samples }));
+                }
+                c.stage = Stage::Recording;
+                let start = json!({ "cmd": "cap_start", "session": c.spec.session,
+                    "start_mac_ns": start_ns });
+                if let Err(e) = Self::cap_send_helper(st.helper.as_ref(), c, start) {
+                    tracing::warn!("capture start: {e}");
+                }
+            }
+            self.captures_changed(st);
+        }
+
+        /// Pause, resume, stop or cancel, for every phone recording now.
+        pub fn capture_event(&self, ev: CaptureEvent) {
+            let mut st = lock(&self.state);
+            let st = &mut *st;
+            let mut any = false;
+            for c in st.captures.iter_mut() {
+                let live = matches!(c.stage, Stage::Arming | Stage::Armed | Stage::Recording);
+                if !live {
+                    continue;
+                }
+                any = true;
+                let s = c.spec.session.clone();
+                let cmd = match ev {
+                    CaptureEvent::Pause(at) => {
+                        json!({ "cmd": "cap_pause", "session": s, "at_mac_ns": at })
+                    }
+                    CaptureEvent::Resume(at) => {
+                        json!({ "cmd": "cap_resume", "session": s, "at_mac_ns": at })
+                    }
+                    CaptureEvent::Stop(at) => {
+                        c.stage = Stage::Stopping;
+                        json!({ "cmd": "cap_stop", "session": s, "at_mac_ns": at })
+                    }
+                    CaptureEvent::Cancel => {
+                        c.stage = Stage::Cancelled;
+                        json!({ "cmd": "cap_cancel", "session": s })
+                    }
+                };
+                if let Err(e) = Self::cap_send_helper(st.helper.as_ref(), c, cmd) {
+                    tracing::warn!("capture {ev:?}: {e}");
+                }
+            }
+            if any {
+                self.captures_changed(st);
+            }
+        }
+
+        /// The phones of the recording in `project_dir` that have not landed yet.
+        pub fn captures_waiting(&self, project_dir: &Path) -> Vec<Value> {
+            let st = lock(&self.state);
+            st.captures
+                .iter()
+                .filter(|c| c.project_dir.as_deref() == Some(project_dir) && c.stage.open())
+                .map(|c| c.json(st.phones.get(&c.spec.device)))
+                .collect()
+        }
+
+        /// Merges what was copied for `project_dir` and waits for the editor: its Reload.
+        pub fn capture_merge_now(&self, project_dir: &Path) -> Reply {
+            let ready: Vec<usize> = {
+                let st = lock(&self.state);
+                st.captures
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        c.project_dir.as_deref() == Some(project_dir) && c.stage == Stage::Pulled
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            for i in ready {
+                self.merge(i, true);
+            }
+            Ok(Value::Null)
+        }
+
+        /// Captures Library projects still wait for (the launch scan): each device is asked
+        /// for its list once it is online.
+        pub fn capture_pending(&self, pending: Vec<PendingCapture>) {
+            let mut st = lock(&self.state);
+            if let Err(e) = self.ensure_helper(&mut st) {
+                tracing::warn!("captures to collect: {e}");
+                return;
+            }
+            for p in pending {
+                if st.captures.iter().any(|c| c.spec.session == p.spec.session) {
+                    continue;
+                }
+                let mut c = Capture::new(p.spec);
+                c.project_dir = Some(p.project_dir);
+                c.stage = Stage::Stopping;
+                c.samples = c
+                    .sync_file()
+                    .map(|f| crate::link::read_samples(&f))
+                    .unwrap_or_default();
+                c.fit = sc_core::clocksync::fit(&c.samples);
+                c.log = vec![json!({ "pending": true, "stop_ns": p.stop_ns })];
+                st.captures.push(c);
+            }
+            Self::ask_pending(&mut st);
+        }
+
+        /// A device with captures found by the launch scan is online: ask for its list once.
+        fn ask_pending(st: &mut State) {
+            let online: Vec<String> = st
+                .devices
+                .iter()
+                .filter(|d| d["online"] == true)
+                .filter_map(|d| d["id"].as_str().map(str::to_owned))
+                .collect();
+            let want: BTreeSet<String> = st
+                .captures
+                .iter()
+                .filter(|c| c.log.first().is_some_and(|l| l["pending"] == true))
+                .filter(|c| c.stage == Stage::Stopping)
+                .map(|c| c.spec.device.clone())
+                .filter(|d| online.contains(d) && !st.pending_asked.contains(d))
+                .collect();
+            for d in want {
+                if Self::send(st, json!({ "cmd": "cap_list", "device": d })).is_ok() {
+                    st.pending_asked.insert(d);
+                }
+            }
+        }
+
+        fn cap_send(st: &State, c: &mut Capture, cmd: Value) -> Result<(), String> {
+            Self::cap_send_helper(st.helper.as_ref(), c, cmd)
+        }
+
+        /// Sends a capture command for `c` and adds it to its log and sync file, except a clock
+        /// fit: only the latest one matters, and the samples it came from are kept instead.
+        fn cap_send_helper(
+            helper: Option<&Sender<Cmd>>,
+            c: &mut Capture,
+            mut cmd: Value,
+        ) -> Result<(), String> {
+            if cmd["cmd"] != "cap_sync" {
+                c.log.push(cmd.clone());
+                c.persist(&cmd);
+            }
+            cmd["device"] = json!(c.spec.device);
+            helper
+                .ok_or("The iPhone and iPad link is not running.")?
+                .send(Cmd::Send(cmd))
+                .map_err(|_| "The iPhone and iPad link stopped.".to_string())
+        }
+
+        fn fit_cmd(c: &Capture) -> Option<Value> {
+            let f = c.fit.as_ref()?;
+            Some(json!({ "cmd": "cap_sync", "session": c.spec.session,
+                "anchor_mac_ns": f.anchor_mac_ns, "offset_ns": f.offset_ns,
+                "skew_ppm": f.skew_ppm(), "rtt_ns": f.rtt_ns }))
+        }
+
+        /// The phone is back after being unreachable: everything it was told again, in order,
+        /// with the latest clock fit right after the arm.
+        fn replay(st: &State, c: &Capture) {
+            for line in &c.log {
+                if line.get("cmd").is_none() {
+                    continue;
+                }
+                let mut cmd = line.clone();
+                cmd["device"] = json!(c.spec.device);
+                let _ = Self::send(st, cmd);
+                if line["cmd"] == "cap_arm"
+                    && let Some(mut f) = Self::fit_cmd(c)
+                {
+                    f["device"] = json!(c.spec.device);
+                    let _ = Self::send(st, f);
+                }
+            }
+        }
+
+        fn capture_index(st: &State, device: &str, session: Option<&str>) -> Option<usize> {
+            st.captures.iter().rposition(|c| {
+                c.spec.device == device && session.is_none_or(|s| c.spec.session == s)
+            })
+        }
+
+        fn on_capture_event(&self, st: &mut State, ev: &str, v: &Value) {
+            let device = v["device"].as_str().unwrap_or("").to_owned();
+            let session = v["session"].as_str();
+            match ev {
+                "cap_state" => {
+                    let connected = v["connected"] == true;
+                    let was = st
+                        .phones
+                        .get(&device)
+                        .is_some_and(|p| p["connected"] == true);
+                    st.phones.insert(device.clone(), v.clone());
+                    let mut replay = Vec::new();
+                    for (i, c) in st.captures.iter_mut().enumerate() {
+                        if c.spec.device != device || !c.stage.open() {
+                            continue;
+                        }
+                        if !connected {
+                            c.lost |= was || !c.log.is_empty();
+                            continue;
+                        }
+                        if c.lost && !was {
+                            c.lost = false;
+                            replay.push(i);
+                        }
+                        let ours = v["session"].as_str() == Some(c.spec.session.as_str());
+                        let phone = v["state"].as_str().unwrap_or("");
+                        if c.stage == Stage::Arming
+                            && ours
+                            && matches!(phone, "armed" | "recording" | "paused")
+                        {
+                            c.stage = Stage::Armed;
+                        }
+                        if ours && let Some(e) = v["ended"].as_str() {
+                            c.ended = Some(e.to_owned());
+                        }
+                    }
+                    for i in replay {
+                        let c = &st.captures[i];
+                        if matches!(
+                            c.stage,
+                            Stage::Pulled | Stage::Pulling | Stage::Stopped { .. }
+                        ) {
+                            continue;
+                        }
+                        Self::replay(st, c);
+                    }
+                }
+                "cap_samples" => {
+                    let Some(i) = Self::capture_index(st, &device, session) else {
+                        return;
+                    };
+                    let got: Vec<SyncSample> =
+                        serde_json::from_value(v["samples"].clone()).unwrap_or_default();
+                    if got.is_empty() {
+                        return;
+                    }
+                    let helper = st.helper.clone();
+                    let c = &mut st.captures[i];
+                    c.persist(&json!({ "samples": got }));
+                    c.samples.extend(got);
+                    c.fit = sc_core::clocksync::fit(&c.samples);
+                    if c.stage.open()
+                        && let Some(mut f) = Self::fit_cmd(c)
+                        && let Some(h) = helper
+                    {
+                        f["device"] = json!(device);
+                        let _ = h.send(Cmd::Send(f));
+                    }
+                    return;
+                }
+                "cap_stopped" => {
+                    let Some(i) = Self::capture_index(st, &device, session) else {
+                        return;
+                    };
+                    let c = &mut st.captures[i];
+                    if !matches!(c.stage, Stage::Stopping | Stage::Recording | Stage::Armed) {
+                        return;
+                    }
+                    c.ended = v["ended"].as_str().map(str::to_owned);
+                    c.stage = Stage::Stopped {
+                        project: v["project"].as_str().unwrap_or("").to_owned(),
+                        total: v["total_bytes"].as_u64().unwrap_or(0),
+                    };
+                    c.retry_at = Some(Instant::now());
+                    self.next_capture_pull(st);
+                }
+                "cap_failed" => {
+                    let Some(i) = Self::capture_index(st, &device, session) else {
+                        return;
+                    };
+                    let c = &mut st.captures[i];
+                    let message = v["message"].as_str().unwrap_or("").to_owned();
+                    tracing::warn!(op = %v["op"], code = %v["code"], "capture refused: {message}");
+                    let refused = match v["code"].as_str().unwrap_or("") {
+                        "busy" => format!("{} is recording for another Mac.", c.spec.name),
+                        "no_space" => format!("{} is out of space.", c.spec.name),
+                        _ => format!("{} could not record: {message}", c.spec.name),
+                    };
+                    if matches!(v["op"].as_str(), Some("cap_arm" | "cap_start" | "cap_stop")) {
+                        c.stage = Stage::Failed(refused);
+                    }
+                }
+                "cap_list" => {
+                    let listed = v["captures"].as_array().cloned().unwrap_or_default();
+                    let helper = st.helper.clone();
+                    for c in st.captures.iter_mut().filter(|c| {
+                        c.spec.device == device
+                            && c.stage == Stage::Stopping
+                            && c.log.first().is_some_and(|l| l["pending"] == true)
+                    }) {
+                        let Some(found) = listed
+                            .iter()
+                            .find(|x| x["session"] == c.spec.session.as_str())
+                        else {
+                            continue;
+                        };
+                        match found["state"].as_str().unwrap_or("") {
+                            "finished" => {
+                                c.stage = Stage::Stopped {
+                                    project: found["project"].as_str().unwrap_or("").to_owned(),
+                                    total: found["bytes"].as_u64().unwrap_or(0),
+                                };
+                                c.retry_at = Some(Instant::now());
+                            }
+                            "failed" => {
+                                c.stage =
+                                    Stage::Failed(format!("{} lost its recording.", c.spec.name));
+                            }
+                            _ => {
+                                let at = c.log[0]["stop_ns"].as_i64();
+                                if let (Some(at), Some(h)) = (at, helper.as_ref()) {
+                                    let _ = h.send(Cmd::Send(
+                                        json!({ "cmd": "cap_open", "device": device }),
+                                    ));
+                                    let _ = h.send(Cmd::Send(
+                                        json!({ "cmd": "cap_stop", "device": device,
+                                        "session": c.spec.session, "at_mac_ns": at }),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    self.next_capture_pull(st);
+                }
+                _ => return,
+            }
+            self.captures_changed(st);
+        }
+
+        /// Starts the next phone copy whose turn it is, when no other copy runs.
+        fn next_capture_pull(&self, st: &mut State) {
+            if st.transfer.is_some() || st.helper.is_none() {
+                return;
+            }
+            let now = Instant::now();
+            let online: BTreeSet<String> = st
+                .devices
+                .iter()
+                .filter(|x| x["online"] == true)
+                .filter_map(|x| x["id"].as_str().map(str::to_owned))
+                .collect();
+            let Some(i) = st.captures.iter().position(|c| {
+                matches!(c.stage, Stage::Stopped { .. })
+                    && c.retry_at.is_some_and(|t| t <= now)
+                    && (c.failing_since.is_none() || online.contains(&c.spec.device))
+            }) else {
+                return;
+            };
+            let c = &mut st.captures[i];
+            let (Stage::Stopped { project, total }, Some(part)) = (c.stage.clone(), c.part())
+            else {
+                return;
+            };
+            if let Some(parent) = part.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                c.stage = Stage::Failed(format!("create {}: {e}", parent.display()));
+                return;
+            }
+            c.stage = Stage::Pulling;
+            c.retry_at = None;
+            let command = json!({ "cmd": "pull", "device": c.spec.device, "project": project,
+                "dest": part });
+            let mut t = Transfer::new(
+                Op::PullCapture {
+                    project: project.clone(),
+                    part,
+                    session: c.spec.session.clone(),
+                },
+                &c.spec.device,
+                format!("{}’s recording", c.spec.name),
+                command.clone(),
+            );
+            t.total_bytes = total;
+            if Self::send(st, command).is_ok() {
+                st.transfer = Some(t);
+                st.result = None;
+                self.changed(st);
+            } else if let Some(c) = st.captures.get_mut(i) {
+                c.stage = Stage::Stopped { project, total };
+                c.retry_at = Some(now + RETRY_AFTER);
+            }
+        }
+
+        /// A phone copy ended: merge it (unless the editor has the project open), or try again
+        /// while the phone may come back.
+        fn capture_copied(&self, t: &Transfer, ok: bool, v: &Value) {
+            let Op::PullCapture {
+                session, project, ..
+            } = &t.op
+            else {
+                return;
+            };
+            let i = {
+                let mut st = lock(&self.state);
+                let Some(i) = st.captures.iter().position(|c| &c.spec.session == session) else {
+                    return;
+                };
+                let c = &mut st.captures[i];
+                if !ok {
+                    let code = v["code"].as_str().unwrap_or("internal");
+                    let resumable = v["resumable"].as_bool().unwrap_or(false);
+                    let since = *c.failing_since.get_or_insert_with(Instant::now);
+                    if resumable && since.elapsed() < RESUME_FOR {
+                        c.stage = Stage::Stopped {
+                            project: project.clone(),
+                            total: t.total_bytes,
+                        };
+                        c.retry_at = Some(Instant::now() + RETRY_AFTER);
+                    } else {
+                        c.stage = Stage::Failed(format!(
+                            "{}’s recording could not be copied ({code}).",
+                            c.spec.name
+                        ));
+                    }
+                    self.captures_changed(&st);
+                    return;
+                }
+                c.failing_since = None;
+                c.stage = Stage::Pulled;
+                i
+            };
+            self.merge(i, false);
+        }
+
+        /// Merges capture `i` into its project; with `force` even while the editor has the
+        /// project open (its Reload saved the editor first).
+        fn merge(&self, i: usize, force: bool) {
+            let (dir, part, fit, name) = {
+                let st = lock(&self.state);
+                let Some(c) = st.captures.get(i) else {
+                    return;
+                };
+                let (Some(dir), Some(part)) = (c.project_dir.clone(), c.part()) else {
+                    return;
+                };
+                (dir, part, c.fit, c.spec.name.clone())
+            };
+            if !force && (self.cfg.editing)(&dir) {
+                (self.cfg.emit)("capture-ready", json!({ "project_dir": dir, "name": name }));
+                self.captures_changed(&lock(&self.state));
+                return;
+            }
+            let r = (self.cfg.merge)(&dir, &part, fit.as_ref());
+            let mut st = lock(&self.state);
+            if let Some(c) = st.captures.get_mut(i) {
+                match &r {
+                    Ok(_) => {
+                        remove_dir(&part);
+                        c.stage = Stage::Merged;
+                    }
+                    Err(e) => {
+                        tracing::warn!(dir = %dir.display(), "capture merge: {e}");
+                        c.stage =
+                            Stage::Failed(format!("{name}’s recording could not be added: {e}"));
+                    }
+                }
+            }
+            (self.cfg.emit)(
+                "capture-merged",
+                json!({ "project_dir": dir, "name": name, "ok": r.is_ok(),
+                    "report": r.as_ref().ok(), "error": r.as_ref().err() }),
+            );
+            if r.is_ok() {
+                (self.cfg.emit)("library-changed", json!({}));
+            }
+            self.captures_changed(&st);
+        }
+
         fn on_event(&self, epoch: u64, v: Value) {
             let ev = v["ev"].as_str().unwrap_or("").to_owned();
             let mut st = lock(&self.state);
@@ -1254,7 +2123,12 @@ mod mac {
                     st.devices = v["devices"].as_array().cloned().unwrap_or_default();
                     st.listed = true;
                     Self::resume_if_back(&mut st);
+                    Self::ask_pending(&mut st);
+                    self.next_capture_pull(&mut st);
                     self.changed(&st);
+                }
+                "cap_state" | "cap_samples" | "cap_stopped" | "cap_failed" | "cap_list" => {
+                    self.on_capture_event(&mut st, &ev, &v);
                 }
                 "pair_code" => {
                     st.pairing = Some(
@@ -1350,6 +2224,14 @@ mod mac {
                         return;
                     };
                     drop(st);
+                    if matches!(t.op, Op::PullCapture { .. }) {
+                        self.capture_copied(&t, true, &v);
+                        let mut st = lock(&self.state);
+                        self.next_capture_pull(&mut st);
+                        Self::maybe_stop(&mut st);
+                        self.changed(&st);
+                        return;
+                    }
                     let result = self.done(&t, &v);
                     let mut st = lock(&self.state);
                     st.result = Some(result);
@@ -1374,6 +2256,14 @@ mod mac {
                         return;
                     };
                     let resumable = v["resumable"].as_bool().unwrap_or(false);
+                    if matches!(t.op, Op::PullCapture { .. }) {
+                        drop(st);
+                        self.capture_copied(&t, false, &v);
+                        let mut st = lock(&self.state);
+                        Self::maybe_stop(&mut st);
+                        self.changed(&st);
+                        return;
+                    }
                     clean_up(&t, resumable && matches!(t.op, Op::Pull { .. }));
                     st.result = Some(t.failed(&code, &v["message"], resumable));
                     Self::maybe_stop(&mut st);
@@ -1540,6 +2430,7 @@ mod mac {
                         }
                     }
                 }
+                Op::PullCapture { .. } => {}
                 Op::Push { kind, .. } => {
                     clean_up(t, true);
                     r["kind"] = json!(kind);
@@ -1590,6 +2481,16 @@ mod mac {
                 .as_ref()
                 .and_then(|t| t.paused.as_ref())
                 .is_some_and(|p| p.since.elapsed() >= RESUME_FOR);
+            if expired
+                && let Some(t) = st
+                    .transfer
+                    .take_if(|t| matches!(t.op, Op::PullCapture { .. }))
+            {
+                drop(st);
+                let gone = json!({ "code": "background", "resumable": false });
+                self.capture_copied(&t, false, &gone);
+                return;
+            }
             if expired && let Some(t) = st.transfer.take() {
                 clean_up(&t, true);
                 let message = json!("open simple-capture on your iPhone or iPad");
@@ -1603,6 +2504,7 @@ mod mac {
             if paused && st.transfer.as_ref().is_some_and(|t| t.paused.is_none()) {
                 self.changed(&st);
             }
+            self.next_capture_pull(&mut st);
         }
 
         fn on_exit(&self, epoch: u64) {
@@ -1612,6 +2514,15 @@ mod mac {
             }
             tracing::warn!("link helper exited");
             Self::stop_helper(&mut st);
+            if let Some(t) = st
+                .transfer
+                .take_if(|t| matches!(t.op, Op::PullCapture { .. }))
+            {
+                drop(st);
+                let gone = json!({ "code": "internal", "resumable": true });
+                self.capture_copied(&t, false, &gone);
+                st = lock(&self.state);
+            }
             if let Some(t) = st.transfer.take() {
                 clean_up(&t, true);
                 st.result = Some(t.failed("internal", &json!("the link helper stopped"), true));
@@ -1648,6 +2559,421 @@ mod mac {
                     return;
                 }
             }
+        }
+    }
+
+    /// ADR-086: a phone recording for this Mac, against a fake helper.
+    #[cfg(test)]
+    mod capture_lines {
+        use super::*;
+
+        struct Lib(PathBuf);
+        impl Drop for Lib {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        const DEV: &str = "0123abcd00000000000000000000beef";
+        const SESSION: &str = "5f1c2a9e0b7d4c31";
+        type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+        type Merged = Arc<Mutex<Vec<(PathBuf, PathBuf, Option<ClockFit>)>>>;
+
+        struct T {
+            link: Arc<Link>,
+            rx: Receiver<Cmd>,
+            seen: Seen,
+            merged: Merged,
+            editing: Arc<std::sync::atomic::AtomicBool>,
+            lib: Lib,
+        }
+
+        fn link() -> T {
+            let lib =
+                Lib(std::env::temp_dir().join(format!("sc-capture-{}", sc_core::ids::new_id())));
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let merged: Merged = Arc::new(Mutex::new(Vec::new()));
+            let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (seen_in, merged_in, editing_in) = (seen.clone(), merged.clone(), editing.clone());
+            let link = Link::new(LinkConfig {
+                library: lib.0.join("Library"),
+                state_dir: lib.0.join("state"),
+                cache_dir: lib.0.join("cache"),
+                helper: Box::new(|| Err("no helper in this test".into())),
+                emit: Box::new(move |ev, v| lock(&seen_in).push((ev.to_owned(), v))),
+                free_bytes: Box::new(|_| None),
+                prefs: lib.0.join("prefs.json"),
+                remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+                remote_state: Box::new(|| json!({ "phase": "idle" })),
+                merge: Box::new(move |dir, part, fit| {
+                    lock(&merged_in).push((dir.to_path_buf(), part.to_path_buf(), fit.copied()));
+                    Ok(json!({ "tracks": [], "warnings": [] }))
+                }),
+                editing: Box::new(move |_| editing_in.load(std::sync::atomic::Ordering::SeqCst)),
+            });
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut st = lock(&link.state);
+                st.helper = Some(tx);
+                st.devices = vec![
+                    json!({ "id": DEV, "name": "Ada’s iPhone", "model": "iPhone18,1",
+                    "online": true }),
+                ];
+            }
+            T {
+                link,
+                rx,
+                seen,
+                merged,
+                editing,
+                lib,
+            }
+        }
+
+        fn sent(rx: &Receiver<Cmd>) -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(c) = rx.try_recv() {
+                if let Cmd::Send(v) = c {
+                    out.push(v);
+                }
+            }
+            out
+        }
+
+        fn names(v: &[Value]) -> Vec<String> {
+            v.iter()
+                .map(|c| c["cmd"].as_str().unwrap_or("").to_owned())
+                .collect()
+        }
+
+        fn spec(camera: bool) -> CaptureSpec {
+            CaptureSpec {
+                device: DEV.into(),
+                name: "Ada’s iPhone".into(),
+                model: "iPhone18,1".into(),
+                session: SESSION.into(),
+                mic: !camera,
+                camera: camera.then(|| "front".into()),
+            }
+        }
+
+        fn state(t: &T, v: Value) {
+            let mut v = v;
+            v["ev"] = json!("cap_state");
+            v["device"] = json!(DEV);
+            t.link.on_event(0, v);
+        }
+
+        /// The phone 5 s ahead of the Mac, 1 ms each way.
+        fn samples(at: i64, n: i64) -> Value {
+            json!((0..n)
+                .map(|i| {
+                    let t1 = at + i * 20_000_000;
+                    json!({ "t1": t1, "t2": t1 + 5_001_000_000_i64, "t3": t1 + 5_001_100_000_i64,
+                        "t4": t1 + 2_100_000 })
+                })
+                .collect::<Vec<_>>())
+        }
+
+        /// Armed, answered and started at `start` in `dir`.
+        fn recording(t: &T, dir: &Path, start: i64) {
+            t.link.capture_arm(spec(false)).expect("arm");
+            state(
+                t,
+                json!({ "connected": true, "ready": true, "state": "armed",
+                "session": SESSION, "mic": true, "camera": null }),
+            );
+            t.link
+                .capture_wait_armed(Duration::from_secs(1))
+                .expect("armed");
+            t.link.capture_started(dir, start);
+        }
+
+        #[test]
+        fn arming_waits_for_the_phone_and_samples_become_a_cap_sync() {
+            let t = link();
+            t.link.capture_arm(spec(true)).expect("arm");
+            let cmds = sent(&t.rx);
+            assert_eq!(names(&cmds), ["cap_open", "cap_arm"]);
+            assert_eq!(
+                cmds[1],
+                json!({ "cmd": "cap_arm", "device": DEV, "session": SESSION, "mic": false,
+                    "camera": "front" })
+            );
+            assert!(
+                t.link
+                    .capture_wait_armed(Duration::from_millis(50))
+                    .is_err(),
+                "no answer yet"
+            );
+            state(
+                &t,
+                json!({ "connected": true, "ready": true, "state": "armed",
+                "session": SESSION, "mic": true, "camera": "front" }),
+            );
+            assert_eq!(t.link.capture_wait_armed(Duration::from_millis(50)), Ok(()));
+
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_samples", "device": DEV, "session": SESSION,
+                    "samples": samples(1_000_000_000, 8) }),
+            );
+            let sync = sent(&t.rx);
+            assert_eq!(names(&sync), ["cap_sync"], "{sync:?}");
+            let offset = sync[0]["offset_ns"].as_i64().expect("offset");
+            assert!((offset - 5_000_000_000).abs() < 1_000_000, "{offset}");
+            assert_eq!(sync[0]["session"], SESSION);
+            assert_eq!(sync[0]["device"], DEV);
+            assert_eq!(sync[0]["skew_ppm"], 0.0, "one burst: no skew");
+            assert!(sync[0]["rtt_ns"].as_i64().is_some_and(|r| r > 0));
+        }
+
+        #[test]
+        fn a_refused_arm_refuses_the_start_with_its_reason() {
+            let t = link();
+            t.link.capture_arm(spec(true)).expect("arm");
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_failed", "device": DEV, "op": "cap_arm", "session": SESSION,
+                    "code": "no_space", "message": "not enough free space on the phone" }),
+            );
+            assert_eq!(
+                t.link.capture_wait_armed(Duration::from_millis(50)),
+                Err("Ada’s iPhone is out of space.".into())
+            );
+        }
+
+        #[test]
+        fn the_recorders_instants_reach_the_phone_and_its_sync_file() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.capture_event(CaptureEvent::Pause(20_000));
+            t.link.capture_event(CaptureEvent::Resume(25_000));
+            let cmds = sent(&t.rx);
+            assert_eq!(
+                names(&cmds),
+                [
+                    "cap_open",
+                    "cap_arm",
+                    "cap_start",
+                    "cap_pause",
+                    "cap_resume"
+                ]
+            );
+            assert_eq!(cmds[2]["start_mac_ns"], 1_000);
+            assert_eq!(cmds[3]["at_mac_ns"], 20_000);
+            assert_eq!(cmds[4]["at_mac_ns"], 25_000);
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_samples", "device": DEV, "session": SESSION,
+                    "samples": samples(30_000, 3) }),
+            );
+            let file = crate::link::sync_file(&dir, DEV).expect("sync file");
+            let lines: Vec<Value> = std::fs::read_to_string(&file)
+                .expect("sync file written")
+                .lines()
+                .map(|l| serde_json::from_str(l).expect("json line"))
+                .collect();
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter_map(|l| l["cmd"].as_str())
+                    .collect::<Vec<_>>(),
+                ["cap_arm", "cap_start", "cap_pause", "cap_resume"]
+            );
+            assert_eq!(crate::link::read_samples(&file).len(), 3);
+        }
+
+        #[test]
+        fn a_phone_that_comes_back_hears_everything_again() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_samples", "device": DEV, "session": SESSION,
+                    "samples": samples(2_000, 8) }),
+            );
+            t.link.capture_event(CaptureEvent::Pause(20_000));
+            sent(&t.rx);
+            state(&t, json!({ "connected": false }));
+            assert!(sent(&t.rx).is_empty(), "nothing while it is away");
+            t.link.capture_event(CaptureEvent::Resume(25_000));
+            state(
+                &t,
+                json!({ "connected": true, "ready": true, "state": "paused",
+                "session": SESSION }),
+            );
+            let replay = sent(&t.rx);
+            assert_eq!(
+                names(&replay),
+                [
+                    "cap_resume",
+                    "cap_arm",
+                    "cap_sync",
+                    "cap_start",
+                    "cap_pause",
+                    "cap_resume"
+                ],
+                "{replay:?}"
+            );
+            assert_eq!(replay[4]["at_mac_ns"], 20_000);
+            state(
+                &t,
+                json!({ "connected": true, "ready": true, "state": "recording",
+                "session": SESSION }),
+            );
+            assert!(sent(&t.rx).is_empty(), "only after it was away");
+        }
+
+        #[test]
+        fn a_stopped_phone_is_copied_into_the_project_and_merged() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_samples", "device": DEV, "session": SESSION,
+                    "samples": samples(2_000, 8) }),
+            );
+            t.link.capture_event(CaptureEvent::Stop(90_000));
+            let stop = sent(&t.rx);
+            assert_eq!(stop.last().expect("stop")["cmd"], "cap_stop");
+            assert_eq!(stop.last().expect("stop")["at_mac_ns"], 90_000);
+            assert_eq!(t.link.captures_waiting(&dir).len(), 1);
+
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1234, "ended": "stopped" }),
+            );
+            let pull = sent(&t.rx);
+            let part = dir.join(format!(".sync/cap-{SESSION}.part"));
+            assert_eq!(
+                pull,
+                vec![
+                    json!({ "cmd": "pull", "device": DEV, "project": format!("cap-{SESSION}"),
+                    "dest": part })
+                ]
+            );
+            assert_eq!(t.link.state()["transfer"]["op"], "pull_capture");
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_done", "project": format!("cap-{SESSION}"), "rev": "r",
+                    "dest": part }),
+            );
+            let merged = lock(&t.merged).clone();
+            assert_eq!(merged.len(), 1);
+            assert_eq!((&merged[0].0, &merged[0].1), (&dir, &part));
+            let fit = merged[0].2.expect("the fit from the samples");
+            assert!((fit.offset_ns - 5_000_000_000).abs() < 1_000_000);
+            assert!(t.link.captures_waiting(&dir).is_empty());
+            assert!(t.link.state()["transfer"].is_null());
+            assert!(
+                t.link.state()["result"].is_null(),
+                "not a copy of the sheet's"
+            );
+            let seen = lock(&t.seen).clone();
+            let done = seen
+                .iter()
+                .find(|(ev, _)| ev == "capture-merged")
+                .expect("capture-merged");
+            assert_eq!(done.1["ok"], true);
+            assert_eq!(done.1["name"], "Ada’s iPhone");
+        }
+
+        #[test]
+        fn an_open_editor_waits_for_its_reload() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            t.editing.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_done", "project": format!("cap-{SESSION}") }),
+            );
+            assert!(lock(&t.merged).is_empty());
+            assert_eq!(t.link.captures_waiting(&dir)[0]["stage"], "pulled");
+            assert!(
+                lock(&t.seen)
+                    .iter()
+                    .any(|(ev, v)| ev == "capture-ready" && v["project_dir"] == json!(dir))
+            );
+            t.link.capture_merge_now(&dir).expect("reload");
+            assert_eq!(lock(&t.merged).len(), 1);
+            assert!(t.link.captures_waiting(&dir).is_empty());
+        }
+
+        #[test]
+        fn a_copy_that_fails_while_the_phone_is_away_is_tried_again() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            sent(&t.rx);
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_failed", "project": format!("cap-{SESSION}"),
+                    "code": "offline", "message": "x", "resumable": true }),
+            );
+            assert_eq!(t.link.captures_waiting(&dir)[0]["stage"], "stopped");
+            assert!(t.link.state()["transfer"].is_null());
+            if let Some(c) = lock(&t.link.state).captures.first_mut() {
+                c.retry_at = Some(Instant::now());
+            }
+            t.link.tick(0);
+            assert_eq!(names(&sent(&t.rx)), ["pull"]);
+        }
+
+        #[test]
+        fn a_capture_found_at_launch_is_listed_copied_or_stopped() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            let mut other = spec(false);
+            other.session = "0000000000000001".into();
+            t.link.capture_pending(vec![
+                PendingCapture {
+                    spec: spec(false),
+                    project_dir: dir.clone(),
+                    stop_ns: Some(9_000),
+                },
+                PendingCapture {
+                    spec: other,
+                    project_dir: dir.clone(),
+                    stop_ns: Some(9_000),
+                },
+            ]);
+            assert_eq!(
+                sent(&t.rx),
+                vec![json!({ "cmd": "cap_list", "device": DEV })],
+                "asked once for the device"
+            );
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_list", "device": DEV, "captures": [
+                    { "session": SESSION, "project": format!("cap-{SESSION}"), "state": "finished",
+                      "bytes": 10, "merged": false },
+                    { "session": "0000000000000001", "project": "cap-0000000000000001",
+                      "state": "recording", "bytes": 0, "merged": false },
+                ] }),
+            );
+            let cmds = sent(&t.rx);
+            assert_eq!(names(&cmds), ["cap_open", "cap_stop", "pull"], "{cmds:?}");
+            assert_eq!(cmds[1]["at_mac_ns"], 9_000);
+            assert_eq!(cmds[1]["session"], "0000000000000001");
+            assert_eq!(cmds[2]["project"], format!("cap-{SESSION}"));
         }
     }
 
@@ -1691,6 +3017,8 @@ mod mac {
                     let n = pushes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     json!({ "phase": if n == 0 { "recording" } else { "paused" } })
                 }),
+                merge: Box::new(|_, _, _| Err("no merge in this test".into())),
+                editing: Box::new(|_| false),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -1797,6 +3125,8 @@ mod mac {
                 prefs: lib.0.join("prefs.json"),
                 remote: Box::new(|_| json!({ "ok": true, "pending": false })),
                 remote_state: Box::new(|| json!({ "phase": "idle" })),
+                merge: Box::new(|_, _, _| Err("no merge in this test".into())),
+                editing: Box::new(|_| false),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -1942,6 +3272,7 @@ impl crate::core::Core {
     /// off (on by default, ADR-081); then nothing touches the network.
     #[cfg(target_os = "macos")]
     pub fn link_autostart(self: &std::sync::Arc<Self>) {
+        self.capture_scan();
         if !load_keep(&prefs_file(&self.data_dir)) {
             return;
         }
@@ -1990,6 +3321,17 @@ impl crate::core::Core {
                     let core = std::sync::Arc::downgrade(self);
                     Box::new(move || core.upgrade().map_or(Value::Null, |c| c.remote_snapshot()))
                 },
+                merge: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |dir, part, fit| match core.upgrade() {
+                        Some(c) => c.capture_merge(dir, part, fit),
+                        None => Err("simple-capture is quitting".into()),
+                    })
+                },
+                editing: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |dir| core.upgrade().is_some_and(|c| c.editing(dir)))
+                },
             })
         })
     }
@@ -2013,6 +3355,19 @@ impl crate::core::Core {
             Request::Serve { on } => link.serve(on),
             Request::Keep { on } => link.keep(on),
             Request::Remote { on } => link.remote_enable(on),
+            Request::Captures => {
+                for (device, _, _) in crate::capture::phones(&self.current_settings()) {
+                    link.capture_open(&device)?;
+                }
+                Ok(link.captures())
+            }
+            Request::CaptureReload { project_dir } => {
+                if self.editing(&project_dir) {
+                    self.editor_save_now();
+                }
+                link.capture_merge_now(&project_dir)?;
+                self.editor_open(&project_dir)
+            }
             Request::ShareCode { at } => {
                 let (text, name) = link
                     .pair_file()
@@ -2082,6 +3437,13 @@ mod tests {
     fn every_action_parses_its_arguments() {
         assert_eq!(p("link_open", json!({})), Ok(Request::Open));
         assert_eq!(p("link_status", json!({})), Ok(Request::Status));
+        assert_eq!(p("link_captures", json!({})), Ok(Request::Captures));
+        assert_eq!(
+            p("link_capture_reload", json!({ "project_dir": "/L/a.sc" })),
+            Ok(Request::CaptureReload {
+                project_dir: PathBuf::from("/L/a.sc")
+            })
+        );
         assert_eq!(
             p("link_projects", json!({ "device": DEV })),
             Ok(Request::Projects { device: DEV.into() })
@@ -2158,7 +3520,8 @@ mod tests {
         for a in ACTIONS {
             let full = json!({ "device": DEV, "project": "p", "export": "e.mp4", "kind": "export",
                 "path": std::env::temp_dir().join("x.mp4"), "on": true, "code": "7KQ4M-X2D9P",
-                "window": "library", "x": 1, "y": 2 });
+                "window": "library", "x": 1, "y": 2,
+                "project_dir": std::env::temp_dir().join("x.sc") });
             assert!(parse(a, &full).is_ok(), "{a}");
         }
     }
@@ -2204,6 +3567,10 @@ mod tests {
             );
         }
         assert!(refused("link_bogus", json!({})).contains("unknown app action"));
+        assert!(refused("link_capture_reload", json!({})).contains("project_dir"));
+        assert!(
+            refused("link_capture_reload", json!({ "project_dir": "rel.sc" })).contains("absolute")
+        );
     }
 
     /// ADR-082: when sharing starts, pushes other devices left in `link-staging` and `.part`
@@ -2500,6 +3867,8 @@ mod loopback {
             prefs: dir.join("link-prefs.json"),
             remote: Box::new(|_| json!({ "ok": true, "pending": false })),
             remote_state: Box::new(|| json!({ "phase": "idle" })),
+            merge: Box::new(|_, _, _| Err("no merge in this test".into())),
+            editing: Box::new(|_| false),
         });
 
         let status = link.status();
@@ -2839,6 +4208,197 @@ mod loopback {
         link.close().expect("close");
         let closed = link.state();
         assert_eq!(closed["running"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-086: the helper's capture link against `sc-link-fixture --capture` (a canned phone):
+    /// ready, armed, started, paused, resumed and stopped by the recorder's instants, then
+    /// copied into the recording's `.sync` and merged into it.
+    #[test]
+    fn a_phone_records_for_a_recording_and_lands_in_it() {
+        use sc_core::project::Extra;
+        use sc_core::remote_capture::{RemoteCapture, RemoteCaptureState};
+
+        use super::{CaptureEvent, CaptureSpec};
+
+        let Ok(companion) = sc_helpers::locate(sc_helpers::HelperKind::Companion) else {
+            eprintln!("skipped: sc-companion is not built");
+            return;
+        };
+        let fixture_bin = companion.with_file_name("sc-link-fixture");
+        if !fixture_bin.is_file() {
+            eprintln!("skipped: {} is not built", fixture_bin.display());
+            return;
+        }
+        const PHONE: &str = "f1c7a5e00000400080000000000000a1";
+        const SESSION: &str = "00000000000000c1";
+        const START: i64 = 1_000_000_000_000;
+        let dir = std::env::temp_dir().join(format!("sc-app-capture-{}", sc_core::ids::new_id()));
+        let phone = dir.join("phone");
+        let template = dir.join("template");
+        let library = dir.join("Library");
+        for d in [&phone, &template.join("tracks"), &library] {
+            std::fs::create_dir_all(d).expect("scratch");
+        }
+        std::fs::write(template.join("tracks/camera.mov"), bytes(400_000, 7)).expect("camera");
+        std::fs::write(template.join("tracks/mic.m4a"), bytes(50_000, 8)).expect("mic");
+        let manifest = json!({ "v": 1, "session": "x", "mac_device_id": "", "start_mac_ns": 0,
+            "pauses_mac": [], "device": { "name": "", "model": "", "id": "" },
+            "tracks": [
+                { "kind": "camera", "file": "tracks/camera.mov", "codec": "hevc",
+                  "first_sample_rec_ns": 12_000_000, "duration_ns": 5_000_000_000_i64,
+                  "video": { "width": 1920, "height": 1080, "fps": 30 },
+                  "health": { "frames": 150, "dropped": 0 } },
+                { "kind": "mic", "file": "tracks/mic.m4a", "codec": "aac",
+                  "first_sample_rec_ns": 3_000_000, "duration_ns": 5_000_000_000_i64,
+                  "audio": { "sample_rate": 48000, "channels": 1 },
+                  "health": { "frames": 230, "dropped": 0 } }],
+            "applied": [{ "at_phone_ns": START, "at_mac_ns": START, "slope": 1.0 }],
+            "ended": "stopped" });
+        std::fs::write(template.join("capture.json"), manifest.to_string()).expect("manifest");
+
+        let project_dir = library.join("2026-12-04 10.00.00 Walkthrough.sc");
+        std::fs::create_dir_all(project_dir.join("tracks")).expect("project");
+        let mut p = ProjectV1::new_recording(
+            "rec-1".into(),
+            "Walkthrough".into(),
+            "2026-12-04T10:00:00-08:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.state = ProjectState::Finalized;
+        p.recording.start_host_ns = START;
+        p.recording.stop_host_ns = Some(START + 5_000_000_000);
+        p.recording.remote_captures = vec![RemoteCapture {
+            device_id: PHONE.into(),
+            device_name: "sc-link-fixture".into(),
+            model: "fixture".into(),
+            session: SESSION.into(),
+            mic: true,
+            camera: true,
+            lens: Some("front".into()),
+            state: RemoteCaptureState::Pending,
+            tracks: Vec::new(),
+            ended: None,
+            sync: None,
+            extra: Extra::new(),
+        }];
+        p.save(&project_dir).expect("save");
+
+        let mut fx = Command::new(&fixture_bin)
+            .arg("--serve")
+            .arg(&phone)
+            .arg("--capture")
+            .arg(&template)
+            .args(["--port", "0", "--key", KEY_HEX])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start sc-link-fixture");
+        let mut line = String::new();
+        BufReader::new(fx.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("port line");
+        let _fixture = Fixture(fx);
+        let port: u16 = line
+            .trim()
+            .strip_prefix("port=")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("fixture printed {line:?}"));
+
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let helper = companion.clone();
+        let link: Arc<Link> = Link::new(LinkConfig {
+            library: library.clone(),
+            state_dir: dir.join("state"),
+            cache_dir: dir.join("cache"),
+            helper: Box::new(move || {
+                let mut c = Command::new(&helper);
+                c.env("SC_LINK_ENDPOINT", format!("127.0.0.1:{port}"))
+                    .env("SC_LINK_KEY", KEY_HEX);
+                Ok(c)
+            }),
+            emit: Box::new(move |ev, v| {
+                let _ = crate::core::lock(&tx).send((ev.to_owned(), v));
+            }),
+            free_bytes: Box::new(|_| None),
+            prefs: dir.join("link-prefs.json"),
+            remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+            remote_state: Box::new(|| json!({ "phase": "idle" })),
+            merge: Box::new(|dir, part, fit| {
+                sc_core::remote_capture::merge_capture(dir, part, fit, &|_, _| Ok(0))
+                    .map(|r| json!({ "tracks": r.tracks.len(), "warnings": r.warnings }))
+                    .map_err(|e| e.to_string())
+            }),
+            editing: Box::new(|_| false),
+        });
+
+        let ready = link
+            .capture_ready(PHONE, "sc-link-fixture", true, true, WAIT)
+            .expect("the phone is ready");
+        assert_eq!(ready["camera"], "front");
+        assert_eq!(ready["mic"], true);
+        link.capture_arm(CaptureSpec {
+            device: PHONE.into(),
+            name: "sc-link-fixture".into(),
+            model: "fixture".into(),
+            session: SESSION.into(),
+            mic: true,
+            camera: Some("front".into()),
+        })
+        .expect("arm");
+        link.capture_wait_armed(WAIT).expect("armed");
+        link.capture_started(&project_dir, START);
+        link.capture_event(CaptureEvent::Pause(START + 1_000_000_000));
+        link.capture_event(CaptureEvent::Resume(START + 2_000_000_000));
+        link.capture_event(CaptureEvent::Stop(START + 5_000_000_000));
+        let merged = next(&rx, "capture-merged", |ev, _| ev == "capture-merged");
+        assert_eq!(merged["ok"], true, "{merged}");
+        assert_eq!(merged["report"]["tracks"], 2);
+
+        let p = ProjectV1::load(&project_dir).expect("merged project");
+        let r = &p.recording.remote_captures[0];
+        assert_eq!(r.state, RemoteCaptureState::Merged);
+        assert_eq!(r.ended.as_deref(), Some("stopped"));
+        let sync = r.sync.as_ref().expect("the fit used");
+        assert!(sync.bursts >= 1, "{sync:?}");
+        assert!(sync.offset_ns.abs() < 50_000_000, "one machine: {sync:?}");
+        let camera = p
+            .recording
+            .tracks
+            .iter()
+            .find(|t| t.id == "camera")
+            .expect("camera track");
+        assert_eq!(
+            std::fs::read(project_dir.join(&camera.file)).expect("camera file"),
+            bytes(400_000, 7)
+        );
+        let mic = p
+            .recording
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Mic)
+            .expect("mic track");
+        assert!(!p.audio_mix[&mic.id].muted, "the phone is the microphone");
+        let lines = std::fs::read_to_string(project_dir.join(format!(".sync/{PHONE}.jsonl")))
+            .expect("sync file");
+        assert!(lines.contains("\"cap_pause\""), "{lines}");
+        assert!(lines.contains("\"samples\""), "{lines}");
+        assert!(
+            !project_dir
+                .join(format!(".sync/cap-{SESSION}.part"))
+                .exists(),
+            "the copy is gone once merged"
+        );
+        let on_phone = phone.join(format!(".sc-captures/{SESSION}/capture.json"));
+        let m: Value =
+            serde_json::from_slice(&std::fs::read(on_phone).expect("phone capture")).expect("json");
+        assert_eq!(
+            m["pauses_mac"],
+            json!([[START + 1_000_000_000, START + 2_000_000_000]])
+        );
+        assert_eq!(m["stop_mac_ns"], START + 5_000_000_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

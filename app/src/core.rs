@@ -76,7 +76,7 @@ pub struct Core {
     settings: SettingsStore,
     settings_write: Mutex<()>,
     phase: Mutex<Phase>,
-    session: Mutex<Option<Session>>,
+    pub(crate) session: Mutex<Option<Session>>,
     rec_started: Mutex<Option<Instant>>,
     paused_total: Mutex<std::time::Duration>,
     paused_since: Mutex<Option<Instant>>,
@@ -278,9 +278,13 @@ impl Core {
     pub fn pause_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        s.pause().map_err(|e| e.to_string())?;
+        let at = s.pause().map_err(|e| e.to_string())?;
         lock(&self.paused_since).get_or_insert_with(Instant::now);
         drop(guard);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Pause(at));
+        #[cfg(not(target_os = "macos"))]
+        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": true, "elapsed_ns": self.elapsed_ns() }),
@@ -292,11 +296,15 @@ impl Core {
     pub fn resume_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        s.resume().map_err(|e| e.to_string())?;
+        let at = s.resume().map_err(|e| e.to_string())?;
         if let Some(p) = lock(&self.paused_since).take() {
             *lock(&self.paused_total) += p.elapsed();
         }
         drop(guard);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Resume(at));
+        #[cfg(not(target_os = "macos"))]
+        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": false, "elapsed_ns": self.elapsed_ns() }),
@@ -695,6 +703,8 @@ impl Core {
             self.settings.save(&s)?;
             let v = serde_json::to_value(&s).map_err(|e| e.to_string())?;
             self.emit("settings-changed", v.clone());
+            #[cfg(target_os = "macos")]
+            self.capture_follow_settings(&current, &s);
             (current.camera_key, v)
         };
         if s.camera_key != before {
@@ -1138,6 +1148,10 @@ impl Core {
     pub fn start_recording(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
         self.phase().next(Input::Start)?;
         let claim = self.claim_start()?;
+        #[cfg(target_os = "macos")]
+        let remote = self.capture_prepare(&req.settings)?;
+        #[cfg(not(target_os = "macos"))]
+        let remote = Vec::new();
         let n = if self.no_key_windows {
             0
         } else {
@@ -1158,16 +1172,43 @@ impl Core {
                 if self.countdown_cancel.load(Ordering::SeqCst) == claim.id {
                     self.emit("countdown", json!({ "left": 0, "cancelled": true }));
                     self.hide_window("bar");
+                    #[cfg(target_os = "macos")]
+                    self.capture_event(crate::link::CaptureEvent::Cancel);
                     return Ok(json!({ "cancelled": true }));
                 }
             }
             self.emit("countdown", json!({ "left": 0 }));
         }
-        self.start_recording_now(req)
+        self.start_recording_with(req, Some(remote))
     }
 
-    fn start_recording_now(self: &Arc<Self>, mut req: RecordRequestDto) -> Reply {
+    fn start_recording_now(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
+        self.start_recording_with(req, None)
+    }
+
+    /// Starts now. `remote` is the phones armed during the countdown (ADR-086); without it the
+    /// chosen phones are prepared here.
+    fn start_recording_with(
+        self: &Arc<Self>,
+        mut req: RecordRequestDto,
+        remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
+    ) -> Reply {
         self.phase().next(Input::Start)?;
+        #[cfg(target_os = "macos")]
+        let remote = match remote {
+            Some(r) => r,
+            None => self.capture_prepare(&req.settings)?,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let remote = remote.unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        self.capture_wait_armed(&remote)?;
+        if remote.iter().any(|r| r.camera) {
+            req.settings.camera = None;
+        }
+        if remote.iter().any(|r| r.mic) {
+            req.settings.mic = None;
+        }
         if let Some(id) = req.settings.mic.clone() {
             let mics = self.platform.mic().devices().unwrap_or_default();
             if let Some(to) = stand_in(&mics, &id) {
@@ -1206,7 +1247,7 @@ impl Core {
         )
         .output
         .canvas;
-        let request = dto::record_request(
+        let mut request = dto::record_request(
             &req,
             spec,
             RequestEnv {
@@ -1215,6 +1256,8 @@ impl Core {
                 default_canvas,
             },
         )?;
+        request.keys_without_camera = remote.iter().any(|r| r.camera);
+        request.remote = remote;
         self.advance(Input::Start)?;
         self.emit(
             "recording-state",
@@ -1237,11 +1280,17 @@ impl Core {
             Ok(s) => {
                 *lock(&self.rec_started) = Some(Instant::now());
                 tracing::info!(project = %s.project_dir().display(), "recording started");
+                #[cfg(target_os = "macos")]
+                let dir = s.project_dir().to_path_buf();
                 *lock(&self.session) = Some(s);
+                #[cfg(target_os = "macos")]
+                self.capture_started(dir);
                 self.refresh_tray();
                 Ok(Value::Null)
             }
             Err(e) => {
+                #[cfg(target_os = "macos")]
+                self.capture_event(crate::link::CaptureEvent::Cancel);
                 let error = format!("start recording: {e}");
                 self.on_failed(&error);
                 Err(error)
@@ -1262,7 +1311,12 @@ impl Core {
             "recording-state",
             dto::recording_state(&SessionState::Stopping, 0),
         );
-        match session.stop(reason) {
+        #[cfg(target_os = "macos")]
+        let at = self.platform.host_now().0;
+        let stopped = session.stop(reason);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Stop(at));
+        match stopped {
             Ok(summary) => {
                 tracing::info!(
                     project = %summary.project_dir.display(),
@@ -1287,6 +1341,8 @@ impl Core {
             return Err("not recording".into());
         };
         let r = session.discard().map_err(|e| format!("discard: {e}"));
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Cancel);
         let _ = self.advance(Input::Failed);
         *lock(&self.rec_started) = None;
         self.hide_window("bar");
@@ -1346,6 +1402,8 @@ impl Core {
                 if let Ok(mut s) = self.session.try_lock() {
                     s.take();
                 }
+                #[cfg(target_os = "macos")]
+                self.capture_event(crate::link::CaptureEvent::Stop(self.platform.host_now().0));
                 self.on_failed(error);
                 self.release_picker();
                 return;
@@ -1425,7 +1483,21 @@ impl Core {
             crate::settings::AfterRecording::Editor => {}
         }
         std::thread::spawn(move || {
-            if let Err(e) = core.editor_open(&project_dir) {
+            #[cfg(target_os = "macos")]
+            let waited = !core.captures_waiting(&project_dir).is_empty();
+            #[cfg(target_os = "macos")]
+            if waited {
+                if let Err(e) = core.show_window("saved", false) {
+                    tracing::warn!("{e}");
+                }
+                core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+            }
+            let opened = core.editor_open(&project_dir);
+            #[cfg(target_os = "macos")]
+            if waited && opened.is_ok() {
+                core.hide_window("saved");
+            }
+            if let Err(e) = opened {
                 tracing::warn!("editor after recording: {e}");
                 if let Err(e) = core.show_window("saved", false) {
                     tracing::warn!("{e}");

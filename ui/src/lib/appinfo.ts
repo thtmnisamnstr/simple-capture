@@ -237,6 +237,37 @@ export interface LinkState {
 }
 export interface LinkProgress extends LinkTransfer { bps: number }
 
+/** A phone recording for a Mac recording (ADR-086), as the Mac follows it. */
+export interface LinkCapture {
+  device: string;
+  name: string;
+  session: string;
+  mic: boolean;
+  camera: 'front' | 'back' | string | null;
+  project_dir: string | null;
+  stage: 'arming' | 'armed' | 'recording' | 'stopping' | 'stopped' | 'pulling' | 'pulled' | 'merged' | 'failed' | 'cancelled' | string;
+  connected: boolean;
+  phone: LinkPhone | null;
+  ended: string | null;
+  error: string | null;
+  done_bytes: number;
+  total_bytes: number | null;
+}
+/** A phone's last `cap_state`: whether it is reachable and waiting in "Record for this Mac". */
+export interface LinkPhone {
+  device: string;
+  connected: boolean;
+  ready?: boolean;
+  state?: string;
+  session?: string;
+  mic?: boolean;
+  camera?: 'front' | 'back' | string | null;
+  free_bytes?: number;
+  warning?: string;
+  ended?: string;
+}
+export interface LinkCaptures { available?: boolean; captures?: LinkCapture[]; phones?: Record<string, LinkPhone> }
+
 export interface LinkStatus {
   available: boolean;
   on?: boolean;
@@ -262,6 +293,10 @@ export const linkApi = {
   keep: (on: boolean) => call<null>('link_keep', { on }),
   /** "Let paired devices control recording" (ADR-085): remembered across launches. */
   remote: (on: boolean) => call<null>('link_remote', { on }),
+  /** The phones chosen as the camera or microphone and the recordings' captures (ADR-086). */
+  captures: () => call<LinkCaptures>('link_captures'),
+  /** The editor's Reload: saves, adds the phones' recordings, reopens. */
+  captureReload: (projectDir: string) => call<unknown>('link_capture_reload', { project_dir: projectDir }),
   /** "Send Code with AirDrop…": the share menu for the shown code as a `.scpair` file. */
   shareCode: (at: SharePoint) => call<null>('link_share_code', { window: 'library', ...at }),
   projects: (device: string) => call<LinkListing<LinkProject> | LinkState>('link_projects', { device }),

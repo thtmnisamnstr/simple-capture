@@ -33,6 +33,8 @@ public actor LinkCompanion {
         public var landTimeout: Duration = .seconds(240)
         /// How long a phone's remote action waits for the app's `remote_done` (ADR-085).
         public var remoteTimeout: Duration = .seconds(5)
+        /// Polls, reconnects and clock-sync bursts of a phone recording for this Mac (ADR-086).
+        public var capture = CaptureTiming()
         /// `hello.app` and `hello_ok.app`.
         public var app = "sc-companion 1"
         /// Keeps the Mac from idle sleep while a copy runs or a device is connected (ADR-082):
@@ -78,6 +80,8 @@ public actor LinkCompanion {
     private var asking: [String: [CheckedContinuation<Void, Never>]] = [:]
     /// Let go of when the last device that connected to this Mac's server leaves.
     private var servingAwake: (@Sendable () -> Void)?
+    /// Phones recording for this Mac, by device (`cap_open` to `cap_close`, ADR-086).
+    private var captures: [String: CaptureLink] = [:]
 
     public init(
         configuration: Configuration, transport: any LinkTransport, emit: @escaping Emit,
@@ -160,6 +164,18 @@ public actor LinkCompanion {
         case "forget":
             guard let device = cmd["device"]?.string else { return log("forget without device") }
             forget(device: device)
+        case "cap_open":
+            guard let device = cmd["device"]?.string else { return log("cap_open without device") }
+            captureOpen(device: device)
+        case "cap_close":
+            guard let device = cmd["device"]?.string else { return log("cap_close without device") }
+            await captures.removeValue(forKey: device)?.close()
+        case "cap_arm", "cap_sync", "cap_start", "cap_pause", "cap_resume", "cap_stop", "cap_cancel":
+            guard let device = cmd["device"]?.string else { return log("\(name) without device") }
+            await captureOpen(device: device).enqueue(cmd)
+        case "cap_list":
+            guard let device = cmd["device"]?.string else { return log("cap_list without device") }
+            Task { await self.captureList(device: device) }
         default: log("unknown command \(name)")
         }
     }
@@ -174,6 +190,8 @@ public actor LinkCompanion {
         await serveStop()
         if let c = pull?.connection { await c.close(reason: .user) }
         pull?.task.cancel()
+        for (_, c) in captures { await c.close() }
+        captures = [:]
     }
 
     /// This Mac's name as people see it, for example "Ada's MacBook Air".
@@ -252,11 +270,13 @@ public actor LinkCompanion {
             ])
         }
         for p in storedPeers() where !seen.contains(p.deviceID) {
-            let online = config.endpoint == nil && service(for: p) != nil
-            list.append([
+            let found = config.endpoint == nil ? service(for: p) : nil
+            var d: JSONValue = [
                 "id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model),
-                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(online),
-            ])
+                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(found != nil),
+            ]
+            if let cap = found?.capture?.txt { d["capture"] = .string(cap) }
+            list.append(d)
         }
         emit(["ev": "devices", "devices": .array(list)])
     }
@@ -297,6 +317,52 @@ public actor LinkCompanion {
         }
         if endpointPeer?.deviceID == device { endpointPeer = nil }
         emitDevices()
+    }
+
+    // MARK: - Capture (ADR-086)
+
+    /// The capture link to `device`, started on first use.
+    @discardableResult
+    private func captureOpen(device: String) -> CaptureLink {
+        if let c = captures[device] { return c }
+        let link = CaptureLink(
+            device: device,
+            connect: { [weak self] in
+                guard let self else { throw LinkClientError.transport(.closed) }
+                return try await self.captureConnect(device)
+            }, emit: emit, timing: config.capture, log: log)
+        captures[device] = link
+        Task { await link.start() }
+        return link
+    }
+
+    private func captureConnect(_ device: String) async throws -> any LinkConnection {
+        switch route(device) {
+        case .found(let endpoint, let key): return try await transport.connect(to: endpoint, key: key)
+        case .failed(let code, let message):
+            throw code == "offline" ? LinkClientError.transport(.connectFailed(message)) : LinkClientError.remote(.notFound, message)
+        }
+    }
+
+    /// `cap_list{device}` on a connection of its own: `cap_list{device, captures, error?}`.
+    private func captureList(device: String) async {
+        func failed(_ code: String, _ message: String) {
+            emit(["ev": "cap_list", "device": .string(device), "captures": [], "error": ["code": .string(code), "message": .string(message)]])
+        }
+        let connection: any LinkConnection
+        do { connection = try await captureConnect(device) } catch {
+            let f = Self.failure(error)
+            return failed(f.code, f.message)
+        }
+        do {
+            let list = try await connection.capList()
+            await connection.close(reason: .done)
+            emit(["ev": "cap_list", "device": .string(device), "captures": try JSONValue.from(list)])
+        } catch {
+            await connection.close(reason: nil)
+            let f = Self.failure(error)
+            failed(f.code, f.message)
+        }
     }
 
     // MARK: - Projects

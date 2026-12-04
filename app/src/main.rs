@@ -5,6 +5,8 @@ mod about;
 #[cfg(target_os = "macos")]
 mod appmenu;
 mod captions;
+#[cfg(target_os = "macos")]
+mod capture;
 mod commands;
 mod core;
 mod document;
