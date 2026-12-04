@@ -1049,3 +1049,95 @@ fn history_keeps_only_the_newest_undo_steps() {
     }
     assert_eq!(undone, MAX_UNDO);
 }
+
+fn marker(id: &str, t: i64, label: Option<&str>) -> crate::project::Marker {
+    crate::project::Marker {
+        id: id.into(),
+        t_rec_ns: t,
+        label: label.map(str::to_string),
+        source_device_id: None,
+        extra: Extra::new(),
+    }
+}
+
+fn placed(edl: &Edl, markers: &[crate::project::Marker]) -> Vec<(String, i64)> {
+    markers_on_timeline(edl, markers)
+        .into_iter()
+        .map(|m| (m.id, m.tl_ns))
+        .collect()
+}
+
+#[test]
+fn markers_in_cut_out_ranges_are_dropped() {
+    // A pause from 4 s to 6 s, then a cut from 8 s to 9 s.
+    let edl = Edl {
+        clips: vec![clip(0, 4 * S), clip(6 * S, 8 * S), clip(9 * S, 10 * S)],
+        extra: Extra::new(),
+    };
+    let m = [
+        marker("m1", S, Some("Intro done")),
+        marker("m2", 5 * S, None),
+        marker("m3", 4 * S, None),
+        marker("m4", 8 * S + S / 2, None),
+        marker("m5", 9 * S + S / 2, None),
+        marker("m6", 11 * S, None),
+    ];
+    assert_eq!(
+        placed(&edl, &m),
+        [
+            ("m1".to_string(), S),
+            ("m3".to_string(), 4 * S),
+            ("m5".to_string(), 6 * S + S / 2),
+        ]
+    );
+    assert_eq!(
+        markers_on_timeline(&edl, &m)[0].label.as_deref(),
+        Some("Intro done")
+    );
+}
+
+#[test]
+fn a_marker_at_a_pause_sits_on_the_cut_once() {
+    let edl = edl_between_pauses(10 * S, &[(4 * S, 6 * S)]);
+    assert_eq!(edl.clips.len(), 2);
+    assert_eq!(
+        placed(&edl, &[marker("m1", 4 * S, None)]),
+        [("m1".to_string(), 4 * S)]
+    );
+    let mut split = Edl {
+        clips: vec![clip(0, 3 * S), clip(3 * S, 5 * S)],
+        extra: Extra::new(),
+    };
+    assert_eq!(
+        placed(&split, &[marker("m1", 3 * S, None)]),
+        [("m1".to_string(), 3 * S)],
+        "a marker on a split shows once"
+    );
+    split.clips[1].hidden = true;
+    assert_eq!(
+        placed(&split, &[marker("m1", 4 * S, None)]),
+        [],
+        "a hidden clip shows no markers"
+    );
+}
+
+#[test]
+fn speed_is_applied_and_copies_show_each_marker() {
+    let mut fast = clip(2 * S, 6 * S);
+    fast.speed = Speed { num: 2, den: 1 };
+    let mut slow = clip(0, 2 * S);
+    slow.speed = Speed { num: 1, den: 2 };
+    let edl = Edl {
+        clips: vec![clip(0, 2 * S), fast, slow],
+        extra: Extra::new(),
+    };
+    // Timeline: [0,2) at 1x, [2,4) holds rec 2..6 at 2x, [4,8) holds rec 0..2 at 0.5x.
+    assert_eq!(
+        placed(&edl, &[marker("m1", S, None), marker("m2", 4 * S, None)]),
+        [
+            ("m1".to_string(), S),
+            ("m2".to_string(), 3 * S),
+            ("m1".to_string(), 6 * S),
+        ]
+    );
+}

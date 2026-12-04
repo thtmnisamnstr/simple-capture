@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, formatTime, keyAt, locate, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { NS, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -88,4 +88,21 @@ test('a failed edit or seal does not stop later seals', async () => {
   await steps.seal();
   await steps.seal();
   assert.equal(seals, 2);
+});
+
+test('; and \' jump to the marker before and after the playhead', () => {
+  const markers = [
+    { id: 'm1', tl_ns: 2 * NS },
+    { id: 'm2', tl_ns: 5 * NS, label: 'Intro done' },
+    { id: 'm1', tl_ns: 9 * NS },
+  ];
+  const eps = NS / 60;
+  assert.equal(markerJump(markers, 0, 1, eps), 2 * NS);
+  assert.equal(markerJump(markers, 2 * NS, 1, eps), 5 * NS, 'the marker under the playhead is skipped');
+  assert.equal(markerJump(markers, 5 * NS + eps / 2, 1, eps), 9 * NS);
+  assert.equal(markerJump(markers, 9 * NS, 1, eps), null);
+  assert.equal(markerJump(markers, 9 * NS, -1, eps), 5 * NS);
+  assert.equal(markerJump(markers, 3 * NS, -1, eps), 2 * NS);
+  assert.equal(markerJump(markers, 2 * NS, -1, eps), null);
+  assert.equal(markerJump([], 3 * NS, 1, eps), null);
 });

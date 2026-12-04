@@ -3310,7 +3310,11 @@ they are not a substitute for an M1 run.
   the `mark` line in `journal_every_event.jsonl`); `cargo test -p simple-capture-record --test
   session_synthetic markers_survive_finalize_and_crash_recovery`; `cargo test -p
   simple-capture-app shortcuts` (`every_shortcut_runs_its_recorder_call`,
-  `a_wrong_expected_phase_is_refused_without_a_call`, `a_failed_call_is_reported`).
+  `a_wrong_expected_phase_is_refused_without_a_call`, `a_failed_call_is_reported`). D2: `cargo
+  test -p simple-capture-core edit::tests` (`markers_in_cut_out_ranges_are_dropped`,
+  `a_marker_at_a_pause_sits_on_the_cut_once`, `speed_is_applied_and_copies_show_each_marker`),
+  `editor::tests::editor_markers_follow_the_edited_timeline`, `pnpm --dir ui test` (the `;`
+  and `'` jumps).
 - **Decision:**
   - **Markers in the project.** `recording.markers?: [{id, t_rec_ns, label?,
     source_device_id?}]`, ids `m1`, `m2`, … in the order placed, sorted by time, left out when
@@ -3338,6 +3342,16 @@ they are not a substitute for an M1 run.
   - **Mark hotkey.** "Add a marker", default ⌥⇧M (`Alt+Shift+KeyM`); `Core::mark` emits
     `recording-marked {id, t_rec_ns, label, markers}`. Outside a recording it does nothing but
     log "not recording".
+  - **Markers in the Mac editor (D2).** `sc_core::edit::markers_on_timeline(edl, markers) ->
+    Vec<TimelineMarker {id, tl_ns, label?}>`: a marker shows inside every screen clip that is not
+    hidden and whose source range holds its time, both ends included (so one placed while paused
+    sits on the cut the pause left), at `start_tl + (t_rec − src_in) / speed`; one in a cut-out
+    range does not show, and one in a duplicated clip shows once per copy (the same id at the
+    same time once). `editor_state` and every `editor-doc` update carry `markers` in that shape,
+    so the UI never redoes the mapping. The ruler draws an orange flag per marker (its label as
+    the tooltip and accessible name); `;` and `'` jump to the marker before and after the
+    playhead, like ↑ and ↓ do for cuts. Also in D2: the recorder's Countdown option "None" reads
+    "Off", as the iPhone app says.
   - **Owner decisions taken** (spec, "Decisions taken"): (1) remote control is on by default for
     paired devices, with a "Let paired devices control recording" toggle in Your Devices;
     (2) the remote is allowed for a device whose id is in the helper's PeerStore. This is best

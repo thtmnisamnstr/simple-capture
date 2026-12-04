@@ -52,6 +52,12 @@ export interface EditorTrack {
   /** The camera take this track belongs to (its camera track id). */
   take?: string | null;
 }
+/** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
+export interface TimelineMarker {
+  id: string;
+  tl_ns: number;
+  label?: string | null;
+}
 export interface EditorState {
   project_dir: string;
   title: string;
@@ -60,6 +66,8 @@ export interface EditorState {
   tracks: EditorTrack[];
   segments: { id: string; start_rec_ns: number; end_rec_ns: number | null }[];
   doc: Doc;
+  /** The recording's markers on the current timeline, sorted by time. */
+  markers?: TimelineMarker[];
   revision: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -69,6 +77,7 @@ export interface EditorState {
 }
 export interface DocUpdate {
   doc?: Doc;
+  markers?: TimelineMarker[];
   revision: number;
   can_undo?: boolean;
   can_redo?: boolean;
@@ -355,6 +364,13 @@ export function recToTl(clips: Clip[], st: number[], rec: number): number[] {
     }
   });
   return out;
+}
+
+/** The marker time before (`dir` −1) or after (+1) `t`, more than `eps` away; null when none. */
+export function markerJump(markers: TimelineMarker[], t: number, dir: 1 | -1, eps: number): number | null {
+  const times = markers.map((m) => m.tl_ns);
+  const next = dir > 0 ? times.find((m) => m > t + eps) : [...times].reverse().find((m) => m < t - eps);
+  return next ?? null;
 }
 
 export function keyAt(keys: CameraKey[], rec: number): CameraKey | null {

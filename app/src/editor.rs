@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use sc_core::edit::{Clipboard, EditOp, History, Limits, copy_clips, copy_range};
+use sc_core::edit::{
+    Clipboard, Doc, EditOp, History, Limits, copy_clips, copy_range, markers_on_timeline,
+};
 use sc_core::project::MAX_BACKGROUND_BYTES;
 use sc_core::project::{ProjectState, ProjectV1, TrackKind};
 use serde::Deserialize;
@@ -307,6 +309,7 @@ impl Core {
                     "id": g.id, "start_rec_ns": g.start_rec_ns, "end_rec_ns": g.end_rec_ns,
                 })).collect::<Vec<_>>(),
                 "doc": s.history.doc(),
+                "markers": timeline_markers(&s.project, s.history.doc()),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -330,6 +333,7 @@ impl Core {
         }
         let v = json!({
             "doc": s.history.doc(),
+            "markers": timeline_markers(&s.project, s.history.doc()),
             "revision": s.history.revision(),
             "can_undo": s.history.can_undo(),
             "can_redo": s.history.can_redo(),
@@ -721,9 +725,40 @@ impl Core {
     }
 }
 
+/// The recording's markers where they show on `doc`'s timeline: `[{id, tl_ns, label?}]`.
+fn timeline_markers(p: &ProjectV1, doc: &Doc) -> Value {
+    json!(markers_on_timeline(&doc.edl, &p.recording.markers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_markers_follow_the_edited_timeline() {
+        let mut p = ProjectV1::new_recording(
+            "id".into(),
+            "T".into(),
+            "2026-12-04T10:00:00+00:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.edl =
+            sc_core::edit::edl_between_pauses(10_000_000_000, &[(2_000_000_000, 5_000_000_000)]);
+        p.recording.markers = serde_json::from_value(json!([
+            {"id": "m1", "t_rec_ns": 1_000_000_000_i64},
+            {"id": "m2", "t_rec_ns": 3_000_000_000_i64, "label": "paused"},
+            {"id": "m3", "t_rec_ns": 6_000_000_000_i64, "label": "Intro done"},
+        ]))
+        .expect("markers");
+        assert_eq!(
+            timeline_markers(&p, &Doc::of(&p)),
+            json!([
+                {"id": "m1", "tl_ns": 1_000_000_000_i64},
+                {"id": "m3", "tl_ns": 3_000_000_000_i64, "label": "Intro done"},
+            ])
+        );
+    }
 
     #[test]
     fn a_project_with_missing_track_files_does_not_open() {

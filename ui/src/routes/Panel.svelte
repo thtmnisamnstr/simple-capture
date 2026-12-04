@@ -891,7 +891,7 @@
             <label class="glabel" for="countdown">Countdown</label>
             <div class="gcontrol">
               <select id="countdown" bind:value={settings.countdown_s}>
-                <option value={0}>None</option>
+                <option value={0}>Off</option>
                 <option value={3}>3 seconds</option>
                 <option value={5}>5 seconds</option>
                 <option value={10}>10 seconds</option>

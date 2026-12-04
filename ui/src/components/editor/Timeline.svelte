@@ -13,6 +13,7 @@
     onTimeline,
     type Redaction,
     type TextItem,
+    type TimelineMarker,
   } from '../../lib/editor.ts';
   import { scUrl } from '../../lib/format.ts';
   import type { CameraKey } from '../../lib/types.ts';
@@ -41,6 +42,7 @@
     ontextmove,
     selectedText = null,
     marks = [],
+    markers = [],
     blurs = [],
     selectedBlur = null,
     onselectblur,
@@ -75,6 +77,8 @@
     selected: string[];
     range: [number, number] | null;
     marks?: [number, number][];
+    /** Recording markers on this timeline (flags on the ruler; ; and ' jump between them). */
+    markers?: TimelineMarker[];
     blurs?: Redaction[];
     selectedBlur?: string | null;
     onselectblur?: (id: string) => void;
@@ -577,6 +581,9 @@
       {#each ticks as tk (tk.t)}
         <span class="tick" style:left="{x(tk.t)}px"><span class="tlabel">{tk.label}</span></span>
       {/each}
+      {#each markers as m (`${m.id}@${m.tl_ns}`)}
+        <span class="flag" style:left="{x(m.tl_ns)}px" title={m.label ? `Marker: ${m.label}` : 'Marker'} aria-label={m.label ? `Marker: ${m.label}` : 'Marker'} role="img"></span>
+      {/each}
     </div>
     <div class="track main" style:height="{TRACK_H}px" role="presentation" onpointerdown={onTrackDown}>
       <canvas class="paint" bind:this={canvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{TRACK_H}px"></canvas>
@@ -717,6 +724,24 @@
     bottom: 0;
     height: 7px;
     border-left: 1px solid var(--label-3);
+  }
+  .flag {
+    position: absolute;
+    top: 2px;
+    bottom: 0;
+    width: 0;
+    border-left: 1.5px solid var(--orange);
+    pointer-events: none;
+  }
+  .flag::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 7px;
+    height: 6px;
+    background: var(--orange);
+    clip-path: polygon(0 0, 100% 50%, 0 100%);
   }
   .tlabel {
     position: absolute;
