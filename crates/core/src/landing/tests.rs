@@ -1,0 +1,331 @@
+use super::*;
+use crate::project::{ProjectState, TrackKind};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        let d = std::env::temp_dir().join(format!("sc-landing-{}", crate::ids::new_id()));
+        std::fs::create_dir_all(&d).expect("scratch");
+        Scratch(d)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const CREATED: &str = "2026-11-30T09:05:07-08:00";
+const NAME: &str = "2026-11-30 09.05.07 From the phone.sc";
+
+fn project(dir: &Path, id: &str, track_bytes: &[u8]) {
+    std::fs::create_dir_all(dir.join("tracks")).expect("tracks");
+    let mut p = ProjectV1::new_recording(
+        id.into(),
+        "From the phone".into(),
+        CREATED.into(),
+        "0.1.0".into(),
+        crate::time::ClockKind::MachHost,
+    );
+    p.state = ProjectState::Finalized;
+    p.recording.tracks.push(
+        serde_json::from_value(json!({
+            "id": "screen-000", "kind": TrackKind::Screen, "file": "tracks/screen-000.mov",
+            "container": "mov_fragmented", "codec": "hevc", "first_sample_offset_ns": 0,
+            "duration_ns": 2_000_000_000_i64, "fragment_interval_s": 1.0,
+            "health": { "frames": 60, "dropped": 0, "writer_not_ready": 0, "gaps": [] }
+        }))
+        .expect("track"),
+    );
+    p.save(dir).expect("save");
+    std::fs::write(dir.join("tracks/screen-000.mov"), track_bytes).expect("track file");
+}
+
+fn staged(root: &Path, id: &str, track_bytes: &[u8]) -> PathBuf {
+    let part = root.join(INCOMING).join(format!("{id}.part"));
+    project(&part, id, track_bytes);
+    part
+}
+
+fn origin(rev: &str) -> Origin {
+    Origin {
+        device_id: Some("phone-1".into()),
+        rev: rev.into(),
+    }
+}
+
+/// Copies every project file of `src` into `<root>/.sc-incoming/<name>`, as a device link does.
+fn copied(src: &Path, root: &Path, name: &str) -> PathBuf {
+    let to = root.join(INCOMING).join(name);
+    for (rel, from) in project_files(src).expect("files") {
+        let dest = to.join(&rel);
+        std::fs::create_dir_all(dest.parent().expect("parent")).expect("dirs");
+        std::fs::copy(&from, &dest).expect("copy");
+    }
+    to
+}
+
+fn listed(root: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(root)
+        .expect("root")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| crate::folder::is_project_dir(p))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn land_renames_the_staged_folder_into_the_library() {
+    let root = Scratch::new();
+    let part = staged(&root.0, "p1", b"frames");
+    std::fs::write(part.join(MANIFEST), b"{}").expect("manifest");
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(part.join("tracks/screen-000.mov"))
+            .expect("meta")
+            .ino()
+    };
+    let landed = land(&part, &root.0, &origin("r1")).expect("landed");
+    let dir = root.0.join(NAME);
+    assert_eq!(
+        landed,
+        Landed {
+            dir: dir.clone(),
+            already: false,
+            id: "p1".into(),
+            fresh_id: false
+        },
+        "named like create_project_dir, from the recording's own time"
+    );
+    assert!(!part.exists(), "the staged folder is gone");
+    assert!(!dir.join(MANIFEST).exists());
+    assert_eq!(
+        std::fs::read(dir.join("tracks/screen-000.mov")).expect("track"),
+        b"frames"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let after = std::fs::metadata(dir.join("tracks/screen-000.mov")).expect("meta");
+        assert_eq!(
+            after.ino(),
+            ino,
+            "moved by a rename on the same volume, not copied"
+        );
+    }
+    let p = ProjectV1::load(&dir).expect("loads");
+    assert_eq!(p.id, "p1");
+    assert_eq!(
+        p.extra.get(IMPORTED_FROM),
+        Some(&json!({ "device_id": "phone-1", "project_id": "p1", "rev": "r1" }))
+    );
+    assert_eq!(listed(&root.0), [dir], "only the landed project is listed");
+}
+
+#[test]
+fn land_refuses_a_project_with_a_missing_track() {
+    let root = Scratch::new();
+    let part = staged(&root.0, "p2", b"frames");
+    std::fs::remove_file(part.join("tracks/screen-000.mov")).expect("remove");
+    let err = land(&part, &root.0, &origin("r1")).expect_err("missing track");
+    assert_eq!(
+        err,
+        "This recording is missing files: tracks/screen-000.mov"
+    );
+    assert!(part.is_dir(), "the staged folder is left for a retry");
+    assert!(listed(&root.0).is_empty());
+}
+
+#[test]
+fn a_duplicate_id_is_already_here_or_lands_as_a_fresh_copy() {
+    let root = Scratch::new();
+    let first = land(&staged(&root.0, "p3", b"take one"), &root.0, &origin("r1"))
+        .expect("first copy")
+        .dir;
+
+    let again = staged(&root.0, "p3", b"take one");
+    let same = land(&again, &root.0, &origin("r1")).expect("same rev");
+    assert_eq!(
+        same,
+        Landed {
+            dir: first.clone(),
+            already: true,
+            id: "p3".into(),
+            fresh_id: false
+        }
+    );
+    assert!(again.is_dir(), "the caller deletes the staged folder");
+    std::fs::remove_dir_all(&again).expect("clear");
+
+    let edited = staged(&root.0, "p3", b"take two");
+    let second = land(&edited, &root.0, &origin("r2")).expect("new rev lands");
+    assert!(!second.already && second.fresh_id);
+    assert_ne!(second.dir, first, "never overwrites");
+    assert_eq!(
+        second.dir,
+        root.0.join("2026-11-30 09.05.07 From the phone 2.sc")
+    );
+    let a = ProjectV1::load(&first).expect("first");
+    let b = ProjectV1::load(&second.dir).expect("second");
+    assert_eq!(a.id, "p3");
+    assert_ne!(b.id, "p3", "the copy gets a fresh id");
+    assert_eq!(second.id, b.id);
+    assert_eq!(b.extra[IMPORTED_FROM]["project_id"], "p3");
+    assert_eq!(b.extra[IMPORTED_FROM]["rev"], "r2");
+    assert_eq!(
+        std::fs::read(first.join("tracks/screen-000.mov")).expect("first track"),
+        b"take one",
+        "never merges"
+    );
+
+    let third = staged(&root.0, "p3", b"take two");
+    let counted = land(&third, &root.0, &origin("r2")).expect("the fresh copy counts");
+    assert!(counted.already);
+    assert_eq!(counted.dir, second.dir);
+    assert_eq!(counted.id, b.id);
+}
+
+#[test]
+fn the_same_id_with_other_content_and_no_rev_gets_a_copy() {
+    let root = Scratch::new();
+    let own = root.0.join("2026-11-30 09.05.07 Mine.sc");
+    project(&own, "p4", b"mine");
+    let landed = land(
+        &staged(&root.0, "p4", b"edited elsewhere"),
+        &root.0,
+        &origin("r1"),
+    )
+    .expect("lands");
+    assert!(!landed.already && landed.fresh_id);
+    assert_ne!(ProjectV1::load(&landed.dir).expect("copy").id, "p4");
+    assert_eq!(ProjectV1::load(&own).expect("own").id, "p4");
+}
+
+#[test]
+fn the_same_id_and_content_with_no_rev_is_already_here() {
+    let root = Scratch::new();
+    let own = root.0.join("2026-11-30 09.05.07 Mine.sc");
+    project(&own, "p4", b"mine");
+    let part = copied(&own, &root.0, "p4.part");
+    let landed = land(&part, &root.0, &origin("r1")).expect("lands");
+    assert_eq!(
+        landed,
+        Landed {
+            dir: own.clone(),
+            already: true,
+            id: "p4".into(),
+            fresh_id: false
+        }
+    );
+    assert_eq!(listed(&root.0), [own]);
+}
+
+#[test]
+fn a_project_that_comes_back_with_imported_from_added_is_already_here() {
+    let phone = Scratch::new();
+    let mac = Scratch::new();
+    let own = phone.0.join(NAME);
+    project(&own, "p5", b"take");
+    let before = std::fs::read(own.join(ProjectV1::FILE_NAME)).expect("json");
+
+    let sent = copied(&own, &mac.0, "p5.part");
+    let on_mac = land(&sent, &mac.0, &origin(&rev(&sent).expect("rev"))).expect("to the Mac");
+    assert!(!on_mac.already);
+    assert!(
+        ProjectV1::load(&on_mac.dir)
+            .expect("mac copy")
+            .extra
+            .contains_key(IMPORTED_FROM)
+    );
+
+    let back = copied(&on_mac.dir, &phone.0, "p5.part");
+    let from_mac = Origin {
+        device_id: Some("mac-1".into()),
+        rev: rev(&back).expect("rev"),
+    };
+    let landed = land(&back, &phone.0, &from_mac).expect("back on the phone");
+    assert_eq!(
+        landed,
+        Landed {
+            dir: own.clone(),
+            already: true,
+            id: "p5".into(),
+            fresh_id: false
+        }
+    );
+    assert_eq!(listed(&phone.0), std::slice::from_ref(&own), "no duplicate");
+    assert_eq!(
+        std::fs::read(own.join(ProjectV1::FILE_NAME)).expect("json"),
+        before,
+        "the phone's own project is untouched"
+    );
+
+    let again = copied(&landed.dir, &mac.0, "p5.part");
+    let rev_again = rev(&again).expect("rev");
+    assert!(
+        land(&again, &mac.0, &origin(&rev_again))
+            .expect("to the Mac again")
+            .already
+    );
+}
+
+#[test]
+fn a_project_edited_on_the_other_device_comes_back_as_a_copy() {
+    let phone = Scratch::new();
+    let mac = Scratch::new();
+    let own = phone.0.join(NAME);
+    project(&own, "p6", b"take");
+    let sent = copied(&own, &mac.0, "p6.part");
+    let on_mac = land(&sent, &mac.0, &origin(&rev(&sent).expect("rev"))).expect("to the Mac");
+    std::fs::write(on_mac.dir.join("edit.json"), b"{\"cut\":1}").expect("an edit");
+
+    let back = copied(&on_mac.dir, &phone.0, "p6.part");
+    let landed = land(&back, &phone.0, &origin(&rev(&back).expect("rev"))).expect("lands");
+    assert!(!landed.already && landed.fresh_id);
+    assert_eq!(listed(&phone.0).len(), 2);
+}
+
+#[test]
+fn a_taken_folder_name_gets_the_next_number() {
+    let root = Scratch::new();
+    project(&root.0.join(NAME), "other", b"another recording");
+    std::fs::create_dir_all(root.0.join("2026-11-30 09.05.07 From the phone 2.sc"))
+        .expect("an empty folder");
+    let landed = land(&staged(&root.0, "p7", b"take"), &root.0, &origin("r1")).expect("lands");
+    assert_eq!(
+        landed.dir,
+        root.0.join("2026-11-30 09.05.07 From the phone 3.sc")
+    );
+    assert!(!landed.already && !landed.fresh_id, "a name is not an id");
+    assert_eq!(landed.id, "p7");
+}
+
+#[test]
+fn rev_follows_the_g5_lines() {
+    let s = Scratch::new();
+    project(&s.0, "p8", b"abc");
+    let json = std::fs::read(s.0.join("project.json")).expect("json");
+    let lines = format!(
+        "project.json\0{}\0{}\ntracks/screen-000.mov\03\0{}\n",
+        json.len(),
+        crate::sha::sha256_bytes(&json),
+        crate::sha::sha256_bytes(b"abc"),
+    );
+    assert_eq!(
+        rev(&s.0).expect("rev"),
+        crate::sha::sha256_bytes(lines.as_bytes())
+    );
+}
+
+#[test]
+fn created_at_gives_the_folder_time() {
+    let t = created_local(CREATED).expect("parses");
+    assert_eq!((t.y, t.mo, t.d, t.h, t.mi, t.s), (2026, 11, 30, 9, 5, 7));
+    assert!(created_local("yesterday").is_none());
+    assert!(created_local("2026-13-30T09:05:07Z").is_none());
+}
