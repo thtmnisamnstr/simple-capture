@@ -259,6 +259,21 @@ impl Core {
                 Ok(json!({ "dir": to }))
             }
             "library_import" => self.library_import(),
+            "library_share" => {
+                let dir = self.library_dir(args)?;
+                self.share_path(&dir, args)
+            }
+            "share_file" => {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or("missing argument \"path\"")?;
+                let path = std::path::Path::new(path);
+                if !path.is_file() {
+                    return Err(format!("{} is not a file", path.display()));
+                }
+                self.share_path(path, args)
+            }
             a if crate::link::ACTIONS.contains(&a) => self.link_action(a, args),
             "library_export" => {
                 let dir = self.library_dir(args)?;
@@ -300,14 +315,8 @@ impl Core {
             return Ok(Value::Null);
         };
         let root = self.projects_dir();
-        let need = crate::import::project_bytes(&src)?;
-        if let Ok(free) = self.platform.free_disk_bytes(&root)
-            && need.saturating_add(need / 10) > free
-        {
-            return Err("There isn't enough free space for this recording.".into());
-        }
-        crate::import::sweep(&root);
-        let dir = crate::import::import_folder(&src, &root)?;
+        let free = self.platform.free_disk_bytes(&root).ok();
+        let dir = crate::document::import_package(&src, &root, free)?;
         self.emit("library-changed", json!({}));
         Ok(json!({ "dir": dir }))
     }

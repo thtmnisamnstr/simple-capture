@@ -6,6 +6,7 @@ mod about;
 mod appmenu;
 mod commands;
 mod core;
+mod document;
 #[cfg(debug_assertions)]
 mod driver;
 mod dto;
@@ -209,6 +210,7 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
     match ev {
         RunEvent::Ready => {
             eprintln!("SC_READY");
+            document::flush(app);
             if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
                 show_recorder(app);
             }
@@ -286,6 +288,11 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if !driver_active() => show_recorder(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => document::opened(
+            app,
+            urls.iter().filter_map(|u| u.to_file_path().ok()).collect(),
+        ),
         RunEvent::ExitRequested { api, code, .. } => {
             let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
                 return;

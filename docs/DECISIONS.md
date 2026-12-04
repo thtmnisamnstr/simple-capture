@@ -2809,3 +2809,64 @@ they are not a substitute for an M1 run.
   code (it parses only `SCPAIR1`) until it is updated. Owner gate D6 adds DL16 to DL22; App Store
   review notes may need to mention that the Mac app listens on the local network while sharing
   is on.
+
+## ADR-077: Sending with AirDrop and the share sheet
+
+- **Status:** Accepted (2026-12-03, at the owner's request for an everyday path that needs no
+  pairing; the integrator renumbers this entry if another branch takes the number first). Apple
+  devices only; Windows and Linux answer the share actions with `{"available": false}` and do
+  not declare the type. Adds to D5 ("Add from folder…") and ADR-076; replaces nothing in the
+  plan. Provisional until ★ Gate D6.
+- **Context:** The device link (G.5, ADR-076) needs pairing and the app open on both sides.
+  AirDrop, Messages and Mail already move files between the owner's devices, but a `.sc`
+  project is a folder: Finder shows its insides, AirDrop sends a folder that nothing claims, and
+  the app has no way to be handed one.
+- **Evidence:** `cargo test --locked -p simple-capture-app document::` (a package as AirDrop
+  leaves it in a Downloads folder lands in a temporary Library with its id, the original stays,
+  a second open answers "Already on this Mac" and adds nothing, no free space is refused; only
+  `.sc` packages among opened paths are taken; share arguments are checked; the bundle plist
+  declares the type); `scripts/mas-check.sh --entitlements` now also checks
+  `app/macos/Info.bundle.plist` (and fails when the rank is not `Owner`), and the built-bundle
+  check checks the same keys in `Contents/Info.plist`; `pnpm --dir ui test` (Share… is macOS
+  only in the Library footer and the export toast, the mock records what was shared, the
+  opened-package message). What AirDrop, Finder and the share menu then do is the owner's
+  manual check (DL23 to DL27).
+- **Decision:**
+  - **The type.** `app/macos/Info.bundle.plist` exports UTI `com.simplecapture.project`,
+    description "simple-capture project", conforming to `com.apple.package` and
+    `public.composite-content`, extension `sc`; and declares a document type for it (role
+    `Editor`, `LSHandlerRank` `Owner`, `LSTypeIsPackage`). Finder then shows a `.sc` as one item,
+    AirDrop and Messages send it as one item, and double-clicking it or AirDrop's "Open" hands it
+    to simple-capture. The iPhone and iPad app exports the identical declaration (iOS repo).
+  - **Opening a package.** Tauri's `RunEvent::Opened` (AppKit's open-documents call) gives the
+    paths; packages that arrive before the app is ready wait until `Ready`. Each `.sc` package
+    is copied into the Library by the "Add from folder…" path (`import::import_folder`: through
+    `.sc-incoming`, checked, renamed in; `total × 1.1` must fit; never overwritten; "Already on
+    this Mac" for the same copy; a fresh id for a different copy of the same project). The
+    original stays where it was (AirDrop leaves it in ~/Downloads). Then `library-changed`,
+    `library-opened{dir}` or `library-opened{path,error}`, and the Library window is shown (the
+    person opened a document, so the app coming forward is expected). A document opened through
+    Launch Services is readable by the sandboxed app for that launch, so ~/Downloads needs no
+    new entitlement.
+  - **Share….** App actions `library_share{name,window,x,y}` and `share_file{path,window,x,y}`
+    show AppKit's `NSSharingServicePicker` (AirDrop, Messages, Mail and the person's share
+    extensions) for the project folder or the exported file, under the clicked button (`x,y` in
+    window points from the web view; `window` is `library` or `editor`). It goes through
+    `app/src/objc.rs` (no new dependency), on the main thread, and calls only
+    `showRelativeToRect:ofView:preferredEdge:`: nothing is activated or made key beyond the
+    menu the person asked for. The exported file's folder is opened to the process first
+    (`sandbox::reach_export_folder`, as Show in Finder does). Buttons: "Share…" in the Library
+    footer for the selected recording and in the editor's "Exported …" toast, macOS only.
+  - Videos sent to an iPhone with AirDrop go to Photos, which is iOS's own behaviour for movie
+    files; no app code is involved.
+- **Alternatives:** Zipping a project before sending (an extra file the receiver must unpack,
+  and a copy of every take); a Share extension of our own (a new target and signing work for
+  what the system picker already does); Tauri's `fileAssociations` config (it writes the same
+  Info.plist keys, but the bundle plist already holds every other macOS key, and mas-check reads
+  them there); `LSHandlerRank` `Default` (another app could take `.sc`, which no other app
+  uses).
+- **Consequences:** The iOS repo adds the identical `UTExportedTypeDeclarations` and document
+  type and opens packages the same way (copy in, never overwrite). A `.sc` folder written by
+  an older build shows as a package as soon as this build is installed (Launch Services reads
+  the type from the app). App Store review sees a document-based handler for its own type
+  only.

@@ -11,6 +11,7 @@ type Sel = *mut c_void;
 #[link(name = "objc")]
 unsafe extern "C" {
     fn sel_registerName(name: *const std::ffi::c_char) -> Sel;
+    fn objc_getClass(name: *const std::ffi::c_char) -> Id;
     fn objc_msgSend();
 }
 
@@ -136,4 +137,70 @@ pub fn own_windows_on_screen() -> Vec<OwnWindow> {
         CFRelease(list);
     }
     out
+}
+
+/// Shows the system share menu (`NSSharingServicePicker`: AirDrop, Messages, Mail …) for one
+/// file or package, under the point `x, y` (top-left points in the window's content, from the
+/// web view) of `ns_window`, whose content is `content_height` points tall (ADR-077). The menu
+/// appears because the person clicked Share…; nothing here activates the app or makes a window
+/// key. The picker is kept alive for the menu's lifetime by leaking one small object per share.
+///
+/// # Safety
+/// `ns_window` is a live NSWindow; main thread only.
+pub unsafe fn show_share_picker(ns_window: Id, path: &str, x: f64, y: f64, content_height: f64) {
+    let Ok(c_path) = std::ffi::CString::new(path) else {
+        return;
+    };
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        let msg_ptr = objc_msgSend as *const ();
+        let send_ptr: unsafe extern "C" fn(Id, Sel, *const std::ffi::c_char) -> Id =
+            std::mem::transmute(msg_ptr);
+        let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id = std::mem::transmute(msg_ptr);
+        let send_bool: unsafe extern "C" fn(Id, Sel) -> bool = std::mem::transmute(msg_ptr);
+        let show: unsafe extern "C" fn(Id, Sel, CgRect, Id, usize) = std::mem::transmute(msg_ptr);
+
+        let string = send_ptr(
+            objc_getClass(c"NSString".as_ptr()),
+            sel(c"stringWithUTF8String:"),
+            c_path.as_ptr(),
+        );
+        let url = send_id(
+            objc_getClass(c"NSURL".as_ptr()),
+            sel(c"fileURLWithPath:"),
+            string,
+        );
+        let items = send_id(
+            objc_getClass(c"NSArray".as_ptr()),
+            sel(c"arrayWithObject:"),
+            url,
+        );
+        let class = objc_getClass(c"NSSharingServicePicker".as_ptr());
+        let view = send0(ns_window, c"contentView");
+        if url.is_null() || items.is_null() || class.is_null() || view.is_null() {
+            return;
+        }
+        let picker = send_id(send0(class, c"alloc"), sel(c"initWithItems:"), items);
+        if picker.is_null() {
+            return;
+        }
+        let flipped = send_bool(view, sel(c"isFlipped"));
+        let rect = CgRect {
+            x,
+            y: if flipped { y } else { content_height - y },
+            w: 1.0,
+            h: 1.0,
+        };
+        // NSMinYEdge: below the point in a flipped view, above it otherwise; AppKit moves the
+        // menu to fit the screen either way.
+        show(
+            picker,
+            sel(c"showRelativeToRect:ofView:preferredEdge:"),
+            rect,
+            view,
+            1,
+        );
+    }
 }
