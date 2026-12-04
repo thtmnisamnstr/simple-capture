@@ -31,8 +31,10 @@ pub(crate) enum Ctl {
         error: String,
     },
     DiskStop(u64),
-    Pause(Sender<Result<()>>),
-    Resume(Sender<Result<()>>),
+    /// Replies with the host time the pause started.
+    Pause(Sender<Result<i64>>),
+    /// Replies with the host time the pause ended.
+    Resume(Sender<Result<i64>>),
     /// The key and the host time it was sent at.
     CameraKey(sc_core::project::CameraKey, i64),
     /// A marker sent at host time `sent`.

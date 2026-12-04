@@ -61,6 +61,8 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: sc_record::Tuning::default(),
     }
 }

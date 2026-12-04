@@ -174,6 +174,8 @@ pub fn record_request(
         exclude: env.exclude,
         duration_ns: None,
         camera_key: Some(s.camera_key.clone()),
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     })
 }

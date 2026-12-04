@@ -3524,6 +3524,14 @@ they are not a substitute for an M1 run.
     persisted samples; the spread of `e` over the track's start and end is reported when over
     20 ms. Without a fit (the Mac's samples are gone) the correction is 0. The reader origin is
     a callback because `sc_core` has no decoder.
+  - **Recorder hooks (D7).** `RecordRequest.remote` is written to `recording.remote_captures`
+    in the first project.json; `RecordRequest.keys_without_camera` records placement keys from
+    `camera_key` on although the recording has no camera, and the final layout (and recovery)
+    points overlay `cam0` at track `camera` when a remote capture is the camera.
+    `Session::pause` and `Session::resume` return the host instant they stamped (a repeated
+    pause returns the open pause's start, a repeated resume the last pause's end), so the same
+    instants reach the phone; `Session::start_host_ns()` gives recording time 0.
+    `RecorderSettings.{phone_camera, phone_mic}` hold the chosen phone's link device id.
   - **Owner decisions taken (spec "Decisions taken", 4 to 6).** (4) A phone that is not ready
     when Record is pressed refuses the start with that message and a "Record without <iPhone>"
     button. (5) The phone's waiting screen works in the foreground; once recording starts, Mic

@@ -161,6 +161,8 @@ impl Core {
             exclude: Vec::new(),
             duration_ns: None,
             camera_key: None,
+            keys_without_camera: false,
+            remote: Vec::new(),
             tuning: Tuning::default(),
         };
         let obs = Arc::new(TakeObserver {

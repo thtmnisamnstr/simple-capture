@@ -122,6 +122,10 @@ pub struct RecorderSettings {
     pub debug_overlay: bool,
     /// Keys per global shortcut action (`""` = none); see `shortcuts::ACTIONS`.
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// The link device id of a phone chosen as the camera instead of `camera` (ADR-086).
+    pub phone_camera: Option<String>,
+    /// The link device id of a phone chosen as the microphone instead of `mic` (ADR-086).
+    pub phone_mic: Option<String>,
 }
 
 pub fn default_camera_key() -> CameraKey {
@@ -150,6 +154,8 @@ impl Default for RecorderSettings {
             delete_raw_after_export: false,
             debug_overlay: false,
             shortcuts: crate::shortcuts::defaults(),
+            phone_camera: None,
+            phone_mic: None,
         }
     }
 }
@@ -294,6 +300,8 @@ mod tests {
             delete_raw_after_export: true,
             debug_overlay: true,
             shortcuts: [("record".to_string(), "Control+Alt+KeyR".to_string())].into(),
+            phone_camera: Some("3c9e7b2a-1f4d-4a8e-b6c5-0d2e4f6a8b1c".into()),
+            phone_mic: None,
         };
         store.save(&s).expect("save");
         assert_eq!(store.load(), s);
