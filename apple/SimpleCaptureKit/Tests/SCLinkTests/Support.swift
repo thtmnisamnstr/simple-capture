@@ -52,13 +52,16 @@ enum Fixture {
     static func server(
         _ provider: any ProjectProvider, mode: LinkServer.Mode = .normal, maxChunk: Int = FrameLimits.defaultMaxChunk,
         idleTimeout: Duration = .seconds(45), exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
-        stagingRoot: URL? = nil, maxSessions: Int = 4, remote: (any RemoteControlProvider)? = nil
+        stagingRoot: URL? = nil, maxSessions: Int = 4, remote: (any RemoteControlProvider)? = nil,
+        capture: (any CaptureProvider)? = nil, txt: [String: String] = [:],
+        clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
     ) async throws -> (LinkServer, UInt16, EventLog) {
         let server = LinkServer(
-            provider: provider, exports: exports, receiver: receiver, remote: remote, stagingRoot: stagingRoot, device: device,
+            provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture, stagingRoot: stagingRoot,
+            device: device,
             configuration: .init(
                 mode: mode, linkKey: linkKey, port: 0, advertise: false, loopbackOnly: true, maxChunk: maxChunk,
-                idleTimeout: idleTimeout, maxSessions: maxSessions))
+                idleTimeout: idleTimeout, maxSessions: maxSessions, txt: txt, clock: clock))
         let log = EventLog(server.events)
         let port = try await server.start()
         return (server, port, log)

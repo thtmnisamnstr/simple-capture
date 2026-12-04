@@ -66,11 +66,14 @@ public actor LinkClient {
         /// `connect` tries again after each of these pauses while the other device answers
         /// `busy` (ADR-082): it serves a few connections at once and is often free a moment later.
         public var busyRetries: [Duration]
+        /// The host clock `syncPing` times with (`t1`, `t4`); tests give it an offset.
+        public var clock: @Sendable () -> Int64
 
         public init(
             app: String, connectTimeout: Duration = .seconds(10), requestTimeout: Duration = LinkConstants.requestTimeout,
             manifestTimeout: Duration = LinkConstants.manifestTimeout, pingInterval: Duration = LinkConstants.pingInterval,
-            identity: DeviceInfo? = nil, busyRetries: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2)]
+            identity: DeviceInfo? = nil, busyRetries: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2)],
+            clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
         ) {
             self.app = app
             self.connectTimeout = connectTimeout
@@ -79,6 +82,7 @@ public actor LinkClient {
             self.pingInterval = pingInterval
             self.identity = identity
             self.busyRetries = busyRetries
+            self.clock = clock
         }
     }
 
@@ -448,6 +452,104 @@ public actor LinkClient {
         let reply = try await request(timeout: options.requestTimeout) { .remoteSources(RemoteSourcesRequest(id: $0)) }
         guard case .remoteSourcesOK(let m) = reply else { throw unexpected(reply) }
         return m
+    }
+
+    // MARK: - Features "clock" and "capture" (ADR-086)
+
+    /// One timed ping: `t1` and `t4` in this device's host clock (`options.clock`), `t2` and `t3`
+    /// in the other device's. Throws `protocolViolation` when the other device does not time
+    /// pings (no feature `clock`).
+    public func syncPing() async throws -> SyncSample {
+        await acquire()
+        defer { release() }
+        let id = takeID()
+        let t1 = options.clock()
+        try await sendMessage(.ping(Ping(id: id, t1: t1)))
+        let reply = try await receiveReply(id: id, timeout: options.requestTimeout)
+        let t4 = options.clock()
+        guard case .pong(let p) = reply else { throw unexpected(reply) }
+        guard p.t1 == t1, let t2 = p.t2, let t3 = p.t3 else {
+            throw LinkClientError.protocolViolation("the other device does not time pings")
+        }
+        return SyncSample(t1: t1, t2: t2, t3: t3, t4: t4)
+    }
+
+    /// `cap_hello`: whether the phone is in "Record for this Mac", and with which roles. Throws
+    /// `remote(.notReady, …)` when it is not.
+    public func capHello() async throws -> CapHelloOK {
+        let reply = try await request(timeout: options.requestTimeout) { .capHello(CapHelloRequest(id: $0)) }
+        guard case .capHelloOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    /// `cap_arm`: the tracks the phone will record. Throws `remote(.busy, …)` while another Mac
+    /// owns a session and `remote(.noSpace, …)` without room.
+    public func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String? = nil, macProjectID: String? = nil)
+        async throws -> [CaptureTrackInfo]
+    {
+        let reply = try await request(timeout: options.requestTimeout) {
+            .capArm(CapArmRequest(id: $0, session: session, mic: mic, camera: camera, title: title, macProjectID: macProjectID))
+        }
+        guard case .capArmOK(let m) = reply else { throw unexpected(reply) }
+        return m.tracks
+    }
+
+    /// `cap_sync`: hands the phone the latest clock fit.
+    @discardableResult
+    public func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws
+        -> CaptureState
+    {
+        try await capOK {
+            .capSync(CapSyncRequest(id: $0, session: session, anchorMacNs: anchorMacNs, offsetNs: offsetNs, skewPpm: skewPpm, rttNs: rttNs))
+        }
+    }
+
+    @discardableResult
+    public func capStart(session: String, startMacNs: Int64) async throws -> CaptureState {
+        try await capOK { .capStart(CapStartRequest(id: $0, session: session, startMacNs: startMacNs)) }
+    }
+
+    @discardableResult
+    public func capPause(session: String, atMacNs: Int64) async throws -> CaptureState {
+        try await capOK { .capPause(CapPauseRequest(id: $0, session: session, atMacNs: atMacNs)) }
+    }
+
+    @discardableResult
+    public func capResume(session: String, atMacNs: Int64) async throws -> CaptureState {
+        try await capOK { .capResume(CapResumeRequest(id: $0, session: session, atMacNs: atMacNs)) }
+    }
+
+    /// `cap_stop`: answered once the phone's writers have finished, so it waits as long as
+    /// `manifest`.
+    public func capStop(session: String, atMacNs: Int64) async throws -> CapStopOK {
+        let reply = try await request(timeout: options.manifestTimeout) {
+            .capStop(CapStopRequest(id: $0, session: session, atMacNs: atMacNs))
+        }
+        guard case .capStopOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    @discardableResult
+    public func capCancel(session: String) async throws -> CaptureState {
+        try await capOK { .capCancel(CapCancelRequest(id: $0, session: session)) }
+    }
+
+    public func capStatus() async throws -> CapStatusOK {
+        let reply = try await request(timeout: options.requestTimeout) { .capStatus(CapStatusRequest(id: $0)) }
+        guard case .capStatusOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    public func capList() async throws -> [CaptureSummary] {
+        let reply = try await request(timeout: options.requestTimeout) { .capList(CapListRequest(id: $0)) }
+        guard case .capListOK(let m) = reply else { throw unexpected(reply) }
+        return m.captures
+    }
+
+    private func capOK(_ make: (Int64) -> Message) async throws -> CaptureState {
+        let reply = try await request(timeout: options.requestTimeout, make)
+        guard case .capOK(let m) = reply else { throw unexpected(reply) }
+        return m.state
     }
 
     /// Says `bye{reason}` (when given) and closes. Closing is how a pull is cancelled.
