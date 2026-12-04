@@ -389,6 +389,9 @@ function shortcutRows() {
 
 // The device link (D6.3): one paired iPhone with two projects and two exported videos.
 // `?link=new` starts unpaired, `?link=denied` without Local Network access.
+/** What Share… was asked for (ADR-077), for tests. */
+export const shared: string[] = [];
+
 const LINK_PHONE = { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'My iPhone', model: 'iPhone', role: 'phone', online: true };
 // ADR-076: a Mac paired by typing its code, and this Mac's own sharing switch.
 const LINK_MAC = { id: '89abcdef00112233445566778899aabb', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true };
@@ -637,6 +640,16 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       library.push(it);
       return { dir: it.dir };
     }
+    case 'library_share': {
+      if (!folderOf(a)) throw new Error('no such recording in the library');
+      if (!(Number(a.x) >= 0 && Number(a.y) >= 0) || !['library', 'editor'].includes(String(a.window))) throw new Error('argument "x": not a position');
+      shared.push(String(a.name));
+      return null;
+    }
+    case 'share_file':
+      if (!String(a.path ?? '').startsWith('/')) throw new Error('not a file');
+      shared.push(String(a.path));
+      return null;
     case 'library_trash': {
       const i = library.findIndex((x) => x.dir.endsWith(`/${String(a.name)}`));
       if (i >= 0) library.splice(i, 1);

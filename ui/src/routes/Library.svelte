@@ -4,6 +4,9 @@
     ADD_FROM_FOLDER,
     COPY_WITH_PHONE,
     SEND_TO_PHONE,
+    SHARE,
+    openedText,
+    shareAt,
     addFromFolder,
     appApi,
     clickSelect,
@@ -94,6 +97,14 @@
     const offs = [
       onEvent('library-changed', isObject, () => load()),
       onEvent('recording-state', isObject, () => load()),
+      onEvent('library-opened', isObject, (v) => {
+        const said = openedText(v as { dir?: string; error?: string; path?: string });
+        if (said) error = said;
+        else if (typeof v.dir === 'string') {
+          selected = [v.dir];
+          anchor = v.dir;
+        }
+      }),
       onEvent('project-renamed', isObject, (r) => {
         if (typeof r.from === 'string' && typeof r.to === 'string') selected = selected.map((d) => (d === r.from ? (r.to as string) : d));
       }),
@@ -317,6 +328,7 @@
         <button onclick={() => (recoveryOf = current)}>What Was Recovered…</button>
       {/if}
       <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
+      {#if mac}<button disabled={busy || !editable(current)} onclick={(e) => run(() => appApi.shareProject(folderName(current!.dir), 'library', shareAt(e)))}>{SHARE}</button>{/if}
       {#if mac}<button disabled={busy || !editable(current)} onclick={() => (linkSheet = { send: current })}>{SEND_TO_PHONE}</button>{/if}
       <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.exportFrom(folderName(current!.dir)))}><Icon name="export" size={14} />Export…</button>
       <button class="primary" disabled={busy || !editable(current)} onclick={() => run(() => editor.open(current!.dir))}>Edit</button>

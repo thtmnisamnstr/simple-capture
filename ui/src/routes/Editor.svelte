@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { revealLabel, scUrl } from '../lib/format.ts';
+  import { hostOs, revealLabel, scUrl } from '../lib/format.ts';
   import { api, errorText } from '../lib/api.ts';
   import { onEvent } from '../lib/events.ts';
   import { isExportProgress, isExportState, isObject } from '../lib/guards.ts';
@@ -31,7 +31,7 @@
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
-  import { appApi, folderName } from '../lib/appinfo.ts';
+  import { SHARE, appApi, folderName, shareAt } from '../lib/appinfo.ts';
   import {
     fontFaceCss,
     newTextItem,
@@ -1166,6 +1166,7 @@
           {#if toast.startsWith('/') || /^[A-Z]:\\/.test(toast)}
             <span>Exported {toast.split('/').pop()}.</span>
             <button class="link" onclick={() => api.reveal(toast!)}>{revealLabel()}</button>
+            {#if hostOs() === 'macos'}<button class="link" onclick={(e) => appApi.shareFile(toast!, 'editor', shareAt(e)).catch((x) => (error = errorText(x)))}>{SHARE}</button>{/if}
             <button class="link" onclick={() => editor.copyFile(toast!)}>Copy</button>
             <button class="link" onclick={() => editor.openFile(toast!)}>Open</button>
           {:else}

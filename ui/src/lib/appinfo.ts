@@ -51,7 +51,29 @@ export const appApi = {
   exportFrom: (name: string) => call<null>('library_export', { name }),
   /** Asks for a `.sc` folder and copies it into the Library; `null` when the person cancels. */
   importFolder: () => call<{ dir: string } | null>('library_import'),
+  /** The system share menu (AirDrop, Messages, Mail …) for a Library recording, under `at` (ADR-077). */
+  shareProject: (name: string, window: ShareWindow, at: SharePoint) => call<null>('library_share', { name, window, ...at }),
+  /** The same for an exported file. */
+  shareFile: (path: string, window: ShareWindow, at: SharePoint) => call<null>('share_file', { path, window, ...at }),
 };
+
+export type ShareWindow = 'library' | 'editor';
+export interface SharePoint { x: number; y: number }
+/** The macOS-only button that opens the share menu. */
+export const SHARE = 'Share…';
+
+/** Where the share menu hangs: under the clicked button, in window points. */
+export function shareAt(e: MouseEvent): SharePoint {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  return { x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.bottom)) };
+}
+
+/** What the Library says after a `.sc` package was opened (double-click or AirDrop). */
+export function openedText(v: { dir?: string; error?: string; path?: string }): string | null {
+  if (v.dir) return null;
+  const name = v.path ? (v.path.split('/').pop() ?? v.path).replace(/\.sc$/, '') : 'This recording';
+  return `“${name}” couldn’t be added: ${v.error ?? 'it can’t be read.'}`;
+}
 
 /** The Library footer button that copies a recording folder in. */
 export const ADD_FROM_FOLDER = 'Add from folder…';
