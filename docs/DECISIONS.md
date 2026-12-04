@@ -3370,3 +3370,52 @@ they are not a substitute for an M1 run.
 - **Consequences:** Every recording made with a marker has `recording.markers`; older builds
   keep and ignore it. The Mark hotkey takes ⌥⇧M by default; a clash shows the existing
   "Another app is using it" note in Shortcuts.
+
+## ADR-084: One landing rule for the Mac and the phone
+
+- **Status:** Accepted (2026-12-04). Replaces the duplicate rule of docs/IOS_PLAN.md G.5 "Landing
+  on the Mac" step 5 for the Mac, and the phone's own `sc-mobile` `library::land` (phone ADR-059)
+  once the phone moves its engine pin. The project format is unchanged.
+- **Context:** The Mac (`app/src/import.rs::land`) and the phone (`rust/sc-mobile/src/library.rs`)
+  landed copied projects with two functions that had drifted. The phone never wrote
+  `imported_from`, recognised "the same project" by comparing `project.json` bytes and file
+  sizes, and kept the sender's folder name. The Mac recognised it by `imported_from.rev` only. So
+  a project that went phone → Mac → phone unchanged came back as a duplicate (the Mac had added
+  `imported_from`, so `project.json` differed), and one that went Mac → phone → Mac unchanged
+  did too (the Mac's own project has no `imported_from.rev` to match).
+- **Evidence:** `cargo test --locked -p simple-capture-core landing::` (a new project lands under
+  the `create_project_dir` name by a rename and gets `imported_from`; a missing track is refused
+  and the staged folder stays; same `id` and `rev` is already here, the staged folder left for
+  the caller; same `id` with another `rev` and other content gets a fresh `id`; same `id` and
+  same content with no `rev` is already here; a project that went to another device and came back
+  with `imported_from` added is already here, both ways; one edited on the other device comes back
+  as a copy; a taken folder name gets the next number; `rev` follows the G.5 lines);
+  `cargo test --locked -p simple-capture-app import::`; `scripts/ci/ios-check.sh`.
+- **Decision:**
+  - `sc_core::landing::land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>`
+    is the one rule; `Origin{device_id: Option<String>, rev: String}`,
+    `Landed{dir, already, id, fresh_id}`. `project_files`, `rev`, `INCOMING` and `MANIFEST` move
+    with it. The Mac's `import::land` calls it and still answers "Already on this Mac" as an error,
+    so its callers are unchanged.
+  - **Already here**, nothing added, the staged folder left for the caller to delete: a Library
+    project with that `id` or `imported_from.project_id` imported at the same `rev` (the Mac's
+    rule, unchanged), or one with that `id` whose files are byte for byte the same and whose
+    `project.json` is equal once `imported_from` is set aside on both (new). Anything else with
+    that `id` or `imported_from.project_id` gives the copy a fresh `id`.
+  - Everything else is the Mac's behaviour as it was: `imported_from{device_id, project_id, rev}`
+    is written on every landing (`project_id` is the `id` it arrived with), `.manifest.json` is
+    deleted, and the folder is renamed into the Library under the `create_project_dir` name from
+    `created_at` and the title, `" 2"`, `" 3"`, … when taken. On an error the staged folder stays.
+  - Changed on the Mac: a project whose `id` is already in the Library with the same content and
+    no `rev` match is now "Already on this Mac" instead of a fresh copy (the old test
+    `a_library_project_with_the_same_id_and_no_rev_gets_a_copy` becomes two: other content →
+    copy, same content → already). `on_mac` in a device's listing still compares `rev` only, so
+    such a project shows as not on this Mac until it is copied, then lands as already here.
+- **Alternatives:** Comparing `project.json` bytes (the phone's rule; fails once either side adds
+  `imported_from`); comparing a `rev` computed without `imported_from` (needs a canonical
+  `project.json` serialisation both apps agree on, and hashes every file of the Library copy
+  anyway); recording every `rev` a project was sent at (a format change); keeping two functions.
+- **Consequences:** The content check reads the Library copy's files only when a project with
+  the same `id` is there and no `rev` matched; files are compared by size first. The phone gets
+  the Mac's folder names and starts writing `imported_from` when it calls this function; it needs
+  a `rev` (`landing::rev` of the staged folder when the sender gave none).
