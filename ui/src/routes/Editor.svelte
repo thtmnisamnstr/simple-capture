@@ -39,7 +39,8 @@
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { CAPTIONS_BUTTON } from '../lib/captions.ts';
   import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
-  import { SHARE, appApi, folderName, shareAt } from '../lib/appinfo.ts';
+  import { SHARE, appApi, folderName, linkApi, shareAt, type LinkCaptures } from '../lib/appinfo.ts';
+  import { bannerFor, waitingFor } from '../lib/capture.ts';
   import {
     fontFaceCss,
     newTextItem,
@@ -83,6 +84,22 @@
   let guides = $state<{ x: number | null; y: number | null }>({ x: null, y: null });
   let editingText = $state<string | null>(null);
   let error = $state<string | null>(null);
+  let capture = $state<LinkCaptures | null>(null);
+  const captureBanner = $derived(bannerFor(waitingFor(capture, st?.project_dir)));
+  let reloading = $state(false);
+
+  /** "<iPhone>'s recording is ready — Reload": saves, adds it, reopens (ADR-086). */
+  async function reloadCapture() {
+    if (!st || reloading) return;
+    reloading = true;
+    try {
+      await linkApi.captureReload(st.project_dir);
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      reloading = false;
+    }
+  }
   let titleDraft = $state<string | null>(null);
   let silencePanel = $state(false);
   let captionsPanel = $state(false);
@@ -182,6 +199,12 @@
     if (!s) return;
     const sameProject = st?.project_dir === s.project_dir;
     st = s;
+    if (hostOs() === 'macos') {
+      linkApi
+        .captures()
+        .then((c) => (capture = c))
+        .catch(() => undefined);
+    }
     doc = s.doc;
     markers = s.markers ?? [];
     revision = s.revision;
@@ -264,6 +287,7 @@
         if (v.take_thumbs) takeThumbs = { ...takeThumbs, [v.take_thumbs.take]: merge(takeThumbs[v.take_thumbs.take] ?? null, v.take_thumbs) };
       }),
       onEvent('editor-open', isObject, () => void load()),
+      onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
       onEvent('project-renamed', isObject, (r) => {
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
@@ -1231,6 +1255,12 @@
         />
       {/if}
     </div>
+    {#if captureBanner}
+      <div class="status" role="status">
+        <span>{captureBanner.text}{captureBanner.reload ? ' —' : ''}</span>
+        {#if captureBanner.reload}<button class="link" disabled={reloading} onclick={reloadCapture}>Reload</button>{/if}
+      </div>
+    {/if}
     {#if error || toast}
       <div class="status" role="status">
         {#if error}<span class="err"><Icon name="warning" size={13} /> {error}</span>{/if}

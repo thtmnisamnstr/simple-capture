@@ -55,6 +55,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D7 (`companion/d7-recorder-hooks`, ADR-086): `RecordRequest.{keys_without_camera, remote}`, `Session::pause`/`resume` return the host instant, `Session::start_host_ns()`, `RecorderSettings.{phone_camera, phone_mic}`; existing callers pass `false`/empty. Verified: `cargo test -p simple-capture-record --test session_synthetic` (pause instants, keys without a camera recorded and recovered), `cargo test -p simple-capture-player --test remote_capture` (now through the real hooks), `cargo test -p simple-capture-app settings`
 - [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D6 (`companion/d6-capture-protocol`, #40, ADR-086): the capture protocol in SCLink (`cap_*` messages, timed `ping`/`pong`, `HostClock`, `CaptureProvider`, TXT `cap`, `sc-link-fixture --capture`). Verified: `swift test --package-path apple/SimpleCaptureKit` (golden bytes, `HostClock` against `CMClockGetHostTimeClock`, loopback `CaptureTests`, the fixture binary with `--capture`)
 - [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D8 (`companion/d8-capture-orchestration`, ADR-086): the helper's capture link per phone (`CaptureLink`: queued commands, 2 s polls, 8-ping bursts at arm, every 15 s and before the stop, 3 s reconnects), the app's `Capture` per phone (refit → `cap_sync`, `.sync/<device>.jsonl`, replay on reconnect, copy into `.sync/cap-<session>.part` and `merge_capture`, Reload while the editor has the project), the recorder's start, pause, resume, stop and discard instants, the refusal of a start with a phone that is not ready, the 7-day launch scan. Verified: `cargo test -p simple-capture-app capture` (fake helper: `link::mac::capture_lines::*`, `capture::tests::*`; with the release helper built, `link::loopback::a_phone_records_for_a_recording_and_lands_in_it` against `sc-link-fixture --capture`), `swift test --package-path apple/SimpleCaptureKit` (`CaptureLinkTests`)
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D9 (`companion/d9-capture-ui`, ADR-086): phones in the Panel's Camera and Microphone menus with a status line, "Record without <iPhone>" on a refused start, the bar's phone chip, "Adding <iPhone>'s recording…" in the Saved window and the editor, the editor's Reload; MANUAL_TEST CP1 to CP11 for the device gate. Verified: `pnpm --dir ui test` (`tests/capture.test.ts`), `pnpm --dir ui check`. Left: the Preview window's placeholder box for a phone camera
 
 | ★ Gate | Needs | Result |
 |---|---|---|
@@ -64,6 +65,7 @@ runs it, and work that depends on a gate is marked provisional.
 | D6 | iPhone with the M9 build | open |
 | D7 | macOS 26 captions run | open |
 | D9 | iCloud owner steps | open |
+| Capture (ADR-086) | MANUAL_TEST CP1 to CP11 with an iPhone build that has the phone side (iOS I3 to I5) | open |
 
 **Gate D3 owner steps** (spike branch `spike/companion`; ADR-071 has the agent-run results P1, P2,
 P4 and P6). Run in Terminal, in a separate worktree so `main` stays untouched:
