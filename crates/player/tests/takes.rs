@@ -1,0 +1,268 @@
+//! Camera takes (ADR-080): the camera lane shows each clip's own camera, at the take's own
+//! time, and each take's microphone plays only under that take's clips.
+
+#[path = "../../decode/tests/common/mod.rs"]
+mod common;
+
+use std::sync::Arc;
+
+use common::{MS, SegSpec, TempDir, every, identify, project, write_audio, write_segments};
+use sc_core::edit::{Doc, EditOp, Limits, apply};
+use sc_core::project::{
+    CameraKey, CameraOverlay, Clip, Edl, Extra, ProjectV1, Speed, Track, TrackHealth, TrackKind,
+};
+use sc_core::time::HostTime;
+use sc_geometry::SizePx;
+use sc_platform::synthetic::{FrameCode, SctrkDecoder, SctrkWriterFactory, coded_frame};
+use sc_platform::{FrameBuffer, StreamTag, VideoCodec, VideoFrame, VideoWriterSpec, WriterFactory};
+use sc_player::audio::TimelineAudio;
+use sc_player::video::TimelineVideo;
+
+const RATE: u32 = 48_000;
+
+fn clip(a_ms: i64, b_ms: i64) -> Clip {
+    Clip {
+        id: sc_core::ids::new_id(),
+        src_in_rec_ns: a_ms * MS,
+        src_out_rec_ns: b_ms * MS,
+        speed: Speed::ONE,
+        muted: false,
+        hidden: false,
+        source: None,
+        extra: Extra::new(),
+    }
+}
+
+/// A camera track whose frames carry `tag` and their own time, every 10 ms up to `end_ms`.
+fn camera(dir: &TempDir, p: &mut ProjectV1, id: &str, tag: u32, end_ms: i64, take: bool) {
+    let file = format!("tracks/{id}.sctrk");
+    let size = SizePx { w: 320, h: 180 };
+    let mut w = SctrkWriterFactory
+        .video(
+            &dir.path().join(&file),
+            &VideoWriterSpec {
+                size,
+                fps: 100,
+                codec: VideoCodec::Hevc,
+                keyframe_interval_s: 1.0,
+                fragment_interval_s: 1.0,
+                bits_per_pixel: 0.1,
+            },
+        )
+        .expect("writer");
+    for (i, ms) in (0..end_ms).step_by(10).enumerate() {
+        let f = coded_frame(
+            size,
+            FrameCode {
+                source_hash: tag + 1,
+                index: i as u32,
+                pts_ms: ms as u32,
+            },
+            false,
+        );
+        w.append_video(
+            &VideoFrame {
+                stream: StreamTag(u64::from(tag)),
+                pts: HostTime(0),
+                size,
+                content_rect_pt: None,
+                content_scale: None,
+                buffer: FrameBuffer(Arc::new(f)),
+            },
+            ms * MS,
+        )
+        .expect("frame");
+    }
+    w.finish(Some(end_ms * MS)).expect("finish");
+    p.recording.tracks.push(Track {
+        id: id.into(),
+        kind: TrackKind::Camera,
+        segment_id: None,
+        file,
+        container: "sctrk".into(),
+        codec: "sctrk".into(),
+        first_sample_offset_ns: 0,
+        duration_ns: Some(end_ms * MS),
+        video: None,
+        audio: None,
+        device: None,
+        health: TrackHealth {
+            frames: 0,
+            dropped: 0,
+            writer_not_ready: 0,
+            gaps: Vec::new(),
+            extra: Extra::new(),
+        },
+        fragment_interval_s: 1.0,
+        take: take.then(|| id.to_string()),
+        extra: Extra::new(),
+    });
+    if !take {
+        p.camera_layout.overlays.push(CameraOverlay {
+            id: "cam0".into(),
+            track_id: id.into(),
+            keyframes: vec![CameraKey::default_placement()],
+            extra: Extra::new(),
+        });
+    }
+}
+
+/// A microphone whose sample `i` is `base + i / 1e6`.
+fn mic(dir: &TempDir, p: &mut ProjectV1, id: &str, base: f32, len_ms: i64, take: Option<&str>) {
+    let n = (len_ms * 48) as usize;
+    let ramp: Vec<f32> = (0..n).map(|i| base + i as f32 / 1e6).collect();
+    write_audio(dir.path(), p, id, RATE, 1, 0, &ramp);
+    if let Some(t) = p.recording.tracks.last_mut() {
+        t.take = take.map(str::to_string);
+    }
+}
+
+fn add_take(doc: &Doc, p: &ProjectV1, take: &str, at_ms: i64, a_ms: i64, b_ms: i64) -> Doc {
+    apply(
+        doc,
+        &EditOp::AddCameraTake {
+            track_id: take.into(),
+            at_tl_ns: at_ms * MS,
+            src_in_rec_ns: a_ms * MS,
+            src_out_rec_ns: b_ms * MS,
+            key: None,
+        },
+        &Limits::for_project(p, doc),
+    )
+    .expect("add take")
+}
+
+/// A 1 s recording with its own camera (tag 10) and microphone (base 0), and two takes:
+/// `camera-2` (tag 20, microphone base 0.2) and `camera-3` (tag 30, microphone base 0.4).
+fn setup() -> (TempDir, ProjectV1, Doc) {
+    let dir = TempDir::new("takes");
+    let mut p = project();
+    write_segments(
+        dir.path(),
+        &mut p,
+        &[SegSpec::new(0, 0, 1000, every(10, 0, 1000))],
+    );
+    p.recording.stop_host_ns = Some(1000 * MS);
+    camera(&dir, &mut p, "camera", 10, 1000, false);
+    mic(&dir, &mut p, "mic", 0.0, 1000, None);
+    camera(&dir, &mut p, "camera-2", 20, 600, true);
+    mic(&dir, &mut p, "mic-2", 0.2, 600, Some("camera-2"));
+    camera(&dir, &mut p, "camera-3", 30, 600, true);
+    mic(&dir, &mut p, "mic-3", 0.4, 600, Some("camera-3"));
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 1000)];
+    (dir, p, doc)
+}
+
+fn camera_at(v: &mut TimelineVideo, ms: i64) -> Option<(u32, i64)> {
+    let c = v
+        .compose(ms * MS, SizePx { w: 320, h: 180 })
+        .expect("compose");
+    c.camera.map(|(f, _)| identify(&f))
+}
+
+#[test]
+fn each_camera_clip_shows_its_own_camera_at_its_own_time() {
+    let (dir, p, doc) = setup();
+    let doc = add_take(&doc, &p, "camera-2", 200, 100, 400);
+    let doc = add_take(&doc, &p, "camera-3", 600, 0, 200);
+    let mut v = TimelineVideo::open(&p, dir.path(), Arc::new(SctrkDecoder), doc.clone())
+        .expect("open");
+    assert_eq!(camera_at(&mut v, 100), Some((10, 100)), "the recording's camera");
+    assert_eq!(camera_at(&mut v, 250), Some((20, 150)), "take 2, 50 ms in");
+    assert_eq!(camera_at(&mut v, 550), Some((10, 550)), "back to the recording");
+    assert_eq!(camera_at(&mut v, 700), Some((30, 100)), "take 3");
+    assert_eq!(camera_at(&mut v, 900), Some((10, 900)));
+    let c = v
+        .compose(250 * MS, SizePx { w: 320, h: 180 })
+        .expect("compose");
+    assert_eq!(c.camera_overlay.as_deref(), Some("camera-2"));
+    assert_eq!(c.camera_rec_ns, Some(150 * MS));
+
+    let take3 = doc
+        .camera_clips()
+        .clips
+        .iter()
+        .find(|c| c.source.as_deref() == Some("camera-3"))
+        .expect("take 3 clip")
+        .id
+        .clone();
+    let doc = apply(
+        &doc,
+        &EditOp::DeleteClips { ids: vec![take3] },
+        &Limits::for_project(&p, &doc),
+    )
+    .expect("delete");
+    v.set_doc(doc);
+    assert_eq!(camera_at(&mut v, 700), None, "a deleted take leaves a gap");
+}
+
+/// The value at each 10 ms mark between `from_ms` and `to_ms`, away from the cut fades.
+fn heard(a: &mut TimelineAudio, total_ms: i64) -> Vec<f32> {
+    let frames = (total_ms * 48) as usize;
+    let mut out = vec![f32::NAN; frames * 2];
+    a.read(&mut out).expect("read");
+    out.as_chunks::<2>().0.iter().map(|f| f[0]).collect()
+}
+
+#[test]
+fn a_take_mic_plays_only_under_its_own_clips() {
+    let (dir, p, doc) = setup();
+    let doc = add_take(&doc, &p, "camera-2", 200, 100, 400);
+    let doc = add_take(&doc, &p, "camera-3", 600, 0, 200);
+    let mut a = TimelineAudio::new(
+        Arc::new(p.clone()),
+        dir.path(),
+        Arc::new(SctrkDecoder),
+        doc,
+        RATE,
+    );
+    let out = heard(&mut a, 1000);
+    let at = |ms: i64| out[(ms * 48) as usize];
+    let near = |got: f32, want: f32| (got - want).abs() < 1e-4;
+    assert!(near(at(100), 100.0 * 48.0 / 1e6), "the recording's mic: {}", at(100));
+    assert!(
+        near(at(250), 0.2 + 150.0 * 48.0 / 1e6),
+        "take 2's mic alone at its own time: {}",
+        at(250)
+    );
+    assert!(near(at(550), 550.0 * 48.0 / 1e6), "back: {}", at(550));
+    assert!(near(at(700), 0.4 + 100.0 * 48.0 / 1e6), "take 3: {}", at(700));
+    assert!(near(at(900), 900.0 * 48.0 / 1e6), "{}", at(900));
+}
+
+#[test]
+fn take_mics_stay_silent_while_the_camera_is_linked() {
+    let (dir, p, doc) = setup();
+    let mut a = TimelineAudio::new(
+        Arc::new(p.clone()),
+        dir.path(),
+        Arc::new(SctrkDecoder),
+        doc,
+        RATE,
+    );
+    let out = heard(&mut a, 500);
+    let v = out[(300 * 48) as usize];
+    assert!((v - 300.0 * 48.0 / 1e6).abs() < 1e-4, "only the recording's mic: {v}");
+}
+
+#[test]
+fn a_project_whose_only_sound_is_a_take_still_has_sound() {
+    let dir = TempDir::new("takes-only");
+    let mut p = project();
+    mic(&dir, &mut p, "mic-2", 0.2, 100, Some("camera-2"));
+    assert!(sc_player::audio::audio_track_ids(&p).is_empty());
+    assert!(sc_player::audio::has_audio(&p));
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 100)];
+    doc.camera_edl = Some(Edl {
+        clips: vec![Clip {
+            source: Some("camera-2".into()),
+            ..clip(0, 100)
+        }],
+        extra: Extra::new(),
+    });
+    let mut a = TimelineAudio::new(Arc::new(p), dir.path(), Arc::new(SctrkDecoder), doc, RATE);
+    let out = heard(&mut a, 100);
+    assert!((out[48 * 50] - (0.2 + 50.0 * 48.0 / 1e6)).abs() < 1e-4);
+}

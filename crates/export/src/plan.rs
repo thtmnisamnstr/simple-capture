@@ -265,7 +265,7 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
     let mut canvas = req.canvas.unwrap_or_else(|| output_size(project, &st));
     let has_audio = st.audio != AudioCodec::None
         && !st.is_animation()
-        && !crate::recipe::audio_track_ids(project).is_empty();
+        && sc_player::audio::has_audio(project);
     let target = match st.quality {
         Quality::TargetSize { mb } if !st.is_animation() => {
             let t = target_bitrate(mb, duration_ns, has_audio);

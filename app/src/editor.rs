@@ -229,16 +229,7 @@ impl Core {
         missing_files_error(&project, dir)?;
         self.editor_save_now();
         let doc = sc_player::timeline_doc(&project);
-        let rec_len = project.duration_ns().unwrap_or_else(|| doc.duration()).max(
-            doc.edl
-                .clips
-                .iter()
-                .chain(doc.camera_clips().clips.iter())
-                .filter(|c| !c.hidden)
-                .map(|c| c.src_out_rec_ns)
-                .max()
-                .unwrap_or(0),
-        );
+        let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
         let project = Arc::new(project);
         if let Some(p) = lock(&self.editor.playback).take() {
@@ -265,9 +256,7 @@ impl Core {
             dir: dir.to_path_buf(),
             project: project.clone(),
             history: History::new(doc),
-            limits: Limits {
-                rec_len_ns: rec_len,
-            },
+            limits,
             clipboard: Clipboard::default(),
             playhead: 0,
             playing: false,
@@ -343,7 +332,7 @@ impl Core {
         self.with_session(|s| {
             let changed = s
                 .history
-                .apply(op, s.limits, coalesce)
+                .apply(op, &s.limits, coalesce)
                 .map_err(|e| e.to_string())?;
             Ok(if changed {
                 self.doc_changed(s)
@@ -385,7 +374,7 @@ impl Core {
             if cut {
                 s.history.seal();
                 s.history
-                    .apply(&del, s.limits, None)
+                    .apply(&del, &s.limits, None)
                     .map_err(|e| e.to_string())?;
                 let mut v = self.doc_changed(s);
                 v["clipboard_ns"] = json!(len);
@@ -406,7 +395,7 @@ impl Core {
             };
             s.history.seal();
             s.history
-                .apply(&op, s.limits, None)
+                .apply(&op, &s.limits, None)
                 .map_err(|e| e.to_string())?;
             Ok(self.doc_changed(s))
         })

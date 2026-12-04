@@ -481,6 +481,7 @@ fn screen_track(template: Option<&Track>, seg: &ScreenSegment, file: &str, fps: 
             extra: Extra::new(),
         },
         fragment_interval_s: template.map_or(1.0, |t| t.fragment_interval_s),
+        take: None,
         extra: Extra::new(),
     }
 }

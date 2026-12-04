@@ -20,7 +20,12 @@ use sc_text::{BackgroundCache, TextEngine, TextFrame};
 
 pub struct TimelineVideo {
     source: SegmentFrameSource,
-    camera: Option<(TrackFrameSource, String)>,
+    /// Camera tracks by id, opened when first shown (`None`: the project has no such track).
+    cameras: std::collections::HashMap<String, Option<TrackFrameSource>>,
+    /// The recording's own camera track (ADR-080: not a take), shown by clips without a source.
+    main_camera: Option<String>,
+    project: ProjectV1,
+    decoder: Arc<dyn Decoder>,
     doc: Doc,
     starts: Vec<i64>,
     camera_starts: Vec<i64>,
@@ -54,8 +59,11 @@ pub struct ClickMark {
 
 pub struct Composed {
     pub rec_ns: i64,
-    /// Recording time of the camera picture; `None` in a gap on an unlinked camera track.
+    /// Recording time of the camera picture (a take's own time for a take); `None` in a gap on
+    /// an unlinked camera track.
     pub camera_rec_ns: Option<i64>,
+    /// The overlay placing that camera picture: the take's own for a take.
+    pub camera_overlay: Option<String>,
     pub screen: Option<SegmentFrame>,
     pub camera: Option<(FrameBuffer, CameraPlacement)>,
     pub text: Vec<TextFrame>,
@@ -73,14 +81,20 @@ impl TimelineVideo {
         decoder: Arc<dyn Decoder>,
         doc: Doc,
     ) -> Result<TimelineVideo> {
-        let camera = match doc.camera_layout.overlays.first() {
-            Some(o) => TrackFrameSource::open(project, dir, decoder.clone(), &o.track_id)?
-                .map(|src| (src, o.id.clone())),
-            None => None,
-        };
+        let mut cameras = std::collections::HashMap::new();
+        let main_camera = main_camera_track(project, &doc);
+        if let Some(id) = &main_camera {
+            cameras.insert(
+                id.clone(),
+                TrackFrameSource::open(project, dir, decoder.clone(), id)?,
+            );
+        }
         Ok(TimelineVideo {
-            source: SegmentFrameSource::open(project, dir, decoder)?,
-            camera,
+            source: SegmentFrameSource::open(project, dir, decoder.clone())?,
+            cameras,
+            main_camera,
+            project: project.clone(),
+            decoder,
             starts: starts(&doc.edl),
             camera_starts: starts(doc.camera_clips()),
             doc,
@@ -113,6 +127,7 @@ impl TimelineVideo {
     }
 
     pub fn set_doc(&mut self, doc: Doc) {
+        self.main_camera = main_camera_track(&self.project, &doc);
         self.starts = starts(&doc.edl);
         self.camera_starts = starts(doc.camera_clips());
         self.doc = doc;
@@ -144,23 +159,37 @@ impl TimelineVideo {
         } else {
             None
         };
-        let camera_rec = match &self.doc.camera_edl {
-            None => Some(rec),
+        let shown = match &self.doc.camera_edl {
+            None => self.main_camera.clone().map(|t| (t, rec)),
             Some(cam) => locate_in(cam, &self.camera_starts, tl)
                 .filter(|l| !cam.clips[l.index].hidden)
-                .map(|l| l.rec_ns),
+                .and_then(|l| {
+                    let track = cam.clips[l.index]
+                        .source
+                        .clone()
+                        .or_else(|| self.main_camera.clone())?;
+                    Some((track, l.rec_ns))
+                }),
         };
-        let mut camera = None;
-        if let (Some((src, overlay)), Some(cam_rec)) = (self.camera.as_mut(), camera_rec)
-            && let Some(f) = src.frame_at(cam_rec)?
-        {
-            let placement = self
-                .doc
+        let camera_rec = match &self.doc.camera_edl {
+            None => Some(rec),
+            Some(_) => shown.as_ref().map(|s| s.1),
+        };
+        let overlay = shown.as_ref().and_then(|(track, _)| {
+            self.doc
                 .camera_layout
                 .overlays
                 .iter()
-                .find(|o| &o.id == overlay)
-                .and_then(|o| camera_at(&o.keyframes, cam_rec));
+                .find(|o| &o.track_id == track)
+        });
+        let camera_overlay = overlay.map(|o| o.id.clone());
+        let keys = overlay.map(|o| o.keyframes.clone());
+        let mut camera = None;
+        if let Some((track, cam_rec)) = shown
+            && let Some(src) = self.camera_source(&track)?
+            && let Some(f) = src.frame_at(cam_rec)?
+        {
+            let placement = keys.and_then(|k| camera_at(&k, cam_rec));
             if screen_shown {
                 camera = placement.map(|p| (f, p));
             } else {
@@ -186,6 +215,7 @@ impl TimelineVideo {
         Ok(Composed {
             rec_ns: rec,
             camera_rec_ns: camera_rec,
+            camera_overlay,
             screen,
             camera,
             text,
@@ -195,6 +225,15 @@ impl TimelineVideo {
             clicks,
             canvas_short: canvas.w.min(canvas.h),
         })
+    }
+
+    fn camera_source(&mut self, track: &str) -> Result<Option<&mut TrackFrameSource>> {
+        if !self.cameras.contains_key(track) {
+            let src =
+                TrackFrameSource::open(&self.project, &self.project_dir, self.decoder.clone(), track)?;
+            self.cameras.insert(track.to_string(), src);
+        }
+        Ok(self.cameras.get_mut(track).and_then(Option::as_mut))
     }
 
     /// Rings for the presses of the last [`CLICK_SHOW_NS`] that fall inside this picture.
@@ -264,6 +303,22 @@ impl TimelineVideo {
             )
             .map_err(|e| Error::Other(format!("sc_player: background: {e}")))
     }
+}
+
+/// The recording's own camera track: the track of the first overlay that is not a camera take's.
+pub fn main_camera_track(project: &ProjectV1, doc: &Doc) -> Option<String> {
+    let is_take = |id: &str| {
+        project
+            .recording
+            .tracks
+            .iter()
+            .any(|t| t.id == id && t.take.is_some())
+    };
+    doc.camera_layout
+        .overlays
+        .iter()
+        .find(|o| !is_take(&o.track_id))
+        .map(|o| o.track_id.clone())
 }
 
 /// Where a click at global point `at` lands on the canvas: through the section's place on
