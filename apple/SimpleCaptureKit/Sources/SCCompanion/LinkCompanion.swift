@@ -550,7 +550,11 @@ public actor LinkCompanion {
             return
         }
         let seconds = Int64(config.pairLifetime.components.seconds)
-        emit(["ev": "pair_code", "code": .string(typed), "expires_s": .int(seconds)])
+        // `text` is what a `.scpair` file holds (ADR-078): the same code, with this Mac's name.
+        emit([
+            "ev": "pair_code", "code": .string(typed), "text": .string(code.text), "name": .string(code.macName),
+            "expires_s": .int(seconds),
+        ])
         if config.endpoint == nil, browser == nil {
             browser = transport.browse { update in Task { await self.browseUpdate(update) } }
         }

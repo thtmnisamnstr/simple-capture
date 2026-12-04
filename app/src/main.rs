@@ -211,6 +211,12 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
         RunEvent::Ready => {
             eprintln!("SC_READY");
             document::flush(app);
+            #[cfg(target_os = "macos")]
+            if !driver_active()
+                && let Some(core) = app.try_state::<Arc<Core>>()
+            {
+                core.link_autostart();
+            }
             if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
                 show_recorder(app);
             }

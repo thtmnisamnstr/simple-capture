@@ -380,6 +380,10 @@ final class LinkCompanionTests: XCTestCase {
         let text = try XCTUnwrap(qr["code"]?.string)
         XCTAssertNotNil(text.wholeMatch(of: /[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}/))
         let code = try PairingCode.parse(text)
+        let file = try PairingCode.parse(try XCTUnwrap(qr["text"]?.string))
+        XCTAssertEqual(file.secret, code.secret, "a .scpair file holds the same code")
+        XCTAssertEqual(file.macName, "Gavin's MacBook")
+        XCTAssertEqual(qr["name"], "Gavin's MacBook")
         let macID = try String(contentsOf: stateDir.appendingPathComponent("mac_id"), encoding: .utf8)
 
         // Another phone in pairing mode that did not scan this code is refused once and not retried.

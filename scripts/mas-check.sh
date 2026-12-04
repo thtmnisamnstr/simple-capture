@@ -93,6 +93,15 @@ def doc_type_problems(info, what):
         d = docs[0]
         if d.get("CFBundleTypeRole") != "Editor" or d.get("LSHandlerRank") != "Owner" or d.get("LSTypeIsPackage") is not True:
             out.append(f"{what} {uti} document type is {d!r}, expected role Editor, rank Owner, a package")
+    # ADR-078: a pairing code as a tiny file, AirDropped between your own devices.
+    pair = "com.simplecapture.pairing"
+    types = [t for t in info.get("UTExportedTypeDeclarations", []) if t.get("UTTypeIdentifier") == pair]
+    if len(types) != 1 or types[0].get("UTTypeConformsTo") != ["public.data"] or \
+            types[0].get("UTTypeTagSpecification", {}).get("public.filename-extension") != ["scpair"]:
+        out.append(f"{what} does not export {pair} (public.data, .scpair)")
+    docs = [d for d in info.get("CFBundleDocumentTypes", []) if pair in d.get("LSItemContentTypes", [])]
+    if len(docs) != 1 or docs[0].get("CFBundleTypeRole") != "Viewer" or docs[0].get("LSHandlerRank") != "Owner":
+        out.append(f"{what} has no Viewer/Owner document type for {pair}")
     return out
 
 
@@ -189,7 +198,7 @@ plist_check entitlements "$APP_ENTS" "$STORE_ENTS" "$HELPER_ENTS" "$TEAM" "$BUND
 if [ $ents_only = 1 ]; then
   plist_check doctypes app/macos/Info.bundle.plist || fail=1
   [ $fail = 0 ] || { echo "mas-check: FAILED" >&2; exit 1; }
-  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree; app/macos/Info.bundle.plist declares the .sc package"
+  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree; app/macos/Info.bundle.plist declares the .sc package and .scpair code"
   exit 0
 fi
 

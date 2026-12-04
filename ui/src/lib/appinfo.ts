@@ -215,6 +215,8 @@ export interface LinkSharing {
   port?: number | null;
   peer?: { device?: string | null; name?: string | null; model?: string | null; role?: string | null } | null;
   error?: string | null;
+  /** "Keep sharing while simple-capture is open" (ADR-078): remembered, off by default. */
+  keep?: boolean;
 }
 export interface LinkState {
   available: boolean;
@@ -240,6 +242,10 @@ export const linkApi = {
   pairEnter: (code: string) => call<null>('link_pair_enter', { code }),
   /** "Let other devices copy with this Mac": serves only while the sheet is open. */
   serve: (on: boolean) => call<null>('link_serve', { on }),
+  /** "Keep sharing while simple-capture is open": remembered across launches. */
+  keep: (on: boolean) => call<null>('link_keep', { on }),
+  /** "Send Code with AirDrop…": the share menu for the shown code as a `.scpair` file. */
+  shareCode: (at: SharePoint) => call<null>('link_share_code', { window: 'library', ...at }),
   projects: (device: string) => call<LinkListing<LinkProject> | LinkState>('link_projects', { device }),
   exports: (device: string) => call<LinkListing<LinkExport> | LinkState>('link_exports', { device }),
   pull: (device: string, project: string) => call<null>('link_pull', { device, project }),
@@ -254,16 +260,25 @@ export const linkApi = {
   forget: (device: string) => call<null>('link_forget', { device }),
 };
 
-/** The Library footer button that opens the copy sheet (macOS only). */
-export const COPY_WITH_PHONE = 'Copy with Your Devices…';
+// One vocabulary with the iPhone and iPad app (ADR-078).
+/** The Library footer button that opens Your Devices (macOS only). */
+export const COPY_WITH_PHONE = 'Your Devices…';
+export const YOUR_DEVICES = 'Your Devices';
 /** The Library footer button for the selected recording. */
-export const SEND_TO_PHONE = 'Send to Another Device…';
-export const SHARE_SWITCH = 'Let other devices copy with this Mac';
-export const PAIR_DEVICE = 'Pair a Device…';
+export const SEND_TO_PHONE = 'Send to Device…';
+export const COPY_HERE = 'Copy Here';
+export const SHARE_SWITCH = 'Let Other Devices Copy with This Mac';
+export const KEEP_SHARING = 'Keep sharing while simple-capture is open';
+export const PAIR_DEVICE = 'Show a Code…';
 export const ENTER_CODE = 'Enter a Code…';
+export const SEND_CODE = 'Send Code with AirDrop…';
+/** Where the phone app enters a code. */
+export const PHONE_ENTER_CODE = 'Settings › Your Devices › Enter a Code';
+/** Where videos from other devices land: the Library folder, which this Mac also shares. */
+export const VIDEO_PLACE = 'the simple-capture folder';
 export const SEND_VIDEO = 'Send a video…';
 export const LOCAL_NETWORK_DENIED = 'Allow simple-capture under Privacy & Security > Local Network in System Settings, then open this sheet again.';
-export const PAUSED = 'Paused: open simple-capture on your iPhone or iPad. The copy goes on by itself when it is back.';
+export const PAUSED = 'Paused: open simple-capture on your iPhone or iPad with Your Devices on. The copy goes on by itself when it is back.';
 
 export function deviceKind(model: string | undefined | null, role?: string | null): 'iPhone' | 'iPad' | 'Mac' {
   if (role === 'mac' || /^mac/i.test(model ?? '')) return 'Mac';
@@ -297,7 +312,7 @@ export function pairErrorText(code: string | null | undefined): string | null {
 }
 
 const FAILURES: Record<string, string> = {
-  offline: 'The {kind} is not on this network. Open simple-capture on it and keep it unlocked.',
+  offline: 'The {kind} is not on this network. Open simple-capture on it with Your Devices on.',
   unknown_device: 'This {kind} is not paired any more. Pair it again.',
   no_space: 'There isn’t enough free space.',
   too_large: 'There isn’t enough free space on the {kind}.',
@@ -316,13 +331,13 @@ export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | 
   if (r.op === 'receive') {
     const from = r.from ? ` from ${r.from}` : '';
     if (!r.ok) return `“${r.title}”${from} couldn’t be taken: ${r.message ?? 'it failed.'}`;
-    if (r.kind === 'export') return `Received “${r.name ?? r.title}”${from}. Save it to a folder.`;
+    if (r.kind === 'export') return r.already ? `“${r.name ?? r.title}”${from} is already in ${VIDEO_PLACE}.` : `Received “${r.name ?? r.title}”${from}. It is in ${VIDEO_PLACE}.`;
     if (r.already) return `“${r.title}”${from} is already on this Mac.`;
     return `Received “${r.title}”${from}. It is in the Library.`;
   }
   if (r.ok) {
     if (r.op === 'push') return r.already ? `Already on your ${kind}` : 'Sent';
-    if (r.op === 'pull_export') return `Copied “${r.name ?? r.title}”. Save it to a folder.`;
+    if (r.op === 'pull_export') return r.already ? `“${r.name ?? r.title}” is already in ${VIDEO_PLACE}.` : `Copied “${r.name ?? r.title}” to ${VIDEO_PLACE}.`;
     return `“${r.title}” is in the Library.`;
   }
   if (r.already) return ALREADY_ON_MAC;

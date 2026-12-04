@@ -411,6 +411,8 @@ const link = {
   pairError: null as string | null,
   macPaired: false,
   share: false,
+  keep: false,
+  codeShared: 0,
   peer: null as Record<string, unknown> | null,
   pulled: new Set<string>(),
   onPhone: new Set<string>(),
@@ -429,7 +431,7 @@ const linkSnapshot = () => ({
   devices: linkDevices(),
   pairing: link.pairing,
   pair_error: link.pairError,
-  sharing: { on: link.share, active: link.share && link.running, port: link.share ? 52000 : null, peer: link.peer, error: null },
+  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep },
   projects: link.projects,
   exports: link.exports,
   transfer: link.transfer,
@@ -500,8 +502,18 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
       });
       return null;
     }
+    case 'link_keep':
+      link.keep = !!a.on;
+      if (link.keep) link.share = true;
+      linkChanged();
+      return null;
+    case 'link_share_code':
+      if (!link.pairing || link.pairing.mode !== 'show') throw new Error('Show a code first; it has expired.');
+      link.codeShared++;
+      return null;
     case 'link_serve':
       link.share = !!a.on;
+      if (!link.share) link.keep = false;
       link.peer = null;
       linkChanged();
       if (link.share)
@@ -510,7 +522,7 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
           link.peer = { device: LINK_PHONE.id, name: LINK_PHONE.name, model: LINK_PHONE.model, role: 'phone' };
           link.result = {
             op: 'receive', ok: true, kind: 'export', device: LINK_PHONE.id, from: LINK_PHONE.name, title: 'Beach.mp4', name: 'Beach.mp4',
-            path: '/Users/me/Library/Application Support/com.simplecapture.desktop/link-cache/exports/y/Beach.mp4',
+            path: `${LIB_ROOT}/Beach.mp4`,
           };
           linkChanged();
         });
@@ -556,7 +568,7 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
         op: 'pull_export',
         title: e.name,
         name: e.name,
-        path: `/Users/me/Library/Application Support/com.simplecapture.desktop/link-cache/exports/x/${e.name}`,
+        path: `${LIB_ROOT}/${e.name}`,
       }));
       return null;
     }

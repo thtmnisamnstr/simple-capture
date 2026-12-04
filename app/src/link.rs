@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{arg, opt_arg};
 
-pub const ACTIONS: [&str; 14] = [
+pub const ACTIONS: [&str; 16] = [
     "link_open",
     "link_close",
     "link_pair_begin",
@@ -27,6 +27,8 @@ pub const ACTIONS: [&str; 14] = [
     "link_save_export",
     "link_serve",
     "link_pair_enter",
+    "link_keep",
+    "link_share_code",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +72,13 @@ pub enum Request {
     },
     PairEnter {
         code: String,
+    },
+    Keep {
+        on: bool,
+    },
+    /// "Send Code with AirDrop…": the share menu for the shown code as a `.scpair` file.
+    ShareCode {
+        at: Value,
     },
 }
 
@@ -166,6 +175,13 @@ pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
         "link_serve" => Request::Serve {
             on: arg(args, "on")?,
         },
+        "link_keep" => Request::Keep {
+            on: arg(args, "on")?,
+        },
+        "link_share_code" => {
+            crate::document::share_args(args)?;
+            Request::ShareCode { at: args.clone() }
+        }
         "link_pair_enter" => {
             let code: String = arg(args, "code")?;
             let ok =
@@ -226,6 +242,70 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Moves the video `src` into `folder` under its own name, or `<stem> 2.<ext>` and so on when
+/// taken; a file there with identical content means it is already there, and `src` is deleted
+/// (ADR-078). Never overwrites. Returns where it is and whether it was already there.
+pub fn land_video(src: &Path, folder: &Path) -> Result<(PathBuf, bool), String> {
+    let name = file_name(src);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    let size = std::fs::metadata(src)
+        .map_err(|e| format!("read {name}: {e}"))?
+        .len();
+    let mut sha: Option<String> = None;
+    std::fs::create_dir_all(folder).map_err(|e| format!("create {}: {e}", folder.display()))?;
+    for n in 1..10_000 {
+        let to = if n == 1 {
+            folder.join(&name)
+        } else {
+            folder.join(format!("{stem} {n}{ext}"))
+        };
+        match std::fs::symlink_metadata(&to) {
+            Ok(m) => {
+                if m.is_file() && m.len() == size {
+                    if sha.is_none() {
+                        sha = Some(sc_core::sha::sha256_file(src).map_err(|e| e.to_string())?);
+                    }
+                    if sc_core::sha::sha256_file(&to).ok() == sha {
+                        let _ = std::fs::remove_file(src);
+                        return Ok((to, true));
+                    }
+                }
+            }
+            Err(_) => {
+                if std::fs::rename(src, &to).is_err() {
+                    std::fs::copy(src, &to).map_err(|e| format!("save {name}: {e}"))?;
+                    let _ = std::fs::remove_file(src);
+                }
+                return Ok((to, false));
+            }
+        }
+    }
+    Err(format!("no free name for {name}"))
+}
+
+/// The "Keep sharing while simple-capture is open" choice (ADR-078), off unless turned on.
+pub fn load_keep(prefs: &Path) -> bool {
+    std::fs::read(prefs)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["keep_sharing"].as_bool())
+        .unwrap_or(false)
+}
+
+pub fn save_keep(prefs: &Path, on: bool) -> Result<(), String> {
+    if let Some(dir) = prefs.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(prefs, json!({ "keep_sharing": on }).to_string()).map_err(|e| e.to_string())
+}
+
+pub fn prefs_file(data: &Path) -> PathBuf {
+    data.join("link-prefs.json")
+}
+
 pub fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -268,6 +348,8 @@ mod mac {
         pub helper: MakeHelper,
         pub emit: Emit,
         pub free_bytes: FreeBytes,
+        /// Where "Keep sharing while simple-capture is open" is remembered.
+        pub prefs: PathBuf,
     }
 
     enum Cmd {
@@ -384,6 +466,10 @@ mod mac {
         /// What the helper reported while serving: `{port, peer}`.
         serving: Option<Value>,
         serve_error: Option<String>,
+        /// "Keep sharing while simple-capture is open" (ADR-078): remembered, off by default.
+        keep: bool,
+        /// The shown code as a `.scpair` file holds it, and this Mac's name: never in a snapshot.
+        pair_file: Option<(String, String)>,
     }
 
     pub struct Link {
@@ -430,10 +516,14 @@ mod mac {
 
     impl Link {
         pub fn new(cfg: LinkConfig) -> Arc<Link> {
+            let keep = crate::link::load_keep(&cfg.prefs);
             Arc::new_cyclic(|me| Link {
                 cfg,
                 me: me.clone(),
-                state: Mutex::new(State::default()),
+                state: Mutex::new(State {
+                    keep,
+                    ..State::default()
+                }),
             })
         }
 
@@ -455,6 +545,7 @@ mod mac {
                     "port": st.serving.as_ref().map(|s| s["port"].clone()),
                     "peer": st.serving.as_ref().map(|s| s["peer"].clone()),
                     "error": st.serve_error,
+                    "keep": st.keep,
                 },
             })
         }
@@ -524,7 +615,7 @@ mod mac {
         }
 
         fn maybe_stop(st: &mut State) {
-            if !st.open && st.transfer.is_none() {
+            if !st.open && st.transfer.is_none() && !(st.keep && st.share) {
                 Self::stop_helper(st);
             }
         }
@@ -558,10 +649,17 @@ mod mac {
             )
         }
 
-        /// The switch: serving starts now (the sheet is open) and stops with the sheet.
+        /// The switch: serving starts now (the sheet is open) and stops with the sheet, unless
+        /// "Keep sharing" is on. Turning it off also turns "Keep sharing" off.
         pub fn serve(&self, on: bool) -> Reply {
             let mut st = lock(&self.state);
             st.share = on;
+            if !on && st.keep {
+                st.keep = false;
+                if let Err(e) = crate::link::save_keep(&self.cfg.prefs, false) {
+                    tracing::warn!("link prefs: {e}");
+                }
+            }
             if on {
                 self.ensure_helper(&mut st)?;
                 self.serve_start(&mut st)?;
@@ -576,13 +674,52 @@ mod mac {
             Ok(Value::Null)
         }
 
+        /// "Keep sharing while simple-capture is open": remembered; turning it on also turns
+        /// sharing on now. Nothing serves at launch unless it was turned on before (ADR-078).
+        pub fn keep(&self, on: bool) -> Reply {
+            crate::link::save_keep(&self.cfg.prefs, on)?;
+            let mut st = lock(&self.state);
+            st.keep = on;
+            if on && !st.share {
+                st.share = true;
+                self.ensure_helper(&mut st)?;
+                self.serve_start(&mut st)?;
+            }
+            if !on && !st.open && st.transfer.is_none() {
+                Self::stop_helper(&mut st);
+            }
+            self.changed(&st);
+            Ok(Value::Null)
+        }
+
+        /// At launch: serve only when the person chose "Keep sharing" earlier.
+        pub fn autostart(&self) -> Result<bool, String> {
+            let mut st = lock(&self.state);
+            if !st.keep {
+                return Ok(false);
+            }
+            st.share = true;
+            self.ensure_helper(&mut st)?;
+            self.serve_start(&mut st)?;
+            Ok(true)
+        }
+
+        /// The shown code's `.scpair` text and this Mac's name, for "Send Code with AirDrop…".
+        pub fn pair_file(&self) -> Option<(String, String)> {
+            let st = lock(&self.state);
+            st.pairing.as_ref().filter(|p| p["mode"] == "show")?;
+            st.pair_file.clone()
+        }
+
         pub fn close(&self) -> Reply {
             let mut st = lock(&self.state);
             st.open = false;
             if st.pairing.take().is_some() {
                 let _ = Self::send(&st, json!({ "cmd": "pair_cancel" }));
             }
-            if st.serving.take().is_some() || st.share {
+            st.pair_file = None;
+            let keep = st.keep && st.share;
+            if !keep && (st.serving.take().is_some() || st.share) {
                 let _ = Self::send(&st, json!({ "cmd": "serve_stop" }));
             }
             Self::maybe_stop(&mut st);
@@ -641,7 +778,7 @@ mod mac {
                 rx
             };
             rx.recv_timeout(ANSWER_WITHIN).map_err(|e| match e {
-                RecvTimeoutError::Timeout => "The iPhone or iPad did not answer.".to_string(),
+                RecvTimeoutError::Timeout => "The device did not answer.".to_string(),
                 RecvTimeoutError::Disconnected => "The iPhone and iPad link stopped.".to_string(),
             })
         }
@@ -812,12 +949,15 @@ mod mac {
         }
 
         pub fn save_export(&self, file: &Path, folder: &Path) -> Reply {
-            let gone = || "This video is no longer downloaded.".to_string();
-            let downloads = std::fs::canonicalize(self.exports_dir()).map_err(|_| gone())?;
+            let gone = || "This video is no longer there.".to_string();
             let file = std::fs::canonicalize(file).map_err(|_| gone())?;
-            let inside = file.parent().and_then(Path::parent) == Some(downloads.as_path());
-            if !inside || !file.is_file() {
-                return Err("not a downloaded phone video".into());
+            let downloads = std::fs::canonicalize(self.exports_dir()).ok();
+            let library = std::fs::canonicalize(&self.cfg.library).ok();
+            let downloaded =
+                downloads.is_some() && file.parent().and_then(Path::parent) == downloads.as_deref();
+            let in_library = library.is_some() && file.parent() == library.as_deref();
+            if !(downloaded || in_library) || !file.is_file() {
+                return Err("not a video another device sent".into());
             }
             if !folder.is_dir() {
                 return Err(format!("{} is not a folder", folder.display()));
@@ -828,8 +968,11 @@ mod mac {
                 std::fs::copy(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
                 let _ = std::fs::remove_file(&file);
             }
-            if let Some(dir) = file.parent() {
+            if downloaded && let Some(dir) = file.parent() {
                 remove_dir(dir);
+            }
+            if in_library {
+                (self.cfg.emit)("library-changed", json!({}));
             }
             Ok(json!({ "path": to }))
         }
@@ -854,6 +997,12 @@ mod mac {
                     st.pairing = Some(
                         json!({ "mode": "show", "code": v["code"], "expires_s": v["expires_s"] }),
                     );
+                    st.pair_file = v["text"].as_str().map(|t| {
+                        (
+                            t.to_owned(),
+                            v["name"].as_str().unwrap_or("simple-capture").to_owned(),
+                        )
+                    });
                     st.pair_error = None;
                     self.changed(&st);
                 }
@@ -1020,30 +1169,24 @@ mod mac {
                         }
                     }
                 }
-                "export" => {
-                    let dir = self.exports_dir().join(sc_core::ids::new_id());
-                    let to = dir.join(&name);
-                    let moved = std::fs::create_dir_all(&dir).and_then(|()| {
-                        std::fs::rename(&staged, &to)
-                            .or_else(|_| std::fs::copy(&staged, &to).map(|_| ()))
-                    });
-                    match moved {
-                        Ok(()) => {
-                            result["path"] = json!(to);
-                            result["name"] = json!(name);
-                            (
-                                json!({ "cmd": "received_done", "id": id, "name": name,
-                                    "already": false }),
-                                result,
-                            )
-                        }
-                        Err(e) => {
-                            remove_dir(&dir);
-                            let reply = failed(&mut result, "io", &format!("save {name}: {e}"));
-                            (reply, result)
-                        }
+                "export" => match crate::link::land_video(&staged, &self.cfg.library) {
+                    Ok((to, already)) => {
+                        (self.cfg.emit)("library-changed", json!({}));
+                        let landed = crate::link::file_name(&to);
+                        result["path"] = json!(to);
+                        result["name"] = json!(landed);
+                        result["already"] = json!(already);
+                        (
+                            json!({ "cmd": "received_done", "id": id, "name": landed,
+                                "already": already }),
+                            result,
+                        )
                     }
-                }
+                    Err(e) => {
+                        let reply = failed(&mut result, "io", &e);
+                        (reply, result)
+                    }
+                },
                 _ => {
                     let reply = failed(&mut result, "bad_request", "unknown kind");
                     (reply, result)
@@ -1103,13 +1246,22 @@ mod mac {
                         }
                     }
                 }
-                Op::PullExport { .. } => {
-                    r["path"] = v["path"].clone();
-                    r["name"] = json!(
-                        v["path"]
-                            .as_str()
-                            .map(|p| crate::link::file_name(Path::new(p)))
-                    );
+                Op::PullExport { dir, .. } => {
+                    let fetched = PathBuf::from(v["path"].as_str().unwrap_or(""));
+                    match crate::link::land_video(&fetched, &self.cfg.library) {
+                        Ok((to, already)) => {
+                            remove_dir(dir);
+                            (self.cfg.emit)("library-changed", json!({}));
+                            r["path"] = json!(to);
+                            r["name"] = json!(crate::link::file_name(&to));
+                            r["already"] = json!(already);
+                        }
+                        Err(e) => {
+                            tracing::warn!("link: a fetched video stays in the downloads: {e}");
+                            r["path"] = v["path"].clone();
+                            r["name"] = json!(crate::link::file_name(&fetched));
+                        }
+                    }
                 }
                 Op::Push { kind, .. } => {
                     clean_up(t, true);
@@ -1224,6 +1376,19 @@ impl crate::core::Core {
         self.link_request(parse(action, args)?)
     }
 
+    /// At launch: serves only when the person chose "Keep sharing while simple-capture is open"
+    /// before (ADR-078); otherwise nothing touches the network.
+    #[cfg(target_os = "macos")]
+    pub fn link_autostart(self: &std::sync::Arc<Self>) {
+        if !load_keep(&prefs_file(&self.data_dir)) {
+            return;
+        }
+        match self.link().autostart() {
+            Ok(_) => {}
+            Err(e) => tracing::warn!("keep sharing: {e}"),
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn link(self: &std::sync::Arc<Self>) -> &std::sync::Arc<Link> {
         self.link.get_or_init(|| {
@@ -1250,6 +1415,7 @@ impl crate::core::Core {
                     disk.upgrade()
                         .and_then(|core| core.platform.free_disk_bytes(p).ok())
                 }),
+                prefs: prefs_file(&self.data_dir),
             })
         })
     }
@@ -1264,6 +1430,15 @@ impl crate::core::Core {
             Request::PairCancel => link.pair_cancel(),
             Request::PairEnter { code } => link.pair_enter(&code),
             Request::Serve { on } => link.serve(on),
+            Request::Keep { on } => link.keep(on),
+            Request::ShareCode { at } => {
+                let (text, name) = link
+                    .pair_file()
+                    .ok_or("Show a code first; it has expired.")?;
+                let file =
+                    crate::document::write_pair_file(&cache_dir(&self.data_dir), &name, &text)?;
+                self.share_path(&file, &at)
+            }
             Request::Cancel => link.cancel(),
             Request::Projects { device } => link.projects(&device),
             Request::Exports { device } => link.exports(&device),
@@ -1399,7 +1574,8 @@ mod tests {
         );
         for a in ACTIONS {
             let full = json!({ "device": DEV, "project": "p", "export": "e.mp4", "kind": "export",
-                "path": std::env::temp_dir().join("x.mp4"), "on": true, "code": "7KQ4M-X2D9P" });
+                "path": std::env::temp_dir().join("x.mp4"), "on": true, "code": "7KQ4M-X2D9P",
+                "window": "library", "x": 1, "y": 2 });
             assert!(parse(a, &full).is_ok(), "{a}");
         }
     }
@@ -1467,6 +1643,48 @@ mod tests {
         assert_eq!(free_name(&dir, "Demo.mp4"), dir.join("Demo 3.mp4"));
         std::fs::write(dir.join("noext"), b"1").expect("write");
         assert_eq!(free_name(&dir, "noext"), dir.join("noext 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn videos_land_under_free_names_and_identical_ones_are_already_there() {
+        let dir = std::env::temp_dir().join(format!("sc-land-{}", sc_core::ids::new_id()));
+        let inbox = dir.join("in");
+        let lib = dir.join("Library");
+        std::fs::create_dir_all(&inbox).expect("dir");
+        let put = |name: &str, body: &[u8]| {
+            let p = inbox.join(name);
+            std::fs::write(&p, body).expect("write");
+            p
+        };
+        let (a, already) = land_video(&put("Clip.mov", b"one"), &lib).expect("land");
+        assert_eq!((a.clone(), already), (lib.join("Clip.mov"), false));
+        let src = put("Clip.mov", b"one");
+        assert_eq!(land_video(&src, &lib), Ok((lib.join("Clip.mov"), true)));
+        assert!(!src.exists(), "the duplicate is dropped");
+        assert_eq!(
+            land_video(&put("Clip.mov", b"two"), &lib),
+            Ok((lib.join("Clip 2.mov"), false))
+        );
+        assert_eq!(
+            land_video(&put("Clip.mov", b"two"), &lib),
+            Ok((lib.join("Clip 2.mov"), true))
+        );
+        assert_eq!(std::fs::read(lib.join("Clip.mov")).expect("kept"), b"one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keep_sharing_is_off_until_turned_on_and_remembered() {
+        let dir = std::env::temp_dir().join(format!("sc-prefs-{}", sc_core::ids::new_id()));
+        let prefs = prefs_file(&dir);
+        assert!(!load_keep(&prefs), "off when never chosen");
+        save_keep(&prefs, true).expect("save");
+        assert!(load_keep(&prefs));
+        save_keep(&prefs, false).expect("save");
+        assert!(!load_keep(&prefs));
+        std::fs::write(&prefs, b"not json").expect("junk");
+        assert!(!load_keep(&prefs), "off when unreadable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1656,6 +1874,7 @@ mod loopback {
                 let _ = crate::core::lock(&tx).send((ev.to_owned(), v));
             }),
             free_bytes: Box::new(|_| None),
+            prefs: dir.join("link-prefs.json"),
         });
 
         let opened = link.open().expect("open");
@@ -1727,21 +1946,42 @@ mod loopback {
             Err(crate::import::ALREADY_HERE.into())
         );
 
-        // Phone to Mac: an exported video, downloaded to the cache, then saved twice.
+        // Phone to Mac: an exported video lands in the Library folder (ADR-078); the same
+        // video again is already there; Save… moves it out, twice under free names.
         let exports = link.exports(&device).expect("exports");
         assert_eq!(exports["items"][0]["id"], "Demo.mp4");
+        link.pull_export(&device, "Demo.mp4").expect("pull export");
+        let got = result(&rx, "pull_export");
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!(got["already"], false);
+        assert_eq!(got["path"], json!(library.join("Demo.mp4")));
+        assert_eq!(
+            std::fs::read(library.join("Demo.mp4")).expect("in the Library folder"),
+            bytes(500_000, 3)
+        );
+        link.pull_export(&device, "Demo.mp4")
+            .expect("pull export again");
+        let again = result(&rx, "pull_export");
+        assert_eq!(again["already"], true, "{again}");
+        assert!(!library.join("Demo 2.mp4").exists(), "no duplicate");
+        assert!(
+            std::fs::read_dir(dir.join("cache/exports"))
+                .map(|d| d.count())
+                .unwrap_or(0)
+                == 0,
+            "nothing left in the downloads"
+        );
+        assert!(
+            link.save_export(&phone_exports.join("Demo.mp4"), &saved)
+                .is_err(),
+            "only videos another device sent"
+        );
         for want in ["Demo.mp4", "Demo 2.mp4"] {
-            link.pull_export(&device, "Demo.mp4").expect("pull export");
-            let got = result(&rx, "pull_export");
-            assert_eq!(got["ok"], true, "{got}");
-            assert_eq!(got["name"], "Demo.mp4");
-            let file = PathBuf::from(got["path"].as_str().expect("path"));
-            assert!(file.starts_with(dir.join("cache/exports")));
-            assert!(
-                link.save_export(&phone_exports.join("Demo.mp4"), &saved)
-                    .is_err(),
-                "only downloads"
-            );
+            if !library.join("Demo.mp4").exists() {
+                link.pull_export(&device, "Demo.mp4").expect("pull export");
+                result(&rx, "pull_export");
+            }
+            let file = library.join("Demo.mp4");
             let to = link.save_export(&file, &saved).expect("save");
             assert_eq!(to["path"], json!(saved.join(want)));
             assert_eq!(
@@ -1898,7 +2138,12 @@ mod loopback {
             .clone();
         assert_eq!(got["ok"], true, "{got}");
         let video = PathBuf::from(got["path"].as_str().expect("path"));
-        assert!(video.starts_with(dir.join("cache/exports")));
+        assert_eq!(
+            video,
+            library.join("Clip.mov"),
+            "received videos land in the Library folder"
+        );
+        assert_eq!(got["already"], false);
         assert_eq!(std::fs::read(&video).expect("video"), bytes(300_000, 4));
         wait(&other, "push_done");
         let _ = other.close(Duration::from_secs(1));
@@ -1925,6 +2170,22 @@ mod loopback {
                 .iter()
                 .any(|n| n == "link-progress")
         );
+
+        // ADR-078: "Keep sharing while simple-capture is open" outlives the sheet, is
+        // remembered, and stops everything when turned off with the sheet closed.
+        assert_eq!(link.state()["sharing"]["keep"], false);
+        link.keep(true).expect("keep sharing");
+        assert!(super::load_keep(&dir.join("link-prefs.json")));
+        next(&rx, "kept sharing", |ev, v| {
+            ev == "link-changed" && v["sharing"]["active"] == true && v["sharing"]["keep"] == true
+        });
+        link.close().expect("close the sheet");
+        let kept = link.state();
+        assert_eq!(kept["running"], true, "{kept}");
+        assert_eq!(kept["sharing"]["active"], true, "{kept}");
+        link.keep(false).expect("stop keeping");
+        assert!(!super::load_keep(&dir.join("link-prefs.json")));
+        assert_eq!(link.state()["running"], false);
 
         link.close().expect("close");
         let closed = link.state();
