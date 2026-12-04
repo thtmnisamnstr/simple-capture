@@ -62,6 +62,11 @@ final class FakePhone: @unchecked Sendable {
     let doneCalls = Locked<[String]>([])
     let closeReasons = Locked<[ByeReason?]>([])
     let connects = Locked(0)
+    /// Connections open now, and the most that were open at once.
+    let open = Locked(0)
+    let mostOpen = Locked(0)
+    /// How long `list` and `exports` take.
+    var listPause: Duration = .zero
 
     init(deviceID: String = "a1b2c3d4e5f60718293a4b5c6d7e8f90", name: String = "Test iPhone", key: Data = Data(repeating: 7, count: 32)) {
         hello = HelloOK(re: 1, deviceID: deviceID, deviceName: name, model: "iPhone18,1", app: "simple-capture 0.1.0")
@@ -75,7 +80,10 @@ struct FakeConnection: LinkConnection {
 
     var peer: HelloOK { get async { phone.hello } }
 
-    func list() async throws -> [ProjectSummary] { phone.projects }
+    func list() async throws -> [ProjectSummary] {
+        try await Task.sleep(for: phone.listPause)
+        return phone.projects
+    }
 
     func poster(project: String, rev: String?, sha256: String, to destination: URL) async throws {
         guard let d = phone.posters[project] else { throw LinkClientError.remote(.notFound, "no poster") }
@@ -106,7 +114,10 @@ struct FakeConnection: LinkConnection {
 
     func done(project: String, rev: String) async throws { phone.doneCalls.mutate { $0.append("\(project)@\(rev)") } }
 
-    func exports() async throws -> [ExportSummary] { phone.exports }
+    func exports() async throws -> [ExportSummary] {
+        try await Task.sleep(for: phone.listPause)
+        return phone.exports
+    }
 
     func pullExport(id: String, to folder: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> URL {
         guard let data = phone.exportFiles[id] else { throw LinkClientError.remote(.notFound, "no such export") }
@@ -127,7 +138,11 @@ struct FakeConnection: LinkConnection {
     }
 
     func close(reason: ByeReason?) async {
-        closed.mutate { $0 = true }
+        let first = closed.mutate { was in
+            defer { was = true }
+            return !was
+        }
+        if first { phone.open.mutate { $0 -= 1 } }
         phone.closeReasons.mutate { $0.append(reason) }
     }
 }
@@ -165,6 +180,11 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
         guard let phone = phones.get[Self.port(endpoint)] else { throw LinkClientError.transport(.connectFailed("refused")) }
         phone.connects.mutate { $0 += 1 }
         guard phone.key == key else { throw LinkClientError.transport(.connectFailed("-9820: bad MAC")) }
+        let now = phone.open.mutate { n in
+            n += 1
+            return n
+        }
+        phone.mostOpen.mutate { $0 = max($0, now) }
         return FakeConnection(phone: phone)
     }
 

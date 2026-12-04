@@ -368,18 +368,111 @@ final class LoopbackTests: XCTestCase {
         await server.stop()
     }
 
-    func testSecondConnectionIsBusy() async throws {
-        let (server, port, _) = try await Fixture.server(DirectoryProjectProvider(root: root))
-        let first = try await Fixture.connect(port)
+    /// ADR-082: up to `maxSessions` connections are served at once; one more is answered `busy`.
+    /// `connected` comes with the first and `disconnected` after the last.
+    func testSeveralConnectionsAtOnceAndOneTooManyIsBusy() async throws {
+        let (server, port, log) = try await Fixture.server(DirectoryProjectProvider(root: root), maxSessions: 4)
+        var once = Fixture.options
+        once.busyRetries = []
+        var clients: [LinkClient] = []
+        for _ in 0..<4 { clients.append(try await Fixture.connect(port, options: once)) }
         do {
-            _ = try await Fixture.connect(port)
-            XCTFail("one connection at a time")
+            _ = try await Fixture.connect(port, options: once)
+            XCTFail("a fifth connection is one too many")
         } catch LinkClientError.remote(let code, _) {
             XCTAssertEqual(code, .busy)
         }
-        let got = try await first.list().count
-        XCTAssertEqual(got, 3)
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for c in clients { group.addTask { try await c.list().count } }
+            for try await n in group { XCTAssertEqual(n, 3) }
+        }
+        for c in clients.dropLast() { await c.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        var drops = await log.count { $0 == .disconnected }
+        XCTAssertEqual(drops, 0, "one connection is still open")
+        await clients.last?.close()
+        try await log.wait { $0 == .disconnected }
+        drops = await log.count { $0 == .disconnected }
+        let connects = await log.count { $0 == .connected }
+        XCTAssertEqual([connects, drops], [1, 1])
+        await server.stop()
+    }
+
+    /// ADR-082: a `busy` answer is tried again after short pauses, so a connection that frees up
+    /// meanwhile is taken; without retries left the caller hears `busy`.
+    func testConnectTriesABusyDeviceAgain() async throws {
+        let (server, port, _) = try await Fixture.server(DirectoryProjectProvider(root: root), maxSessions: 1)
+        let first = try await Fixture.connect(port)
+        var quick = Fixture.options
+        quick.busyRetries = [.milliseconds(100), .milliseconds(200), .milliseconds(400)]
+        let retrying = quick
+        let waiting = Task { try await Fixture.connect(port, options: retrying) }
+        try await Task.sleep(for: .milliseconds(150))
         await first.close()
+        let second = try await waiting.value
+        let got = try await second.list().count
+        XCTAssertEqual(got, 3)
+
+        quick.busyRetries = [.milliseconds(50), .milliseconds(50)]
+        let started = ContinuousClock.now
+        do {
+            _ = try await Fixture.connect(port, options: quick)
+            XCTFail("still busy after every retry")
+        } catch LinkClientError.remote(let code, _) {
+            XCTAssertEqual(code, .busy)
+        }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(100))
+        await second.close()
+        await server.stop()
+    }
+
+    /// ADR-082: one transfer per project. Another device asking for the same project's files is
+    /// told `busy` until the first says `done`; the same device on a new connection takes over
+    /// (its old connection is dead) and the old connection is closed.
+    func testOneTransferPerProject() async throws {
+        let (server, port, _) = try await Fixture.server(DirectoryProjectProvider(root: root))
+        func device(_ id: String) -> LinkClient.Options {
+            var o = Fixture.options
+            o.identity = DeviceInfo(deviceID: id, deviceName: "Mac \(id.prefix(4))", model: "Mac15,3", app: "tests", role: LinkConstants.roleMac)
+            return o
+        }
+        let adaID = "aaaa0000000000000000000000000001"
+        let ada = try await Fixture.connect(port, options: device(adaID))
+        let bob = try await Fixture.connect(port, options: device("bbbb0000000000000000000000000002"))
+        let out = try Fixture.tempDir("sclink-out")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let m = try await ada.manifest(project: "p1")
+        try await ada.get(project: "p1", rev: m.rev, path: "tracks/mic.m4a", to: out.appendingPathComponent("a-mic"))
+
+        do {
+            try await bob.get(project: "p1", rev: m.rev, path: "tracks/mic.m4a", to: out.appendingPathComponent("b-mic"))
+            XCTFail("another device is copying p1")
+        } catch LinkClientError.remote(let code, _) {
+            XCTAssertEqual(code, .busy)
+        }
+        let poster = try await bob.list().first { $0.id == "p1" }?.poster
+        try await bob.get(
+            project: "p1", rev: m.rev, path: LinkConstants.posterPath, to: out.appendingPathComponent("b-poster"),
+            expectedSHA256: poster?.sha256)
+
+        let adaAgain = try await Fixture.connect(port, options: device(adaID))
+        try await adaAgain.get(project: "p1", rev: m.rev, path: "tracks/mic.m4a", to: out.appendingPathComponent("a2-mic"))
+        do {
+            try await ada.ping()
+            XCTFail("the connection Ada replaced is closed")
+        } catch {}
+        do {
+            try await bob.get(project: "p1", rev: m.rev, path: "tracks/mic.m4a", to: out.appendingPathComponent("b-mic"))
+            XCTFail("Ada is still copying p1")
+        } catch LinkClientError.remote(let code, _) {
+            XCTAssertEqual(code, .busy)
+        }
+
+        try await adaAgain.done(project: "p1", rev: m.rev)
+        try await bob.get(project: "p1", rev: m.rev, path: "tracks/mic.m4a", to: out.appendingPathComponent("b-mic"))
+        XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("b-mic")), mic)
+        await adaAgain.close()
+        await bob.close()
         await server.stop()
     }
 

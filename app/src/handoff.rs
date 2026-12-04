@@ -147,6 +147,27 @@ pub fn not_paired_message(device_name: &str) -> String {
     format!("Pair {device_name} in Your Devices to continue its projects here.")
 }
 
+/// ADR-082: the sender is not sharing, or cannot be reached.
+pub fn unreachable_message(device_name: &str) -> String {
+    format!("Open simple-capture on {device_name} and turn on Your Devices, then try again.")
+}
+
+/// Why a Handoff copy did not land.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullError {
+    /// The sender is not on the network, not sharing, or stayed in the background.
+    Unreachable,
+    Failed(String),
+}
+
+/// A failed copy's code (`pull_failed`) and message as a [`PullError`].
+pub fn pull_error(code: &str, message: String) -> PullError {
+    match code {
+        "offline" | "background" => PullError::Unreachable,
+        _ => PullError::Failed(message),
+    }
+}
+
 type Preference = (u8, bool, std::cmp::Reverse<String>);
 
 /// The project with this `project_id`, else a copy made from it (`imported_from.project_id`);
@@ -190,7 +211,7 @@ pub trait Continuation {
     fn paired(&self, device_id: &str) -> Result<bool, String>;
     /// Copies the project from the sender with the device link, showing progress, and returns
     /// the landed folder.
-    fn pull(&self, act: &Activity) -> Result<PathBuf, String>;
+    fn pull(&self, act: &Activity) -> Result<PathBuf, PullError>;
     fn open(&self, dir: &Path) -> Result<(), String>;
     fn tell(&self, message: &str);
 }
@@ -218,12 +239,17 @@ pub fn continue_activity(act: &Activity, env: &dyn Continuation) -> Outcome {
     match env.paired(&act.device_id) {
         Ok(true) => match env.pull(act) {
             Ok(dir) => open(dir, true),
-            Err(e) if e == crate::import::ALREADY_HERE => match env.local(act) {
+            Err(PullError::Failed(e)) if e == crate::import::ALREADY_HERE => match env.local(act) {
                 Some(dir) => open(dir, false),
                 None => Outcome::Failed(e),
             },
+            Err(PullError::Unreachable) => {
+                let m = unreachable_message(&act.device_name);
+                env.tell(&m);
+                Outcome::Failed(m)
+            }
             // Your Devices already shows the failed copy with Try Again.
-            Err(e) => Outcome::Failed(e),
+            Err(PullError::Failed(e)) => Outcome::Failed(e),
         },
         Ok(false) => {
             env.tell(&not_paired_message(&act.device_name));
@@ -260,7 +286,7 @@ mod mac {
     use serde_json::json;
     use tauri::Manager;
 
-    use super::{Activity, Continuation};
+    use super::{Activity, Continuation, PullError};
     use crate::core::{Core, lock};
 
     const PAIRED_WAIT: Duration = Duration::from_secs(10);
@@ -312,7 +338,7 @@ mod mac {
             self.0.link().paired(device_id, PAIRED_WAIT)
         }
 
-        fn pull(&self, act: &Activity) -> Result<PathBuf, String> {
+        fn pull(&self, act: &Activity) -> Result<PathBuf, PullError> {
             if let Err(e) = self.0.show_window("library", true) {
                 tracing::warn!("show the Library: {e}");
             }
@@ -320,9 +346,10 @@ mod mac {
             let link = self.0.link();
             if let Err(e) = link.pull_as(&act.device_id, &act.project_id, Some(&act.title)) {
                 self.tell(&e);
-                return Err(e);
+                return Err(PullError::Failed(e));
             }
             link.wait_pull(&act.project_id)
+                .map_err(|(code, message)| super::pull_error(&code, message))
         }
 
         fn open(&self, dir: &Path) -> Result<(), String> {
@@ -664,7 +691,7 @@ mod tests {
     struct Fake {
         local: RefCell<Vec<Option<PathBuf>>>,
         paired: Result<bool, String>,
-        pull: Result<PathBuf, String>,
+        pull: Result<PathBuf, PullError>,
         log: RefCell<Vec<String>>,
     }
 
@@ -673,7 +700,9 @@ mod tests {
             Fake {
                 local: RefCell::new(vec![local.map(PathBuf::from)]),
                 paired: paired.map_err(str::to_owned),
-                pull: pull.map(PathBuf::from).map_err(str::to_owned),
+                pull: pull
+                    .map(PathBuf::from)
+                    .map_err(|e| PullError::Failed(e.to_owned())),
                 log: RefCell::new(Vec::new()),
             }
         }
@@ -699,7 +728,7 @@ mod tests {
             self.paired.clone()
         }
 
-        fn pull(&self, act: &Activity) -> Result<PathBuf, String> {
+        fn pull(&self, act: &Activity) -> Result<PathBuf, PullError> {
             self.log
                 .borrow_mut()
                 .push(format!("pull {} {}", act.device_id, act.project_id));
@@ -765,6 +794,28 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("open") || l.starts_with("tell")),
             "Your Devices shows the failed copy itself"
+        );
+
+        let mut f = Fake::new(None, Ok(true), Ok("/lib/x.sc"));
+        f.pull = Err(pull_error(
+            "offline",
+            "My iPhone is not on the network".into(),
+        ));
+        assert_eq!(
+            continue_activity(&phone_activity(), &f),
+            Outcome::Failed(
+                "Open simple-capture on My iPhone and turn on Your Devices, then try again.".into()
+            )
+        );
+        assert_eq!(
+            f.log().last().map(String::as_str),
+            Some("tell Open simple-capture on My iPhone and turn on Your Devices, then try again."),
+            "ADR-082: an unreachable sender gets a message saying what to do"
+        );
+        assert_eq!(pull_error("background", "x".into()), PullError::Unreachable);
+        assert_eq!(
+            pull_error("busy", "x".into()),
+            PullError::Failed("x".into())
         );
 
         let f = Fake::new(None, Ok(true), Err(crate::import::ALREADY_HERE));
