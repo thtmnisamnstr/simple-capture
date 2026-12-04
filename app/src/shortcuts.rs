@@ -8,13 +8,15 @@ use serde_json::{Value, json};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::core::{Core, Reply};
+use crate::dto::SourceSpecDto;
 
 /// Action id, what it does, default keys.
-pub const ACTIONS: [(&str, &str, &str); 5] = [
+pub const ACTIONS: [(&str, &str, &str); 6] = [
     ("record", "Start or stop recording", "Alt+Shift+KeyR"),
     ("pause", "Pause or resume", "Alt+Shift+KeyP"),
     ("switch", "Switch source", "Alt+Shift+KeyS"),
     ("camera", "Show or hide the camera", "Alt+Shift+KeyC"),
+    ("mark", "Add a marker", "Alt+Shift+KeyM"),
     ("open", "Open the recorder", "Alt+Shift+KeyO"),
 ];
 
@@ -25,15 +27,127 @@ pub fn defaults() -> BTreeMap<String, String> {
         .collect()
 }
 
-fn run(core: &Arc<Core>, action: &str) -> Reply {
-    match action {
-        "record" => core.start_stop(),
-        "pause" => core.toggle_pause(),
-        "switch" => core.hotkey_switch(),
-        "camera" => core.toggle_camera(),
-        "open" => core.show_window("panel", true).map(|_| Value::Null),
-        other => Err(format!("unknown shortcut action {other:?}")),
+/// What a global shortcut or a paired device asks the recorder to do. Both go through
+/// [`dispatch`], so the two can't drift apart.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Action {
+    /// Start, stop, or cancel the countdown.
+    Record,
+    /// Pause or resume.
+    Pause,
+    /// `None` opens the on-screen picker; a source switches the recording to it.
+    Switch(Option<SourceSpecDto>),
+    /// Show or hide the camera from now on.
+    Camera,
+    /// Flag this moment of the recording; `source` is the paired device that asked.
+    Mark {
+        label: Option<String>,
+        source: Option<String>,
+    },
+    Open,
+}
+
+impl Action {
+    /// The action a shortcut id in [`ACTIONS`] runs.
+    pub(crate) fn of_shortcut(id: &str) -> Option<Action> {
+        Some(match id {
+            "record" => Action::Record,
+            "pause" => Action::Pause,
+            "switch" => Action::Switch(None),
+            "camera" => Action::Camera,
+            "mark" => Action::Mark {
+                label: None,
+                source: None,
+            },
+            "open" => Action::Open,
+            _ => return None,
+        })
     }
+}
+
+/// Why [`dispatch`] did not run an action.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Refused {
+    /// The recorder is no longer in the phase the caller saw, so a repeated press can't toggle
+    /// twice.
+    Changed {
+        now: &'static str,
+    },
+    Failed(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Changed { now } => write!(f, "the recorder is {now} now"),
+            Refused::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The recorder calls an [`Action`] makes. [`Core`] is the real one; tests log the calls.
+pub(crate) trait Controls {
+    /// `idle`, `countdown`, `recording`, `paused` or `stopping`.
+    fn phase_name(&self) -> &'static str;
+    fn start_stop(&self) -> Reply;
+    fn toggle_pause(&self) -> Reply;
+    fn pick_source(&self) -> Reply;
+    fn switch_to(&self, source: SourceSpecDto) -> Reply;
+    fn toggle_camera(&self) -> Reply;
+    fn mark(&self, label: Option<String>, source: Option<String>) -> Reply;
+    fn open_recorder(&self) -> Reply;
+}
+
+impl Controls for Arc<Core> {
+    fn phase_name(&self) -> &'static str {
+        self.recorder_phase()
+    }
+    fn start_stop(&self) -> Reply {
+        Core::start_stop(self)
+    }
+    fn toggle_pause(&self) -> Reply {
+        Core::toggle_pause(self)
+    }
+    fn pick_source(&self) -> Reply {
+        self.hotkey_switch()
+    }
+    fn switch_to(&self, source: SourceSpecDto) -> Reply {
+        self.switch_source(source)
+    }
+    fn toggle_camera(&self) -> Reply {
+        Core::toggle_camera(self)
+    }
+    fn mark(&self, label: Option<String>, source: Option<String>) -> Reply {
+        Core::mark(self, label, source)
+    }
+    fn open_recorder(&self) -> Reply {
+        self.show_window("panel", true).map(|_| Value::Null)
+    }
+}
+
+/// Runs `action`. With `expect`, refuses with [`Refused::Changed`] unless the recorder is in
+/// that phase (`recording` also matches a source switch in progress).
+pub(crate) fn dispatch(
+    c: &impl Controls,
+    action: &Action,
+    expect: Option<&str>,
+) -> Result<Value, Refused> {
+    if let Some(want) = expect {
+        let now = c.phase_name();
+        if want != now {
+            return Err(Refused::Changed { now });
+        }
+    }
+    match action {
+        Action::Record => c.start_stop(),
+        Action::Pause => c.toggle_pause(),
+        Action::Switch(None) => c.pick_source(),
+        Action::Switch(Some(s)) => c.switch_to(s.clone()),
+        Action::Camera => c.toggle_camera(),
+        Action::Mark { label, source } => c.mark(label.clone(), source.clone()),
+        Action::Open => c.open_recorder(),
+    }
+    .map_err(Refused::Failed)
 }
 
 /// The keys each action has after `want` is applied to `current`: unknown actions are dropped,
@@ -103,7 +217,10 @@ impl Core {
                 if ev.state == ShortcutState::Pressed {
                     let c = c.clone();
                     std::thread::spawn(move || {
-                        if let Err(e) = run(&c, id) {
+                        let Some(action) = Action::of_shortcut(id) else {
+                            return;
+                        };
+                        if let Err(e) = dispatch(&c, &action, None) {
                             tracing::warn!("shortcut {id}: {e}");
                         }
                     });
@@ -200,5 +317,148 @@ mod tests {
         assert_eq!(out["pause"], "");
         assert_eq!(out["switch"], "Alt+Shift+KeyS");
         assert!(!out.contains_key("old"));
+        assert_eq!(out["mark"], "Alt+Shift+KeyM");
+    }
+
+    /// Logs every recorder call instead of making it.
+    struct Fake {
+        phase: &'static str,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(phase: &'static str) -> Fake {
+            Fake {
+                phase,
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+        fn log(&self, call: String) -> Reply {
+            self.calls.lock().expect("calls").push(call);
+            Ok(Value::Null)
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl Controls for Fake {
+        fn phase_name(&self) -> &'static str {
+            self.phase
+        }
+        fn start_stop(&self) -> Reply {
+            self.log("start_stop".into())
+        }
+        fn toggle_pause(&self) -> Reply {
+            self.log("toggle_pause".into())
+        }
+        fn pick_source(&self) -> Reply {
+            self.log("pick_source".into())
+        }
+        fn switch_to(&self, source: SourceSpecDto) -> Reply {
+            self.log(format!("switch_to {source:?}"))
+        }
+        fn toggle_camera(&self) -> Reply {
+            self.log("toggle_camera".into())
+        }
+        fn mark(&self, label: Option<String>, source: Option<String>) -> Reply {
+            self.log(format!("mark {label:?} {source:?}"))
+        }
+        fn open_recorder(&self) -> Reply {
+            self.log("open_recorder".into())
+        }
+    }
+
+    #[test]
+    fn every_shortcut_runs_its_recorder_call() {
+        let fake = Fake::new("recording");
+        for (id, _, _) in ACTIONS {
+            let a = Action::of_shortcut(id).expect("every shortcut has an action");
+            dispatch(&fake, &a, None).expect("runs");
+        }
+        assert_eq!(
+            fake.calls(),
+            [
+                "start_stop",
+                "toggle_pause",
+                "pick_source",
+                "toggle_camera",
+                "mark None None",
+                "open_recorder"
+            ]
+        );
+        assert_eq!(Action::of_shortcut("nope"), None);
+    }
+
+    #[test]
+    fn a_wrong_expected_phase_is_refused_without_a_call() {
+        let fake = Fake::new("paused");
+        assert_eq!(
+            dispatch(&fake, &Action::Pause, Some("recording")),
+            Err(Refused::Changed { now: "paused" })
+        );
+        assert!(fake.calls().is_empty(), "nothing ran: {:?}", fake.calls());
+        dispatch(&fake, &Action::Pause, Some("paused")).expect("right phase runs");
+        let display = SourceSpecDto::Display {
+            display_id: "1".into(),
+        };
+        dispatch(&fake, &Action::Switch(Some(display)), None).expect("switch");
+        dispatch(
+            &fake,
+            &Action::Mark {
+                label: Some("Intro".into()),
+                source: Some("phone-1".into()),
+            },
+            None,
+        )
+        .expect("mark");
+        assert_eq!(
+            fake.calls(),
+            [
+                "toggle_pause",
+                "switch_to Display { display_id: \"1\" }",
+                "mark Some(\"Intro\") Some(\"phone-1\")"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_call_is_reported() {
+        struct Broken;
+        impl Controls for Broken {
+            fn phase_name(&self) -> &'static str {
+                "idle"
+            }
+            fn start_stop(&self) -> Reply {
+                Err("no source".into())
+            }
+            fn toggle_pause(&self) -> Reply {
+                Err("not recording".into())
+            }
+            fn pick_source(&self) -> Reply {
+                Ok(Value::Null)
+            }
+            fn switch_to(&self, _: SourceSpecDto) -> Reply {
+                Ok(Value::Null)
+            }
+            fn toggle_camera(&self) -> Reply {
+                Ok(Value::Null)
+            }
+            fn mark(&self, _: Option<String>, _: Option<String>) -> Reply {
+                Err("not recording".into())
+            }
+            fn open_recorder(&self) -> Reply {
+                Ok(Value::Null)
+            }
+        }
+        let e = dispatch(&Broken, &Action::Record, Some("idle")).expect_err("fails");
+        assert_eq!(e, Refused::Failed("no source".into()));
+        assert_eq!(e.to_string(), "no source");
+        assert_eq!(
+            dispatch(&Broken, &Action::Pause, Some("recording"))
+                .expect_err("changed")
+                .to_string(),
+            "the recorder is idle now"
+        );
     }
 }

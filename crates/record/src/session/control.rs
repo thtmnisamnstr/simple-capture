@@ -13,7 +13,7 @@ use sc_core::journal::{
     DeviceChange, DeviceKindJ, JournalEvent, JournalWriter, StopReason, SwitchNext,
 };
 use sc_core::project::{
-    AudioInfo, AudioMixEntry, CameraKey, ColorInfo, DeviceInfo, Easing, EndReason, Extra,
+    AudioInfo, AudioMixEntry, CameraKey, ColorInfo, DeviceInfo, Easing, EndReason, Extra, Marker,
     PauseRecord, ProjectState, ProjectV1, ScreenSegment, StartReason, Track, TrackHealth,
     TrackKind, Via, VideoInfo, copy_background_asset,
 };
@@ -118,6 +118,7 @@ struct Control {
     finished: Option<std::result::Result<StopSummary, String>>,
     camera_keys: Vec<CameraKey>,
     pauses: Vec<(i64, Option<i64>)>,
+    markers: Vec<Marker>,
     pending_keys: Vec<CameraKey>,
     pending_since: Option<Instant>,
 }
@@ -394,6 +395,7 @@ pub(crate) fn start(
         finished: None,
         camera_keys: Vec::new(),
         pauses: Vec::new(),
+        markers: Vec::new(),
         pending_keys: Vec::new(),
         pending_since: None,
     };
@@ -935,6 +937,19 @@ impl Control {
                     self.on_camera_key(k, sent);
                 }
             }
+            Ctl::Mark {
+                label,
+                source,
+                sent,
+                reply,
+            } => {
+                let r = if self.live() {
+                    Ok(self.on_mark(label, source, sent))
+                } else {
+                    Err(Error::State("the recording has ended".into()))
+                };
+                let _ = reply.send(r);
+            }
             Ctl::DiskStop(free) => {
                 if self.live() {
                     self.log(
@@ -946,6 +961,31 @@ impl Control {
             }
         }
         false
+    }
+
+    /// Places a marker at the recording time it was sent at, or at the start of the pause it
+    /// was sent in, and journals it.
+    fn on_mark(&mut self, label: Option<String>, source: Option<String>, sent_host: i64) -> Marker {
+        let at = match self.pauses.last() {
+            Some((a, None)) => (*a).min(sent_host),
+            _ => sent_host,
+        };
+        let m = Marker {
+            id: format!("m{}", self.markers.len() + 1),
+            t_rec_ns: (at - self.sh.start_host()).max(0),
+            label: label.filter(|l| !l.trim().is_empty()),
+            source_device_id: source,
+            extra: Extra::new(),
+        };
+        self.journal(JournalEvent::Mark {
+            host_ns: sent_host,
+            id: m.id.clone(),
+            t_rec_ns: m.t_rec_ns,
+            label: m.label.clone(),
+            source: m.source_device_id.clone(),
+        });
+        self.markers.push(m.clone());
+        m
     }
 
     fn on_camera_key(&mut self, mut k: CameraKey, sent_host: i64) {
@@ -1689,6 +1729,11 @@ impl Control {
         let pauses_rec: Vec<(i64, i64)> =
             pauses.iter().map(|(a, b)| (a - start, b - start)).collect();
         p.edl = sc_core::edit::edl_between_pauses(duration, &pauses_rec);
+        p.recording.markers = std::mem::take(&mut self.markers);
+        for m in &mut p.recording.markers {
+            m.t_rec_ns = m.t_rec_ns.min(duration);
+        }
+        p.recording.markers.sort_by_key(|m| m.t_rec_ns);
         let saved = self.project.save(&self.sh.dir);
         self.lock.take();
         let result = match saved {
