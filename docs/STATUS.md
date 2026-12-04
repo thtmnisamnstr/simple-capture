@@ -42,8 +42,8 @@ runs it, and work that depends on a gate is marked provisional.
 - [x] D6.5 Manual test script (`companion/d6`): `docs/MANUAL_TEST.md` §10i, DL0 to DL12 as the plan lists, DL13 to DL15 (send a project, send a video, fetch a phone video) and PH0 to PH4 (with a manual copy on Windows or Linux)
 - [x] D7.1 Captions core: `crates/core/src/captions.rs` (G.7); `cargo test --locked -p simple-capture-core captions` 13 passed (cuts, a split through a word changes nothing, 2x and 0.5x speed, duplicated and reordered clips, hidden and muted clips, unlinked mic, sentence/pause/32-char/4 s breaks, 300 ms minimum, no overlaps over 400 dense words, stable fingerprint, marker round trips); clippy -D warnings; ios-check ok; ADR-062
 - [ ] D7.2 Speech in the helper. Library half done: `SCSpeech.Transcriber` (SpeechAnalyzer, word time ranges, AssetInventory status and explicit download, `Recognizer` protocol, `locales()`); `swift test --filter SCSpeechTests` passes with a fake recognizer (8 tests); builds for macOS 14 and generic iOS; ADR-063. Helper half done (`companion/d7-2-helper`): `sc-companion transcribe` and `locales` through `SCCompanion.SpeechCommands`, `unsupported` before macOS 26; `swift test --package-path apple/SimpleCaptureKit` 85 passed (5 `SpeechCommandsTests` with a fake recognizer, 1 new SCSpeech test); `locales.installed` now follows the model status (ADR-073). Still open: the by-hand recognition run on a `say` WAV. On this Mac the en-US model is listed by `installedLocales` but not reserved for the helper (AssetInventory status `supported`), so the run prints `model_not_installed`; it needs the owner to approve the AssetInventory download (owner steps under the gate table)
-- [ ] D7.3 Editor
-- [ ] D7.4 Docs
+- [x] D7.3 Editor (`companion/d7-3`, ADR-079): `app/src/captions.rs` with `captions_status`, `captions_locales`, `captions_download`, `captions_generate` (`thumbs/speech-<track>.wav` 16 kHz mono 16-bit from mic, else device_audio, else system_audio; `sc-companion transcribe`; cache `thumbs/transcript-v1-<track>-<locale>.json`; WAV deleted; `captions-progress`/`captions-ready`), `captions_apply` (one undo step), `captions_remove`; `{"available": false}` off the Mac; helper `download --locale L` (ADR-079); `CaptionsPanel.svelte` beside Remove Silences… (Mac only). Verified: `cargo test --locked -p simple-capture-app captions::` 7 passed with `SC_CAPTIONS_FAKE` (generate, apply, undo restores the previous document in one step, edited caption keeps `caption`, remove, regenerate after a cut from the cache, WAV format, phone-made captions read as captioned); `swift test --package-path apple/SimpleCaptureKit --filter SpeechCommandsTests` 7 passed; `pnpm --dir ui test` (mock flow) and `pnpm --dir ui check` pass; `just ci-local-fast`. A real speech-model run is Gate D7
+- [x] D7.4 Docs (`companion/d7-3`): `docs/MANUAL_TEST.md` §10j Captions CP0 to CP8; README feature line and platform-table row; `docs/PRIVACY.md` Captions paragraph (macOS may download a speech model from Apple; audio is never sent). The D6.4 network wording is untouched
 - [ ] D8.1 Release support
 - [ ] D9.1 iCloud outbox (optional)
 - [x] Owner request 2026-12-03, Copy to Mac both ways (`companion/link-push`, ADR-074, extends G.5/G.6): features `exports` and `push` in SCLink (`ExportProvider`, `LinkReceiver`, `StagingInbox`, `LinkClient.exports/pullExport/push`), `sc-companion` `exports`/`pull_export`/`push`, `sc-link-fixture --exports`; `swift test --package-path apple/SimpleCaptureKit` 105 passed (20 new, loopback only) and `cargo test --locked -p simple-capture-helpers --test companion_link` 2 passed against the built helpers
@@ -110,6 +110,12 @@ stopped before any download.
    and paste both outputs into that pull request.
 
 Afterwards: `cd ../.. && git worktree remove --force .worktrees/spike-d3`.
+
+**Gate D7 owner steps** (after `companion/d7-3` merges, on macOS 26): `scripts/local-bundle.sh`,
+open the bundle, then run `docs/MANUAL_TEST.md` §10j CP0 to CP8. CP1 is the first time the app
+asks macOS for a speech model (Download from Apple); CP2 is the first real recognition run. If
+CP2 says the model is not on this Mac right after CP1 succeeded, the reservation made by
+`sc-companion download` did not carry over to `transcribe`: note it under Questions.
 
 Engine pins for the iOS repo (merge SHAs on `main`):
 

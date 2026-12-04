@@ -2938,3 +2938,65 @@ they are not a substitute for an M1 run.
 - **Consequences:** The iOS repo already uses this vocabulary and writes `.scpair` files.
   `MANUAL_TEST.md` DL28 to DL33 cover the owner's checks. Videos already in the cache from
   earlier builds stay there with Save… until swept.
+
+## ADR-079: Captions in the Mac editor: details the plan leaves open
+
+- **Status:** Accepted (2026-12-03, docs/IOS_PLAN.md D7.3 and D7.4; the integrator renumbers this
+  entry if another branch takes the number first). Provisional until ★ Gate D7. Extends G.6 with
+  one helper command; replaces nothing in the plan.
+- **Context:** D7.3 names `captions_status`, `captions_generate` (events `captions-progress`,
+  `captions-ready`), `captions_apply` and `captions_remove`, and a panel with "Download from
+  Apple". ADR-073 left the download without a helper command (G.6 names only `transcribe` and
+  `locales`), and the plan does not say how the panel learns the languages, whether Generate also
+  places the captions, which caption look the Mac uses, or how `SC_CAPTIONS_FAKE` is honoured.
+- **Evidence:** `cargo test --locked -p simple-capture-app captions::` (7 tests on all three OSes,
+  synthetic `.sctrk` mic and `SC_CAPTIONS_FAKE` through `Recognizer::choose`: generate writes and
+  deletes `thumbs/speech-mic.wav` and caches `thumbs/transcript-v1-mic-en-US.json`, apply makes two
+  captions, two applies undo in two steps back to the previous document, an edited caption keeps
+  its `caption` key, remove and its undo, a cut offers Regenerate and the cache re-places without
+  a recognizer, the WAV is 16 kHz mono 16-bit integer PCM in recording time, a phone-made caption
+  reads as captioned); `swift test --package-path apple/SimpleCaptureKit` (`download` with a fake
+  recognizer: progress lines, installs once, then `transcribe` works; failures);
+  `pnpm --dir ui test` (mock: download, generate, apply, edit keeps the key, regenerate from the
+  saved transcript, remove; wording; the button is Mac-only and the download has one caller).
+- **Decision:**
+  - **Helper:** `sc-companion download --locale L` runs `Transcriber.download` (AssetInventory
+    reservation and installation request), prints `{"progress":F}` lines (0 to 1), and ends with
+    `{"ok":true,"locale","installed"}` or the ADR-073 failure line. The app runs it only from
+    `captions_download`, which only the panel's Download from Apple button calls.
+  - **Actions** (`editor` command): the plan's four plus `captions_locales` (runs
+    `sc-companion locales`: `{"supported":true,"locales":[{"id","installed"}]}`, or
+    `{"supported":false,"message":"Captions need macOS 26 or later."}` when the helper answers
+    `unsupported`) and `captions_download{locale}`. `captions_generate{locale,track?}` writes the
+    WAV (every track of the chosen kind mixed, recording time 0 to the recording's length),
+    runs `transcribe` with `--out thumbs/transcript-v1-<track>-<locale>.json.part`, validates and
+    caches the transcript under the locale the helper returns, deletes the WAV and the part file
+    (on failure too), and answers like its `captions-ready` event
+    (`{"kind":"generate","ok","locale","track","words"}` or `ok:false` with `error`); it does not
+    change the document. The panel then calls `captions_apply{locale,track}`, which places the
+    cached transcript (one sealed `History` commit) and emits `editor-doc`. Regenerate is
+    `captions_apply` when a transcript for the language is cached, else Generate.
+    `captions-progress` carries `{"stage":"reading"|"recognizing"|"downloading","fraction"?}`.
+    One recognition or download runs at a time. Off the Mac every `captions_*` action answers
+    `{"available": false}` and the editor shows no Captions… button.
+  - **Look:** the same as the iPhone and iPad app (sc-mobile `captions.rs`): Inter 700 at 60 px
+    (1080p), white on per-line 60 % black boxes, centre at (0.5, 0.86), the `words`
+    in-animation timed so the last word appears when it is said.
+  - **Test hook:** `SC_CAPTIONS_FAKE=<transcript.json>` is read in debug builds only; release
+    builds always use the helper. With it, `locales` lists the file's locale as installed,
+    `download` succeeds at once, and `transcribe` returns the file's words under the requested
+    locale.
+  - **Panel** (`CaptionsPanel.svelte`, beside Remove Silences…): the iPhone app's wording with
+    "this Mac" for "this device"; language names from `Intl.DisplayNames`; the default language is
+    the stored captions' language, else the Mac's, else the same language in another region,
+    else en-US.
+- **Alternatives:** Generate placing the captions itself (the plan lists `captions_apply`
+  separately, and placing after recognition finishes uses the clips as they are then); a
+  long-running helper process for speech (the one-shot commands of ADR-073 suffice); downloading
+  inside `transcribe` (trap 32 forbids it); writing the WAV to the app container instead of the
+  project's `thumbs` (G.7 names `thumbs`, and projects live in `~/Movies`, which the helper's
+  inherited sandbox reaches).
+- **Consequences:** Whether a model reserved by `sc-companion download` stays reserved for later
+  `transcribe` runs of the same signed bundle is shown only by the owner's Gate D7 (CP1, CP2), on
+  macOS 26 with the real model; the agent never downloads a model. PRIVACY gains a Captions
+  paragraph; its network wording (D6.4) is unchanged.

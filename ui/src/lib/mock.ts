@@ -728,7 +728,116 @@ function setPlaying(on: boolean) {
 }
 let mockRevision = 3;
 
+const captionsMock = {
+  installed: new Set(['en-US']),
+  cached: new Set<string>(),
+  busy: false,
+};
+const MOCK_WORDS: [number, number, string][] = [
+  [0.4, 0.8, 'Hi,'],
+  [0.85, 1.2, 'this'],
+  [1.25, 1.5, 'is'],
+  [1.55, 1.9, 'the'],
+  [1.95, 2.4, 'demo.'],
+  [9.8, 10.2, 'Let’s'],
+  [10.25, 10.6, 'look'],
+  [10.65, 10.9, 'at'],
+  [10.95, 11.4, 'the'],
+  [11.45, 12.0, 'editor.'],
+];
+
+const mockTexts = () => (mockDoc as unknown as { text: Record<string, unknown>[] }).text;
+const mockOutput = () => mockDoc.output as Record<string, unknown>;
+const mockCaptionCount = () => mockTexts().filter((t) => 'caption' in t).length;
+const mockFingerprint = () => `fp-${mockDoc.edl.clips.map((c) => `${c.src_in_rec_ns}-${c.src_out_rec_ns}`).join('.')}`;
+
+function mockCaptionsDocUpdate(extra: Record<string, unknown>) {
+  mockRevision += 1;
+  return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false, ...extra };
+}
+
+async function mockCaptions(action: string, a: Record<string, unknown>): Promise<unknown> {
+  const mac = q.get('os') !== 'windows' && q.get('os') !== 'linux';
+  if (!mac) return { available: false };
+  const locale = String(a.locale ?? '');
+  const step = (stage: string, fraction?: number) => busEmit('captions-progress', fraction === undefined ? { stage } : { stage, fraction });
+  const pause = () => new Promise((r) => setTimeout(r, 5));
+  switch (action) {
+    case 'captions_status': {
+      const marker = mockOutput().captions as { fingerprint?: string } | undefined;
+      const count = mockCaptionCount();
+      return {
+        available: true,
+        track: 'mic',
+        cached: [...captionsMock.cached].sort(),
+        count,
+        captions: marker ?? null,
+        fingerprint: mockFingerprint(),
+        regenerate: count > 0 && !!marker && marker.fingerprint !== mockFingerprint(),
+        busy: captionsMock.busy,
+      };
+    }
+    case 'captions_locales':
+      if (q.get('captions') === 'old') return { supported: false, message: 'Captions need macOS 26 or later.' };
+      return { supported: true, locales: ['de-DE', 'en-GB', 'en-US', 'fr-FR'].map((id) => ({ id, installed: captionsMock.installed.has(id) })) };
+    case 'captions_download': {
+      if (!['de-DE', 'en-GB', 'en-US', 'fr-FR'].includes(locale)) throw new Error(`Captions aren't available in ${locale}.`);
+      captionsMock.busy = true;
+      for (const f of [0, 0.5, 1]) {
+        step('downloading', f);
+        await pause();
+      }
+      captionsMock.installed.add(locale);
+      captionsMock.busy = false;
+      const done = { kind: 'download', ok: true, locale };
+      busEmit('captions-ready', done);
+      return done;
+    }
+    case 'captions_generate': {
+      if (captionsMock.busy) throw new Error('Captions are already being made. Wait for them to finish.');
+      if (!captionsMock.installed.has(locale)) throw new Error(`The speech model for ${locale} isn't on this Mac. Download it from Apple first.`);
+      captionsMock.busy = true;
+      step('reading');
+      await pause();
+      step('recognizing');
+      await pause();
+      captionsMock.cached.add(locale);
+      captionsMock.busy = false;
+      const done = { kind: 'generate', ok: true, locale, track: 'mic', words: MOCK_WORDS.length };
+      busEmit('captions-ready', done);
+      return done;
+    }
+    case 'captions_apply': {
+      if (!captionsMock.cached.has(locale)) throw new Error(`There is no saved transcript in ${locale} for this recording; generate captions first.`);
+      const keep = mockTexts().filter((t) => !('caption' in t));
+      const groups = [MOCK_WORDS.slice(0, 5), MOCK_WORDS.slice(5)];
+      const items = groups.map((g, i) => ({
+        ...JSON.parse(JSON.stringify(mockTexts()[0] ?? {})),
+        id: `caption-${i}`,
+        start_tl_ns: g[0][0] * S,
+        end_tl_ns: g[g.length - 1][1] * S,
+        content: g.map((w) => w[2]).join(' '),
+        transform: { center_norm: { x: 0.5, y: 0.86 }, scale: 1, rotation_deg: 0 },
+        anim: { in: { kind: 'words', duration_s: 1, easing: 'linear' } },
+        caption: { v: 1, track: 'mic', locale, words: g.map(([s0, e0, t]) => [Math.round((s0 - g[0][0]) * S), Math.round((e0 - g[0][0]) * S), t]) },
+      }));
+      mockTexts().splice(0, mockTexts().length, ...keep, ...items);
+      mockOutput().captions = { v: 1, track: 'mic', locale, fingerprint: mockFingerprint() };
+      return mockCaptionsDocUpdate({ count: items.length, locale, track: 'mic' });
+    }
+    case 'captions_remove': {
+      const removed = mockCaptionCount();
+      mockTexts().splice(0, mockTexts().length, ...mockTexts().filter((t) => !('caption' in t)));
+      delete mockOutput().captions;
+      return mockCaptionsDocUpdate({ removed });
+    }
+    default:
+      throw new Error(`unknown editor action "${action}"`);
+  }
+}
+
 function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action.startsWith('captions_')) return mockCaptions(action, a);
   if (action === 'silences') {
     const t = typeof a.threshold_db === 'number' ? a.threshold_db : -44;
     const min = typeof a.min_ms === 'number' ? a.min_ms : 1000;

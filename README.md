@@ -19,6 +19,10 @@ record stays on your computer.
 - **Text overlays**: 13 bundled font families plus your system fonts, colour emoji, outlines,
   shadows, glow, boxes, gradients, layer order, and in/out/loop animations that look the same at
   any frame rate.
+- **Captions** (macOS 26 or later): turn the speech in a recording into captions, recognized on
+  your Mac in the language you choose. They are ordinary text you can edit and restyle, follow
+  your cuts, and come back with Regenerate after you rearrange clips. Captions made on the
+  iPhone or iPad app open the same way.
 - **Export** MP4 (H.264, HEVC, AV1), MOV (ProRes 422, H.264, HEVC), WebM (VP9, AV1, VP8), GIF
   and animated WebP, with quality presets, CRF/bitrate or a size limit, destinations (Email,
   Slack, YouTube, Reels/Shorts, GIF), per-format frame rates, aspect-locked resizing, size and
@@ -35,6 +39,7 @@ record stays on your computer.
 | Recording encode | VideoToolbox HEVC | GPU encoder or Media Foundation through the helper, else x264 | x264 through the helper |
 | Export H.264, HEVC, GIF | VideoToolbox, VideoToolbox, FFmpeg palette | x264, x265, gifski (or the Fast encoders) | x264, x265, gifski (or the Fast encoders) |
 | Our windows in the video | excluded | excluded | hidden while recording |
+| Captions | SpeechAnalyzer on macOS 26+ (on the Mac) | not available (captions made elsewhere still show) | not available (captions made elsewhere still show) |
 
 macOS is the primary platform. The Windows and Linux builds are experimental: they compile and
 pass their tests in CI, but have not yet been tried on a real desktop; see `docs/MANUAL_TEST.md` §13.

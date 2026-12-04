@@ -993,6 +993,26 @@ Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 | PH3 | Copy a phone project folder, delete one file from its `tracks` folder, then Add from folder… | "This recording is missing files: tracks/…"; nothing lands |
 | PH4 | Windows or Linux: copy a phone `.sc` folder to the PC (USB or a shared folder) → Library → Add from folder… → open it → export MP4 | It lands, opens, plays and exports; no Copy with Your Devices… button on Windows or Linux |
 
+## 10j. Captions (D7, owner)
+
+Captions on the Mac (docs/IOS_PLAN.md D7.3 and G.7, ADR-079). Run them on the locally built
+signed bundle (`scripts/local-bundle.sh`) on macOS 26 or later; CP8 also needs a Mac on macOS 14
+or 15 (or a Windows or Linux PC) and an iPhone or iPad with the M10 build. Needs: a recording of
+about a minute with you speaking into the microphone (two or three sentences, a pause, two more),
+and Activity Monitor open on the Network tab. Write any prompt in §12.
+
+| # | Step | Expected |
+|---|---|---|
+| CP0 | Open the recording in the editor → Captions… | The panel says recognition runs on this Mac; the Language menu lists languages, the installed ones with "(on this Mac)", and defaults to your Mac's language. Nothing downloads and no prompt appears just from opening it; `sc-companion` runs only for a moment |
+| CP1 | Pick a language without "(on this Mac)" (or your own, the first time) | "The speech model for … isn’t on this Mac yet. Apple provides it; your recording stays here." and Download from Apple; Generate Captions is disabled. Press Download from Apple: "Downloading from Apple… N %" counts up, then the language shows "(on this Mac)" and Generate Captions is enabled |
+| CP2 | Turn Wi-Fi off. Generate Captions | "Reading the sound…", "Recognizing speech on this Mac…", then "Made N captions."; white text on dark lines at the bottom centre, each word appearing as it is spoken; the timeline shows them as text items. Activity Monitor shows no network traffic from simple-capture or `sc-companion`. The project's `thumbs` folder holds `transcript-v1-mic-<language>.json` and no `speech-mic.wav`. Turn Wi-Fi back on |
+| CP3 | ⌘Z once, then ⇧⌘Z | One undo takes away every caption (other text stays as it was); redo brings them all back |
+| CP4 | Select a caption; in the Text inspector fix a word and change its colour; reopen Captions… | The fix and the colour stay; the panel still counts the same captions (the edited one is still a caption). Generate Again (hint "Replaces the current captions") replaces them, edits included |
+| CP5 | Cut the first sentence out of the timeline; then drag a later clip before an earlier one; reopen Captions… | After the cut the captions of the cut words are gone and the rest moved with the video. After the reorder: "You changed the clips since these captions were made." and Regenerate; Regenerate places them again at once (no "Recognizing…": the saved transcript is used) and they match the speech |
+| CP6 | Export MP4, then GIF | The captions are in both exports, in step with the speech |
+| CP7 | Remove Captions; then ⌘Z. Then open a recording with no microphone or system sound → Captions… | "Removed N captions."; other text stays; ⌘Z brings the captions back. The silent recording says "This recording has no sound to caption." |
+| CP8 | Copy a project captioned on the iPhone or iPad to this Mac (DL4), open it → Captions…; cut a clip → Regenerate. Then on macOS 14 or 15 open any recording → Captions…; on Windows or Linux open the same phone project | The Mac shows the phone's captions ("N captions.", the phone's language) and regenerates them (recognizing again if no transcript came with the project). macOS 14/15: "Captions need macOS 26 or later." and no Generate. Windows/Linux: no Captions… button; the phone's captions still show, play and export as text |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
@@ -1003,7 +1023,7 @@ Copy this table into the M1 review notes (or STATUS) with one line per step run.
 | … | | | | |
 
 Steps: L1–L4, S1–S13, W1–W6, P1–P7, E1–E4, H1–H8, K1–K2, C1 (three clap offsets in ms), O1 (paste
-the soak summary), B0–B7, M1–M7, AS0–AS16 (store build), DL0–DL15 and PH0–PH4 (gate D6).
+the soak summary), B0–B7, M1–M7, AS0–AS16 (store build), DL0–DL15 and PH0–PH4 (gate D6), CP0–CP8 (gate D7).
 
 ## 12. Prompt log
 
