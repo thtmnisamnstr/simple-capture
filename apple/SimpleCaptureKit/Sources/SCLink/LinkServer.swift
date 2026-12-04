@@ -113,6 +113,7 @@ public actor LinkServer {
     private let provider: any ProjectProvider
     private let exports: (any ExportProvider)?
     private let receiver: (any LinkReceiver)?
+    private let remote: (any RemoteControlProvider)?
     private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let config: Configuration
@@ -124,16 +125,18 @@ public actor LinkServer {
     private var pairingConsumed = false
     private var failedHandshakes = 0
 
-    /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074); `hello_ok`
-    /// lists the features present. Pushes are staged under `stagingRoot` (default: a folder in the
-    /// temporary directory); put it on the receiver's volume so landing is a rename.
+    /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074), `remote`
+    /// feature `remote` while it is enabled (ADR-085); `hello_ok` lists the features present.
+    /// Pushes are staged under `stagingRoot` (default: a folder in the temporary directory); put
+    /// it on the receiver's volume so landing is a rename.
     public init(
         provider: any ProjectProvider, exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
-        stagingRoot: URL? = nil, device: DeviceInfo, configuration: Configuration
+        remote: (any RemoteControlProvider)? = nil, stagingRoot: URL? = nil, device: DeviceInfo, configuration: Configuration
     ) {
         self.provider = provider
         self.exports = exports
         self.receiver = receiver
+        self.remote = remote
         inbox = receiver.map { _ in
             StagingInbox(root: stagingRoot ?? FileManager.default.temporaryDirectory.appendingPathComponent("sc-link-staging"))
         }
@@ -241,7 +244,8 @@ public actor LinkServer {
             return
         }
         let s = ServerSession(
-            conn: conn, provider: provider, exports: exports, receiver: receiver, inbox: inbox, device: device, mode: config.mode,
+            conn: conn, provider: provider, exports: exports, receiver: receiver, remote: remote, inbox: inbox, device: device,
+            mode: config.mode,
             linkKey: config.linkKey,
             maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
             consumePairing: { [weak self] in await self?.consumePairing() ?? false },
@@ -311,6 +315,7 @@ actor ServerSession {
     private let provider: any ProjectProvider
     private let exports: (any ExportProvider)?
     private let receiver: (any LinkReceiver)?
+    private let remote: (any RemoteControlProvider)?
     private let inbox: StagingInbox?
     private let device: DeviceInfo
     private let mode: LinkServer.Mode
@@ -332,7 +337,7 @@ actor ServerSession {
 
     init(
         conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
-        inbox: StagingInbox?, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data, maxChunk: Int, idleTimeout: Duration,
+        remote: (any RemoteControlProvider)? = nil, inbox: StagingInbox?, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data, maxChunk: Int, idleTimeout: Duration,
         consumePairing: @escaping @Sendable () async -> Bool,
         claim: @escaping @Sendable (String, ServerSession, String?) async -> Bool = { _, _, _ in true },
         release: @escaping @Sendable (ServerSession) async -> Void = { _ in },
@@ -342,6 +347,7 @@ actor ServerSession {
         self.provider = provider
         self.exports = exports
         self.receiver = receiver
+        self.remote = remote
         self.inbox = inbox
         self.device = device
         self.mode = mode
@@ -442,7 +448,7 @@ actor ServerSession {
             try await send(
                 .helloOK(HelloOK(
                     re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, app: device.app,
-                    maxChunk: maxChunk, features: features, role: device.role)))
+                    maxChunk: maxChunk, features: await features(), role: device.role)))
             onEvent(.identified(peer))
         case .ping(let m):
             try await send(.pong(Pong(re: m.id)))
@@ -565,15 +571,55 @@ actor ServerSession {
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
             }
+        case .remoteState(let m):
+            guard try await normalMode(m.id), let remote = try await remoteFeature(m.id, message.t) else { return }
+            let wait = max(0, min(m.waitMs, remoteStateMaxWaitMs))
+            let (seq, state) = await remote.state(since: m.since, waitMs: wait)
+            try await send(.remoteStateOK(RemoteStateOK(re: m.id, seq: seq, state: state)))
+        case .remoteAction(let m):
+            guard try await normalMode(m.id), let remote = try await remoteFeature(m.id, message.t), let client else { return }
+            do {
+                let r = try await remote.action(m, from: client)
+                try await send(.remoteActionOK(RemoteActionOK(re: m.id, seq: r.seq, state: r.state, pending: r.pending)))
+            } catch {
+                try await fail(m.id, Self.code(error), Self.message(error))
+            }
+        case .remoteSources(let m):
+            guard try await normalMode(m.id), let remote = try await remoteFeature(m.id, message.t) else { return }
+            do {
+                let r = try await remote.sources()
+                try await send(.remoteSourcesOK(RemoteSourcesOK(re: m.id, sources: r.sources, pickOnMac: r.pickOnMac)))
+            } catch {
+                try await fail(m.id, Self.code(error), Self.message(error))
+            }
         case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .pairKeyOK, .error, .exportsOK, .putBeginOK, .putOK,
-            .putEndOK, .putCommitOK, .putCancelOK:
+            .putEndOK, .putCommitOK, .putCancelOK, .remoteStateOK, .remoteActionOK, .remoteSourcesOK:
             break
         }
     }
 
-    /// `hello_ok.features`: the ADR-074 features this server was given.
-    private var features: [String] {
-        (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
+    /// `hello_ok.features`: the ADR-074 features this server was given, and `remote` while its
+    /// provider is enabled.
+    private func features() async -> [String] {
+        var out = (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
+        if let remote, await remote.isEnabled() { out.append(LinkFeature.remote) }
+        return out
+    }
+
+    /// The remote provider, or nil after answering: `unknown_type` when this server has none (as
+    /// an older Mac would), `forbidden` while remote control is off or for a device that is not
+    /// paired with this one.
+    private func remoteFeature(_ id: Int64, _ t: String) async throws -> (any RemoteControlProvider)? {
+        guard let remote = try await feature(remote, id, t) else { return nil }
+        guard await remote.isEnabled() else {
+            try await fail(id, .forbidden, "remote control is off on this Mac")
+            return nil
+        }
+        guard let device = client?.deviceID, await remote.allows(deviceID: device) else {
+            try await fail(id, .forbidden, "this device is not paired with this Mac")
+            return nil
+        }
+        return remote
     }
 
     /// The feature's provider, or nil after answering `unknown_type` as for any request the
@@ -794,7 +840,13 @@ actor ServerSession {
     private static func code(_ error: any Error) -> LinkErrorCode {
         if let e = error as? ProviderError { return e.code }
         if let e = error as? ReceiverError { return e.code }
+        if let e = error as? RemoteControlError { return e.code }
         return .internal
+    }
+
+    private static func message(_ error: any Error) -> String {
+        if let e = error as? RemoteControlError { return e.message }
+        return "\(error)"
     }
 }
 
