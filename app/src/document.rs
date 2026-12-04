@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn the_bundle_declares_the_project_package() {
-        let plist = include_str!("../macos/Info.bundle.plist");
+        let plist = include_str!("../macos/Info.bundle.plist").replace("\r\n", "\n");
         for want in [
             "<string>com.simplecapture.project</string>",
             "<string>com.apple.package</string>",
