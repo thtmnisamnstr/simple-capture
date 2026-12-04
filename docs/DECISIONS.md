@@ -3217,3 +3217,77 @@ they are not a substitute for an M1 run.
   same Team ID, signed in to the same Apple Account with Bluetooth and Wi-Fi on; the dev host
   cannot show it. The iOS app implements the same contract. App Store review notes do not
   describe when the Local Network prompt appears (the D6.4 wording still waits on PR #17).
+
+## ADR-082: A reliable device link between Apple devices
+
+- **Status:** Accepted (2026-12-04, from a review of the device link). Apple devices only;
+  Windows and Linux builds do not change. Replaces, for the serving side, docs/IOS_PLAN.md G.5
+  "The phone runs one listener at a time and serves one connection; a second gets `error busy`".
+  Protocol version stays 1. Provisional until ★ Gate D6.
+- **Context:** The Mac's Your Devices sheet lists a device's projects and videos at the same
+  moment, and the helper opened one connection per request, while `LinkServer` served one
+  connection and refused the rest with `busy` ("another Mac is connected"). One of the two lists
+  often failed, and the sheet called it "Another copy is running.", which is about this Mac, not
+  the other device. Handoff from a phone opens the sheet just before it starts its copy: three
+  connections racing. A copy paused by the phone going to the background resumed only after
+  Bonjour reported the phone gone and back, which it often never does, so the copy sat "Paused"
+  for ten minutes. The Mac could idle-sleep mid-copy. Pushes left half-done in `link-staging`
+  stayed forever (only `.part` folders were swept). Opening a `.scpair` file paired without
+  asking. A Handoff from a phone that is not sharing failed without saying what to do.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (new:
+  `testSeveralConnectionsAtOnceAndOneTooManyIsBusy`, `testConnectTriesABusyDeviceAgain`,
+  `testOneTransferPerProject`, `testListingsOfOneDeviceTakeTurnsAndACopyWaitsForThem`,
+  `testTheMacStaysAwakeWhileACopyRuns`,
+  `testSeveralConnectionsAtOnceKeepTheMacAwakeUntilTheLastCloses`; the old
+  `testSecondConnectionIsBusy` became the first of these). `cargo test -p simple-capture-app`
+  (new: `link::mac::paused::*` for the retry, `stale_link_staging_is_swept_and_fresh_staging_stays`,
+  `import::tests::sweep_entries_deletes_what_nothing_changed_for_the_age`,
+  `document::tests::an_opened_code_file_asks_with_the_name_of_who_showed_it`, the unreachable
+  Handoff case in `handoff::tests`). `pnpm --dir ui test` (busy and listing texts, the pairing
+  question). Device checks: docs/MANUAL_TEST.md LR1 to LR10.
+- **Decision:**
+  - **Server.** `LinkServer` serves up to `maxSessions` connections at once (default 4; a
+    pairing listener still serves one); one more is answered `error busy` ("too many devices are
+    connected"). It moves at most one transfer per item: a connection that `get`s a project's
+    files (posters excepted), `get_export`s a video or `put_begin`s a push takes
+    `project:<id>`, `export:<id>` or `push:<token>`, keeps it until `done`, `put_commit`,
+    `put_cancel`, its next transfer or its end, and another device asking for the same item
+    hears `error busy` ("another device is copying this now"). The same device (same
+    `hello.device_id`) on a new connection takes the item over and its old connection is closed,
+    since a device only reconnects when its old connection died. `connected` is reported when
+    the first connection opens and `disconnected` when the last one closes, so the phone's
+    "Connected to …" does not flicker; `identified` still comes per connection. A G.5 Mac sees no
+    difference: it uses one connection.
+  - **Client.** `LinkClient.connect` tries a `busy` answer again after 0.3 s, 1 s and 2 s
+    (`Options.busyRetries`), then reports `busy`. The iPhone app gets this through the engine
+    submodule.
+  - **Helper.** `sc-companion` runs `list` and `exports` for one device one at a time, and a
+    copy connects only once the listings already asked of that device are answered (later
+    listings do not wait for the copy). While a pull, an export pull or a push runs, and while
+    any device is connected to this Mac's server, it holds a `ProcessInfo` activity
+    (`.userInitiated`, `.idleSystemSleepDisabled`) so the Mac does not idle-sleep; the display
+    may still turn off.
+  - **App.** A paused copy is tried again once it has been paused 3 s and its device is listed
+    online, every 3 s after that; a `background` or `offline` failure of that try pauses it
+    again, and ten minutes still count from when it first paused (progress past the bytes done
+    at the try starts afresh). When sharing starts, `link-staging` entries and `.part` folders
+    unchanged for 7 days are deleted. Opening a `.scpair` file shows "Pair with “<name>”?" /
+    "Pair only with your own devices. A paired device can copy projects and videos to and from
+    this Mac." with Cancel and Pair in the Library's confirm style; only Pair starts Enter a
+    Code (the name comes from the code text, else the file's "Pair with <name>"). A Handoff copy
+    that fails `offline` or `background` says "Open simple-capture on <device> and turn on Your
+    Devices, then try again." `busy` reads "The <device> is busy with another copy. Try again in
+    a moment.", and a failed listing uses the same texts as a failed copy. The Mac keeps the
+    British "Export cancelled." (it says "colour" elsewhere); the iPhone app follows.
+- **Alternatives:** One shared connection per device in the helper for every request (a long
+  copy would block listing for minutes); keeping one connection on the server and only
+  retrying (a copy holds the phone for minutes, so every listing meanwhile fails); retrying only
+  in the helper (the iPhone app, which uses `LinkClient` to reach a Mac, would not benefit);
+  `IOPMAssertionCreateWithName` (the same effect with more code); sweeping staging on every
+  launch (sharing start is when staging is used, and it is on from launch by default anyway).
+- **Consequences:** A phone or Mac with this build accepts four connections; an older phone
+  still serves one, and the retries plus the helper's turn-taking make that work in practice.
+  Two devices cannot copy the same project from one phone at the same moment; the second sees
+  "busy" and can try again. A Mac with a device connected or a copy running does not idle-sleep;
+  the activity ends with the copy or the last connection. Half-pushed items older than a week
+  are lost (they could not be resumed by then anyway in practice).

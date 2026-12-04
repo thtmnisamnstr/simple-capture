@@ -29,10 +29,11 @@ final class ServeAndEnterTests: XCTestCase {
 
     var stateDir: URL { dir.appendingPathComponent("state") }
 
-    func companion(endpoint: UInt16? = nil) async -> LinkCompanion {
+    func companion(endpoint: UInt16? = nil, tweak: (inout LinkCompanion.Configuration) -> Void = { _ in }) async -> LinkCompanion {
         var config = LinkCompanion.Configuration(
             stateDir: stateDir, cacheDir: dir.appendingPathComponent("cache"), endpoint: endpoint.map { .hostPort("127.0.0.1", $0) })
         config.loopback = true
+        tweak(&config)
         let c = LinkCompanion(configuration: config, transport: SystemLinkTransport(app: "sc-companion tests"), emit: out.emit)
         await c.start()
         return c
@@ -184,6 +185,50 @@ final class ServeAndEnterTests: XCTestCase {
 
     /// A phone shows a code, the Mac's person types it in: one pairing, then the Mac reaches the
     /// phone with the phone's key and the phone reaches the Mac with the Mac's.
+    /// ADR-082: two connections from one device at once are both served, the device hears one
+    /// `peer connected` and one `peer disconnected`, and the Mac stays awake from the first
+    /// connection until the last one closes.
+    func testSeveralConnectionsAtOnceKeepTheMacAwakeUntilTheLastCloses() async throws {
+        let library = dir.appendingPathComponent("Library")
+        _ = try macProject(in: library)
+        let awake = Locked(0)
+        let c = await companion { config in
+            config.keepAwake = { _ in
+                awake.mutate { $0 += 1 }
+                return { awake.mutate { $0 -= 1 } }
+            }
+        }
+        await send(c, [
+            "cmd": "serve_start", "library_root": .string(library.path), "exports_dir": .string(library.path),
+            "staging_dir": .string(library.appendingPathComponent(".sc-incoming/link-staging").path), "device_name": "Ada’s Mac",
+        ])
+        let serving = try await out.wait("serving", timeout: .seconds(10))
+        let port = try XCTUnwrap(serving["port"]?.int)
+        let macKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
+        let options = LinkClient.Options(app: "simple-capture 0.1.0", connectTimeout: .seconds(5), identity: Self.phone, busyRetries: [])
+        XCTAssertEqual(awake.get, 0)
+
+        let first = try await LinkClient.connect(to: .hostPort("127.0.0.1", UInt16(port)), key: macKey, options: options)
+        let second = try await LinkClient.connect(to: .hostPort("127.0.0.1", UInt16(port)), key: macKey, options: options)
+        async let listed = first.list()
+        async let videos = second.exports()
+        let (projects, exports) = try await (listed, videos)
+        XCTAssertEqual(projects.map(\.id), ["mac1"])
+        XCTAssertEqual(exports.count, 0)
+        XCTAssertEqual(awake.get, 1)
+
+        await first.close()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(out.named("peer").filter { $0["state"] == "disconnected" }.count, 0, "one device is still connected")
+        XCTAssertEqual(awake.get, 1)
+        await second.close()
+        let gone = try await out.wait("peer", count: 3)
+        XCTAssertEqual(gone["state"], "disconnected")
+        XCTAssertEqual(awake.get, 0)
+        XCTAssertEqual(out.named("peer").filter { $0["state"] == "connected" }.count, 2, "each connection says who it is")
+        await c.shutdown()
+    }
+
     func testEnteringACodePairsBothWaysAndEachSideReachesTheOther() async throws {
         let phoneRoot = dir.appendingPathComponent("phone")
         try FileManager.default.createDirectory(at: phoneRoot, withIntermediateDirectories: true)

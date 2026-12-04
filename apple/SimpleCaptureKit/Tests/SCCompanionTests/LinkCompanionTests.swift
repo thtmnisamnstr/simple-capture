@@ -377,6 +377,66 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(phone.pushes.get, [])
     }
 
+    /// ADR-082: listing a device's projects and videos and copying from it at the same moment
+    /// take one connection at a time, so a phone that serves one connection never says `busy`.
+    func testListingsOfOneDeviceTakeTurnsAndACopyWaitsForThem() async throws {
+        let phone = FakePhone()
+        phone.projects = [T.summary("p1")]
+        phone.exports = [ExportSummary(id: "Demo.mp4", name: "Demo.mp4", bytes: 3, createdAt: "2026-12-03T09:00:00Z", kind: .video)]
+        phone.files = ["p1": ["project.json": Data("{}".utf8)]]
+        phone.listPause = .milliseconds(150)
+        transport.phones.mutate { $0[22] = phone }
+        let c = await companion(endpoint: 22, key: phone.key)
+        let device = JSONValue.string(phone.hello.deviceID)
+
+        await send(c, ["cmd": "list", "device": device])
+        await send(c, ["cmd": "exports", "device": device])
+        try await Task.sleep(for: .milliseconds(50))
+        await send(c, ["cmd": "pull", "device": device, "project": "p1", "dest": .string(dir.appendingPathComponent("p1.part").path)])
+        let projects = try await out.wait("projects")
+        let exports = try await out.wait("exports")
+        XCTAssertNil(projects["error"])
+        XCTAssertNil(exports["error"])
+        try await out.wait("pull_done")
+        XCTAssertEqual(phone.mostOpen.get, 1, "one connection at a time")
+        XCTAssertEqual(phone.connects.get, 3)
+    }
+
+    /// ADR-082: the Mac does not fall asleep in the middle of a copy.
+    func testTheMacStaysAwakeWhileACopyRuns() async throws {
+        let phone = FakePhone()
+        phone.files = ["p1": ["project.json": Data("{}".utf8)]]
+        phone.holdPull = true
+        transport.phones.mutate { $0[23] = phone }
+        let awake = Locked(0)
+        let reasons = Locked<[String]>([])
+        let c = await companion(endpoint: 23, key: phone.key) { config in
+            config.keepAwake = { reason in
+                reasons.mutate { $0.append(reason) }
+                awake.mutate { $0 += 1 }
+                return { awake.mutate { $0 -= 1 } }
+            }
+        }
+        let device = JSONValue.string(phone.hello.deviceID)
+        func settled(_ want: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while awake.get != want, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(awake.get, want)
+        }
+
+        await send(c, ["cmd": "pull", "device": device, "project": "p1", "dest": .string(dir.appendingPathComponent("p1.part").path)])
+        try await out.wait("progress")
+        XCTAssertEqual(awake.get, 1, "held while the pull runs")
+        await send(c, ["cmd": "cancel"])
+        try await out.wait("pull_failed")
+        try await settled(0)
+
+        await send(c, ["cmd": "push", "device": device, "path": "/tmp/x/Take.sc", "kind": "project"])
+        try await out.wait("push_done")
+        try await settled(0)
+        XCTAssertEqual(reasons.get.count, 2, "one hold per copy")
+    }
+
     func testForgetRemovesThePeer() async throws {
         let phone = try pairedPhone(port: 17)
         let c = await companion()

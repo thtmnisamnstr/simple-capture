@@ -215,6 +215,14 @@ pub fn push_staging(library: &Path) -> PathBuf {
     library.join(crate::library::INCOMING).join("link-staging")
 }
 
+/// Pushes that never finished (ADR-082): what other devices left in `link-staging` and the
+/// `.part` folders of copies that never landed, once nothing has changed them for
+/// [`crate::import::STALE_AFTER`]. Runs when sharing starts. Returns how many were deleted.
+pub fn sweep_staging(library: &Path) -> usize {
+    crate::import::sweep_entries(&push_staging(library), crate::import::STALE_AFTER)
+        + crate::import::sweep(library)
+}
+
 /// The poster `list` fetched for a phone project, served as `sc://linkposter/<device>/<id>.jpg`.
 pub fn poster_file(data: &Path, device: &str, id: &str) -> Option<PathBuf> {
     let plain = |s: &str| {
@@ -338,6 +346,9 @@ mod mac {
 
     /// G.5 step 6.
     const RESUME_FOR: Duration = Duration::from_secs(10 * 60);
+    /// A paused copy is tried again this long after it paused or was last tried, while its
+    /// device is listed as online (ADR-082).
+    const RETRY_AFTER: Duration = Duration::from_secs(3);
     /// `list` fetches posters after its own 30 s request.
     const ANSWER_WITHIN: Duration = Duration::from_secs(120);
     const DOWNLOADS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -381,7 +392,10 @@ mod mac {
     }
 
     struct Pause {
+        /// When the copy first paused; kept across tries, so [`RESUME_FOR`] counts from here.
         since: Instant,
+        /// When it paused or was last tried.
+        tried: Instant,
         seen_offline: bool,
     }
 
@@ -393,6 +407,10 @@ mod mac {
         done_bytes: u64,
         total_bytes: u64,
         paused: Option<Pause>,
+        /// A paused copy being tried again: when it first paused and the bytes done then. A
+        /// `background` or `offline` failure pauses it again from that time; progress past those
+        /// bytes forgets it.
+        retry: Option<(Instant, u64)>,
     }
 
     impl Transfer {
@@ -405,6 +423,7 @@ mod mac {
                 done_bytes: 0,
                 total_bytes: 0,
                 paused: None,
+                retry: None,
             }
         }
 
@@ -650,6 +669,9 @@ mod mac {
         fn serve_start(&self, st: &mut State) -> Result<(), String> {
             let library = &self.cfg.library;
             let staging = crate::link::push_staging(library);
+            if st.serving.is_none() {
+                crate::link::sweep_staging(library);
+            }
             std::fs::create_dir_all(&staging)
                 .map_err(|e| format!("create {}: {e}", staging.display()))?;
             st.serve_error = None;
@@ -984,8 +1006,10 @@ mod mac {
             }
         }
 
-        /// Waits for the pull of `project` to end: the landed folder, or why it did not land.
-        pub fn wait_pull(&self, project: &str) -> Result<PathBuf, String> {
+        /// Waits for the pull of `project` to end: the landed folder, or the failure's code and
+        /// why it did not land.
+        pub fn wait_pull(&self, project: &str) -> Result<PathBuf, (String, String)> {
+            let stopped = || ("internal".to_owned(), "The copy stopped.".to_owned());
             loop {
                 {
                     let st = lock(&self.state);
@@ -995,16 +1019,14 @@ mod mac {
                     if !running {
                         let r = st.result.clone().unwrap_or(Value::Null);
                         if r["op"] != "pull" || r["id"] != project {
-                            return Err("The copy stopped.".into());
+                            return Err(stopped());
                         }
                         if r["ok"] == true {
-                            return r["dir"]
-                                .as_str()
-                                .map(PathBuf::from)
-                                .ok_or_else(|| "The copy stopped.".into());
+                            return r["dir"].as_str().map(PathBuf::from).ok_or_else(stopped);
                         }
+                        let code = r["code"].as_str().unwrap_or("internal");
                         let message = r["message"].as_str().unwrap_or("The copy stopped.");
-                        return Err(message.to_owned());
+                        return Err((code.to_owned(), message.to_owned()));
                     }
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -1144,6 +1166,9 @@ mod mac {
                 "progress" => {
                     if let Some(t) = st.transfer.as_mut() {
                         t.done_bytes = v["done_bytes"].as_u64().unwrap_or(t.done_bytes);
+                        if t.retry.is_some_and(|(_, at)| t.done_bytes > at) {
+                            t.retry = None;
+                        }
                         t.total_bytes = v["total_bytes"].as_u64().unwrap_or(t.total_bytes);
                         let mut p = t.json();
                         p["bps"] = v["bps"].clone();
@@ -1163,11 +1188,13 @@ mod mac {
                 }
                 "pull_failed" | "push_failed" => {
                     let code = v["code"].as_str().unwrap_or("internal").to_owned();
-                    if code == "background"
-                        && let Some(t) = st.transfer.as_mut()
+                    if let Some(t) = st.transfer.as_mut()
+                        && (code == "background" || (code == "offline" && t.retry.is_some()))
                     {
+                        let now = Instant::now();
                         t.paused = Some(Pause {
-                            since: Instant::now(),
+                            since: t.retry.take().map_or(now, |(since, _)| since),
+                            tried: now,
                             seen_offline: false,
                         });
                         self.changed(&st);
@@ -1353,7 +1380,9 @@ mod mac {
             r
         }
 
-        /// G.5 step 6: the copy goes on once the paused phone has left the network and is back.
+        /// G.5 step 6: the copy goes on once the paused phone has left the network and is back,
+        /// or (ADR-082) once it has been paused [`RETRY_AFTER`] while its phone is listed online:
+        /// Bonjour does not always report a phone gone while its app is in the background.
         fn resume_if_back(st: &mut State) {
             let Some(t) = st.transfer.as_ref() else {
                 return;
@@ -1367,11 +1396,14 @@ mod mac {
                 .find(|d| d["id"] == t.device.as_str())
                 .is_some_and(|d| d["online"] == true);
             let seen_offline = p.seen_offline || !online;
+            let due = seen_offline || p.tried.elapsed() >= RETRY_AFTER;
             let command = t.command.clone();
-            let resume = online && seen_offline && Self::send(st, command).is_ok();
+            let resume = online && due && Self::send(st, command).is_ok();
             if let Some(t) = st.transfer.as_mut() {
                 if resume {
-                    t.paused = None;
+                    if let Some(p) = t.paused.take() {
+                        t.retry = Some((p.since, t.done_bytes));
+                    }
                 } else if let Some(p) = t.paused.as_mut() {
                     p.seen_offline = seen_offline;
                 }
@@ -1393,6 +1425,12 @@ mod mac {
                 let message = json!("open simple-capture on your iPhone or iPad");
                 st.result = Some(t.failed("background", &message, true));
                 Self::maybe_stop(&mut st);
+                self.changed(&st);
+                return;
+            }
+            let paused = st.transfer.as_ref().is_some_and(|t| t.paused.is_some());
+            Self::resume_if_back(&mut st);
+            if paused && st.transfer.as_ref().is_some_and(|t| t.paused.is_none()) {
                 self.changed(&st);
             }
         }
@@ -1440,6 +1478,159 @@ mod mac {
                     return;
                 }
             }
+        }
+    }
+
+    /// ADR-082: a paused copy is tried again while its device is listed online.
+    #[cfg(test)]
+    mod paused {
+        use super::*;
+
+        struct Lib(PathBuf);
+        impl Drop for Lib {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        const DEV: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+        fn link() -> (Arc<Link>, Receiver<Cmd>, Lib) {
+            let lib =
+                Lib(std::env::temp_dir().join(format!("sc-paused-{}", sc_core::ids::new_id())));
+            let link = Link::new(LinkConfig {
+                library: lib.0.join("Library"),
+                state_dir: lib.0.join("state"),
+                cache_dir: lib.0.join("cache"),
+                helper: Box::new(|| Err("no helper in this test".into())),
+                emit: Box::new(|_, _| {}),
+                free_bytes: Box::new(|_| None),
+                prefs: lib.0.join("prefs.json"),
+            });
+            let (tx, rx) = mpsc::channel();
+            lock(&link.state).helper = Some(tx);
+            (link, rx, lib)
+        }
+
+        fn sent(rx: &Receiver<Cmd>) -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(c) = rx.try_recv() {
+                if let Cmd::Send(v) = c {
+                    out.push(v);
+                }
+            }
+            out
+        }
+
+        fn online(link: &Link, on: bool) {
+            link.on_event(
+                0,
+                json!({ "ev": "devices", "devices": [{ "id": DEV, "online": on }] }),
+            );
+        }
+
+        fn failed(link: &Link, code: &str) {
+            link.on_event(
+                0,
+                json!({ "ev": "pull_failed", "project": "p1", "code": code,
+                "message": "x", "resumable": true }),
+            );
+        }
+
+        /// Moves the pause back in time, as if `tried` and `since` were that long ago.
+        fn age(link: &Link, tried: Duration, since: Duration) {
+            let mut st = lock(&link.state);
+            let p = st
+                .transfer
+                .as_mut()
+                .and_then(|t| t.paused.as_mut())
+                .expect("paused");
+            p.tried = Instant::now() - tried;
+            p.since = Instant::now() - since;
+        }
+
+        fn paused(link: &Link) -> bool {
+            link.state()["transfer"]["paused"] == true
+        }
+
+        #[test]
+        fn a_paused_copy_is_tried_again_while_its_device_stays_online() {
+            let (link, rx, _lib) = link();
+            online(&link, true);
+            link.pull_as(DEV, "p1", Some("Take")).expect("pull");
+            assert_eq!(sent(&rx).len(), 1);
+
+            failed(&link, "background");
+            assert!(paused(&link));
+            link.tick(0);
+            assert!(sent(&rx).is_empty(), "not before three seconds");
+
+            age(&link, RETRY_AFTER, Duration::from_secs(60));
+            link.tick(0);
+            let again = sent(&rx);
+            assert_eq!(
+                again.len(),
+                1,
+                "tried again without the device leaving the network"
+            );
+            assert_eq!(again[0]["cmd"], "pull");
+            assert_eq!(again[0]["project"], "p1");
+            assert!(!paused(&link));
+
+            failed(&link, "offline");
+            assert!(
+                paused(&link),
+                "an offline failure of the retry stays paused"
+            );
+            let since = lock(&link.state)
+                .transfer
+                .as_ref()
+                .and_then(|t| t.paused.as_ref())
+                .map(|p| p.since);
+            assert!(
+                since.is_some_and(|s| s.elapsed() >= Duration::from_secs(60)),
+                "still counted from the first pause"
+            );
+
+            age(&link, RETRY_AFTER, Duration::from_secs(60));
+            online(&link, false);
+            link.tick(0);
+            assert!(sent(&rx).is_empty(), "never while the device is offline");
+            online(&link, true);
+            assert_eq!(sent(&rx).len(), 1, "back on the network: at once");
+
+            failed(&link, "background");
+            assert!(paused(&link));
+            age(&link, RETRY_AFTER, RESUME_FOR);
+            link.tick(0);
+            let st = link.state();
+            assert!(
+                st["transfer"].is_null(),
+                "ten minutes after it first paused it ends"
+            );
+            assert_eq!(st["result"]["code"], "background");
+        }
+
+        #[test]
+        fn progress_after_a_retry_starts_a_new_pause_later() {
+            let (link, rx, _lib) = link();
+            online(&link, true);
+            link.pull_as(DEV, "p1", None).expect("pull");
+            failed(&link, "background");
+            age(&link, RETRY_AFTER, Duration::from_secs(120));
+            link.tick(0);
+            assert_eq!(sent(&rx).len(), 2);
+            link.on_event(
+                0,
+                json!({ "ev": "progress", "project": "p1", "done_bytes": 10, "total_bytes": 100 }),
+            );
+            failed(&link, "offline");
+            let st = link.state();
+            assert!(
+                st["transfer"].is_null(),
+                "a copy that moved again and then went offline fails"
+            );
+            assert_eq!(st["result"]["code"], "offline");
         }
     }
 }
@@ -1703,6 +1894,43 @@ mod tests {
             );
         }
         assert!(refused("link_bogus", json!({})).contains("unknown app action"));
+    }
+
+    /// ADR-082: when sharing starts, pushes other devices left in `link-staging` and `.part`
+    /// folders of copies that never landed go once a week has passed without a change.
+    #[cfg(unix)]
+    #[test]
+    fn stale_link_staging_is_swept_and_fresh_staging_stays() {
+        use std::time::{Duration, SystemTime};
+        let lib = std::env::temp_dir().join(format!("sc-sweep-{}", sc_core::ids::new_id()));
+        let staging = push_staging(&lib);
+        let incoming = lib.join(crate::library::INCOMING);
+        let age = |p: &Path, days: u64| {
+            let t = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+            std::fs::File::open(p)
+                .and_then(|f| f.set_modified(t))
+                .expect("set mtime");
+        };
+        for (dir, days) in [
+            (staging.join("old"), 8),
+            (staging.join("new"), 6),
+            (incoming.join("p1.part"), 8),
+        ] {
+            std::fs::create_dir_all(dir.join("data")).expect("dir");
+            std::fs::write(dir.join("data/f"), b"x").expect("file");
+            age(&dir.join("data/f"), days);
+            age(&dir.join("data"), days);
+            age(&dir, days);
+        }
+        assert_eq!(sweep_staging(&lib), 2);
+        assert!(!staging.join("old").exists());
+        assert!(
+            staging.join("new/data/f").is_file(),
+            "six days is not stale"
+        );
+        assert!(!incoming.join("p1.part").exists());
+        assert!(staging.is_dir());
+        let _ = std::fs::remove_dir_all(&lib);
     }
 
     #[test]

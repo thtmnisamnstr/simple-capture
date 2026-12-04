@@ -46,6 +46,64 @@ pub fn read_pair_file(path: &Path) -> Result<String, String> {
     Ok(code.to_owned())
 }
 
+/// Who showed the code in an opened `.scpair` file: the name inside `SCPAIR1…`/`SCPAIR2…` text
+/// (its fourth part, base64url UTF-8), else the file's `Pair with <name>` name.
+pub fn pair_file_name(path: &Path, code: &str) -> Option<String> {
+    let inside = code
+        .split('.')
+        .nth(3)
+        .filter(|_| code.starts_with("SCPAIR"))
+        .and_then(base64url)
+        .and_then(|b| String::from_utf8(b).ok());
+    let named = || {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("Pair with "))
+            .map(str::to_owned)
+    };
+    inside
+        .or_else(named)
+        .map(|n| {
+            n.chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect::<String>()
+        })
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+}
+
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// What `link-pair-ask` carries for an opened `.scpair` file (ADR-082): the Library asks
+/// "Pair with “<name>”?" and only Pair hands `code` to Enter a Code.
+pub fn pair_ask(path: &Path) -> Result<Value, String> {
+    let code = read_pair_file(path)?;
+    let name = pair_file_name(path, &code);
+    Ok(json!({ "name": name, "code": code }))
+}
+
 /// Writes the shown code as `Pair with <name>.scpair` in `<cache>/pairing/`, replacing any
 /// earlier code file there, for the share menu.
 pub fn write_pair_file(cache: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
@@ -151,18 +209,16 @@ pub fn share_args(args: &Value) -> Result<(String, f64, f64), String> {
 }
 
 impl Core {
-    /// An opened `.scpair` file: Your Devices opens and this Mac listens for the device that
-    /// showed the code, as "Enter a Code…" does with typed text (ADR-078).
+    /// An opened `.scpair` file: the Library asks "Pair with “<name>”?" first (ADR-082); Pair
+    /// opens Your Devices and listens for the device that showed the code, as "Enter a Code…"
+    /// does with typed text (ADR-078).
     pub fn open_pair_file(self: &Arc<Self>, path: &Path) {
-        let started = read_pair_file(path).and_then(|code| {
-            self.link_action("link_pair_enter", &json!({ "code": code }))
-                .map(|_| ())
-        });
+        let ask = pair_ask(path);
         if let Err(e) = self.show_window("library", true) {
             tracing::warn!("show the Library: {e}");
         }
-        match started {
-            Ok(()) => self.emit("link-show", json!({})),
+        match ask {
+            Ok(v) => self.emit("link-pair-ask", v),
             Err(e) => {
                 tracing::warn!("open a pairing code file: {e}");
                 self.emit("link-show", json!({ "error": e }));
@@ -320,6 +376,35 @@ mod tests {
         assert_eq!(found, vec![again.clone(), d.0.join("empty.scpair")]);
         assert!(read_pair_file(&d.0.join("empty.scpair")).is_err());
         assert!(packages([again]).is_empty(), "a code file is not a project");
+    }
+
+    /// ADR-082: an opened code file is not paired at once; the Library asks with this name.
+    #[test]
+    fn an_opened_code_file_asks_with_the_name_of_who_showed_it() {
+        let d = tmp("ask");
+        let file = write_pair_file(
+            &d.0,
+            "Ada’s Mac",
+            "SCPAIR2.7KQ4MX2D9P.89abcdef.QWRh4oCZcyBNYWM",
+        )
+        .expect("write");
+        assert_eq!(
+            pair_ask(&file),
+            Ok(
+                json!({ "name": "Ada’s Mac", "code": "SCPAIR2.7KQ4MX2D9P.89abcdef.QWRh4oCZcyBNYWM" })
+            )
+        );
+        let typed = write_pair_file(&d.0, "Bob’s iPad", "7KQ4M-X2D9P").expect("write");
+        assert_eq!(pair_ask(&typed).expect("ask")["name"], "Bob’s iPad");
+        let bare = d.0.join("code.scpair");
+        std::fs::write(&bare, "SCPAIR2.7KQ4MX2D9P.89abcdef.!!").expect("write");
+        assert_eq!(pair_ask(&bare).expect("ask")["name"], Value::Null);
+        assert_eq!(
+            base64url("QWRh4oCZcyBNYWM").as_deref(),
+            Some("Ada’s Mac".as_bytes())
+        );
+        assert_eq!(base64url("YQ=="), Some(b"a".to_vec()));
+        assert!(pair_ask(&d.0.join("missing.scpair")).is_err());
     }
 
     #[test]

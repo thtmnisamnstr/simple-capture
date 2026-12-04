@@ -44,7 +44,11 @@ public enum LinkServerEvent: Equatable, Sendable {
     case failed(String)
 }
 
-/// The phone side of the device link (G.5): one `NWListener`, one connection at a time.
+/// The serving side of the device link (G.5): one `NWListener`. Since ADR-082 it serves up to
+/// `maxSessions` connections at once (one while pairing), so a Mac can list projects and videos
+/// and copy at the same moment, and moves at most one transfer per project, video or push at a
+/// time. `connected` is reported when the first connection opens and `disconnected` when the
+/// last one closes.
 public actor LinkServer {
     public enum Mode: Equatable, Sendable {
         /// Identity `sc-link-1`, key = this device's link key.
@@ -83,10 +87,14 @@ public actor LinkServer {
         /// With a typed (`SCPAIR2`) code, pairing stops after this many failed TLS handshakes:
         /// each is one online guess of the code (ADR-076).
         public var maxFailedPairingHandshakes: Int
+        /// Connections served at once in `.normal` mode (ADR-082); one more is answered `busy`.
+        /// A pairing listener always serves one.
+        public var maxSessions: Int
 
         public init(
             mode: Mode = .normal, linkKey: Data, port: UInt16 = 0, advertise: Bool = true, loopbackOnly: Bool = false,
-            maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45), maxFailedPairingHandshakes: Int = 3
+            maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45), maxFailedPairingHandshakes: Int = 3,
+            maxSessions: Int = 4
         ) {
             self.mode = mode
             self.linkKey = linkKey
@@ -96,6 +104,7 @@ public actor LinkServer {
             self.maxChunk = maxChunk
             self.idleTimeout = idleTimeout
             self.maxFailedPairingHandshakes = maxFailedPairingHandshakes
+            self.maxSessions = maxSessions
         }
     }
 
@@ -109,7 +118,9 @@ public actor LinkServer {
     private let config: Configuration
     private let queue = DispatchQueue(label: "sclink.listener")
     private var listener: NWListener?
-    private var session: ServerSession?
+    private var sessions: [ServerSession] = []
+    /// Who moves each project, video or push now (ADR-082): key -> session and its device id.
+    private var transfers: [String: (session: ServerSession, device: String?)] = [:]
     private var pairingConsumed = false
     private var failedHandshakes = 0
 
@@ -183,19 +194,26 @@ public actor LinkServer {
         return bound
     }
 
-    /// Says `bye{reason}` to the connected Mac and closes that connection; keeps listening.
+    /// Says `bye{reason}` on every open connection and closes them; keeps listening.
     public func disconnect(reason: ByeReason) async {
-        await session?.close(reason: reason)
+        for s in sessions { await s.close(reason: reason) }
     }
 
-    /// Says `bye{reason}` to the connected Mac, if any, and stops listening.
+    /// Says `bye{reason}` on every open connection and stops listening.
     public func stop(reason: ByeReason = .user) async {
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
-        await session?.close(reason: reason)
-        session = nil
+        let open = sessions
+        sessions = []
+        transfers = [:]
+        for s in open { await s.close(reason: reason) }
         eventSink.finish()
+    }
+
+    private var sessionLimit: Int {
+        if case .pairing = config.mode { return 1 }
+        return max(1, config.maxSessions)
     }
 
     /// A connection takes the session slot only once its TLS handshake has finished, so a Mac
@@ -215,9 +233,9 @@ public actor LinkServer {
     }
 
     private func attach(_ conn: FramedConnection) async {
-        guard session == nil, listener != nil else {
+        guard sessions.count < sessionLimit, listener != nil else {
             Task.detached {
-                try? await conn.send(.error(ErrorMessage(re: nil, code: .busy, message: "another Mac is connected")))
+                try? await conn.send(.error(ErrorMessage(re: nil, code: .busy, message: "too many devices are connected")))
                 conn.cancel()
             }
             return
@@ -227,8 +245,11 @@ public actor LinkServer {
             linkKey: config.linkKey,
             maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
             consumePairing: { [weak self] in await self?.consumePairing() ?? false },
+            claim: { [weak self] key, session, device in await self?.claim(key, by: session, device: device) ?? false },
+            release: { [weak self] session in await self?.release(session) },
             onEvent: { [weak self] e in Task { await self?.emit(e) } })
-        session = s
+        sessions.append(s)
+        if sessions.count == 1 { emit(.connected) }
         Task {
             await s.run()
             self.sessionEnded(s)
@@ -254,8 +275,29 @@ public actor LinkServer {
     }
 
     private func sessionEnded(_ s: ServerSession) {
-        if session === s { session = nil }
-        emit(.disconnected)
+        guard let i = sessions.firstIndex(where: { $0 === s }) else { return }
+        sessions.remove(at: i)
+        release(s)
+        if sessions.isEmpty { emit(.disconnected) }
+    }
+
+    /// Lets `s` move `key` (`project:<id>`, `export:<id>`, `push:<token>`), dropping what it
+    /// moved before. Another connection moving the same thing keeps it, unless that one comes
+    /// from the same device: then it is a dead connection the device has replaced, and it is
+    /// closed.
+    private func claim(_ key: String, by s: ServerSession, device: String?) -> Bool {
+        if let holder = transfers[key], holder.session !== s {
+            guard let device, holder.device == device else { return false }
+            let old = holder.session
+            Task { await old.abort() }
+        }
+        transfers = transfers.filter { $0.value.session !== s }
+        transfers[key] = (s, device)
+        return true
+    }
+
+    private func release(_ s: ServerSession) {
+        transfers = transfers.filter { $0.value.session !== s }
     }
 
     private func emit(_ e: LinkServerEvent) {
@@ -278,6 +320,8 @@ actor ServerSession {
     private let onEvent: @Sendable (LinkServerEvent) -> Void
     private var helloDone = false
     private let consumePairing: @Sendable () async -> Bool
+    private let claimKey: @Sendable (String, ServerSession, String?) async -> Bool
+    private let releaseKeys: @Sendable (ServerSession) async -> Void
     private var pendingPair: PairRequest?
     /// The ADR-076 keys of this pairing session, once `pair` carried `epk`.
     private var pairKeys: PairingExchange.Keys?
@@ -289,7 +333,10 @@ actor ServerSession {
     init(
         conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
         inbox: StagingInbox?, device: DeviceInfo, mode: LinkServer.Mode, linkKey: Data, maxChunk: Int, idleTimeout: Duration,
-        consumePairing: @escaping @Sendable () async -> Bool, onEvent: @escaping @Sendable (LinkServerEvent) -> Void
+        consumePairing: @escaping @Sendable () async -> Bool,
+        claim: @escaping @Sendable (String, ServerSession, String?) async -> Bool = { _, _, _ in true },
+        release: @escaping @Sendable (ServerSession) async -> Void = { _ in },
+        onEvent: @escaping @Sendable (LinkServerEvent) -> Void
     ) {
         self.conn = conn
         self.provider = provider
@@ -302,12 +349,13 @@ actor ServerSession {
         self.maxChunk = maxChunk
         self.idleTimeout = idleTimeout
         self.consumePairing = consumePairing
+        claimKey = claim
+        releaseKeys = release
         self.onEvent = onEvent
     }
 
     /// Serves the connection, whose handshake has already finished, until either side closes it.
     func run() async {
-        onEvent(.connected)
         while !closed {
             let frame: Frame
             do {
@@ -344,6 +392,21 @@ actor ServerSession {
         closed = true
         try? await conn.send(.bye(Bye(reason: reason)))
         conn.cancel()
+    }
+
+    /// Closes without a word: the device has replaced this connection with a new one.
+    func abort() {
+        closed = true
+        conn.cancel()
+    }
+
+    /// Takes `key` for this connection's transfer, or answers `busy` and returns false.
+    private func claim(_ key: String, _ id: Int64) async throws -> Bool {
+        guard await claimKey(key, self, client?.deviceID) else {
+            try await fail(id, .busy, "another device is copying this now")
+            return false
+        }
+        return true
     }
 
     private func send(_ m: Message) async throws {
@@ -423,6 +486,9 @@ actor ServerSession {
             }
         case .get(let m):
             guard try await normalMode(m.id) else { return }
+            if m.path != LinkConstants.posterPath {
+                guard try await claim("project:" + m.project, m.id) else { return }
+            }
             try await get(m)
         case .done(let m):
             guard try await normalMode(m.id) else { return }
@@ -431,6 +497,7 @@ actor ServerSession {
                     return try await fail(m.id, .changed, "the project changed")
                 }
                 try await provider.markDone(project: m.project, rev: m.rev)
+                await releaseKeys(self)
                 onEvent(.markedDone(project: m.project, rev: m.rev))
                 try await send(.doneOK(DoneOK(re: m.id)))
             } catch {
@@ -445,6 +512,7 @@ actor ServerSession {
             }
         case .getExport(let m):
             guard try await normalMode(m.id), let exports = try await feature(exports, m.id, message.t) else { return }
+            guard try await claim("export:" + m.export, m.id) else { return }
             try await getExport(m, exports)
         case .putBegin(let m):
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
@@ -453,6 +521,7 @@ actor ServerSession {
                 if let free = push.receiver.freeBytes(), Double(m.totalBytes) * 1.1 > Double(free) {
                     return try await fail(m.id, .tooLarge, "not enough free space on this device")
                 }
+                guard try await claim("push:" + StagingInbox.token(kind: m.kind, name: m.name, files: m.files), m.id) else { return }
                 let (token, have) = try await push.inbox.begin(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
                 try await send(.putBeginOK(PutBeginOK(re: m.id, token: token, have: have)))
             } catch {
@@ -460,9 +529,11 @@ actor ServerSession {
             }
         case .put(let m):
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            guard try await claim("push:" + m.token, m.id) else { return }
             try await put(m, push.inbox)
         case .putEnd(let m):
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            guard try await claim("push:" + m.token, m.id) else { return }
             do {
                 guard try await push.inbox.finish(token: m.token, path: m.path) else {
                     return try await fail(m.id, .io, "\(m.path) does not match its sha256")
@@ -473,10 +544,12 @@ actor ServerSession {
             }
         case .putCommit(let m):
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            guard try await claim("push:" + m.token, m.id) else { return }
             do {
                 let item = try await push.inbox.ready(token: m.token)
                 let landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
                 try? await push.inbox.remove(token: m.token)
+                await releaseKeys(self)
                 onEvent(.received(kind: item.kind, name: landed.name, already: landed.already))
                 try await send(.putCommitOK(PutCommitOK(re: m.id, name: landed.name, already: landed.already)))
             } catch {
@@ -484,8 +557,10 @@ actor ServerSession {
             }
         case .putCancel(let m):
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
+            guard try await claim("push:" + m.token, m.id) else { return }
             do {
                 try await push.inbox.remove(token: m.token)
+                await releaseKeys(self)
                 try await send(.putCancelOK(PutCancelOK(re: m.id)))
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")

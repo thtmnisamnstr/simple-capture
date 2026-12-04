@@ -26,6 +26,9 @@ import {
   isEditable,
   linkApi,
   linkPosterUrl,
+  listingErrorText,
+  pairAskTitle,
+  PAIR_ASK_BODY,
   resultText,
   sortItems,
   type Library,
@@ -156,6 +159,13 @@ test('copy results read as the plan words them', () => {
   const mac = [{ id: 'm', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true }];
   assert.equal(resultText(r({ device: 'm', already: true }), mac), 'Already on your Mac');
   assert.equal(resultText(r({ op: 'pull', ok: false, device: 'm', code: 'offline' }), mac), '“Take”: The Mac is not on this network. Open simple-capture on it with Your Devices on.');
+  // ADR-082: a busy device is not "another copy is running" on this Mac.
+  assert.equal(resultText(r({ op: 'pull', ok: false, device: 'm', code: 'busy' }), mac), '“Take”: The Mac is busy with another copy. Try again in a moment.');
+  assert.equal(listingErrorText({ code: 'busy', message: 'too many devices are connected' }, mac, 'm'), 'The Mac is busy with another copy. Try again in a moment.');
+  assert.equal(listingErrorText({ code: 'odd', message: 'it broke' }, mac, 'm'), 'it broke');
+  assert.match(listingErrorText({ code: 'offline', message: 'x' }, [], 'p'), /^The iPhone is not on this network/);
+  assert.equal(pairAskTitle('Ada’s iPhone'), 'Pair with “Ada’s iPhone”?');
+  assert.equal(PAIR_ASK_BODY, 'Pair only with your own devices. A paired device can copy projects and videos to and from this Mac.');
   const got = (x: Partial<LinkResult>): LinkResult => r({ op: 'receive', from: 'Studio Mac', ...x });
   assert.equal(resultText(got({ kind: 'project' })), 'Received “Take” from Studio Mac. It is in the Library.');
   assert.equal(resultText(got({ kind: 'project', already: true })), '“Take” from Studio Mac is already on this Mac.');
@@ -331,6 +341,8 @@ test('one vocabulary with the phone; codes travel by AirDrop; sharing can be kep
   }
   const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
   assert.match(lib, /onEvent\('link-show'/);
+  assert.match(lib, /onEvent\('link-pair-ask'/, 'an opened .scpair file asks first (ADR-082)');
+  assert.ok(lib.includes('pairAskTitle(') && lib.includes('PAIR_ASK_BODY'), 'in the Library confirm dialog');
 
   await linkApi.open();
   await assert.rejects(linkApi.shareCode({ x: 1, y: 1 }), /Show a code first/);

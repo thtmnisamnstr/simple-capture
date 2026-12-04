@@ -1017,6 +1017,21 @@ phone paired with this Mac both ways (DL1) unless a step says otherwise.
 | HO4 | Forget the phone on the Mac (or use an unpaired phone with the same account), then HO1 | Your Devices opens with "Pair <phone name> in Your Devices to continue its projects here."; nothing is copied |
 | HO5 | HO1 with Local Network access off for simple-capture on the Mac (DL7) | Your Devices shows its denied state or the copy's failure; no prompt, no crash; the Library is unchanged |
 
+Link reliability (ADR-082). Needs: the phone paired both ways (DL1), this Mac sharing.
+
+| # | Step | Expected |
+|---|---|---|
+| LR1 | Mac: open Your Devices and select the phone ten times in a row, closing and reopening the sheet each time | Projects and Videos both list every time; nothing says "busy" or "Another copy is running" |
+| LR2 | HO1 with the phone's project not on the Mac, five times with different projects | Each copy starts, finishes and opens; none fails with "busy" while Your Devices lists the phone |
+| LR3 | Start copying a large phone project to the Mac; on the phone go to the Home Screen for 10 s, then open simple-capture again (Wi-Fi stays on) | The Mac shows Paused, then within a few seconds of the phone's app coming back the copy continues by itself, without turning Wi-Fi off and on |
+| LR4 | LR3, but leave the phone's app in the background | The copy stays Paused (it may try again every few seconds); 10 minutes after it first paused it ends with "simple-capture on the iPhone stayed closed. Open it and try again." |
+| LR5 | Mac on battery, System Settings › Lock Screen › "Turn display off on battery when inactive" at 1 minute; copy a project of several GB from the phone (or from the Mac to the phone) and leave the Mac alone | The display may turn off but the Mac does not sleep: the copy finishes. `pmset -g assertions` during the copy lists `sc-companion` with "Copying …" or "Another device is copying with this Mac" |
+| LR6 | iPhone: send a project to the Mac and, at the same moment, list the Mac from a second device (an iPad) | Both work; the iPad listing does not say busy |
+| LR7 | Mac: `ls ~/Movies/simple-capture/.sc-incoming/link-staging` after a push that was cancelled half-way; set a folder's date back (`touch -t 202601010000` on it and everything in it); turn sharing off and on | Items untouched for more than 7 days are gone; the newer ones stay |
+| LR8 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | The Library shows "Pair with “<phone name>”?" and "Pair only with your own devices. A paired device can copy projects and videos to and from this Mac." with Cancel and Pair. Cancel: nothing pairs, Your Devices does not open. Repeat and press Pair: Your Devices opens, "Waiting for …", and pairing finishes |
+| LR9 | iPhone: open a project the Mac does not have; turn off "Let Other Devices Copy" on the phone (or quit its app); Mac: accept the Handoff | Your Devices opens and says "Open simple-capture on <phone name> and turn on Your Devices, then try again." |
+| LR10 | Editor → Export → Cancel while exporting | The status line reads "Export cancelled." (British spelling, as "colour" elsewhere on the Mac) |
+
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 
 | # | Step | Expected |
