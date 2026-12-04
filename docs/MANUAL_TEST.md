@@ -929,14 +929,14 @@ Local Network prompt in §12.
 
 | # | Step | Expected |
 |---|---|---|
-| DL0 | Quit every simple-capture; open the bundle; use it for a minute (panel, Library) without opening the copy sheet. Then Library → Copy with Your Devices… | No Local Network prompt at launch or in the Library. The prompt appears only when the sheet opens, names simple-capture and uses our wording ("…copy recordings between your own devices."). Allow. Activity Monitor shows `sc-companion` only while the sheet is open |
+| DL0 | On a Mac that never ran simple-capture (or after deleting `~/Library/Containers/com.simplecapture.desktop/Data/Library/Application Support/com.simplecapture.desktop/link-prefs.json`): open the bundle | The recorder opens with the note "Your Devices is on: …" and the Local Network prompt appears with our wording ("…copy recordings between your own devices."); Permissions shows the Local Network line. Allow. Activity Monitor shows `sc-companion` while the app runs. OK hides the note for good (ADR-081) |
 | DL1 | Pair a Device… → type the code on the phone (simple-capture → Copy to Mac → Enter a Code) | The sheet shows a 10-character code (`XXXXX-XXXXX`, no QR code) with a countdown from 2:00; after the phone takes it, the phone appears in the device list with a green dot, and the phone shows this Mac's name |
 | DL2 | Pair again, but on the phone type a code shown on another Mac, or an older code | Nothing pairs with this Mac; the countdown keeps running; Cancel closes the code |
 | DL3 | Pair a Device… and wait 2 minutes without typing the code anywhere; then type the old code on the phone | "The code works once, for …" counts down to 0:00 and the sheet says "The code has expired." with Show a New Code, then "The code expired before the other device used it. Try again with a new code."; the late code pairs nothing |
 | DL4 | Select the phone → Projects → Copy to Mac on a project | Progress with sizes; then "“title” is in the Library."; the Library lists it; it opens in the editor and plays with sound |
 | DL5 | Start Copy to Mac on a large project; halfway, press the phone's Home button (or switch apps) | Within a few seconds the sheet says "Paused: open simple-capture on your iPhone or iPad…"; nothing appears in the Library |
 | DL6 | Within 10 minutes, open simple-capture on the phone again (Copy to Mac) | The copy goes on by itself from where it stopped (the size does not restart from zero) and lands; the project plays |
-| DL7 | Quit simple-capture; System Settings → Privacy & Security → Local Network: turn simple-capture off; open the sheet | "simple-capture can’t look for your iPhone or iPad" and "Allow simple-capture under Privacy & Security > Local Network…"; System Settings does not open by itself. Turn it back on afterwards |
+| DL7 | Quit simple-capture; System Settings → Privacy & Security → Local Network: turn simple-capture off; open simple-capture (no prompt, no message beyond the sheet), then open the sheet | "simple-capture can’t look for your iPhone or iPad" and "Allow simple-capture under Privacy & Security > Local Network…"; System Settings does not open by itself. Turn it back on afterwards |
 | DL8 | Turn Wi-Fi off on both, connect the phone with a USB cable, open the sheet | Record what happens: the phone may appear (expected) or not (not promised). If it appears, copy a small project |
 | DL9 | With two paired phones online, start a copy from one, then press Copy to Mac on the other | Both are listed; buttons are disabled while one copy runs; a copy started anyway says "Another copy is running" |
 | DL10 | Select a phone → Forget <name> | It leaves the list and its projects are no longer shown; it comes back only after pairing again (DL1) |
@@ -953,7 +953,7 @@ devices copy with this Mac" is on.
 
 | # | Step | Expected |
 |---|---|---|
-| DL16 | Mac A: Copy with Your Devices… and wait a minute with the switch off. In Terminal: `dns-sd -B _simplecapture._tcp` | A does not appear in the browse list while the switch is off, nor after the sheet closes; it appears only while the switch is on and the sheet is open. The switch is off again after the app is relaunched |
+| DL16 | Mac A: Your Devices… → turn the switch off; wait a minute. In Terminal: `dns-sd -B _simplecapture._tcp` | A does not appear in the browse list while the switch is off, nor after the sheet closes or a relaunch; it appears while the switch is on, with or without the sheet (kept sharing, ADR-081) |
 | DL17 | Mac A: Pair a Device…. Mac B: Copy with Your Devices… → Enter a Code… → type A's code (lower case, with a space instead of the dash) → Pair | A shows a 10-character code (`XXXXX-XXXXX`, no QR code anywhere) with "The code works once, for 2:00"; B says "Waiting for …"; within seconds both list the other under "Your devices" (a display icon, green dot when sharing) and the code on A goes away |
 | DL18 | Repeat DL17 but type one character wrong on B; then type a code that is too short | Wrong character: no pairing; B ends with "The code didn’t match…" (after three tries at most) or "The code expired…"; too short: "That isn’t a pairing code…". Neither Mac lists the other |
 | DL19 | Mac B: turn sharing on. Mac A: select B → Projects → Copy to Mac; Videos → Copy to Mac → Save… | B shows "Connected to <A's name>" while A copies; the project lands in A's Library and plays; the video saves and plays. B's own exports in its Library folder are listed; exports saved elsewhere are not (by design) |
@@ -981,7 +981,20 @@ Review fixes (ADR-078): one vocabulary, visible videos, pairing without typing.
 | DL30 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | simple-capture comes forward with Your Devices open, "Waiting for …"; pairing finishes without typing. On a second try, copy the code on the phone and paste it into Enter a Code… on the Mac (Universal Clipboard): it pairs too |
 | DL31 | iPhone: send an exported video to the Mac (Send to Device…), with the Mac sharing | The Mac says "Received “name” from <phone>. It is in the simple-capture folder." with Show in Finder, which shows it in ~/Movies/simple-capture; sending it again says it is already there, with no "name 2" |
 | DL32 | Mac: select the phone → Videos → Copy Here; then Save… | "Copied “name” to the simple-capture folder." with Show in Finder; Save… moves it to the chosen folder |
-| DL33 | Mac: turn on "Let Other Devices Copy with This Mac", then "Keep sharing while simple-capture is open"; close Your Devices; copy from the phone; quit and reopen simple-capture | The phone still sees the Mac after the sheet closes and after the relaunch (no Local Network prompt, since it was allowed before). Turn the switch off: the checkbox goes off too, and after a relaunch nothing serves. On a Mac that never turned it on, nothing serves at launch (DL0, DL16) |
+| DL33 | Mac: turn on "Let Other Devices Copy with This Mac", then "Keep sharing while simple-capture is open"; close Your Devices; copy from the phone; quit and reopen simple-capture | The phone still sees the Mac after the sheet closes and after the relaunch (no Local Network prompt, since it was allowed before). Turn the switch off: the checkbox goes off too, and after a relaunch nothing serves. On a fresh Mac it is on from the first launch (DL0, ADR-081) |
+
+Handoff (ADR-081). Needs: this Mac and the iPhone (or iPad) signed by the same team (K9LZ5QLRFQ),
+signed in to the same Apple Account, Bluetooth and Wi-Fi on, Handoff allowed in System Settings ›
+General › AirDrop & Handoff and in the phone's Settings › General › AirPlay & Continuity; the
+phone paired with this Mac both ways (DL1) unless a step says otherwise.
+
+| # | Step | Expected |
+|---|---|---|
+| HO1 | iPhone: open a project that is not on the Mac in the editor. Mac: click the simple-capture Handoff icon at the end of the Dock (or in ⌘-Tab) | simple-capture comes forward; Your Devices opens over the Library with "Copying “title” …" and progress; then the editor opens the landed project, which plays; the Library lists it once |
+| HO2 | Repeat HO1 with the same project (now in the Library) | The editor opens the Library's copy at once, without Your Devices and without a second copy |
+| HO3 | Mac: open a project in the editor. iPhone: open the App Switcher (or the Dock on iPad) and tap the simple-capture Handoff banner | The phone opens that project (copying it first if it does not have it, as its own rules say). Close the editor on the Mac: the banner goes away within a few seconds |
+| HO4 | Forget the phone on the Mac (or use an unpaired phone with the same account), then HO1 | Your Devices opens with "Pair <phone name> in Your Devices to continue its projects here."; nothing is copied |
+| HO5 | HO1 with Local Network access off for simple-capture on the Mac (DL7) | Your Devices shows its denied state or the copy's failure; no prompt, no crash; the Library is unchanged |
 
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 

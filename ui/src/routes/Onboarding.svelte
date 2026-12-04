@@ -2,6 +2,8 @@
   import { api, errorText } from '../lib/api.ts';
   import type { PermissionKind, PermissionStatus, PermissionsDto } from '../lib/types.ts';
   import Icon, { type IconName } from '../components/Icon.svelte';
+  import { hostOs } from '../lib/format.ts';
+  import { LOCAL_NETWORK_WHY } from '../lib/appinfo.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let busy = $state<PermissionKind | null>(null);
@@ -145,6 +147,10 @@
       </li>
     {/each}
   </ul>
+
+  {#if hostOs() === 'macos'}
+    <p class="caption">{LOCAL_NETWORK_WHY}</p>
+  {/if}
 
   {#if error}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>{/if}
 

@@ -1,9 +1,10 @@
 //! The device link in the Mac app (docs/IOS_PLAN.md D6.2, G.5, G.6, ADR-074, ADR-075, ADR-076):
 //! the `link_*` app actions drive `sc-companion link`, which is spawned by `link_open` and never
-//! at launch, because its first browse can show the Local Network prompt. This Mac copies with
-//! every paired iPhone, iPad and Mac, and serves its own Library to them only while the sheet is
-//! open and "Let other devices copy with this Mac" is on. Other OSes answer every action with
-//! `{"available": false}`.
+//! at launch unless "Keep sharing while simple-capture is open" is on, which it is by default
+//! (ADR-081), because its first browse can show the Local Network prompt. This Mac copies with
+//! every paired iPhone, iPad and Mac, and serves its own Library to them while the sheet is open
+//! and "Let Other Devices Copy with This Mac" is on, or all the time with "Keep sharing". Other
+//! OSes answer every action with `{"available": false}`.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{arg, opt_arg};
 
-pub const ACTIONS: [&str; 16] = [
+pub const ACTIONS: [&str; 17] = [
     "link_open",
     "link_close",
     "link_pair_begin",
@@ -29,6 +30,7 @@ pub const ACTIONS: [&str; 16] = [
     "link_pair_enter",
     "link_keep",
     "link_share_code",
+    "link_status",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +82,8 @@ pub enum Request {
     ShareCode {
         at: Value,
     },
+    /// Whether this Mac shares, without starting anything (the recorder's first-run note).
+    Status,
 }
 
 pub fn unavailable() -> Value {
@@ -116,6 +120,7 @@ fn absolute(args: &Value, name: &str) -> Result<Option<PathBuf>, String> {
 pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
     Ok(match action {
         "link_open" => Request::Open,
+        "link_status" => Request::Status,
         "link_close" => Request::Close,
         "link_pair_begin" => Request::PairBegin,
         "link_pair_cancel" => Request::PairCancel,
@@ -286,13 +291,14 @@ pub fn land_video(src: &Path, folder: &Path) -> Result<(PathBuf, bool), String> 
     Err(format!("no free name for {name}"))
 }
 
-/// The "Keep sharing while simple-capture is open" choice (ADR-078), off unless turned on.
+/// The "Keep sharing while simple-capture is open" choice (ADR-078): on unless the person turned
+/// it off (the owner's default, ADR-081), also when the file is missing or unreadable.
 pub fn load_keep(prefs: &Path) -> bool {
     std::fs::read(prefs)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["keep_sharing"].as_bool())
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 pub fn save_keep(prefs: &Path, on: bool) -> Result<(), String> {
@@ -432,6 +438,7 @@ mod mac {
             json!({
                 "op": self.op_name(),
                 "ok": false,
+                "id": self.json()["id"],
                 "device": self.device,
                 "title": self.title,
                 "code": code,
@@ -466,8 +473,11 @@ mod mac {
         /// What the helper reported while serving: `{port, peer}`.
         serving: Option<Value>,
         serve_error: Option<String>,
-        /// "Keep sharing while simple-capture is open" (ADR-078): remembered, off by default.
+        /// "Keep sharing while simple-capture is open" (ADR-078): remembered, on by default
+        /// (ADR-081).
         keep: bool,
+        /// The helper has listed the paired devices since it started.
+        listed: bool,
         /// The shown code as a `.scpair` file holds it, and this Mac's name: never in a snapshot.
         pair_file: Option<(String, String)>,
     }
@@ -609,6 +619,7 @@ mod mac {
             st.epoch += 1;
             st.browse = None;
             st.devices.clear();
+            st.listed = false;
             st.pairing = None;
             st.serving = None;
             st.waiters.clear();
@@ -675,7 +686,8 @@ mod mac {
         }
 
         /// "Keep sharing while simple-capture is open": remembered; turning it on also turns
-        /// sharing on now. Nothing serves at launch unless it was turned on before (ADR-078).
+        /// sharing on now. On by default, so the app serves from launch unless it was turned off
+        /// (ADR-081).
         pub fn keep(&self, on: bool) -> Reply {
             crate::link::save_keep(&self.cfg.prefs, on)?;
             let mut st = lock(&self.state);
@@ -692,7 +704,7 @@ mod mac {
             Ok(Value::Null)
         }
 
-        /// At launch: serve only when the person chose "Keep sharing" earlier.
+        /// At launch: serve unless the person turned "Keep sharing" off.
         pub fn autostart(&self) -> Result<bool, String> {
             let mut st = lock(&self.state);
             if !st.keep {
@@ -826,6 +838,11 @@ mod mac {
         }
 
         pub fn pull(&self, device: &str, project: &str) -> Reply {
+            self.pull_as(device, project, None)
+        }
+
+        /// A pull titled `title` when the device's listing has not given one (Handoff).
+        pub fn pull_as(&self, device: &str, project: &str, title: Option<&str>) -> Reply {
             let mut st = lock(&self.state);
             Self::idle(&st)?;
             let root = &self.cfg.library;
@@ -843,6 +860,7 @@ mod mac {
             let title = item
                 .as_ref()
                 .and_then(|i| i["title"].as_str())
+                .or(title)
                 .unwrap_or(project)
                 .to_owned();
             let command =
@@ -932,6 +950,67 @@ mod mac {
             r
         }
 
+        /// Whether this Mac shares now and keeps sharing, without starting the helper.
+        pub fn status(&self) -> Value {
+            let st = lock(&self.state);
+            json!({ "available": true, "on": st.share, "keep": st.keep,
+                "active": st.serving.is_some(), "browse": st.browse })
+        }
+
+        /// Handoff (ADR-081): whether `device` is paired with this Mac, as the helper lists it.
+        /// Starts the helper if needed and waits up to `wait` for the list and for the device to
+        /// come online (a paired device that stays offline still counts as paired).
+        pub fn paired(&self, device: &str, wait: Duration) -> Result<bool, String> {
+            self.ensure_helper(&mut lock(&self.state))?;
+            let deadline = Instant::now() + wait;
+            loop {
+                {
+                    let st = lock(&self.state);
+                    let late = Instant::now() >= deadline;
+                    if st.helper.is_none() {
+                        return Err("The iPhone and iPad link stopped.".into());
+                    }
+                    if st.listed {
+                        match st.devices.iter().find(|d| d["id"] == device) {
+                            None => return Ok(false),
+                            Some(d) if d["online"] == true || late => return Ok(true),
+                            Some(_) => {}
+                        }
+                    } else if late {
+                        return Err("The device link did not answer.".into());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Waits for the pull of `project` to end: the landed folder, or why it did not land.
+        pub fn wait_pull(&self, project: &str) -> Result<PathBuf, String> {
+            loop {
+                {
+                    let st = lock(&self.state);
+                    let running = st.transfer.as_ref().is_some_and(
+                        |t| matches!(&t.op, Op::Pull { project: p, .. } if p == project),
+                    );
+                    if !running {
+                        let r = st.result.clone().unwrap_or(Value::Null);
+                        if r["op"] != "pull" || r["id"] != project {
+                            return Err("The copy stopped.".into());
+                        }
+                        if r["ok"] == true {
+                            return r["dir"]
+                                .as_str()
+                                .map(PathBuf::from)
+                                .ok_or_else(|| "The copy stopped.".into());
+                        }
+                        let message = r["message"].as_str().unwrap_or("The copy stopped.");
+                        return Err(message.to_owned());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+
         pub fn cancel(&self) -> Reply {
             let mut st = lock(&self.state);
             let paused = st.transfer.as_ref().is_some_and(|t| t.paused.is_some());
@@ -990,6 +1069,7 @@ mod mac {
                 }
                 "devices" => {
                     st.devices = v["devices"].as_array().cloned().unwrap_or_default();
+                    st.listed = true;
                     Self::resume_if_back(&mut st);
                     self.changed(&st);
                 }
@@ -1221,8 +1301,8 @@ mod mac {
         }
 
         fn done(&self, t: &Transfer, v: &Value) -> Value {
-            let mut r =
-                json!({ "op": t.op_name(), "device": t.device, "title": t.title, "ok": true });
+            let mut r = json!({ "op": t.op_name(), "id": t.json()["id"], "device": t.device,
+                "title": t.title, "ok": true });
             match &t.op {
                 Op::Pull { part, .. } => {
                     let origin = import::Origin {
@@ -1376,8 +1456,8 @@ impl crate::core::Core {
         self.link_request(parse(action, args)?)
     }
 
-    /// At launch: serves only when the person chose "Keep sharing while simple-capture is open"
-    /// before (ADR-078); otherwise nothing touches the network.
+    /// At launch: serves unless the person turned "Keep sharing while simple-capture is open"
+    /// off (on by default, ADR-081); then nothing touches the network.
     #[cfg(target_os = "macos")]
     pub fn link_autostart(self: &std::sync::Arc<Self>) {
         if !load_keep(&prefs_file(&self.data_dir)) {
@@ -1390,7 +1470,7 @@ impl crate::core::Core {
     }
 
     #[cfg(target_os = "macos")]
-    fn link(self: &std::sync::Arc<Self>) -> &std::sync::Arc<Link> {
+    pub(crate) fn link(self: &std::sync::Arc<Self>) -> &std::sync::Arc<Link> {
         self.link.get_or_init(|| {
             let emit_to = std::sync::Arc::downgrade(self);
             let disk = std::sync::Arc::downgrade(self);
@@ -1425,6 +1505,7 @@ impl crate::core::Core {
         let link = self.link();
         match req {
             Request::Open => link.open(),
+            Request::Status => Ok(link.status()),
             Request::Close => link.close(),
             Request::PairBegin => link.pair_begin(),
             Request::PairCancel => link.pair_cancel(),
@@ -1499,6 +1580,7 @@ mod tests {
     #[test]
     fn every_action_parses_its_arguments() {
         assert_eq!(p("link_open", json!({})), Ok(Request::Open));
+        assert_eq!(p("link_status", json!({})), Ok(Request::Status));
         assert_eq!(
             p("link_projects", json!({ "device": DEV })),
             Ok(Request::Projects { device: DEV.into() })
@@ -1675,16 +1757,19 @@ mod tests {
     }
 
     #[test]
-    fn keep_sharing_is_off_until_turned_on_and_remembered() {
+    fn keep_sharing_is_on_until_turned_off_and_remembered() {
         let dir = std::env::temp_dir().join(format!("sc-prefs-{}", sc_core::ids::new_id()));
         let prefs = prefs_file(&dir);
-        assert!(!load_keep(&prefs), "off when never chosen");
+        assert!(load_keep(&prefs), "on when never chosen (ADR-081)");
+        save_keep(&prefs, false).expect("save");
+        assert!(
+            !load_keep(&prefs),
+            "a person who turned it off keeps it off"
+        );
         save_keep(&prefs, true).expect("save");
         assert!(load_keep(&prefs));
-        save_keep(&prefs, false).expect("save");
-        assert!(!load_keep(&prefs));
         std::fs::write(&prefs, b"not json").expect("junk");
-        assert!(!load_keep(&prefs), "off when unreadable");
+        assert!(load_keep(&prefs), "the default when unreadable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1877,6 +1962,13 @@ mod loopback {
             prefs: dir.join("link-prefs.json"),
         });
 
+        let status = link.status();
+        assert_eq!(
+            (&status["keep"], &status["on"]),
+            (&json!(true), &json!(false)),
+            "kept by default (ADR-081); nothing started"
+        );
+        assert!(!dir.join("state").exists(), "status starts no helper");
         let opened = link.open().expect("open");
         assert_eq!(opened["available"], true);
         assert_eq!(opened["running"], true);
@@ -1888,6 +1980,13 @@ mod loopback {
             .expect("device id")
             .to_owned();
         assert_eq!(devices["devices"][0]["online"], true);
+
+        // Handoff (ADR-081) asks whether the sender is paired before copying.
+        assert_eq!(link.paired(&device, Duration::from_secs(5)), Ok(true));
+        assert_eq!(
+            link.paired("0123456789abcdef0123456789abcdef", Duration::from_secs(5)),
+            Ok(false)
+        );
 
         // Phone to Mac: a project lands in the Library.
         let projects = link.projects(&device).expect("projects");
@@ -1912,6 +2011,11 @@ mod loopback {
         next(&rx, "library-changed", |ev, _| ev == "library-changed");
         let pulled = result(&rx, "pull");
         assert_eq!(pulled["ok"], true, "{pulled}");
+        assert_eq!(pulled["id"], id, "a result names what it copied");
+        assert_eq!(
+            link.wait_pull(id).map(|d| json!(d)),
+            Ok(pulled["dir"].clone())
+        );
         let landed = PathBuf::from(pulled["dir"].as_str().expect("dir"));
         assert_eq!(landed.parent(), Some(library.as_path()));
         assert_eq!(
@@ -2173,7 +2277,12 @@ mod loopback {
 
         // ADR-078: "Keep sharing while simple-capture is open" outlives the sheet, is
         // remembered, and stops everything when turned off with the sheet closed.
-        assert_eq!(link.state()["sharing"]["keep"], false);
+        assert_eq!(
+            link.state()["sharing"]["keep"],
+            false,
+            "turning the switch off stopped keeping it"
+        );
+        assert!(!super::load_keep(&dir.join("link-prefs.json")));
         link.keep(true).expect("keep sharing");
         assert!(super::load_keep(&dir.join("link-prefs.json")));
         next(&rx, "kept sharing", |ev, v| {

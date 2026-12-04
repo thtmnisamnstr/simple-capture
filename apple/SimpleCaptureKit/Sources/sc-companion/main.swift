@@ -14,6 +14,9 @@ let usage = """
           Test hooks: SC_LINK_ENDPOINT=HOST:PORT (no Bonjour) and SC_LINK_KEY=<64 hex digits>;
           SC_LINK_LOOPBACK=1 serves and listens for pairing on 127.0.0.1 without Bonjour (also on
           with SC_LINK_ENDPOINT); SC_LINK_SERVE_PORT=N picks the serving port.
+      identity --state-dir D
+          Prints {"ok":true,"device_id","device_name"}: this Mac as the link and Handoff name it
+          (made once in D, like `link`). No network.
       transcribe --wav F --locale L --out J
           Writes {"v":1,"locale":L,"words":[{"start_ns","end_ns","text"}]} to J from a 16 kHz
           mono 16-bit WAV. Never downloads a speech model.
@@ -107,10 +110,26 @@ func runLink(_ args: ArraySlice<String>) async -> Never {
     exit(0)
 }
 
+func runIdentity(_ args: ArraySlice<String>) -> Never {
+    var args = args
+    var stateDir: String?
+    while let a = args.popFirst() {
+        switch a {
+        case "--state-dir": stateDir = args.popFirst()
+        default: fail("unknown argument \(a)")
+        }
+    }
+    guard let stateDir else { fail("identity needs --state-dir") }
+    let line = LocalDevice.identityLine(stateDir: URL(fileURLWithPath: stateDir), name: LinkCompanion.defaultMacName())
+    emitLine(line)
+    exit(line["ok"]?.boolValue == true ? 0 : 1)
+}
+
 func run() async {
     var args = CommandLine.arguments.dropFirst()
     switch args.popFirst() {
     case "link": await runLink(args)
+    case "identity": runIdentity(args)
     case let command? where command == "transcribe" || command == "locales" || command == "download":
         let outcome = await SpeechCommands.run(
             command, arguments: Array(args), transcriber: Transcriber.system(), progress: { emitLine($0) })
