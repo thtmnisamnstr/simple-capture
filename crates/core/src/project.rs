@@ -92,6 +92,9 @@ pub struct Recording {
     /// Moments flagged while recording (the Mark hotkey or a paired phone), in recording order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Phones recording sound or picture for this recording (ADR-086), written at its start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_captures: Vec<crate::remote_capture::RemoteCapture>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -800,6 +803,7 @@ impl ProjectV1 {
                 system_audio: SystemAudioMode::Off,
                 permission_host: None,
                 markers: Vec::new(),
+                remote_captures: Vec::new(),
                 extra: Extra::new(),
             },
             camera_layout: CameraLayout {

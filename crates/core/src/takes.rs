@@ -34,7 +34,7 @@ pub struct ImportedTake {
 }
 
 /// `base`, else `base-2`, `base-3`, …: the first that no track uses and no file in `tracks/` has.
-fn fresh_id(p: &ProjectV1, dir: &Path, base: &str, ext: &str, from: u32) -> String {
+pub(crate) fn fresh_id(p: &ProjectV1, dir: &Path, base: &str, ext: &str, from: u32) -> String {
     (from..)
         .map(|n| {
             if n <= 1 {
@@ -50,7 +50,7 @@ fn fresh_id(p: &ProjectV1, dir: &Path, base: &str, ext: &str, from: u32) -> Stri
         .unwrap_or_else(|| format!("{base}-{}", crate::ids::new_id()))
 }
 
-fn ext_of(path: &Path) -> String {
+pub(crate) fn ext_of(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
@@ -58,7 +58,7 @@ fn ext_of(path: &Path) -> String {
 }
 
 /// Renames `from` to `to`, copying (then removing `from`) across volumes.
-fn move_file(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_file(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }

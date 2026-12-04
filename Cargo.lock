@@ -4194,6 +4194,7 @@ dependencies = [
  "simple-capture-decode",
  "simple-capture-geometry",
  "simple-capture-platform",
+ "simple-capture-record",
  "simple-capture-render",
  "simple-capture-text",
  "tracing",
