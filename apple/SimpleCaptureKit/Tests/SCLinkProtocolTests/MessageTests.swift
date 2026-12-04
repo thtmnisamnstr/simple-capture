@@ -167,6 +167,86 @@ final class MessageTests: XCTestCase {
             .error(ErrorMessage(re: 23, code: .forbidden, message: "remote control is off on this Mac")),
             #"{"code":"forbidden","message":"remote control is off on this Mac","re":23,"t":"error"}"#
         ),
+        // ADR-086: features "clock" and "capture".
+        (.ping(Ping(id: 30, t1: 1_000_000_000_123)), #"{"id":30,"t":"ping","t1":1000000000123}"#),
+        (
+            .pong(Pong(re: 30, t1: 1_000_000_000_123, t2: 7_000_000_400_000, t3: 7_000_000_450_000)),
+            #"{"re":30,"t":"pong","t1":1000000000123,"t2":7000000400000,"t3":7000000450000}"#
+        ),
+        (.capHello(CapHelloRequest(id: 31)), #"{"id":31,"t":"cap_hello"}"#),
+        (
+            .capHelloOK(CapHelloOK(re: 31, mic: true, camera: .front, state: .waiting, freeBytes: 64_000_000_000)),
+            #"{"camera":"front","free_bytes":64000000000,"mic":true,"re":31,"state":"waiting","t":"cap_hello_ok"}"#
+        ),
+        (
+            .capHelloOK(CapHelloOK(re: 32, mic: true, camera: nil, state: .armed, session: "5f1c2a9e0b7d4c31", freeBytes: 900_000_000)),
+            #"{"camera":null,"free_bytes":900000000,"mic":true,"re":32,"session":"5f1c2a9e0b7d4c31","state":"armed","t":"cap_hello_ok"}"#
+        ),
+        (
+            .capArm(CapArmRequest(
+                id: 33, session: "5f1c2a9e0b7d4c31", mic: false, camera: .back, title: "Walkthrough", macProjectID: "p-42")),
+            #"{"camera":"back","id":33,"mac_project_id":"p-42","mic":false,"session":"5f1c2a9e0b7d4c31","t":"cap_arm","title":"Walkthrough"}"#
+        ),
+        (
+            .capArm(CapArmRequest(id: 34, session: "5f1c2a9e0b7d4c31", mic: true, camera: nil)),
+            #"{"camera":null,"id":34,"mic":true,"session":"5f1c2a9e0b7d4c31","t":"cap_arm"}"#
+        ),
+        (
+            .capArmOK(CapArmOK(re: 33, tracks: [
+                CaptureTrackInfo(kind: "camera", codec: "hevc", width: 1920, height: 1080, fps: 30),
+                CaptureTrackInfo(kind: "mic", codec: "aac", sampleRate: 48000),
+            ])),
+            #"{"re":33,"t":"cap_arm_ok","tracks":[{"codec":"hevc","fps":30,"height":1080,"kind":"camera","width":1920},{"codec":"aac","kind":"mic","sample_rate":48000}]}"#
+        ),
+        (
+            .capSync(CapSyncRequest(
+                id: 35, session: "5f1c2a9e0b7d4c31", anchorMacNs: 1_000_000_000_000, offsetNs: -5_000_123_456, skewPpm: 12.5,
+                rttNs: 3_400_000)),
+            #"{"anchor_mac_ns":1000000000000,"id":35,"offset_ns":-5000123456,"rtt_ns":3400000,"session":"5f1c2a9e0b7d4c31","skew_ppm":12.5,"t":"cap_sync"}"#
+        ),
+        (.capOK(CapOK(re: 35, state: .armed)), #"{"re":35,"state":"armed","t":"cap_ok"}"#),
+        (
+            .capStart(CapStartRequest(id: 36, session: "5f1c2a9e0b7d4c31", startMacNs: 1_000_000_000_000)),
+            #"{"id":36,"session":"5f1c2a9e0b7d4c31","start_mac_ns":1000000000000,"t":"cap_start"}"#
+        ),
+        (
+            .capPause(CapPauseRequest(id: 37, session: "5f1c2a9e0b7d4c31", atMacNs: 1_020_000_000_000)),
+            #"{"at_mac_ns":1020000000000,"id":37,"session":"5f1c2a9e0b7d4c31","t":"cap_pause"}"#
+        ),
+        (
+            .capResume(CapResumeRequest(id: 38, session: "5f1c2a9e0b7d4c31", atMacNs: 1_025_000_000_000)),
+            #"{"at_mac_ns":1025000000000,"id":38,"session":"5f1c2a9e0b7d4c31","t":"cap_resume"}"#
+        ),
+        (
+            .capStop(CapStopRequest(id: 39, session: "5f1c2a9e0b7d4c31", atMacNs: 1_093_500_000_000)),
+            #"{"at_mac_ns":1093500000000,"id":39,"session":"5f1c2a9e0b7d4c31","t":"cap_stop"}"#
+        ),
+        (
+            .capStopOK(CapStopOK(re: 39, project: "cap-5f1c2a9e0b7d4c31", totalBytes: 2_700_000_000, ended: "stopped")),
+            #"{"ended":"stopped","project":"cap-5f1c2a9e0b7d4c31","re":39,"t":"cap_stop_ok","total_bytes":2700000000}"#
+        ),
+        (.capCancel(CapCancelRequest(id: 40, session: "5f1c2a9e0b7d4c31")), #"{"id":40,"session":"5f1c2a9e0b7d4c31","t":"cap_cancel"}"#),
+        (.capStatus(CapStatusRequest(id: 41)), #"{"id":41,"t":"cap_status"}"#),
+        (
+            .capStatusOK(CapStatusOK(
+                re: 41, state: .recording, session: "5f1c2a9e0b7d4c31", elapsedNs: 42_000_000_000, freeBytes: 30_000_000_000,
+                warning: "Storage almost full")),
+            #"{"elapsed_ns":42000000000,"free_bytes":30000000000,"re":41,"session":"5f1c2a9e0b7d4c31","state":"recording","t":"cap_status_ok","warning":"Storage almost full"}"#
+        ),
+        (
+            .capStatusOK(CapStatusOK(re: 42, state: .failed, elapsedNs: 0, freeBytes: 1, ended: "interrupted:call")),
+            #"{"elapsed_ns":0,"ended":"interrupted:call","free_bytes":1,"re":42,"state":"failed","t":"cap_status_ok"}"#
+        ),
+        (.capList(CapListRequest(id: 43)), #"{"id":43,"t":"cap_list"}"#),
+        (
+            .capListOK(CapListOK(re: 43, captures: [
+                CaptureSummary(
+                    session: "5f1c2a9e0b7d4c31", project: "cap-5f1c2a9e0b7d4c31", macProjectID: "p-42", state: .finished,
+                    bytes: 2_700_000_000, merged: false),
+                CaptureSummary(session: "0123456789abcdef", project: "cap-0123456789abcdef", state: .finished, bytes: 10, merged: true),
+            ])),
+            #"{"captures":[{"bytes":2700000000,"mac_project_id":"p-42","merged":false,"project":"cap-5f1c2a9e0b7d4c31","session":"5f1c2a9e0b7d4c31","state":"finished"},{"bytes":10,"merged":true,"project":"cap-0123456789abcdef","session":"0123456789abcdef","state":"finished"}],"re":43,"t":"cap_list_ok"}"#
+        ),
     ]
 
     func testGoldenBytes() throws {
@@ -186,7 +266,7 @@ final class MessageTests: XCTestCase {
     func testEveryTypeIsCovered() {
         let covered = Set(Self.golden.map { $0.0.t })
         XCTAssertEqual(covered, Set(Message.allTypes))
-        XCTAssertEqual(Message.allTypes.count, 39)
+        XCTAssertEqual(Message.allTypes.count, 55)
     }
 
     func testEveryErrorCodeRoundTrips() throws {
@@ -206,13 +286,14 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(
             Set(requests),
             ["hello", "list", "manifest", "get", "done", "ping", "pair", "exports", "get_export", "put_begin", "put", "put_end", "put_commit",
-             "put_cancel", "pair_key", "remote_state", "remote_action", "remote_sources"])
+             "put_cancel", "pair_key", "remote_state", "remote_action", "remote_sources", "cap_hello", "cap_arm", "cap_sync", "cap_start",
+             "cap_pause", "cap_resume", "cap_stop", "cap_cancel", "cap_status", "cap_list"])
         let replies = Self.golden.filter { $0.0.re != nil }.map(\.0.t)
         XCTAssertEqual(
             Set(replies),
             ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error", "exports_ok", "put_begin_ok",
              "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok", "pair_key_ok", "remote_state_ok", "remote_action_ok",
-             "remote_sources_ok"])
+             "remote_sources_ok", "cap_hello_ok", "cap_arm_ok", "cap_ok", "cap_stop_ok", "cap_status_ok", "cap_list_ok"])
     }
 
     func testUnknownKeysAreIgnored() throws {
@@ -294,6 +375,49 @@ final class PushVocabularyTests: XCTestCase {
         XCTAssertFalse(LinkPath.isValidName(".."))
         XCTAssertFalse(LinkPath.isValidName(""))
         XCTAssertFalse(LinkPath.isValidName("Cafe\u{301}.mp4"), "not NFC")
+    }
+
+    func testPingTimesAreOptionalAndUnknownCaptureValuesSurvive() throws {
+        XCTAssertEqual(try Message.decode(Data(#"{"t":"pong","re":6}"#.utf8)), .pong(Pong(re: 6)))
+        XCTAssertEqual(try Message.decode(Data(#"{"t":"ping","id":6}"#.utf8)), .ping(Ping(id: 6)))
+        let hello = try Message.decode(Data(#"{"t":"cap_hello_ok","re":1,"mic":false,"state":"rehearsing","free_bytes":5,"future":1}"#.utf8))
+        guard case .capHelloOK(let h) = hello else { return XCTFail("\(hello)") }
+        XCTAssertNil(h.camera)
+        XCTAssertEqual(h.state.rawValue, "rehearsing")
+        let arm = try Message.decode(Data(#"{"t":"cap_arm","id":2,"session":"0123456789abcdef","mic":true,"camera":"wide"}"#.utf8))
+        guard case .capArm(let a) = arm else { return XCTFail("\(arm)") }
+        XCTAssertEqual(a.camera?.rawValue, "wide")
+        XCTAssertNil(a.title)
+        XCTAssertNil(a.macProjectID)
+    }
+
+    func testSyncSampleMatchesTheRustFormulas() {
+        // Phone 5 s ahead, 2 ms each way, 100 µs on the phone.
+        let s = SyncSample(t1: 1_000_000_000, t2: 6_002_000_000, t3: 6_002_100_000, t4: 1_004_100_000)
+        XCTAssertEqual(s.delayNs, 4_000_000)
+        XCTAssertEqual(s.offsetNs, 5_000_000_000)
+        let json = String(decoding: try! JSONEncoder().encode(s), as: UTF8.self)
+        XCTAssertTrue(json.contains(#""t1":1000000000"#), json)
+    }
+
+    func testCaptureRolesAndSessionIDs() {
+        XCTAssertEqual(CaptureRoles(mic: true, camera: true).txt, "mc")
+        XCTAssertEqual(CaptureRoles(mic: true, camera: false).txt, "m")
+        XCTAssertEqual(CaptureRoles(mic: false, camera: true).txt, "c")
+        XCTAssertNil(CaptureRoles(mic: false, camera: false).txt)
+        XCTAssertEqual(CaptureRoles(txt: "cm"), CaptureRoles(mic: true, camera: true))
+        XCTAssertEqual(CaptureRoles(txt: "c"), CaptureRoles(mic: false, camera: true))
+        XCTAssertNil(CaptureRoles(txt: ""))
+        XCTAssertNil(CaptureRoles(txt: "x"))
+        XCTAssertNil(CaptureRoles(txt: nil))
+        XCTAssertTrue(CaptureSessionID.isValid("5f1c2a9e0b7d4c31"))
+        XCTAssertFalse(CaptureSessionID.isValid("5F1C2A9E0B7D4C31"))
+        XCTAssertFalse(CaptureSessionID.isValid("../../x"))
+        XCTAssertFalse(CaptureSessionID.isValid("abc"))
+        XCTAssertEqual(CaptureSessionID.project("5f1c2a9e0b7d4c31"), "cap-5f1c2a9e0b7d4c31")
+        XCTAssertEqual(CaptureSessionID.session(ofProject: "cap-5f1c2a9e0b7d4c31"), "5f1c2a9e0b7d4c31")
+        XCTAssertNil(CaptureSessionID.session(ofProject: "cap-../x"))
+        XCTAssertNil(CaptureSessionID.session(ofProject: "p1"))
     }
 
     func testUnknownPushKindSurvives() throws {

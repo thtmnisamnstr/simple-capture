@@ -20,6 +20,8 @@ public final class LinkBrowser: Sendable {
         public let pairing: Bool
         /// TXT `v`.
         public let version: String?
+        /// TXT `cap` (ADR-086): the phone is in "Record for this Mac" offering these roles.
+        public let capture: CaptureRoles?
         public let endpoint: LinkEndpoint
     }
 
@@ -63,6 +65,7 @@ public final class LinkBrowser: Sendable {
         if case .bonjour(let record) = r.metadata { txt = record.dictionary }
         if let v = txt["v"], v != "\(LinkConstants.protocolVersion)" { return nil }
         return Service(
-            name: name, id: txt["id"]?.lowercased(), pairing: txt["pair"] == "1", version: txt["v"], endpoint: LinkEndpoint(r.endpoint))
+            name: name, id: txt["id"]?.lowercased(), pairing: txt["pair"] == "1", version: txt["v"],
+            capture: CaptureRoles(txt: txt[CaptureRoles.txtKey]), endpoint: LinkEndpoint(r.endpoint))
     }
 }

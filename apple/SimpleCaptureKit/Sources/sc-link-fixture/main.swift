@@ -5,13 +5,17 @@ import SCLinkProtocol
 
 let usage = """
     usage: sc-link-fixture --serve DIR --port 0 --key HEX [--pair-secret HEX | --pair-code CODE]
-                           [--max-chunk N] [--exports EXPORTS]
+                           [--max-chunk N] [--exports EXPORTS] [--capture TEMPLATE [--capture-roles m|c|mc]]
 
     Serves every *.sc folder in DIR over the device link on 127.0.0.1 only, without Bonjour,
     and prints port=N once listening. With --pair-secret (an SCPAIR1 secret) or --pair-code (a
     typed SCPAIR2 code, ADR-076) it runs in pairing mode and hands out --key in pair_ok. With --exports it also serves the videos in EXPORTS and accepts pushes
     (ADR-074): pushed projects land in DIR, pushed exports in EXPORTS, staged in
-    DIR/.sc-link-staging. Runs until killed.
+    DIR/.sc-link-staging. With --capture it is a phone in "Record for this Mac" (ADR-086,
+    features capture and clock) offering --capture-roles (default mc, the camera being the
+    front one): at cap_stop it copies TEMPLATE (tracks/... and capture.json) to
+    DIR/.sc-captures/<session>/ with the session, Mac and times filled in, and serves it as
+    project cap-<session>. Runs until killed.
 
     """
 
@@ -27,6 +31,8 @@ var pairSecret: Data?
 var pairCode: PairingCode?
 var maxChunk = FrameLimits.defaultMaxChunk
 var exportsDir: String?
+var captureTemplate: String?
+var captureRoles = CaptureRoles(mic: true, camera: true)
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
     switch arg {
@@ -49,6 +55,10 @@ while let arg = args.popFirst() {
         guard let n = args.popFirst().flatMap({ Int($0) }), n > 0, n <= 16 << 20 else { fail("bad --max-chunk") }
         maxChunk = n
     case "--exports": exportsDir = args.popFirst()
+    case "--capture": captureTemplate = args.popFirst()
+    case "--capture-roles":
+        guard let r = CaptureRoles(txt: args.popFirst()) else { fail("--capture-roles needs m, c or mc") }
+        captureRoles = r
     case "-h", "--help":
         print(usage, terminator: "")
         exit(0)
@@ -63,9 +73,16 @@ let device = DeviceInfo(
     deviceID: "f1c7a5e00000400080000000000000a1", deviceName: "sc-link-fixture", model: "fixture", app: "sc-link-fixture 1")
 let root = URL(fileURLWithPath: dir)
 let exportsURL = exportsDir.map { URL(fileURLWithPath: $0) }
+let captures = captureTemplate.map {
+    DirectoryCaptureProvider(
+        template: URL(fileURLWithPath: $0), root: root.appendingPathComponent(".sc-captures"), device: device, mic: captureRoles.mic,
+        camera: captureRoles.camera ? .front : nil)
+}
+let projects: any ProjectProvider = captures.map { CaptureFolderProjects(base: DirectoryProjectProvider(root: root), captures: $0) }
+    ?? DirectoryProjectProvider(root: root)
 let server = LinkServer(
-    provider: DirectoryProjectProvider(root: root), exports: exportsURL.map { DirectoryExportProvider(folder: $0) },
-    receiver: exportsURL.map { DirectoryLinkReceiver(projects: root, exports: $0) },
+    provider: projects, exports: exportsURL.map { DirectoryExportProvider(folder: $0) },
+    receiver: exportsURL.map { DirectoryLinkReceiver(projects: root, exports: $0) }, capture: captures,
     stagingRoot: root.appendingPathComponent(".sc-link-staging"), device: device,
     configuration: .init(
         mode: pairCode.map { .pairing(code: $0) } ?? pairSecret.map { .pairing(secret: $0) } ?? .normal, linkKey: key, port: port, advertise: false, loopbackOnly: true,

@@ -92,4 +92,53 @@ final class FixtureBinaryTests: XCTestCase {
             try Data(contentsOf: root.appendingPathComponent("one.sc/project.json")))
         await client.close()
     }
+
+    /// `--capture`: a canned phone in "Record for this Mac" (ADR-086), as the D8 Rust test uses it.
+    func testFixtureServesACannedCapture() async throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let binary = products.appendingPathComponent("sc-link-fixture")
+        let root = try Fixture.tempDir("sclink-fixture-capture")
+        let template = try CaptureTemplate.make()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: template)
+        }
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = [
+            "--serve", root.path, "--port", "0", "--key", Hex.encode(Fixture.linkKey), "--capture", template.path, "--capture-roles", "m",
+        ]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate() }
+        let line = try await Task.detached {
+            var bytes = Data()
+            while let b = try out.fileHandleForReading.read(upToCount: 1), !b.isEmpty, b != Data("\n".utf8) {
+                bytes.append(b)
+            }
+            return String(decoding: bytes, as: UTF8.self)
+        }.value
+        let port = try XCTUnwrap(UInt16(line.dropFirst(5)), line)
+
+        var options = Fixture.options
+        options.identity = DeviceInfo(deviceID: "8d0f6c1e00000000000000000000aaaa", deviceName: "Mac", model: "Mac", app: "t", role: "mac")
+        let client = try await Fixture.connect(port, options: options)
+        let features = await client.peer.features
+        XCTAssertEqual(features, [LinkFeature.capture, LinkFeature.clock])
+        let hello = try await client.capHello()
+        XCTAssertTrue(hello.mic)
+        XCTAssertNil(hello.camera)
+        let sample = try await client.syncPing()
+        XCTAssertGreaterThanOrEqual(sample.delayNs, 0)
+        _ = try await client.capArm(session: "00000000000000aa", mic: true, camera: nil)
+        _ = try await client.capStart(session: "00000000000000aa", startMacNs: 100)
+        let stopped = try await client.capStop(session: "00000000000000aa", atMacNs: 200)
+        let part = root.appendingPathComponent(".sc-incoming/cap.part")
+        _ = try await client.pull(project: stopped.project, into: part)
+        XCTAssertEqual(try Data(contentsOf: part.appendingPathComponent("tracks/mic.m4a")), CaptureTemplate.mic)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: part.appendingPathComponent("capture.json").path))
+        await client.close()
+    }
 }

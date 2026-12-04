@@ -235,16 +235,33 @@ public struct DoneOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
+/// `ping{t1?}`. With `t1` (feature `clock`, ADR-086) it is a timed ping: the client's host time
+/// (`HostClock`) as it sent it.
 public struct Ping: LinkPayload {
     public static let t = "ping"
     public var id: Int64
-    public init(id: Int64) { self.id = id }
+    public var t1: Int64?
+    public init(id: Int64, t1: Int64? = nil) {
+        self.id = id
+        self.t1 = t1
+    }
 }
 
+/// `pong{t1?, t2?, t3?}`. A server of this build answers a ping with `t1` by echoing it, with
+/// `t2` its host time right after the ping arrived and `t3` right before the answer went; an
+/// older one leaves all three out.
 public struct Pong: LinkPayload {
     public static let t = "pong"
     public var re: Int64
-    public init(re: Int64) { self.re = re }
+    public var t1: Int64?
+    public var t2: Int64?
+    public var t3: Int64?
+    public init(re: Int64, t1: Int64? = nil, t2: Int64? = nil, t3: Int64? = nil) {
+        self.re = re
+        self.t1 = t1
+        self.t2 = t2
+        self.t3 = t3
+    }
 }
 
 /// G.5 `pair{mac_id,mac_name}`. ADR-076 adds who the client is and `epk`, its ephemeral X25519
@@ -557,7 +574,7 @@ public struct PutCancelOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
-/// Every message of protocol version 1 (the G.5 table, the ADR-074 features, ADR-076 pairing and the ADR-085 remote), plus `unknown`
+/// Every message of protocol version 1 (the G.5 table, the ADR-074 features, ADR-076 pairing, the ADR-085 remote and the ADR-086 capture), plus `unknown`
 /// for a `t` this side does not know (the receiver answers it with `error unknown_type` and keeps
 /// the connection).
 public enum Message: Equatable, Sendable {
@@ -600,6 +617,22 @@ public enum Message: Equatable, Sendable {
     case remoteActionOK(RemoteActionOK)
     case remoteSources(RemoteSourcesRequest)
     case remoteSourcesOK(RemoteSourcesOK)
+    case capHello(CapHelloRequest)
+    case capHelloOK(CapHelloOK)
+    case capArm(CapArmRequest)
+    case capArmOK(CapArmOK)
+    case capSync(CapSyncRequest)
+    case capOK(CapOK)
+    case capStart(CapStartRequest)
+    case capPause(CapPauseRequest)
+    case capResume(CapResumeRequest)
+    case capStop(CapStopRequest)
+    case capStopOK(CapStopOK)
+    case capCancel(CapCancelRequest)
+    case capStatus(CapStatusRequest)
+    case capStatusOK(CapStatusOK)
+    case capList(CapListRequest)
+    case capListOK(CapListOK)
     case unknown(t: String, id: Int64?)
 
     public static let allTypes: [String] = [
@@ -608,6 +641,8 @@ public enum Message: Equatable, Sendable {
         PairDone.t, Bye.t, ErrorMessage.t, ExportsRequest.t, ExportsOK.t, GetExportRequest.t, PutBegin.t, PutBeginOK.t,
         PutRequest.t, PutOK.t, PutEnd.t, PutEndOK.t, PutCommit.t, PutCommitOK.t, PutCancel.t, PutCancelOK.t, PairKey.t, PairKeyOK.t,
         RemoteStateRequest.t, RemoteStateOK.t, RemoteActionRequest.t, RemoteActionOK.t, RemoteSourcesRequest.t, RemoteSourcesOK.t,
+        CapHelloRequest.t, CapHelloOK.t, CapArmRequest.t, CapArmOK.t, CapSyncRequest.t, CapOK.t, CapStartRequest.t, CapPauseRequest.t,
+        CapResumeRequest.t, CapStopRequest.t, CapStopOK.t, CapCancelRequest.t, CapStatusRequest.t, CapStatusOK.t, CapListRequest.t, CapListOK.t,
     ]
 
     public var t: String {
@@ -651,6 +686,22 @@ public enum Message: Equatable, Sendable {
         case .remoteActionOK: RemoteActionOK.t
         case .remoteSources: RemoteSourcesRequest.t
         case .remoteSourcesOK: RemoteSourcesOK.t
+        case .capHello: CapHelloRequest.t
+        case .capHelloOK: CapHelloOK.t
+        case .capArm: CapArmRequest.t
+        case .capArmOK: CapArmOK.t
+        case .capSync: CapSyncRequest.t
+        case .capOK: CapOK.t
+        case .capStart: CapStartRequest.t
+        case .capPause: CapPauseRequest.t
+        case .capResume: CapResumeRequest.t
+        case .capStop: CapStopRequest.t
+        case .capStopOK: CapStopOK.t
+        case .capCancel: CapCancelRequest.t
+        case .capStatus: CapStatusRequest.t
+        case .capStatusOK: CapStatusOK.t
+        case .capList: CapListRequest.t
+        case .capListOK: CapListOK.t
         case .unknown(let t, _): t
         }
     }
@@ -676,6 +727,16 @@ public enum Message: Equatable, Sendable {
         case .remoteState(let m): m.id
         case .remoteAction(let m): m.id
         case .remoteSources(let m): m.id
+        case .capHello(let m): m.id
+        case .capArm(let m): m.id
+        case .capSync(let m): m.id
+        case .capStart(let m): m.id
+        case .capPause(let m): m.id
+        case .capResume(let m): m.id
+        case .capStop(let m): m.id
+        case .capCancel(let m): m.id
+        case .capStatus(let m): m.id
+        case .capList(let m): m.id
         case .unknown(_, let id): id
         default: nil
         }
@@ -703,6 +764,12 @@ public enum Message: Equatable, Sendable {
         case .remoteStateOK(let m): m.re
         case .remoteActionOK(let m): m.re
         case .remoteSourcesOK(let m): m.re
+        case .capHelloOK(let m): m.re
+        case .capArmOK(let m): m.re
+        case .capOK(let m): m.re
+        case .capStopOK(let m): m.re
+        case .capStatusOK(let m): m.re
+        case .capListOK(let m): m.re
         default: nil
         }
     }
@@ -749,6 +816,22 @@ public enum Message: Equatable, Sendable {
         case .remoteActionOK(let m): try Self.encode(m)
         case .remoteSources(let m): try Self.encode(m)
         case .remoteSourcesOK(let m): try Self.encode(m)
+        case .capHello(let m): try Self.encode(m)
+        case .capHelloOK(let m): try Self.encode(m)
+        case .capArm(let m): try Self.encode(m)
+        case .capArmOK(let m): try Self.encode(m)
+        case .capSync(let m): try Self.encode(m)
+        case .capOK(let m): try Self.encode(m)
+        case .capStart(let m): try Self.encode(m)
+        case .capPause(let m): try Self.encode(m)
+        case .capResume(let m): try Self.encode(m)
+        case .capStop(let m): try Self.encode(m)
+        case .capStopOK(let m): try Self.encode(m)
+        case .capCancel(let m): try Self.encode(m)
+        case .capStatus(let m): try Self.encode(m)
+        case .capStatusOK(let m): try Self.encode(m)
+        case .capList(let m): try Self.encode(m)
+        case .capListOK(let m): try Self.encode(m)
         case .unknown(let t, let id): try Self.encode(Unknown(t: t, id: id))
         }
     }
@@ -801,6 +884,22 @@ public enum Message: Equatable, Sendable {
             case RemoteActionOK.t: return .remoteActionOK(try payload(data))
             case RemoteSourcesRequest.t: return .remoteSources(try payload(data))
             case RemoteSourcesOK.t: return .remoteSourcesOK(try payload(data))
+            case CapHelloRequest.t: return .capHello(try payload(data))
+            case CapHelloOK.t: return .capHelloOK(try payload(data))
+            case CapArmRequest.t: return .capArm(try payload(data))
+            case CapArmOK.t: return .capArmOK(try payload(data))
+            case CapSyncRequest.t: return .capSync(try payload(data))
+            case CapOK.t: return .capOK(try payload(data))
+            case CapStartRequest.t: return .capStart(try payload(data))
+            case CapPauseRequest.t: return .capPause(try payload(data))
+            case CapResumeRequest.t: return .capResume(try payload(data))
+            case CapStopRequest.t: return .capStop(try payload(data))
+            case CapStopOK.t: return .capStopOK(try payload(data))
+            case CapCancelRequest.t: return .capCancel(try payload(data))
+            case CapStatusRequest.t: return .capStatus(try payload(data))
+            case CapStatusOK.t: return .capStatusOK(try payload(data))
+            case CapListRequest.t: return .capList(try payload(data))
+            case CapListOK.t: return .capListOK(try payload(data))
             default: return .unknown(t: head.t, id: head.id)
             }
         } catch {
