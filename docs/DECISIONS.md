@@ -3419,3 +3419,80 @@ they are not a substitute for an M1 run.
   the same `id` is there and no `rev` matched; files are compared by size first. The phone gets
   the Mac's folder names and starts writing `imported_from` when it calls this function; it needs
   a `rev` (`landing::rev` of the staged folder when the sender gave none).
+
+## ADR-086: A phone as a synced microphone and camera for a Mac recording
+
+- **Status:** Accepted (2026-12-04; the owner approved the feature and the decisions below, from
+  the remote-and-capture spec). Built in parts: D5 (clock fit, capture manifest, merge: this
+  entry), D6 (capture protocol in SCLink), D7 (recorder hooks), D8 (orchestration on macOS), D9
+  (UI), and the iPhone side (iOS ADR-069). Project schema_version stays 1 and protocol version
+  stays 1; every new field is optional. Provisional until the Feature 2 device gate.
+- **Context:** The recorder records one camera and one microphone (`RecordRequest.camera`,
+  `RecordRequest.mic`). People want the phone's better camera or a microphone close to them.
+  Recording time on the Mac is `host − start_host_ns` with pauses left in the files as gaps and
+  cut out by the EDL (`edl_between_pauses`); the phone's own recordings (G.3) remove pauses from
+  the file instead. Audio is placed by sample count (the reader ignores in-file timestamps), so a
+  clock drift between two devices (two crystals ±20 ppm apart drift up to about 140 ms an hour)
+  has to be corrected while the file is written; afterwards it would need re-encoding.
+- **Evidence:** `cargo test -p simple-capture-core` (`clocksync::tests::*`: offset ±5 s, skew
+  ±50 ppm, exponential jitter with mean 3 ms, 10% slow pings and slow bursts of +80 ms, within
+  1 ms at the midpoint and 2 ppm over 10 minutes; one burst; the skew rules;
+  `remote_capture::tests::*`: the golden `crates/core/tests/fixtures/capture_v1.json`, a start
+  mismatch refused, a failed move put back, roles, drift warning).
+  `cargo test -p simple-capture-player --test remote_capture`: a synthetic Mac recording with two
+  pauses and a phone capture made from a synthetic camera-only recording's files, with a known
+  live mapping and a 40 ppm clock fit; the merged `camera` is the main camera, the microphone
+  lands within 1 ms of the expected `first_sample_offset_ns`, the timeline shows the expected
+  phone frame after each pause, and the phone's sound is muted or not by role.
+- **Decision:**
+  - **Direction.** The Mac is the client of the phone's `LinkServer`; the phone serves while it
+    waits ("Record for this Mac"). Pull, `busy` retry and paused copies are reused.
+  - **Roles.** The phone is offered *as* the camera and/or the microphone in the existing menus
+    and replaces the Mac's device there. Its camera becomes the recording's own camera track
+    (id `camera`, overlay `cam0`, linked to the screen and following every edit), not an
+    ADR-080 take. Its microphone becomes an extra `mic-N` track; when the phone is only the
+    camera, its sound is still recorded and kept muted in `audio_mix` as a backup.
+  - **Time.** The phone stamps samples in Mac recording time through a live mapping `L` from its
+    host clock to the Mac's, updated by the Mac's clock fits and slewed (never stepped), so file
+    time is recording time and older builds play the files. Pauses use the Mac's meaning:
+    paused samples are dropped but not subtracted, so the Mac's EDL cuts them exactly.
+  - **Clock fit (`sc_core::clocksync`).** Pings `t1..t4`, grouped into bursts (a gap over 1 s
+    starts a new one); the least-delayed ping of each burst (delay over 200 ms or negative is
+    discarded); weighted least squares of `P = M + a + s·(M − M̄)` with
+    `w = 1/(δ/2 + 0.5 ms)²`; one robust refit dropping bursts beyond `max(3σ, 2 ms)`
+    (σ = 1.4826·median|r|) and keeping at least 2; skew only from 3 bursts over 60 s, and a skew
+    over 200 ppm is refused (taken as 0). `fit(&[SyncSample]) -> Option<ClockFit>`, with
+    `phone_of_mac` and `mac_of_phone` (`M = M̄ + (P − M̄ − a)/(1 + s)`).
+  - **Capture folder.** `tracks/…` and `capture.json`, sent last;
+    `sc_core::remote_capture::CaptureManifest` is the contract and the iPhone app mirrors it with
+    the golden fixture. `recording.remote_captures[]` lists each phone (roles, lens, state
+    `pending|merged|failed|discarded`, merged track ids, `ended`, and the fit used) and is
+    written when the recording starts, so it survives a crash of the Mac.
+  - **Merge (`merge_capture`).** Refuses a capture whose `start_mac_ns` is not the recording's
+    `start_host_ns`, a session the recording does not list, another device's capture or one
+    already merged; moves the files into `tracks/` and puts them back when anything fails.
+    Each track's `first_sample_offset_ns` is the platform reader's origin for that file plus a
+    correction `e(mid)`, where `e(h) = F⁻¹(h) − L(h)` with `F` the final fit from the Mac's
+    persisted samples; the spread of `e` over the track's start and end is reported when over
+    20 ms. Without a fit (the Mac's samples are gone) the correction is 0. The reader origin is
+    a callback because `sc_core` has no decoder.
+  - **Owner decisions taken (spec "Decisions taken", 4 to 6).** (4) A phone that is not ready
+    when Record is pressed refuses the start with that message and a "Record without <iPhone>"
+    button. (5) The phone's waiting screen works in the foreground; once recording starts, Mic
+    mode continues in the background (audio mode), and Camera mode needs the app in front
+    (iOS stops the camera when it leaves). (6) With no contact from the Mac for 10 minutes the
+    phone stops the capture (`mac_lost`); merged captures are deleted from the phone 7 days
+    after the Mac's `done`.
+- **Alternatives:** The phone's camera as an ADR-080 take (unlinked: later cuts to the screen
+  would not follow, one clip per piece between pauses, its microphone plays only under its own
+  clips); correcting drift after the recording (audio is placed by sample count, so it would mean
+  re-encoding); removing pauses from the phone's files as G.3 does (a late pause or resume
+  command would then shift everything after it); audio cross-correlation (LAN sync with min-RTT
+  filtering is within about 1 to 3 ms; kept as a later check when the delay is over 20 ms, using
+  the muted backup microphone); the Mac serving and the phone connecting (the phone already
+  serves, and its retry and pause code is in place).
+- **Consequences:** A recording can have a picture-in-picture camera and a microphone from a
+  phone, with lip sync within a few milliseconds on a LAN. A late pause leaks media that is never
+  played; a late resume or start loses up to the one-way delay at that edge. There is no live
+  phone picture on the Mac while recording: the preview shows a placeholder and placement keys
+  still record (D7 `keys_without_camera`). Until the merge, the player shows no camera.
