@@ -11,7 +11,9 @@ let usage = """
     commands (docs/IOS_PLAN.md G.6):
       link --state-dir D --cache-dir C
           JSON lines on stdin and stdout; exits within a second of stdin closing.
-          Test hooks: SC_LINK_ENDPOINT=HOST:PORT (no Bonjour) and SC_LINK_KEY=<64 hex digits>.
+          Test hooks: SC_LINK_ENDPOINT=HOST:PORT (no Bonjour) and SC_LINK_KEY=<64 hex digits>;
+          SC_LINK_LOOPBACK=1 serves and listens for pairing on 127.0.0.1 without Bonjour (also on
+          with SC_LINK_ENDPOINT); SC_LINK_SERVE_PORT=N picks the serving port.
       transcribe --wav F --locale L --out J
           Writes {"v":1,"locale":L,"words":[{"start_ns","end_ns","text"}]} to J from a 16 kHz
           mono 16-bit WAV. Never downloads a speech model.
@@ -81,8 +83,14 @@ func runLink(_ args: ArraySlice<String>) async -> Never {
         guard let key = Hex.decode(k), key.count == LinkConstants.keyLength else { fail("SC_LINK_KEY needs 64 hex digits") }
         config.endpointKey = key
     }
+    if env["SC_LINK_LOOPBACK"] == "1" { config.loopback = true }
+    if let p = env["SC_LINK_SERVE_PORT"], !p.isEmpty {
+        guard let port = UInt16(p) else { fail("SC_LINK_SERVE_PORT must be a port number") }
+        config.servePort = port
+    }
+    let identity = try? LocalDevice.info(stateDir: config.stateDir, name: LinkCompanion.defaultMacName(), app: config.app)
     let companion = LinkCompanion(
-        configuration: config, transport: SystemLinkTransport(app: "sc-companion 1"), emit: emitLine, log: logLine)
+        configuration: config, transport: SystemLinkTransport(app: config.app, identity: identity), emit: emitLine, log: logLine)
     await companion.start()
     for await line in stdinLines() {
         await companion.handle(line: line)

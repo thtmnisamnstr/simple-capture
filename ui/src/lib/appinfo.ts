@@ -138,10 +138,10 @@ export function clickSelect(
   return { selected: [target], anchor: target };
 }
 
-// The device link (docs/IOS_PLAN.md D6.3, ADR-074, ADR-075): copy projects and exported videos
-// both ways between this Mac and the simple-capture app on an iPhone or iPad.
+// The device link (docs/IOS_PLAN.md D6.3, ADR-074, ADR-075, ADR-076): copy projects and exported
+// videos both ways between this Mac and every paired iPhone, iPad and Mac.
 
-export interface LinkDevice { id: string; name: string; model: string; online: boolean }
+export interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string }
 export interface LinkProject {
   id: string;
   name: string;
@@ -157,7 +157,8 @@ export interface LinkProject {
 }
 export interface LinkExport { id: string; name: string; bytes: number; created_at: string; kind: 'video' | 'gif' | string }
 export interface LinkListing<T> { device: string; items: T[]; error: { code: string; message: string } | null }
-export type LinkOp = 'pull' | 'pull_export' | 'push';
+/** `receive`: another device sent something to this Mac while it was sharing (ADR-076). */
+export type LinkOp = 'pull' | 'pull_export' | 'push' | 'receive';
 export interface LinkTransfer {
   op: LinkOp;
   device: string;
@@ -181,18 +182,30 @@ export interface LinkResult {
   code?: string;
   message?: string;
   resumable?: boolean;
+  /** `receive`: the sending device's name. */
+  from?: string | null;
+}
+/** Pairing on screen: `show` is this Mac's typed code (never a QR code), `enter` waits for the device whose code was typed. */
+export interface LinkPairing { mode?: 'show' | 'enter'; code?: string | null; name?: string; expires_s: number }
+export interface LinkSharing {
+  on: boolean;
+  active: boolean;
+  port?: number | null;
+  peer?: { device?: string | null; name?: string | null; model?: string | null; role?: string | null } | null;
+  error?: string | null;
 }
 export interface LinkState {
   available: boolean;
   running?: boolean;
   browse?: 'starting' | 'ready' | 'denied' | 'failed' | null;
   devices?: LinkDevice[];
-  pairing?: { rows: string[]; expires_s: number } | null;
+  pairing?: LinkPairing | null;
   pair_error?: string | null;
   projects?: Record<string, LinkListing<LinkProject>>;
   exports?: Record<string, LinkListing<LinkExport>>;
   transfer?: LinkTransfer | null;
   result?: LinkResult | null;
+  sharing?: LinkSharing;
 }
 export interface LinkProgress extends LinkTransfer { bps: number }
 
@@ -201,6 +214,10 @@ export const linkApi = {
   close: () => call<null>('link_close'),
   pairBegin: () => call<null>('link_pair_begin'),
   pairCancel: () => call<null>('link_pair_cancel'),
+  /** "Enter a code": pair with the device showing it (its typed code). */
+  pairEnter: (code: string) => call<null>('link_pair_enter', { code }),
+  /** "Let other devices copy with this Mac": serves only while the sheet is open. */
+  serve: (on: boolean) => call<null>('link_serve', { on }),
   projects: (device: string) => call<LinkListing<LinkProject> | LinkState>('link_projects', { device }),
   exports: (device: string) => call<LinkListing<LinkExport> | LinkState>('link_exports', { device }),
   pull: (device: string, project: string) => call<null>('link_pull', { device, project }),
@@ -216,33 +233,25 @@ export const linkApi = {
 };
 
 /** The Library footer button that opens the copy sheet (macOS only). */
-export const COPY_WITH_PHONE = 'Copy with iPhone or iPad…';
+export const COPY_WITH_PHONE = 'Copy with Your Devices…';
 /** The Library footer button for the selected recording. */
-export const SEND_TO_PHONE = 'Send to iPhone or iPad…';
+export const SEND_TO_PHONE = 'Send to Another Device…';
+export const SHARE_SWITCH = 'Let other devices copy with this Mac';
+export const PAIR_DEVICE = 'Pair a Device…';
+export const ENTER_CODE = 'Enter a Code…';
 export const SEND_VIDEO = 'Send a video…';
 export const LOCAL_NETWORK_DENIED = 'Allow simple-capture under Privacy & Security > Local Network in System Settings, then open this sheet again.';
 export const PAUSED = 'Paused: open simple-capture on your iPhone or iPad. The copy goes on by itself when it is back.';
 
-export function deviceKind(model: string | undefined): 'iPhone' | 'iPad' {
+export function deviceKind(model: string | undefined | null, role?: string | null): 'iPhone' | 'iPad' | 'Mac' {
+  if (role === 'mac' || /^mac/i.test(model ?? '')) return 'Mac';
   return /ipad/i.test(model ?? '') ? 'iPad' : 'iPhone';
 }
 
-/** One SVG path drawing every dark module of the QR matrix (rows of '0'/'1'), one unit per module. */
-export function qrPath(rows: string[]): string {
-  let d = '';
-  rows.forEach((row, y) => {
-    let x = 0;
-    while (x < row.length) {
-      if (row[x] !== '1') {
-        x++;
-        continue;
-      }
-      const start = x;
-      while (x < row.length && row[x] === '1') x++;
-      d += `M${start} ${y}h${x - start}v1h${start - x}z`;
-    }
-  });
-  return d;
+/** The kind of a listed device, by id. */
+export function kindOf(devices: LinkDevice[], id: string | null | undefined): 'iPhone' | 'iPad' | 'Mac' {
+  const d = devices.find((x) => x.id === id);
+  return deviceKind(d?.model, d?.role);
 }
 
 /** "1:59" from the seconds left. */
@@ -252,8 +261,13 @@ export function countdown(seconds: number): string {
 }
 
 const PAIR_ERRORS: Record<string, string> = {
-  expired: 'The code expired before an iPhone or iPad scanned it. Show a new code and try again.',
+  expired: 'The code expired before the other device used it. Try again with a new code.',
   internal: 'The code could not be made. Try again.',
+  bad_code: 'That isn’t a pairing code. Type the 10 characters the other device shows.',
+  wrong_code: 'The code didn’t match. Check it on the other device and enter it again.',
+  bad_key: 'The devices couldn’t agree on a key. Try again with a new code.',
+  unsupported: 'The other device needs a newer simple-capture.',
+  listen_failed: 'This Mac couldn’t wait for the other device. Check that Wi-Fi is on and try again.',
 };
 
 export function pairErrorText(code: string | null | undefined): string | null {
@@ -261,22 +275,29 @@ export function pairErrorText(code: string | null | undefined): string | null {
 }
 
 const FAILURES: Record<string, string> = {
-  offline: 'The iPhone or iPad is not on this network. Open simple-capture on it and keep it unlocked.',
-  unknown_device: 'This iPhone or iPad is not paired any more. Pair it again.',
+  offline: 'The {kind} is not on this network. Open simple-capture on it and keep it unlocked.',
+  unknown_device: 'This {kind} is not paired any more. Pair it again.',
   no_space: 'There isn’t enough free space.',
-  too_large: 'There isn’t enough free space on the iPhone or iPad.',
+  too_large: 'There isn’t enough free space on the {kind}.',
   busy: 'Another copy is running.',
-  not_found: 'It is no longer on the iPhone or iPad.',
-  not_ready: 'It is still being recorded or saved on the iPhone or iPad. Try again in a moment.',
-  changed: 'It changed on the iPhone or iPad while it was being copied. Try again.',
+  not_found: 'It is no longer on the {kind}.',
+  not_ready: 'It is still being recorded or saved on the {kind}. Try again in a moment.',
+  changed: 'It changed on the {kind} while it was being copied. Try again.',
   io: 'The copy was interrupted. Try again; it continues where it stopped.',
-  background: 'simple-capture on the iPhone or iPad stayed closed. Open it and try again.',
-  unknown_type: 'The simple-capture app on the iPhone or iPad needs an update for this.',
+  background: 'simple-capture on the {kind} stayed closed. Open it and try again.',
+  unknown_type: 'The simple-capture app on the {kind} needs an update for this.',
 };
 
 /** What the sheet says when a copy ends; `null` for a cancelled copy. */
 export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | null {
-  const kind = deviceKind(devices.find((d) => d.id === r.device)?.model);
+  const kind = kindOf(devices, r.device);
+  if (r.op === 'receive') {
+    const from = r.from ? ` from ${r.from}` : '';
+    if (!r.ok) return `“${r.title}”${from} couldn’t be taken: ${r.message ?? 'it failed.'}`;
+    if (r.kind === 'export') return `Received “${r.name ?? r.title}”${from}. Save it to a folder.`;
+    if (r.already) return `“${r.title}”${from} is already on this Mac.`;
+    return `Received “${r.title}”${from}. It is in the Library.`;
+  }
   if (r.ok) {
     if (r.op === 'push') return r.already ? `Already on your ${kind}` : 'Sent';
     if (r.op === 'pull_export') return `Copied “${r.name ?? r.title}”. Save it to a folder.`;
@@ -284,7 +305,7 @@ export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | 
   }
   if (r.already) return ALREADY_ON_MAC;
   if (r.code === 'canceled') return null;
-  const why = (r.code && FAILURES[r.code]) || r.message || 'The copy failed.';
+  const why = ((r.code && FAILURES[r.code]) || r.message || 'The copy failed.').replaceAll('{kind}', kind);
   return `“${r.title}”: ${why}`;
 }
 

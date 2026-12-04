@@ -16,7 +16,8 @@
 #     printed
 #   scripts/mas-check.sh --entitlements
 #     only the entitlement files (any OS): entitlements.appstore.plist is entitlements.plist plus
-#     exactly the application and team identifiers; helpers get exactly app-sandbox + inherit
+#     exactly the application and team identifiers; the app has network.client and network.server
+#     (ADR-076); helpers get exactly app-sandbox + inherit
 set -euo pipefail
 adhoc=0
 dmg=0
@@ -82,6 +83,11 @@ elif mode == "entitlements":
     }
     if base.get("com.apple.security.app-sandbox") is not True:
         problems.append(f"{args[0]} does not turn on the App Sandbox")
+    # network.client: WKWebView's processes (ADR-057). network.server: the device link's listener
+    # while "Let other devices copy with this Mac" is on (ADR-076, owner-approved 2026-12-03).
+    for k in ("com.apple.security.network.client", "com.apple.security.network.server"):
+        if base.get(k) is not True:
+            problems.append(f"{args[0]} lacks {k}")
     for k, v in ids.items():
         if k in base:
             problems.append(f"{args[0]} has {k}: a Developer ID app without a profile will not launch")

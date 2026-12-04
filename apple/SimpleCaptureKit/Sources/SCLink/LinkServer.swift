@@ -3,12 +3,41 @@ import Foundation
 import Network
 import SCLinkProtocol
 
+/// Who is connected, from its `hello` (ADR-076). A G.5 Mac sends only `role` and `app`.
+public struct ConnectedPeer: Equatable, Sendable {
+    /// `mac`, `phone` or `peer`.
+    public var role: String
+    public var app: String
+    public var deviceID: String?
+    public var deviceName: String?
+    public var model: String?
+
+    public init(role: String, app: String, deviceID: String? = nil, deviceName: String? = nil, model: String? = nil) {
+        self.role = role
+        self.app = app
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.model = model
+    }
+}
+
 public enum LinkServerEvent: Equatable, Sendable {
     case listening(port: UInt16)
     case connected
+    /// The connected device said who it is (ADR-076), so a UI can say "Connected to Ada's Mac".
+    case identified(ConnectedPeer)
     case disconnected
-    /// Pairing finished: the Mac saved this phone (it sent `pair_done`).
+    /// Pairing finished one way: the client saved this device (it sent `pair_done`) but sent no
+    /// key of its own (a G.5 Mac, or a client that did not offer one), so this device cannot
+    /// connect back to it.
     case paired(macID: String, macName: String)
+    /// Pairing finished both ways (ADR-076): the client saved this device and handed over its own
+    /// link key, sealed. Save `peer` (for example in a `PeerStore`) to connect to it later.
+    case pairedBothWays(Peer)
+    /// Pairing stopped without a pairing: `wrong_code` after `maxFailedPairingHandshakes` failed
+    /// TLS handshakes with a typed code, or `bad_key` when the client's sealed key or
+    /// confirmation did not check out. The code is spent either way.
+    case pairingFailed(String)
     case markedDone(project: String, rev: String)
     /// A push landed (or was already there) under `name`.
     case received(kind: PushKind, name: String, already: Bool)
@@ -18,11 +47,24 @@ public enum LinkServerEvent: Equatable, Sendable {
 /// The phone side of the device link (G.5): one `NWListener`, one connection at a time.
 public actor LinkServer {
     public enum Mode: Equatable, Sendable {
-        /// Identity `sc-link-1`, key = the phone's link key.
+        /// Identity `sc-link-1`, key = this device's link key.
         case normal
-        /// Identity `sc-pair-1`, key = the scanned QR secret; TXT `pair=1`. The link key is handed
-        /// over once, in `pair_ok`.
-        case pairing(secret: Data)
+        /// The code this device scanned or a person typed: identity `sc-pair-1` (an `SCPAIR1`
+        /// code, key = its secret) or `sc-pair-2` (an `SCPAIR2` code, key derived from it); TXT
+        /// `pair=1`. The link key is handed over once, in `pair_ok`: sealed when the client sends
+        /// `epk` (always, for an `SCPAIR2` code), in the clear for a G.5 client. A client that
+        /// also sends `pair_key` is reported with `pairedBothWays`.
+        case pairing(code: PairingCode)
+
+        /// G.5 pairing with a scanned `SCPAIR1` secret (32 bytes); the same as
+        /// `.pairing(code:)` with that code. Given the `secret` of an `SCPAIR2` code (its ten
+        /// characters) it listens with that code; anything else can never pair.
+        public static func pairing(secret: Data) -> Mode {
+            // The id is not used by the listening side.
+            if let code = try? PairingCode(secret: secret, macID: "00000000", macName: "") { return .pairing(code: code) }
+            if let code = try? PairingCode.parse(String(decoding: secret, as: UTF8.self)) { return .pairing(code: code) }
+            return .pairing(code: try! PairingCode(secret: Data(SHA256.hash(data: secret)), macID: "00000000", macName: ""))
+        }
     }
 
     public struct Configuration: Sendable {
@@ -38,10 +80,13 @@ public actor LinkServer {
         public var maxChunk: Int
         /// A session that sends nothing for this long is closed; the Mac pings every 10 s.
         public var idleTimeout: Duration
+        /// With a typed (`SCPAIR2`) code, pairing stops after this many failed TLS handshakes:
+        /// each is one online guess of the code (ADR-076).
+        public var maxFailedPairingHandshakes: Int
 
         public init(
             mode: Mode = .normal, linkKey: Data, port: UInt16 = 0, advertise: Bool = true, loopbackOnly: Bool = false,
-            maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45)
+            maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45), maxFailedPairingHandshakes: Int = 3
         ) {
             self.mode = mode
             self.linkKey = linkKey
@@ -50,6 +95,7 @@ public actor LinkServer {
             self.loopbackOnly = loopbackOnly
             self.maxChunk = maxChunk
             self.idleTimeout = idleTimeout
+            self.maxFailedPairingHandshakes = maxFailedPairingHandshakes
         }
     }
 
@@ -65,6 +111,7 @@ public actor LinkServer {
     private var listener: NWListener?
     private var session: ServerSession?
     private var pairingConsumed = false
+    private var failedHandshakes = 0
 
     /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074); `hello_ok`
     /// lists the features present. Pushes are staged under `stagingRoot` (default: a folder in the
@@ -93,9 +140,9 @@ public actor LinkServer {
         case .normal:
             identity = LinkConstants.linkIdentity
             key = config.linkKey
-        case .pairing(let secret):
-            identity = LinkConstants.pairIdentity
-            key = secret
+        case .pairing(let code):
+            identity = code.pskIdentity
+            key = code.psk
         }
         let params = LinkTLS.parameters(identity: identity, key: key)
         params.allowLocalEndpointReuse = true
@@ -160,6 +207,7 @@ public actor LinkServer {
                 try await conn.start(timeout: .seconds(10))
             } catch {
                 conn.cancel()
+                self.handshakeFailed()
                 return
             }
             await self.attach(conn)
@@ -194,6 +242,17 @@ public actor LinkServer {
         return true
     }
 
+    /// A failed handshake while pairing with a typed code is a wrong guess of it (or a stray
+    /// client trying its own code); after `maxFailedPairingHandshakes` the code is spent.
+    private func handshakeFailed() {
+        guard case .pairing(let code) = config.mode, code.isShort, !pairingConsumed else { return }
+        failedHandshakes += 1
+        if failedHandshakes >= config.maxFailedPairingHandshakes {
+            pairingConsumed = true
+            emit(.pairingFailed("wrong_code"))
+        }
+    }
+
     private func sessionEnded(_ s: ServerSession) {
         if session === s { session = nil }
         emit(.disconnected)
@@ -220,6 +279,11 @@ actor ServerSession {
     private var helloDone = false
     private let consumePairing: @Sendable () async -> Bool
     private var pendingPair: PairRequest?
+    /// The ADR-076 keys of this pairing session, once `pair` carried `epk`.
+    private var pairKeys: PairingExchange.Keys?
+    /// The client's link key from `pair_key`.
+    private var clientKey: Data?
+    private var client: ConnectedPeer?
     private var closed = false
 
     init(
@@ -310,10 +374,13 @@ actor ServerSession {
                 throw LinkTransportError.closed
             }
             helloDone = true
+            let peer = ConnectedPeer(role: m.role, app: m.app, deviceID: m.deviceID, deviceName: m.deviceName, model: m.model)
+            client = peer
             try await send(
                 .helloOK(HelloOK(
                     re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, app: device.app,
-                    maxChunk: maxChunk, features: features)))
+                    maxChunk: maxChunk, features: features, role: device.role)))
+            onEvent(.identified(peer))
         case .ping(let m):
             try await send(.pong(Pong(re: m.id)))
         case .bye:
@@ -322,10 +389,19 @@ actor ServerSession {
             try await fail(id, .unknownType, "unknown message \(t)")
         case .pair(let m):
             try await pair(m)
+        case .pairKey(let m):
+            try await pairKey(m)
         case .pairDone:
             if case .pairing = mode, let p = pendingPair {
                 pendingPair = nil
-                onEvent(.paired(macID: p.macID, macName: p.macName))
+                if let key = clientKey, let id = p.deviceID {
+                    let peer = Peer(
+                        deviceID: id, deviceName: p.deviceName ?? p.macName, model: p.model ?? "", key: key,
+                        role: p.role ?? client?.role)
+                    onEvent(.pairedBothWays(peer))
+                } else {
+                    onEvent(.paired(macID: p.macID, macName: p.macName))
+                }
             }
         case .list(let m):
             guard try await normalMode(m.id) else { return }
@@ -399,7 +475,7 @@ actor ServerSession {
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
             do {
                 let item = try await push.inbox.ready(token: m.token)
-                let landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged)
+                let landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
                 try? await push.inbox.remove(token: m.token)
                 onEvent(.received(kind: item.kind, name: landed.name, already: landed.already))
                 try await send(.putCommitOK(PutCommitOK(re: m.id, name: landed.name, already: landed.already)))
@@ -414,8 +490,8 @@ actor ServerSession {
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
             }
-        case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .error, .exportsOK, .putBeginOK, .putOK, .putEndOK,
-            .putCommitOK, .putCancelOK:
+        case .helloOK, .listOK, .manifestOK, .getOK, .getEnd, .doneOK, .pong, .pairOK, .pairKeyOK, .error, .exportsOK, .putBeginOK, .putOK,
+            .putEndOK, .putCommitOK, .putCancelOK:
             break
         }
     }
@@ -529,12 +605,59 @@ actor ServerSession {
     }
 
     private func pair(_ m: PairRequest) async throws {
-        guard case .pairing = mode else { return try await fail(m.id, .badRequest, "not pairing") }
+        guard case .pairing(let code) = mode else { return try await fail(m.id, .badRequest, "not pairing") }
         guard Hex.isLowerHex(m.macID, count: 8) else { return try await fail(m.id, .badRequest, "bad mac_id") }
+        if let id = m.deviceID {
+            guard (8...64).contains(id.count), Hex.isLowerHex(id, count: id.count), id.hasPrefix(m.macID) else {
+                return try await fail(m.id, .badRequest, "bad device_id")
+            }
+        }
+        // A typed code is short: the link key may cross only sealed (ADR-076).
+        guard m.epk != nil || !code.isShort else {
+            return try await fail(m.id, .badRequest, "this code needs a newer simple-capture on the other device")
+        }
         guard await consumePairing() else { return try await fail(m.id, .badRequest, "this code was already used") }
+        guard let epk = m.epk else {
+            pendingPair = m
+            return try await send(
+                .pairOK(PairOK(re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, key: linkKey,
+                    role: device.role)))
+        }
+        let exchange = PairingExchange()
+        let keys: PairingExchange.Keys
+        do {
+            keys = try exchange.keys(
+                code: code, peerPublicKey: epk, clientID: m.deviceID ?? m.macID, serverID: device.deviceID, clientEPK: epk,
+                serverEPK: exchange.publicKey)
+        } catch {
+            onEvent(.pairingFailed("bad_key"))
+            return try await fail(m.id, .badRequest, "bad epk")
+        }
+        let sealed = try PairingExchange.seal(linkKey, keys, from: .server)
         pendingPair = m
+        pairKeys = keys
         try await send(
-            .pairOK(PairOK(re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, key: linkKey)))
+            .pairOK(PairOK(
+                re: m.id, deviceID: device.deviceID, deviceName: device.deviceName, model: device.model, key: nil, role: device.role,
+                epk: exchange.publicKey, sealed: sealed, confirm: PairingExchange.confirm(keys, from: .server))))
+    }
+
+    /// `pair_key`: the client's own link key, sealed, so this device can connect back. A key or
+    /// confirmation that does not check out ends the pairing and the connection.
+    private func pairKey(_ m: PairKey) async throws {
+        guard case .pairing = mode, let p = pendingPair, let keys = pairKeys, clientKey == nil, p.deviceID != nil else {
+            return try await fail(m.id, .badRequest, "no sealed pairing to add a key to")
+        }
+        guard PairingExchange.verify(m.confirm, keys, from: .client), let key = try? PairingExchange.open(m.sealed, keys, from: .client)
+        else {
+            pendingPair = nil
+            pairKeys = nil
+            onEvent(.pairingFailed("bad_key"))
+            try? await fail(m.id, .badRequest, "the sealed key did not check out")
+            throw LinkTransportError.closed
+        }
+        clientKey = key
+        try await send(.pairKeyOK(PairKeyOK(re: m.id)))
     }
 
     private func manifest(_ project: String) async throws -> [FileEntry] {

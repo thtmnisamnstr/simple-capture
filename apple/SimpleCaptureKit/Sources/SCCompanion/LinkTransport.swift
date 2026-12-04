@@ -2,10 +2,10 @@ import Foundation
 import SCLink
 import SCLinkProtocol
 
-/// A phone seen on the network (or the `SC_LINK_ENDPOINT` test address).
+/// A device seen on the network (or the `SC_LINK_ENDPOINT` test address).
 public struct DiscoveredService: Equatable, Sendable {
     public var name: String
-    /// TXT `id`: the first eight hex digits of the phone's `device_id`.
+    /// TXT `id`: the first eight hex digits of the device's `device_id`.
     public var id: String?
     /// TXT `pair=1`.
     public var pairing: Bool
@@ -50,9 +50,10 @@ public protocol LinkTransport: Sendable {
     /// Starts Bonjour browsing. Never called in `SC_LINK_ENDPOINT` mode.
     func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle
     func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection
-    /// G.5 pairing steps 3 and 4: `persist` runs before `pair_done` is sent.
+    /// G.5 pairing steps 3 and 4 with ADR-076's sealed keys, both ways when `ownKey` is given:
+    /// `persist` runs before `pair_done` is sent.
     func pair(
-        at endpoint: LinkEndpoint, code: PairingCode, handshakeTimeout: Duration,
+        at endpoint: LinkEndpoint, code: PairingCode, ownIdentity: DeviceInfo?, ownKey: Data?, handshakeTimeout: Duration,
         persist: @escaping @Sendable (PairedPeer) async throws -> Void
     ) async throws -> PairedPeer
 }
@@ -61,8 +62,9 @@ public protocol LinkTransport: Sendable {
 public struct SystemLinkTransport: LinkTransport {
     public let options: LinkClient.Options
 
-    public init(app: String) {
-        options = LinkClient.Options(app: app)
+    /// `identity` is sent in every `hello` (ADR-076).
+    public init(app: String, identity: DeviceInfo? = nil) {
+        options = LinkClient.Options(app: app, identity: identity)
     }
 
     private final class Browser: BrowseHandle {
@@ -87,10 +89,12 @@ public struct SystemLinkTransport: LinkTransport {
     }
 
     public func pair(
-        at endpoint: LinkEndpoint, code: PairingCode, handshakeTimeout: Duration,
+        at endpoint: LinkEndpoint, code: PairingCode, ownIdentity: DeviceInfo?, ownKey: Data?, handshakeTimeout: Duration,
         persist: @escaping @Sendable (PairedPeer) async throws -> Void
     ) async throws -> PairedPeer {
-        try await LinkClient.pair(at: endpoint, code: code, options: options, handshakeTimeout: handshakeTimeout, persist: persist)
+        try await LinkClient.pair(
+            at: endpoint, code: code, ownIdentity: ownIdentity ?? options.identity, ownKey: ownKey, options: options,
+            handshakeTimeout: handshakeTimeout, persist: persist)
     }
 }
 

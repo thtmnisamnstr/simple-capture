@@ -1,12 +1,16 @@
 import Foundation
+import ImageIO
 import SCLinkProtocol
 
-/// Serves every `*.sc` folder directly inside `root`: the fixture's provider, and a reference for
-/// the phone app's own. Hashes are cached by (path, size, modification time), as G.5 asks of the
-/// phone.
+/// Serves every `*.sc` folder directly inside `root`: the fixture's provider, the Mac helper's
+/// provider for its Library (ADR-076), and a reference for the phone app's own. Hashes are cached
+/// by (path, size, modification time), as G.5 asks of the phone.
 public actor DirectoryProjectProvider: ProjectProvider {
     public let root: URL
     public static let posterPath = "thumbs/poster.jpg"
+    /// The Mac Library's poster; sent as a JPEG at most 480 px wide when there is no
+    /// `posterPath`.
+    public static let macPosterPath = "thumbs/poster-v1.png"
 
     private struct CacheKey: Hashable {
         var path: String
@@ -15,6 +19,7 @@ public actor DirectoryProjectProvider: ProjectProvider {
     }
 
     private var hashes: [CacheKey: String] = [:]
+    private var posters: [CacheKey: Data] = [:]
     private var doneRevs: [String: String] = [:]
 
     public init(root: URL) {
@@ -30,9 +35,8 @@ public actor DirectoryProjectProvider: ProjectProvider {
             guard let meta = Self.readMeta(folder) else { continue }
             let state = Self.state(folder, meta)
             let files = try scan(folder)
-            let posterURL = folder.appendingPathComponent(Self.posterPath)
             var poster: PosterInfo?
-            if let data = try? Data(contentsOf: posterURL) {
+            if let data = posterData(folder) {
                 poster = PosterInfo(bytes: Int64(data.count), sha256: FileHash.sha256(of: data))
             }
             out.append(
@@ -64,7 +68,35 @@ public actor DirectoryProjectProvider: ProjectProvider {
     }
 
     public func poster(of project: String) async throws -> Data? {
-        try? Data(contentsOf: try folder(of: project).appendingPathComponent(Self.posterPath))
+        posterData(try folder(of: project))
+    }
+
+    /// `thumbs/poster.jpg` as it is, or the Mac's PNG poster made into a JPEG (cached).
+    private func posterData(_ folder: URL) -> Data? {
+        if let data = try? Data(contentsOf: folder.appendingPathComponent(Self.posterPath)) { return data }
+        let png = folder.appendingPathComponent(Self.macPosterPath)
+        guard let v = try? png.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+            v.isRegularFile == true
+        else { return nil }
+        let key = CacheKey(path: png.path, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast)
+        if let cached = posters[key] { return cached }
+        guard let jpeg = Self.jpeg(png, maxWidth: 480) else { return nil }
+        posters[key] = jpeg
+        return jpeg
+    }
+
+    static func jpeg(_ url: URL, maxWidth: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxWidth,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     public func markDone(project: String, rev: String) async throws {

@@ -1,19 +1,23 @@
 import Foundation
 import SCLinkProtocol
 
-/// Who the phone is, as `hello_ok` and `pair_ok` report it.
+/// Who this device is: what `hello_ok` and `pair_ok` report when it serves, and what `hello` and
+/// `pair` report when it connects (ADR-076).
 public struct DeviceInfo: Equatable, Sendable {
     /// Lowercase hex; the first eight digits are the Bonjour TXT `id`.
     public var deviceID: String
     public var deviceName: String
     public var model: String
     public var app: String
+    /// `phone` (an iPhone or iPad), `mac` or `peer`: `LinkConstants.role…`.
+    public var role: String
 
-    public init(deviceID: String, deviceName: String, model: String, app: String) {
+    public init(deviceID: String, deviceName: String, model: String, app: String, role: String = LinkConstants.rolePhone) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
         self.app = app
+        self.role = role
     }
 
     public var serviceID: String { String(deviceID.prefix(8)) }

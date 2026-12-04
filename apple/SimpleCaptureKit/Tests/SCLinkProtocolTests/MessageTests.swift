@@ -102,6 +102,29 @@ final class MessageTests: XCTestCase {
             .putBegin(PutBegin(id: 15, kind: .export, name: "Demo.mp4", totalBytes: 20, files: [FileEntry(path: "Demo.mp4", bytes: 20, sha256: sha)])),
             #"{"files":[{"bytes":20,"path":"Demo.mp4","sha256":"\#(sha)"}],"id":15,"kind":"export","name":"Demo.mp4","t":"put_begin","total_bytes":20}"#
         ),
+        // ADR-076: who the client is, roles, sealed pairing both ways.
+        (
+            .hello(Hello(id: 1, role: "mac", app: "sc-companion 1", deviceID: "89abcdef0011223344556677", deviceName: "Ada’s Mac", model: "Mac14,2")),
+            #"{"app":"sc-companion 1","device_id":"89abcdef0011223344556677","device_name":"Ada’s Mac","id":1,"model":"Mac14,2","proto":[1],"role":"mac","t":"hello"}"#
+        ),
+        (
+            .helloOK(HelloOK(re: 1, deviceID: "0123abcd", deviceName: "Test iPhone", model: "iPhone18,1", app: "simple-capture 0.1.0", role: "phone")),
+            #"{"app":"simple-capture 0.1.0","device_id":"0123abcd","device_name":"Test iPhone","features":[],"max_chunk":262144,"model":"iPhone18,1","proto":1,"re":1,"role":"phone","t":"hello_ok"}"#
+        ),
+        (
+            .pair(PairRequest(
+                id: 7, macID: "89abcdef", macName: "Ada’s Mac", deviceID: "89abcdef0011223344556677", deviceName: "Ada’s Mac", model: "Mac14,2",
+                role: "mac", epk: key)),
+            #"{"device_id":"89abcdef0011223344556677","device_name":"Ada’s Mac","epk":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","id":7,"mac_id":"89abcdef","mac_name":"Ada’s Mac","model":"Mac14,2","role":"mac","t":"pair"}"#
+        ),
+        (
+            .pairOK(PairOK(
+                re: 7, deviceID: "0123abcd", deviceName: "Test iPhone", model: "iPhone18,1", key: nil, role: "phone", epk: key,
+                sealed: Data([1, 2, 3]), confirm: Data([4, 5]))),
+            #"{"confirm":"BAU=","device_id":"0123abcd","device_name":"Test iPhone","epk":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","model":"iPhone18,1","re":7,"role":"phone","sealed":"AQID","t":"pair_ok"}"#
+        ),
+        (.pairKey(PairKey(id: 8, sealed: Data([1, 2, 3]), confirm: Data([4, 5]))), #"{"confirm":"BAU=","id":8,"sealed":"AQID","t":"pair_key"}"#),
+        (.pairKeyOK(PairKeyOK(re: 8)), #"{"re":8,"t":"pair_key_ok"}"#),
     ]
 
     func testGoldenBytes() throws {
@@ -121,7 +144,7 @@ final class MessageTests: XCTestCase {
     func testEveryTypeIsCovered() {
         let covered = Set(Self.golden.map { $0.0.t })
         XCTAssertEqual(covered, Set(Message.allTypes))
-        XCTAssertEqual(Message.allTypes.count, 31)
+        XCTAssertEqual(Message.allTypes.count, 33)
     }
 
     func testEveryErrorCodeRoundTrips() throws {
@@ -141,12 +164,12 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(
             Set(requests),
             ["hello", "list", "manifest", "get", "done", "ping", "pair", "exports", "get_export", "put_begin", "put", "put_end", "put_commit",
-             "put_cancel"])
+             "put_cancel", "pair_key"])
         let replies = Self.golden.filter { $0.0.re != nil }.map(\.0.t)
         XCTAssertEqual(
             Set(replies),
             ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error", "exports_ok", "put_begin_ok",
-             "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok"])
+             "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok", "pair_key_ok"])
     }
 
     func testUnknownKeysAreIgnored() throws {

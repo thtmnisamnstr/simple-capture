@@ -43,7 +43,7 @@ final class LoopbackCompanionTests: XCTestCase {
         await companion.start()
         await companion.handle(line: (["cmd": "browse_start"] as JSONValue).line())
         let devices = try await out.wait("devices", timeout: .seconds(10))
-        XCTAssertEqual(devices["devices"], [["id": .string(device.deviceID), "name": "Loop Phone", "model": "iPhone18,1", "online": true]])
+        XCTAssertEqual(devices["devices"], [["id": .string(device.deviceID), "name": "Loop Phone", "model": "iPhone18,1", "role": "phone", "online": true]])
 
         await companion.handle(line: (["cmd": "list", "device": .string(device.deviceID)] as JSONValue).line())
         let projects = try await out.wait("projects", timeout: .seconds(10))

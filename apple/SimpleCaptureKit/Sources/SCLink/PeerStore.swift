@@ -1,37 +1,42 @@
 import Foundation
 import SCLinkProtocol
 
-/// A paired phone as the Mac remembers it.
+/// A paired device as this device remembers it: an iPhone, an iPad or a Mac (ADR-076). Its `key`
+/// is the one this device connects to it with.
 public struct Peer: Codable, Equatable, Sendable {
     public var deviceID: String
     public var deviceName: String
     public var model: String
-    /// The phone's 32-byte link key, standard base64 in the file.
+    /// The peer's 32-byte link key, standard base64 in the file.
     public var key: Data
+    /// `phone`, `mac` or `peer`; nil in files written before ADR-076 (those peers are phones).
+    public var role: String?
 
     enum CodingKeys: String, CodingKey {
-        case model, key
+        case model, key, role
         case deviceID = "device_id"
         case deviceName = "device_name"
     }
 
-    public init(deviceID: String, deviceName: String, model: String, key: Data) {
+    public init(deviceID: String, deviceName: String, model: String, key: Data, role: String? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
         self.key = key
+        self.role = role
     }
 
     public init(_ p: PairedPeer) {
-        self.init(deviceID: p.deviceID, deviceName: p.deviceName, model: p.model, key: p.key)
+        self.init(deviceID: p.deviceID, deviceName: p.deviceName, model: p.model, key: p.key, role: p.role)
     }
 
-    /// The Bonjour TXT `id` this phone advertises.
+    /// The Bonjour TXT `id` this peer advertises.
     public var serviceID: String { String(deviceID.prefix(8)).lowercased() }
 }
 
-/// `peers.json` (G.5 keys): read and written only by `sc-companion`, mode 0600 in a 0700
-/// folder, replaced atomically. Keys never leave this file except to open a connection.
+/// `peers.json` (G.5 keys, ADR-076 `role`): on the Mac read and written only by `sc-companion`;
+/// the phone app keeps its own in its container. Mode 0600 in a 0700 folder, replaced
+/// atomically. Keys never leave this file except to open a connection.
 public struct PeerStore: Sendable {
     public let directory: URL
     public var fileURL: URL { directory.appendingPathComponent("peers.json") }
@@ -65,6 +70,11 @@ public struct PeerStore: Sendable {
         guard kept.count != peers.count else { return false }
         try write(kept)
         return true
+    }
+
+    /// Forgets every peer.
+    public func removeAll() throws {
+        try write([])
     }
 
     /// The peer whose `device_id` starts with a service's TXT `id`.
