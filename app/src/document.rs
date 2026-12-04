@@ -18,6 +18,63 @@ const SHARE_WINDOWS: [&str; 2] = ["library", "editor"];
 /// Packages opened before the app finished starting; handled at `Ready`.
 static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// `.scpair` files (ADR-078): a pairing code as a tiny file, AirDropped from another device.
+pub const PAIR_EXTENSION: &str = "scpair";
+const PAIR_FILE_MAX: u64 = 4096;
+
+/// The pairing code files among opened paths.
+pub fn pair_files(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(PAIR_EXTENSION))
+        })
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= PAIR_FILE_MAX))
+        .cloned()
+        .collect()
+}
+
+/// A `.scpair` file's code text (UTF-8, as both apps write it), trimmed.
+pub fn read_pair_file(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| "This pairing code can't be read.".to_string())?;
+    let code = text.trim();
+    if code.is_empty() || code.len() > 600 || code.chars().any(char::is_control) {
+        return Err("This file is not a pairing code.".into());
+    }
+    Ok(code.to_owned())
+}
+
+/// Writes the shown code as `Pair with <name>.scpair` in `<cache>/pairing/`, replacing any
+/// earlier code file there, for the share menu.
+pub fn write_pair_file(cache: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+    let dir = cache.join("pairing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | ':' | '\\') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim();
+    let file = dir.join(format!(
+        "Pair with {}.{PAIR_EXTENSION}",
+        if clean.is_empty() {
+            "simple-capture"
+        } else {
+            clean
+        }
+    ));
+    std::fs::write(&file, text).map_err(|e| format!("write {}: {e}", file.display()))?;
+    Ok(file)
+}
+
 pub fn packages(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     paths
         .into_iter()
@@ -42,16 +99,28 @@ pub fn import_package(src: &Path, root: &Path, free: Option<u64>) -> Result<Path
 /// `RunEvent::Opened`: the files macOS asked the app to open.
 pub fn opened(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
     use tauri::Manager;
+    let codes = pair_files(&paths);
     let found = packages(paths);
-    if found.is_empty() {
+    if found.is_empty() && codes.is_empty() {
         return;
     }
     match app.try_state::<Arc<Core>>() {
         Some(core) => {
             let core = core.inner().clone();
-            std::thread::spawn(move || core.open_packages(&found));
+            std::thread::spawn(move || {
+                if !found.is_empty() {
+                    core.open_packages(&found);
+                }
+                if let Some(code) = codes.last() {
+                    core.open_pair_file(code);
+                }
+            });
         }
-        None => lock(&PENDING).extend(found),
+        None => {
+            let mut pending = lock(&PENDING);
+            pending.extend(found);
+            pending.extend(codes);
+        }
     }
 }
 
@@ -82,6 +151,25 @@ pub fn share_args(args: &Value) -> Result<(String, f64, f64), String> {
 }
 
 impl Core {
+    /// An opened `.scpair` file: Your Devices opens and this Mac listens for the device that
+    /// showed the code, as "Enter a Code…" does with typed text (ADR-078).
+    pub fn open_pair_file(self: &Arc<Self>, path: &Path) {
+        let started = read_pair_file(path).and_then(|code| {
+            self.link_action("link_pair_enter", &json!({ "code": code }))
+                .map(|_| ())
+        });
+        if let Err(e) = self.show_window("library", true) {
+            tracing::warn!("show the Library: {e}");
+        }
+        match started {
+            Ok(()) => self.emit("link-show", json!({})),
+            Err(e) => {
+                tracing::warn!("open a pairing code file: {e}");
+                self.emit("link-show", json!({ "error": e }));
+            }
+        }
+    }
+
     /// Lands each opened package in the Library, reports each with `library-opened`
     /// (`{dir}` or `{path, error}`), and shows the Library: the person opened a document.
     pub fn open_packages(&self, paths: &[PathBuf]) {
@@ -203,6 +291,38 @@ mod tests {
     }
 
     #[test]
+    fn pairing_code_files_are_read_and_written_as_the_phone_does() {
+        let d = tmp("pair");
+        let text = "SCPAIR2.7KQ4MX2D9P.89abcdef.QWRh4oCZcyBNYWM";
+        let file = write_pair_file(&d.0, "Ada’s Mac/mini", text).expect("write");
+        assert_eq!(
+            file.file_name().and_then(|n| n.to_str()),
+            Some("Pair with Ada’s Mac-mini.scpair")
+        );
+        assert_eq!(read_pair_file(&file), Ok(text.into()));
+        let again = write_pair_file(&d.0, "", "7KQ4M-X2D9P").expect("again");
+        assert!(!file.exists(), "one code file at a time");
+        assert_eq!(
+            again.file_name().and_then(|n| n.to_str()),
+            Some("Pair with simple-capture.scpair")
+        );
+
+        std::fs::write(d.0.join("big.scpair"), vec![b'A'; 5000]).expect("big");
+        std::fs::write(d.0.join("empty.scpair"), b" \n").expect("empty");
+        std::fs::write(d.0.join("code.txt"), text).expect("txt");
+        let found = pair_files(&[
+            again.clone(),
+            d.0.join("big.scpair"),
+            d.0.join("code.txt"),
+            d.0.join("missing.scpair"),
+            d.0.join("empty.scpair"),
+        ]);
+        assert_eq!(found, vec![again.clone(), d.0.join("empty.scpair")]);
+        assert!(read_pair_file(&d.0.join("empty.scpair")).is_err());
+        assert!(packages([again]).is_empty(), "a code file is not a project");
+    }
+
+    #[test]
     fn share_arguments_are_checked() {
         assert_eq!(
             share_args(&json!({ "window": "library", "x": 10.5, "y": 300 })),
@@ -229,6 +349,10 @@ mod tests {
             "<key>LSHandlerRank</key>\n            <string>Owner</string>",
             "<key>CFBundleTypeRole</key>\n            <string>Editor</string>",
             "<key>public.filename-extension</key>\n                <array>\n                    <string>sc</string>",
+            "<string>com.simplecapture.pairing</string>",
+            "<string>public.data</string>",
+            "<key>public.filename-extension</key>\n                <array>\n                    <string>scpair</string>",
+            "<key>CFBundleTypeRole</key>\n            <string>Viewer</string>",
         ] {
             assert!(plist.contains(want), "Info.bundle.plist lacks {want}");
         }

@@ -5,7 +5,11 @@ import {
   ADD_FROM_FOLDER,
   ALREADY_ON_MAC,
   COPY_WITH_PHONE,
+  COPY_HERE,
   ENTER_CODE,
+  KEEP_SHARING,
+  PHONE_ENTER_CODE,
+  SEND_CODE,
   LOCAL_NETWORK_DENIED,
   PAIR_DEVICE,
   SHARE_SWITCH,
@@ -147,11 +151,14 @@ test('copy results read as the plan words them', () => {
   assert.match(resultText(r({ op: 'pull', ok: false, code: 'offline' }))!, /not on this network/);
   const mac = [{ id: 'm', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true }];
   assert.equal(resultText(r({ device: 'm', already: true }), mac), 'Already on your Mac');
-  assert.equal(resultText(r({ op: 'pull', ok: false, device: 'm', code: 'offline' }), mac), '“Take”: The Mac is not on this network. Open simple-capture on it and keep it unlocked.');
+  assert.equal(resultText(r({ op: 'pull', ok: false, device: 'm', code: 'offline' }), mac), '“Take”: The Mac is not on this network. Open simple-capture on it with Your Devices on.');
   const got = (x: Partial<LinkResult>): LinkResult => r({ op: 'receive', from: 'Studio Mac', ...x });
   assert.equal(resultText(got({ kind: 'project' })), 'Received “Take” from Studio Mac. It is in the Library.');
   assert.equal(resultText(got({ kind: 'project', already: true })), '“Take” from Studio Mac is already on this Mac.');
-  assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov' })), 'Received “Clip.mov” from Studio Mac. Save it to a folder.');
+  assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov' })), 'Received “Clip.mov” from Studio Mac. It is in the simple-capture folder.');
+  assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov', already: true })), '“Clip.mov” from Studio Mac is already in the simple-capture folder.');
+  assert.equal(resultText(r({ op: 'pull_export', name: 'Demo.mp4' })), 'Copied “Demo.mp4” to the simple-capture folder.');
+  assert.equal(resultText(r({ op: 'pull_export', name: 'Demo.mp4', already: true })), '“Demo.mp4” is already in the simple-capture folder.');
   assert.equal(resultText(got({ kind: 'project', ok: false, message: 'missing files' })), '“Take” from Studio Mac couldn’t be taken: missing files');
   const p = { id: 'x/y', poster: { bytes: 1, sha256: 'abcdef0123456789' } } as LinkProject;
   assert.equal(linkPosterUrl('dev', p, 'Macintosh'), 'sc://linkposter/dev/x%2Fy.jpg?v=abcdef012345');
@@ -163,10 +170,14 @@ test('the Library offers the link on the Mac only, and the sheet never opens Sys
   assert.match(lib, /\{#if mac\}<button[^\n]*\{COPY_WITH_PHONE\}<\/button>\{\/if\}/);
   assert.match(lib, /\{#if mac\}<button[^\n]*\{SEND_TO_PHONE\}<\/button>\{\/if\}/);
   assert.match(lib, /const mac = hostOs\(\) === 'macos'/);
-  assert.equal(COPY_WITH_PHONE, 'Copy with Your Devices…');
-  assert.equal(SEND_TO_PHONE, 'Send to Another Device…');
-  assert.equal(SHARE_SWITCH, 'Let other devices copy with this Mac');
-  assert.equal(PAIR_DEVICE, 'Pair a Device…');
+  assert.equal(COPY_WITH_PHONE, 'Your Devices…');
+  assert.equal(SEND_TO_PHONE, 'Send to Device…');
+  assert.equal(SHARE_SWITCH, 'Let Other Devices Copy with This Mac');
+  assert.equal(KEEP_SHARING, 'Keep sharing while simple-capture is open');
+  assert.equal(COPY_HERE, 'Copy Here');
+  assert.equal(SEND_CODE, 'Send Code with AirDrop…');
+  assert.equal(PHONE_ENTER_CODE, 'Settings › Your Devices › Enter a Code');
+  assert.equal(PAIR_DEVICE, 'Show a Code…');
   assert.equal(ENTER_CODE, 'Enter a Code…');
   const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
   for (const banned of ['qrPath', '<svg', '.rows', 'QR']) {
@@ -257,7 +268,7 @@ test('mock link: pair, pull a project into the Library, fetch a video, send both
 
 test('mock link: share this Mac, pair another Mac by typing its code', async () => {
   let s = await linkApi.open();
-  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null }, 'sharing is off until turned on');
+  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null, keep: false }, 'sharing is off until turned on');
 
   const connected = linkState((x) => !!x.sharing?.peer);
   await linkApi.serve(true);
@@ -265,7 +276,8 @@ test('mock link: share this Mac, pair another Mac by typing its code', async () 
   assert.equal(s.sharing!.active, true);
   assert.equal(s.sharing!.peer!.name, 'My iPhone');
   assert.equal(s.result!.op, 'receive');
-  assert.equal(resultText(s.result!, s.devices), 'Received “Beach.mp4” from My iPhone. Save it to a folder.');
+  assert.equal(resultText(s.result!, s.devices), 'Received “Beach.mp4” from My iPhone. It is in the simple-capture folder.');
+  assert.ok(s.result!.path!.startsWith('/Users/me/Movies/simple-capture/'), 'a received video is in the Library folder');
   await linkApi.serve(false);
   assert.equal((await linkApi.open()).sharing!.active, false);
 
@@ -299,4 +311,36 @@ test('Share… (macOS only) opens the share menu for a recording or an exported 
   await assert.rejects(appApi.shareProject('nope.sc', 'library', { x: 1, y: 1 }), /no such recording/);
   assert.equal(openedText({ dir: '/x/a.sc' }), null);
   assert.equal(openedText({ path: '/Users/me/Downloads/Trip.sc', error: 'Already on this Mac' }), '“Trip” couldn’t be added: Already on this Mac');
+});
+
+test('one vocabulary with the phone; codes travel by AirDrop; sharing can be kept (ADR-078)', async () => {
+  const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
+  const info = readFileSync(new URL('../src/lib/appinfo.ts', import.meta.url), 'utf8');
+  for (const old of ['Copy to Mac', 'Copy from iPhone', 'Pair with a Mac', 'Pair a Mac', 'scan', 'Copy with iPhone or iPad']) {
+    assert.ok(!sheet.includes(old) && !info.includes(old), `no "${old}"`);
+  }
+  for (const want of ['linkApi.shareCode(', 'linkApi.keep(', 'KEEP_SHARING', 'COPY_HERE', 'PHONE_ENTER_CODE', 'api.reveal(result!.path!)', 'maxlength="600"']) {
+    assert.ok(sheet.includes(want), `the sheet uses ${want}`);
+  }
+  const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
+  assert.match(lib, /onEvent\('link-show'/);
+
+  await linkApi.open();
+  await assert.rejects(linkApi.shareCode({ x: 1, y: 1 }), /Show a code first/);
+  const shown = linkState((x) => x.pairing?.mode === 'show');
+  await linkApi.pairBegin();
+  await shown;
+  await linkApi.shareCode({ x: 10, y: 20 });
+  await linkApi.pairCancel();
+
+  let s = await linkApi.open();
+  assert.equal(s.sharing!.keep, false, 'off unless turned on');
+  await linkApi.keep(true);
+  s = await linkApi.open();
+  assert.deepEqual([s.sharing!.on, s.sharing!.keep], [true, true]);
+  await linkApi.close();
+  await linkApi.serve(false);
+  s = await linkApi.open();
+  assert.deepEqual([s.sharing!.on, s.sharing!.keep], [false, false], 'turning sharing off also stops keeping it');
+  await linkApi.close();
 });

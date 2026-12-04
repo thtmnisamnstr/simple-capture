@@ -972,6 +972,17 @@ knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the sam
 | DL26 | On the iPhone: share a project to this Mac with AirDrop | As DL25: it lands in the Library and plays |
 | DL27 | Editor → export an MP4 → in the "Exported …" toast press Share… → AirDrop → your iPhone | The video arrives in the phone's Photos and plays; Messages and Mail appear in the same menu |
 
+Review fixes (ADR-078): one vocabulary, visible videos, pairing without typing.
+
+| # | Step | Expected |
+|---|---|---|
+| DL28 | Library footer and Your Devices on the Mac; Settings › Your Devices on the iPhone | Both say "Your Devices", "Show a Code…", "Enter a Code…", "Copy Here", "Send to Device…", "Let Other Devices Copy with This Mac", "Share…"; nothing on the Mac says "Copy to Mac", "Pair a Mac" or "scan" |
+| DL29 | Mac: Your Devices → Show a Code… → Send Code with AirDrop… → the iPhone | A share menu appears under the button; the phone receives "Pair with <Mac name>", opens it in simple-capture, and both pair without typing |
+| DL30 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | simple-capture comes forward with Your Devices open, "Waiting for …"; pairing finishes without typing. On a second try, copy the code on the phone and paste it into Enter a Code… on the Mac (Universal Clipboard): it pairs too |
+| DL31 | iPhone: send an exported video to the Mac (Send to Device…), with the Mac sharing | The Mac says "Received “name” from <phone>. It is in the simple-capture folder." with Show in Finder, which shows it in ~/Movies/simple-capture; sending it again says it is already there, with no "name 2" |
+| DL32 | Mac: select the phone → Videos → Copy Here; then Save… | "Copied “name” to the simple-capture folder." with Show in Finder; Save… moves it to the chosen folder |
+| DL33 | Mac: turn on "Let Other Devices Copy with This Mac", then "Keep sharing while simple-capture is open"; close Your Devices; copy from the phone; quit and reopen simple-capture | The phone still sees the Mac after the sheet closes and after the relaunch (no Local Network prompt, since it was allowed before). Turn the switch off: the checkbox goes off too, and after a relaunch nothing serves. On a Mac that never turned it on, nothing serves at launch (DL0, DL16) |
+
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 
 | # | Step | Expected |

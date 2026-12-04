@@ -2870,3 +2870,71 @@ they are not a substitute for an M1 run.
   an older build shows as a package as soon as this build is installed (Launch Services reads
   the type from the app). App Store review sees a document-based handler for its own type
   only.
+
+## ADR-078: Mac review: one vocabulary, visible videos, pairing without typing, kept sharing
+
+- **Status:** Accepted (2026-12-03, from the owner's request for a general review so the Mac and
+  iPhone apps feel like one product with smooth device communication; the iOS side is the iOS
+  repo's ADR-063). Extends ADR-075, ADR-076 and ADR-077. Does not change ADR-076's default
+  (serve only while the sheet is open, off at every launch); the new "Keep sharing" choice is
+  off unless the person turns it on. The integrator renumbers this entry if another branch takes
+  the number first. Provisional until ★ Gate D6.
+- **Context:** A video another device sent landed in the app's cache with a Save… button and
+  was swept after seven days, so the sender saw "Sent" and the Mac user could not find it. The
+  Mac said "Copy to Mac", "Pair a Device", "Copy with Your Devices" where the phone says "Your
+  Devices", "Show a Code", "Copy Here", and its instructions named phone screens that no longer
+  exist. Pairing two devices that both have simple-capture still meant typing ten characters
+  on the Mac, although the phone can AirDrop the code. And the Mac could only be reached while
+  its sheet was open.
+- **Evidence:** `cargo test --locked -p simple-capture-app link:: document::`:
+  `land_video` (free names, identical content is "already", never overwritten), the
+  "Keep sharing" preference (off when never chosen or unreadable, remembered), `.scpair` files
+  (written as the phone writes them, one at a time, names made safe; only small `.scpair` files
+  among opened paths; empty ones refused; not mistaken for projects), and the D6 loopback run
+  (a fetched video lands in the Library folder, fetching it again is "already", Save… moves it
+  out under a free name; a received video lands in the Library folder; "Keep sharing" outlives
+  the sheet, is saved, and stops the helper when turned off with the sheet closed).
+  `swift test` (the companion's `pair_code` carries the code text and name that parse back to
+  the same code). `pnpm --dir ui test` (no old wording left in the sheet or `appinfo.ts`; Send
+  Code with AirDrop needs a shown code; Keep sharing turns sharing on and is turned off with
+  it). `scripts/mas-check.sh --entitlements` checks the new type.
+- **Decision:**
+  - **Videos from other devices are in the Library folder.** A received video (push) and a
+    fetched one ("Copy Here") land in the Library folder, the folder this Mac already offers to
+    other devices as its videos (ADR-076): under its name, or `name 2` and so on; a file there
+    with identical content means "already there" (the sender is told so, and nothing is
+    duplicated). `library-changed` follows. The result offers Show in Finder (the Desktop
+    reveal, no activation beyond Finder's) and Save…, which moves it to a chosen folder as
+    before. The cache is only a staging place for a fetch in progress.
+  - **One vocabulary with the phone:** the hub is "Your Devices" (footer "Your Devices…"),
+    sending one item "Send to Device…", fetching "Copy Here", showing a code "Show a Code…",
+    entering one "Enter a Code…", the switch "Let Other Devices Copy with This Mac", sharing
+    "Share…". Instructions name the phone's path "Settings › Your Devices › Enter a Code" (or the
+    Library's Your Devices button); an offline phone reads "Open simple-capture on your iPhone
+    with Your Devices on".
+  - **Pairing without typing.** `app/macos/Info.bundle.plist` exports
+    `com.simplecapture.pairing` (conforms to `public.data`, extension `scpair`, "simple-capture
+    pairing code") with a Viewer/Owner document type. The file's UTF-8 text is the `SCPAIR2`
+    code text (`SCPAIR2.<10 chars>.<id>.<name>`), exactly as the phone writes it. Opening one
+    (AirDrop's Open, or a double-click) shows the Library, opens Your Devices (`link-show`) and
+    starts "Enter a Code" with it (`pair_enter`); a file that cannot be read says so there. Show
+    a Code… offers "Send Code with AirDrop…": the helper's `pair_code` now also carries `text`
+    and `name`, Rust writes `<cache>/pairing/Pair with <name>.scpair` (one at a time) and shows
+    the share menu for it (`link_share_code`, the ADR-077 picker). Enter a Code… is a normal
+    text field that takes a pasted code (Universal Clipboard) or a whole `SCPAIR2…` text.
+  - **"Keep sharing while simple-capture is open"** (`link_keep{on}`): a checkbox under the
+    switch, off by default, remembered in `<data>/link-prefs.json`. While on, closing Your
+    Devices does not stop serving, and at the next launch the app starts serving by itself;
+    turning the switch off turns it off too. Reasoning: ADR-076 and trap 29 keep the Local
+    Network prompt away from anyone who never asked for the link, which still holds, because
+    nothing serves at launch unless this person chose it after already allowing Local Network
+    access in the sheet; for that person, a Mac that disappears whenever the sheet closes makes
+    "copy from my phone to my Mac" fail at the moment they try it. Whether it should be the
+    default is the owner's call (asked in docs/STATUS.md).
+- **Alternatives:** Received videos in a new "From your devices" folder (another place to learn,
+  and the Mac would not offer them back to other devices); keeping Save… as the only way out of
+  the cache (the reason videos got lost); a QR code for pairing (the owner declined, ADR-076
+  Update); serving at every launch by default (prompts people who never asked for it).
+- **Consequences:** The iOS repo already uses this vocabulary and writes `.scpair` files.
+  `MANUAL_TEST.md` DL28 to DL33 cover the owner's checks. Videos already in the cache from
+  earlier builds stay there with Save… until swept.

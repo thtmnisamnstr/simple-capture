@@ -97,6 +97,10 @@
     const offs = [
       onEvent('library-changed', isObject, () => load()),
       onEvent('recording-state', isObject, () => load()),
+      onEvent('link-show', isObject, (v) => {
+        linkSheet = { send: null };
+        if (typeof v.error === 'string') error = v.error;
+      }),
       onEvent('library-opened', isObject, (v) => {
         const said = openedText(v as { dir?: string; error?: string; path?: string });
         if (said) error = said;
