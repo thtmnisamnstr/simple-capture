@@ -3094,7 +3094,8 @@ they are not a substitute for an M1 run.
   - **Silence finding and captions** count the recording's sound only: a take clip is never
     quiet (no cut is suggested where a take plays), and the recording microphone's words are not
     placed under take clips. The captions fingerprint adds a take clip's `source` (projects
-    without takes hash as before). Captioning a take's own microphone is not offered.
+    without takes hash as before). Captioning a take's own microphone is not offered: the Mac
+    captions (ADR-079, `app/src/captions.rs`) pick and mix only the recording's own tracks.
   - **Waveforms and thumbnails:** `thumbs/peaks-take-<id>-v1.bin` (`sc://peaks/take-<id>`) and
     `thumbs/k-<id>-<step>-<i>.png` (`sc://kthumb/<id>/<step>/<i>.png`, event
     `editor-media.take_thumbs{take,…}`), in the take's time; the recording's microphone waveform
