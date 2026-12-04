@@ -6,7 +6,7 @@ use sc_core::project::{ProjectState, ProjectV1};
 use serde::Serialize;
 
 /// The folder inside the Library where copied-in projects are staged before they land.
-pub const INCOMING: &str = ".sc-incoming";
+pub use sc_core::landing::INCOMING;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectSummary {

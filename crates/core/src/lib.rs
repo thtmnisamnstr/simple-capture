@@ -9,6 +9,7 @@ pub mod fsio;
 pub mod ids;
 pub mod image;
 pub mod journal;
+pub mod landing;
 pub mod project;
 pub mod sessionlog;
 pub mod sha;

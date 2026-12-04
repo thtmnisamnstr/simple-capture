@@ -1,0 +1,303 @@
+//! Landing a project copied from another device into a Library (IOS_PLAN G.5 "Landing on the
+//! Mac", ADR-084). The Mac and the phone both call [`land`], so a project that goes back and forth
+//! is recognised the same way on each. Nothing is ever overwritten or merged.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::folder::LocalDateTime;
+use crate::project::ProjectV1;
+
+/// The folder inside a Library where copies wait until they land; listings skip it.
+pub const INCOMING: &str = ".sc-incoming";
+
+/// The bookkeeping file a device-link pull keeps inside a staged folder; deleted before landing.
+pub const MANIFEST: &str = ".manifest.json";
+
+pub const IMPORTED_FROM: &str = "imported_from";
+
+/// Where a landed project came from, written to its project.json as `imported_from`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The sending device's id; `None` when no device sent it (a folder or a document).
+    pub device_id: Option<String>,
+    /// The G.5 [`rev`] of the files as they arrived.
+    pub rev: String,
+}
+
+/// What [`land`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landed {
+    /// The project folder in the Library: the new one, or the copy that was already there.
+    pub dir: PathBuf,
+    /// The Library already had this copy: nothing was added and the staged folder is left
+    /// where it was for the caller to delete.
+    pub already: bool,
+    /// The `id` of the project at `dir`.
+    pub id: String,
+    /// The copy got a fresh `id` because the Library has another project with its `id`.
+    pub fresh_id: bool,
+}
+
+/// The files of a project that are copied (G.5 "Files sent"): every regular file except
+/// `thumbs/**` and any path with a segment that starts with a dot (`.lock` among them), as
+/// `/`-separated relative paths, sorted.
+pub fn project_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+        for e in rd {
+            let e = e.map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') || (rel.is_empty() && name == "thumbs") {
+                continue;
+            }
+            let path = e.path();
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(&path, &child, out)?;
+            } else if meta.is_file() {
+                out.push((child, path));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The G.5 `rev` of a project folder: the lowercase hex SHA-256 of the lines
+/// `path\0bytes\0sha256\n`, sorted by path.
+pub fn rev(dir: &Path) -> Result<String, String> {
+    let mut lines = Vec::new();
+    for (rel, path) in project_files(dir)? {
+        let bytes = std::fs::metadata(&path)
+            .map_err(|e| format!("read {}: {e}", path.display()))?
+            .len();
+        let sha = crate::sha::sha256_file(&path).map_err(|e| e.to_string())?;
+        lines.extend_from_slice(format!("{rel}\0{bytes}\0{sha}\n").as_bytes());
+    }
+    Ok(crate::sha::sha256_bytes(&lines))
+}
+
+/// The wall-clock time at the start of an RFC 3339 `created_at` (`YYYY-MM-DDTHH:MM:SS…`), which
+/// is what a recording's folder name shows; `None` when it does not parse.
+fn created_local(created_at: &str) -> Option<LocalDateTime> {
+    let b = created_at.as_bytes();
+    let shape = b.len() >= 19
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && (b[10] == b'T' || b[10] == b' ')
+        && b[13] == b':'
+        && b[16] == b':';
+    if !shape {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| created_at.get(r)?.parse::<u32>().ok();
+    let t = LocalDateTime {
+        y: i32::try_from(n(0..4)?).ok()?,
+        mo: u8::try_from(n(5..7)?).ok()?,
+        d: u8::try_from(n(8..10)?).ok()?,
+        h: u8::try_from(n(11..13)?).ok()?,
+        mi: u8::try_from(n(14..16)?).ok()?,
+        s: u8::try_from(n(17..19)?).ok()?,
+        offset_min: 0,
+    };
+    let valid =
+        (1..=12).contains(&t.mo) && (1..=31).contains(&t.d) && t.h < 24 && t.mi < 60 && t.s < 61;
+    valid.then_some(t)
+}
+
+/// A Library project whose `id` or `imported_from.project_id` is the incoming `id`; `rev` is its
+/// `imported_from.rev` when that `project_id` matched.
+struct Candidate {
+    dir: PathBuf,
+    project: ProjectV1,
+    rev: Option<String>,
+}
+
+fn candidates(root: &Path, key: &str) -> Vec<Candidate> {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Candidate> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
+        .filter(|p| crate::folder::is_project_dir(p))
+        .filter_map(|dir| ProjectV1::load(&dir).ok().map(|p| (dir, p)))
+        .filter_map(|(dir, project)| {
+            let from = project.extra.get(IMPORTED_FROM);
+            let from_id = from
+                .and_then(|f| f.get("project_id"))
+                .and_then(|v| v.as_str());
+            let rev = from
+                .and_then(|f| f.get("rev"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            if from_id == Some(key) {
+                Some(Candidate { dir, project, rev })
+            } else if project.id == key {
+                Some(Candidate {
+                    dir,
+                    project,
+                    rev: None,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.dir.cmp(&b.dir));
+    out
+}
+
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = vec![0u8; 64 * 1024];
+    let mut bb = vec![0u8; 64 * 1024];
+    loop {
+        let (Ok(na), Ok(nb)) = (read_full(&mut fa, &mut ba), read_full(&mut fb, &mut bb)) else {
+            return false;
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
+/// The same files with the same bytes, and `project.json` equal once `imported_from` is set
+/// aside on both.
+fn same_content(a: &Path, pa: &ProjectV1, b: &Path, pb: &ProjectV1) -> bool {
+    let strip = |p: &ProjectV1| {
+        let mut p = p.clone();
+        p.extra.remove(IMPORTED_FROM);
+        p
+    };
+    if strip(pa) != strip(pb) {
+        return false;
+    }
+    let (Ok(fa), Ok(fb)) = (project_files(a), project_files(b)) else {
+        return false;
+    };
+    if fa.len() != fb.len() || fa.iter().zip(&fb).any(|((ra, _), (rb, _))| ra != rb) {
+        return false;
+    }
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    let others = || {
+        fa.iter()
+            .zip(&fb)
+            .filter(|((rel, _), _)| rel != ProjectV1::FILE_NAME)
+    };
+    others().all(|((_, xa), (_, xb))| size(xa).is_some() && size(xa) == size(xb))
+        && others().all(|((_, xa), (_, xb))| same_bytes(xa, xb))
+}
+
+/// Lands the project in `staged` (a folder on the same volume as `root`, every file already
+/// verified) into the Library at `root`. It must load and have every track file.
+///
+/// The Library already has it (`already`, nothing added, `staged` left in place) when a project
+/// there has the same `id` or `imported_from.project_id` and was imported at the same `rev`, or
+/// has the same `id` and the same content apart from `imported_from` (a copy that went to another
+/// device and came back unchanged). Any other project with that `id` or
+/// `imported_from.project_id` makes the copy get a fresh `id`.
+///
+/// Writes `imported_from{device_id, project_id, rev}` (`project_id` is the `id` it arrived
+/// with), deletes [`MANIFEST`], then renames `staged` into `root` under a name made the way
+/// [`crate::folder::create_project_dir`] makes one (the recording's `created_at` and title, then
+/// `" 2"`, `" 3"`, … when taken). On an error `staged` stays where it is.
+pub fn land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String> {
+    let mut p =
+        ProjectV1::load(staged).map_err(|e| format!("This recording can't be read: {e}"))?;
+    let missing = p.missing_files(staged);
+    if !missing.is_empty() {
+        return Err(format!(
+            "This recording is missing files: {}",
+            missing.join(", ")
+        ));
+    }
+    let key = p.id.clone();
+    let here = candidates(root, &key);
+    let twin = here
+        .iter()
+        .find(|c| c.rev.as_deref() == Some(from.rev.as_str()))
+        .or_else(|| {
+            here.iter()
+                .find(|c| c.project.id == key && same_content(staged, &p, &c.dir, &c.project))
+        });
+    if let Some(t) = twin {
+        return Ok(Landed {
+            dir: t.dir.clone(),
+            already: true,
+            id: t.project.id.clone(),
+            fresh_id: false,
+        });
+    }
+    let fresh_id = !here.is_empty();
+    if fresh_id {
+        p.id = crate::ids::new_id();
+    }
+    p.extra.insert(
+        IMPORTED_FROM.into(),
+        json!({ "device_id": from.device_id, "project_id": key, "rev": from.rev }),
+    );
+    match std::fs::remove_file(staged.join(MANIFEST)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove {}: {e}", staged.join(MANIFEST).display())),
+    }
+    p.save(staged).map_err(|e| e.to_string())?;
+    let t = created_local(&p.created_at).unwrap_or_else(LocalDateTime::now);
+    for _ in 0..8 {
+        let dir =
+            crate::folder::create_project_dir(root, &t, &p.title).map_err(|e| e.to_string())?;
+        std::fs::remove_dir(&dir).map_err(|e| format!("clear {}: {e}", dir.display()))?;
+        match std::fs::rename(staged, &dir) {
+            Ok(()) => {
+                crate::fsio::fsync_dir(root).map_err(|e| e.to_string())?;
+                return Ok(Landed {
+                    dir,
+                    already: false,
+                    id: p.id,
+                    fresh_id,
+                });
+            }
+            Err(_) if dir.exists() => continue,
+            Err(e) => return Err(format!("move into the Library: {e}")),
+        }
+    }
+    Err("no free folder name in the Library".into())
+}
+
+#[cfg(test)]
+mod tests;
