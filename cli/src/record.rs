@@ -212,6 +212,8 @@ fn build_request(platform: &dyn Platform, plan: &Plan) -> Result<RecordRequest, 
         exclude: Vec::new(),
         duration_ns: a.duration_s.map(|d| (d * 1e9).round() as i64),
         camera_key: Some(sc_core::project::CameraKey::default_placement()),
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     })
 }

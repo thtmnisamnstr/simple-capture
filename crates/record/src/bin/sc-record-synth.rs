@@ -214,6 +214,8 @@ fn run(a: Args) -> Result<(), String> {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     };
     if a.hold_at.as_deref() == Some("after_start") {

@@ -114,6 +114,8 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     }
 }
@@ -1498,6 +1500,93 @@ fn ci_slack_ns() -> i64 {
     }
 }
 
+fn phone(camera: bool) -> sc_core::remote_capture::RemoteCapture {
+    sc_core::remote_capture::RemoteCapture {
+        device_id: "phone-1".into(),
+        device_name: "iPhone".into(),
+        model: "iPhone16,1".into(),
+        session: "s1".into(),
+        mic: false,
+        camera,
+        lens: None,
+        state: sc_core::remote_capture::RemoteCaptureState::Pending,
+        tracks: Vec::new(),
+        ended: None,
+        sync: None,
+        extra: sc_core::project::Extra::new(),
+    }
+}
+
+/// ADR-086: a phone camera merged after the recording keeps the placements made while recording.
+#[test]
+fn keys_without_a_camera_place_the_phone_camera_and_are_recovered() {
+    let dir = tmp("keys_without_camera");
+    let p = platform(Scenario::new().time_scale(2.0));
+    let mut req = request(&dir, display_spec("main", None));
+    let first = sc_core::project::CameraKey::default_placement();
+    req.camera_key = Some(first.clone());
+    req.keys_without_camera = true;
+    req.remote = vec![phone(true)];
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    let live = ProjectV1::load(&pdir).expect("project.json while recording");
+    assert_eq!(live.recording.remote_captures, vec![phone(true)]);
+    assert_eq!(s.start_host_ns(), Some(live.recording.start_host_ns));
+    sleep_host(&*p, 300 * MS);
+    let mut moved = first.clone();
+    moved.center_norm.x = 0.2;
+    s.camera_key(moved).expect("key");
+    sleep_host(&*p, 300 * MS);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert!(
+        !proj
+            .recording
+            .tracks
+            .iter()
+            .any(|t| t.kind == sc_core::project::TrackKind::Camera)
+    );
+    let o = &proj.camera_layout.overlays;
+    assert_eq!(o.len(), 1, "{o:?}");
+    assert_eq!(
+        (o[0].id.as_str(), o[0].track_id.as_str()),
+        ("cam0", "camera")
+    );
+    let keys = o[0].keyframes.clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].t_rec_ns, 0);
+    assert_eq!(keys[1].center_norm.x, 0.2);
+
+    let mut crashed = proj.clone();
+    crashed.state = ProjectState::Recording;
+    crashed.camera_layout.overlays.clear();
+    crashed.save(&pdir).expect("save");
+    let r = recover_project(&pdir, &*p.decoder()).expect("recover");
+    assert_eq!(r.outcome, Outcome::Recovered, "{r:?}");
+    let back = ProjectV1::load(&pdir).expect("load");
+    assert_eq!(back.camera_layout.overlays[0].track_id, "camera");
+    assert_eq!(back.camera_layout.overlays[0].keyframes, keys);
+    assert_eq!(back.recording.remote_captures, vec![phone(true)]);
+}
+
+/// Without a phone camera, placements are ignored as before, even when asked for.
+#[test]
+fn keys_without_a_camera_need_a_phone_camera() {
+    let dir = tmp("keys_no_phone_camera");
+    let p = platform(Scenario::new().time_scale(2.0));
+    let mut req = request(&dir, display_spec("main", None));
+    req.camera_key = Some(sc_core::project::CameraKey::default_placement());
+    req.remote = vec![phone(false)];
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 300 * MS);
+    s.stop(StopReason::User).expect("stop");
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert!(proj.camera_layout.overlays.is_empty());
+    assert_eq!(proj.recording.remote_captures, vec![phone(false)]);
+}
+
 #[test]
 fn camera_keys_are_recorded_journaled_and_recovered() {
     let dir = tmp("camera_keys");
@@ -1672,19 +1761,29 @@ fn pause_cuts_the_paused_time_out_of_the_timeline() {
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 800 * MS);
     let before_pause = p.host_now().0;
-    s.pause().expect("pause");
+    let paused_at = s.pause().expect("pause");
     assert!(s.paused());
-    s.pause().expect("pausing twice is a no-op");
+    assert_eq!(
+        s.pause().expect("pausing twice is a no-op"),
+        paused_at,
+        "a second pause reports the first"
+    );
     sleep_host(&*p, 1000 * MS);
-    s.resume().expect("resume");
+    let resumed_at = s.resume().expect("resume");
     let after_resume = p.host_now().0;
     assert!(!s.paused());
+    assert_eq!(s.resume().expect("resuming twice is a no-op"), resumed_at);
     sleep_host(&*p, 800 * MS);
     let sum = s.stop(StopReason::User).expect("stop");
 
     let proj = ProjectV1::load(&pdir).expect("load");
     assert_eq!(proj.recording.pauses.len(), 1);
     let pause = &proj.recording.pauses[0];
+    assert_eq!(
+        (pause.start_host_ns, pause.end_host_ns),
+        (paused_at, resumed_at),
+        "pause and resume return the saved times"
+    );
     let paused = pause.end_host_ns - pause.start_host_ns;
     assert!(
         paused >= 1000 * MS - 5 * MS && paused <= after_resume - before_pause,

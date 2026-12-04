@@ -311,6 +311,8 @@ fn record(
         exclude: Vec::new(),
         duration_ns: Some(len_ns),
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     };
     let session = Session::start(p, req, Arc::new(Silent)).map_err(|e| e.to_string())?;

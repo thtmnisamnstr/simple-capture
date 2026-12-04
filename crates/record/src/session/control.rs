@@ -321,6 +321,7 @@ pub(crate) fn start(
         r.screen.click_highlight = req.click_highlight;
         r.system_audio = req.system_audio;
         r.permission_host = p.permission_host();
+        r.remote_captures = req.remote.clone();
     }
     project.output.canvas = req.canvas.clone();
     if let Some(img) = &req.background_image {
@@ -647,6 +648,16 @@ impl Control {
                 ..c
             });
         }
+        if self.req.keys_without_camera
+            && self.camera_keys.is_empty()
+            && let Some(mut k) = self.req.camera_key.clone()
+        {
+            k.t_rec_ns = 0;
+            self.camera_keys.push(k.clone());
+            self.sh
+                .rec
+                .journal(&JournalEvent::CameraKeys { keys: vec![k] });
+        }
         if want_sys {
             let file = format!("tracks/system_audio.{}", self.ext);
             let (rate, ch) = firsts.sys.unwrap_or((48_000, 2));
@@ -897,8 +908,8 @@ impl Control {
             Ctl::Pause(reply) => {
                 let r = if !self.live() {
                     Err(Error::State("the recording has ended".into()))
-                } else if self.pauses.last().is_some_and(|p| p.1.is_none()) {
-                    Ok(())
+                } else if let Some((at, None)) = self.pauses.last() {
+                    Ok(*at)
                 } else {
                     let now = self.sh.now();
                     self.sh
@@ -907,7 +918,7 @@ impl Control {
                     self.journal(JournalEvent::Pause { host_ns: now });
                     self.pauses.push((now, None));
                     self.sh.obs.on_notice(&Notice::Paused { paused: true });
-                    Ok(())
+                    Ok(now)
                 };
                 let _ = reply.send(r);
             }
@@ -926,9 +937,10 @@ impl Control {
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                         self.sink.resume_held(now);
                         self.sh.obs.on_notice(&Notice::Paused { paused: false });
-                        Ok(())
+                        Ok(now)
                     }
-                    _ => Ok(()),
+                    Some((_, Some(end))) => Ok(*end),
+                    _ => Ok(now),
                 };
                 let _ = reply.send(r);
             }

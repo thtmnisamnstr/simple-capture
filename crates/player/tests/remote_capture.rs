@@ -8,7 +8,7 @@ use std::sync::Arc;
 use sc_core::clocksync::{SyncSample, fit};
 use sc_core::edit::Doc;
 use sc_core::journal::StopReason;
-use sc_core::project::{CameraKey, CameraOverlay, Extra, ProjectV1, TrackKind, Via};
+use sc_core::project::{CameraKey, Extra, ProjectV1, TrackKind, Via};
 use sc_core::remote_capture::{
     AppliedSync, CAPTURE_FILE, CaptureAudio, CaptureDevice, CaptureHealth, CaptureManifest,
     CaptureTrack, CaptureVideo, RemoteCapture, RemoteCaptureState, merge_capture,
@@ -101,8 +101,17 @@ fn request(dir: &Path, source: SourceSpec, mic: bool) -> RecordRequest {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: sc_record::Tuning::default(),
     }
+}
+
+struct Recorded {
+    dir: PathBuf,
+    start: i64,
+    /// The host times `Session::pause` and `Session::resume` returned.
+    pauses: Vec<(i64, i64)>,
 }
 
 /// Records for `spans_ms`, pausing for `pause_ms` between spans.
@@ -111,20 +120,32 @@ fn record(
     req: RecordRequest,
     spans_ms: &[i64],
     pause_ms: i64,
-) -> PathBuf {
+) -> Recorded {
+    let remote = req.remote.clone();
     let dynp: Arc<dyn Platform> = p.clone();
     let s = Session::start(dynp, req, Arc::new(Quiet)).expect("start");
     let dir = s.project_dir().to_path_buf();
+    let start = s.start_host_ns().expect("started");
+    assert_eq!(
+        ProjectV1::load(&dir)
+            .expect("project.json while recording")
+            .recording
+            .remote_captures,
+        remote,
+        "the phones are listed from the start"
+    );
+    let mut pauses = Vec::new();
     for (i, ms) in spans_ms.iter().enumerate() {
         if i > 0 {
-            s.pause().expect("pause");
+            let a = s.pause().expect("pause");
             std::thread::sleep(p.host_duration(pause_ms * MS));
-            s.resume().expect("resume");
+            let b = s.resume().expect("resume");
+            pauses.push((a, b));
         }
         std::thread::sleep(p.host_duration(ms * MS));
     }
     s.stop(StopReason::User).expect("stop");
-    dir
+    Recorded { dir, start, pauses }
 }
 
 fn true_phone(m: i64, anchor: i64) -> i64 {
@@ -173,7 +194,8 @@ fn phone_capture(p: &Arc<SyntheticPlatform>, root: &Path, start: i64) -> Phone {
         ),
         &[2200],
         0,
-    );
+    )
+    .dir;
     let tp = ProjectV1::load(&take).expect("load take");
     let pic = tp
         .recording
@@ -298,16 +320,18 @@ fn expected_correction(rec: i64) -> i64 {
     LIVE_ERROR - (SKEW * rec as f64).round() as i64
 }
 
-/// Until the phone's capture is merged (as D7's `keys_without_camera` and `remote` will write
-/// at the start): the recording lists the phone and has a camera bubble for track `camera`.
-fn expect_phone(project: &Path, mic: bool) {
-    let mut p = ProjectV1::load(project).expect("load");
-    p.recording.remote_captures.push(RemoteCapture {
+/// A Mac recording with the phone as its camera, and as its microphone when `phone_mic`
+/// (otherwise the Mac's microphone).
+fn mac_request(root: &Path, phone_mic: bool) -> RecordRequest {
+    let mut req = request(root, display_spec("main", None), !phone_mic);
+    req.keys_without_camera = true;
+    req.camera_key = Some(CameraKey::default_placement());
+    req.remote = vec![RemoteCapture {
         device_id: PHONE.into(),
         device_name: "iPhone".into(),
         model: "iPhone16,1".into(),
         session: "s1".into(),
-        mic,
+        mic: phone_mic,
         camera: true,
         lens: Some("front".into()),
         state: RemoteCaptureState::Pending,
@@ -315,14 +339,8 @@ fn expect_phone(project: &Path, mic: bool) {
         ended: None,
         sync: None,
         extra: Extra::new(),
-    });
-    p.camera_layout.overlays = vec![CameraOverlay {
-        id: "cam0".into(),
-        track_id: "camera".into(),
-        keyframes: vec![CameraKey::default_placement()],
-        extra: Extra::new(),
     }];
-    p.save(project).expect("save");
+    req
 }
 
 fn merge(p: &Arc<SyntheticPlatform>, project: &Path, phone: &Phone, start: i64) {
@@ -346,16 +364,20 @@ fn merge(p: &Arc<SyntheticPlatform>, project: &Path, phone: &Phone, start: i64) 
 fn the_phone_is_the_camera_and_the_microphone_of_a_paused_recording() {
     let root = tmp("both");
     let p = platform();
-    let project = record(
-        &p,
-        request(&root, display_spec("main", None), false),
-        &[500, 500, 500],
-        250,
-    );
-    expect_phone(&project, true);
+    let mac = record(&p, mac_request(&root, true), &[500, 500, 500], 250);
+    let project = mac.dir;
     let before = ProjectV1::load(&project).expect("load");
-    assert_eq!(before.recording.pauses.len(), 2);
     let start = before.recording.start_host_ns;
+    assert_eq!(mac.start, start);
+    let saved: Vec<(i64, i64)> = before
+        .recording
+        .pauses
+        .iter()
+        .map(|x| (x.start_host_ns, x.end_host_ns))
+        .collect();
+    assert_eq!(mac.pauses, saved, "pause and resume return the saved times");
+    assert_eq!(before.camera_layout.overlays.len(), 1);
+    assert_eq!(before.camera_layout.overlays[0].track_id, "camera");
     let mut v =
         TimelineVideo::open(&before, &project, p.decoder(), Doc::of(&before)).expect("open");
     assert!(
@@ -436,17 +458,8 @@ fn the_phone_is_the_camera_and_the_microphone_of_a_paused_recording() {
 fn a_phone_camera_with_the_mac_microphone_keeps_its_sound_muted() {
     let root = tmp("camera_only");
     let p = platform();
-    let project = record(
-        &p,
-        request(&root, display_spec("main", None), true),
-        &[500, 500],
-        250,
-    );
-    expect_phone(&project, false);
-    let start = ProjectV1::load(&project)
-        .expect("load")
-        .recording
-        .start_host_ns;
+    let mac = record(&p, mac_request(&root, false), &[500, 500], 250);
+    let (project, start) = (mac.dir, mac.start);
     let phone = phone_capture(&p, &root, start);
     merge(&p, &project, &phone, start);
     let after = ProjectV1::load(&project).expect("load");
