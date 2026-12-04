@@ -40,13 +40,17 @@ final class RemoteBridgeTests: XCTestCase {
 
     static let peer = ConnectedPeer(role: "phone", app: "simple-capture 0.1.0", deviceID: phone.deviceID, deviceName: phone.deviceName)
 
+    /// The phone's action, running while the test plays the app.
+    static func act(_ r: CompanionRemote, _ request: RemoteActionRequest) -> Task<RemoteActionResult, any Error> {
+        let peer = peer
+        return Task { try await r.action(request, from: peer) }
+    }
+
     func testAnActionBecomesARemoteEventAndItsDoneAnswersThePhone() async throws {
         let r = remote()
         await r.setEnabled(true)
         await r.publish(seq: 4, state: Self.recording)
-        let asking = Task {
-            try await r.action(RemoteActionRequest(id: 1, action: .mark, expect: .recording, label: "Intro done"), from: Self.peer)
-        }
+        let asking = Self.act(r, RemoteActionRequest(id: 1, action: .mark, expect: .recording, label: "Intro done"))
         let ev = try await out.wait("remote")
         XCTAssertEqual(ev["action"], "mark")
         XCTAssertEqual(ev["expect"], "recording")
@@ -61,7 +65,7 @@ final class RemoteBridgeTests: XCTestCase {
         let result = try await asking.value
         XCTAssertEqual(result, RemoteActionResult(seq: 5, state: marked, pending: false), "the state the app pushed before its answer")
 
-        let stopping = Task { try await r.action(RemoteActionRequest(id: 2, action: .stop), from: Self.peer) }
+        let stopping = Self.act(r, RemoteActionRequest(id: 2, action: .stop))
         let stop = try await out.wait("remote", count: 2)
         XCTAssertNil(stop["expect"])
         await r.done(id: try XCTUnwrap(stop["id"]?.string), ["ok": true, "pending": true])
@@ -72,7 +76,7 @@ final class RemoteBridgeTests: XCTestCase {
     func testARefusalCarriesItsCodeAndNoAnswerIsInternal() async throws {
         let r = remote(timeout: .milliseconds(300))
         await r.setEnabled(true)
-        let refused = Task { try await r.action(RemoteActionRequest(id: 1, action: .pause, expect: .recording), from: Self.peer) }
+        let refused = Self.act(r, RemoteActionRequest(id: 1, action: .pause, expect: .recording))
         let ev = try await out.wait("remote")
         await r.done(id: try XCTUnwrap(ev["id"]?.string), ["ok": false, "code": "changed", "message": "the recorder is paused now"])
         do {
