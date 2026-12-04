@@ -3438,11 +3438,10 @@ mod tests {
         assert_eq!(p("link_open", json!({})), Ok(Request::Open));
         assert_eq!(p("link_status", json!({})), Ok(Request::Status));
         assert_eq!(p("link_captures", json!({})), Ok(Request::Captures));
+        let project_dir = std::env::temp_dir().join("a.sc");
         assert_eq!(
-            p("link_capture_reload", json!({ "project_dir": "/L/a.sc" })),
-            Ok(Request::CaptureReload {
-                project_dir: PathBuf::from("/L/a.sc")
-            })
+            p("link_capture_reload", json!({ "project_dir": project_dir })),
+            Ok(Request::CaptureReload { project_dir })
         );
         assert_eq!(
             p("link_projects", json!({ "device": DEV })),
