@@ -12,7 +12,7 @@ use sc_render::{Backend, Compositor};
 use serde_json::json;
 
 use crate::core::Core;
-use crate::phone_cam::Feed;
+use crate::phone_cam::{Feed, Shows};
 use crate::sink::Sink;
 
 const CLEAR: [u8; 3] = [0, 0, 0];
@@ -28,6 +28,8 @@ struct Shown {
     canvas: SizePx,
     drawable: SizePx,
     at: (u32, u32),
+    /// What the phone camera's stand-in shows (ADR-088): a newer picture or a lost phone redraws.
+    phone: Option<Shows>,
 }
 
 struct Snap {
@@ -75,6 +77,7 @@ pub fn render_loop(core: Weak<Core>) {
     let mut told: Option<serde_json::Value> = None;
     let mut last_emit = Instant::now();
     let mut phone_feed = Feed::default();
+    let mut main_camera: Option<String> = None;
     loop {
         let Some(core) = core.upgrade() else { return };
         if core.exiting() {
@@ -90,7 +93,7 @@ pub fn render_loop(core: Weak<Core>) {
             continue;
         };
         if let Some(doc) = snap.doc.clone() {
-            let main = sc_player::video::main_camera_track(&snap.project, &doc);
+            main_camera = sc_player::video::main_camera_track(&snap.project, &doc);
             match video.as_mut() {
                 Some((id, v)) if *id == snap.id => {
                     v.set_project(&snap.project);
@@ -111,15 +114,19 @@ pub fn render_loop(core: Weak<Core>) {
                     };
                 }
             }
-            if let Some((_, v)) = video.as_mut() {
-                v.set_camera_stand_in(phone_stand_in(&core, &snap.project, main, &mut phone_feed));
-            }
             seen = Some((snap.id, snap.revision));
         }
         let Some((_, v)) = video.as_mut() else {
             wait(&core, Duration::from_millis(250));
             continue;
         };
+        let stand_in = phone_stand_in(
+            &core,
+            &snap.project,
+            main_camera.as_deref(),
+            &mut phone_feed,
+        );
+        v.set_camera_stand_in(stand_in.as_ref().map(|s| s.frame.clone()));
         let mut tl = snap.playhead;
         if snap.playing {
             let now = lock(&core.editor.playback)
@@ -186,6 +193,7 @@ pub fn render_loop(core: Weak<Core>) {
             canvas,
             drawable,
             at,
+            phone: stand_in.as_ref().map(|s| s.shows),
         };
         if shown == Some(now_showing) {
             if snap.playing {
@@ -263,6 +271,10 @@ pub fn render_loop(core: Weak<Core>) {
                     "rec_ns": composed.rec_ns,
                     "camera_rec_ns": composed.camera_rec_ns,
                     "segment": composed.screen.as_ref().map(|f| f.segment_id.clone()),
+                    "phone": stand_in
+                        .as_ref()
+                        .filter(|_| composed.camera_stand_in)
+                        .map(StandIn::label),
                 });
                 if told.as_ref() != Some(&frame) {
                     core.emit("editor-frame", frame.clone());
@@ -278,14 +290,32 @@ pub fn render_loop(core: Weak<Core>) {
     }
 }
 
+/// The phone camera's stand-in in the editor (ADR-088).
+struct StandIn {
+    frame: sc_platform::FrameBuffer,
+    shows: Shows,
+    name: String,
+}
+
+impl StandIn {
+    /// The page's words over it, as the Preview window's `stage-phone`.
+    fn label(&self) -> serde_json::Value {
+        json!({
+            "name": self.name,
+            "picture": matches!(self.shows, Shows::Picture(_)),
+            "lost": self.shows == Shows::Lost,
+        })
+    }
+}
+
 /// Between Stop and the merge, a phone chosen as the camera has no track in the project yet: its
 /// last picture, or the placeholder, stands in so the bubble shows and can be placed (ADR-088).
 fn phone_stand_in(
     core: &Core,
     project: &sc_core::project::ProjectV1,
-    main: Option<String>,
+    main: Option<&str>,
     feed: &mut Feed,
-) -> Option<sc_platform::FrameBuffer> {
+) -> Option<StandIn> {
     let main = main?;
     if project.recording.tracks.iter().any(|t| t.id == main) {
         return None;
@@ -294,7 +324,15 @@ fn phone_stand_in(
         project.recording.remote_captures.iter().find(|r| {
             r.camera && r.state == sc_core::remote_capture::RemoteCaptureState::Pending
         })?;
-    Some(feed.frame(&core.phone_view(&r.device_id), true).0)
+    let view = core.phone_view(&r.device_id);
+    let (frame, shows) = feed.frame(&view, true);
+    Some(StandIn {
+        frame,
+        shows,
+        name: Some(r.device_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(view.name),
+    })
 }
 
 pub fn spawn(core: &Arc<Core>) {
@@ -304,5 +342,31 @@ pub fn spawn(core: &Arc<Core>) {
         .spawn(move || render_loop(weak))
     {
         tracing::warn!("editor renderer thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stand_in_carries_the_preview_windows_words() {
+        let label = |shows| {
+            StandIn {
+                frame: crate::phone_cam::placeholder(false),
+                shows,
+                name: "Ada’s iPhone".into(),
+            }
+            .label()
+        };
+        assert_eq!(
+            label(Shows::Placeholder),
+            json!({ "name": "Ada’s iPhone", "picture": false, "lost": false })
+        );
+        assert_eq!(
+            label(Shows::Lost),
+            json!({ "name": "Ada’s iPhone", "picture": false, "lost": true })
+        );
+        assert_eq!(label(Shows::Picture(7))["picture"], true);
     }
 }

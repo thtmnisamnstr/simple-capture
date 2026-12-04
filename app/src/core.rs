@@ -1148,6 +1148,13 @@ impl Core {
     pub fn start_recording(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
         self.phase().next(Input::Start)?;
         let claim = self.claim_start()?;
+        let take = req.settings.phone_camera.clone().filter(|d| !d.is_empty());
+        lock(&self.preview).take_phone = Some(take.clone());
+        if take != self.settings.load().phone_camera
+            && let Err(e) = self.refresh_camera()
+        {
+            tracing::debug!("camera at Record: {e}");
+        }
         #[cfg(target_os = "macos")]
         let remote = self.capture_prepare(&req.settings)?;
         #[cfg(not(target_os = "macos"))]
@@ -1247,7 +1254,7 @@ impl Core {
         )
         .output
         .canvas;
-        let mut request = dto::record_request(
+        let request = dto::record_request(
             &req,
             spec,
             RequestEnv {
@@ -1256,8 +1263,13 @@ impl Core {
                 default_canvas,
             },
         )?;
-        request.keys_without_camera = remote.iter().any(|r| r.camera);
-        request.remote = remote;
+        lock(&self.preview).take_phone = Some(
+            remote
+                .iter()
+                .find(|r| r.camera)
+                .map(|r| r.device_id.clone()),
+        );
+        let request = dto::with_remote(request, remote);
         self.advance(Input::Start)?;
         self.emit(
             "recording-state",
@@ -2131,7 +2143,22 @@ impl Drop for StartClaim<'_> {
                 .start_claim
                 .compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         self.core.refresh_tray();
+        if self.core.phase().is_recording() {
+            return;
+        }
+        let took = lock(&self.core.preview).take_phone.take();
+        if took.is_some()
+            && let Err(e) = self.core.refresh_camera()
+        {
+            tracing::debug!("camera after a start that did not record: {e}");
+        }
     }
+}
+
+/// `stage-take` (ADR-089): the phone camera of the recording being started or made, `null`
+/// outside one.
+fn take_json(take: Option<&Option<String>>) -> Value {
+    take.map_or(Value::Null, |t| json!({ "phone_camera": t }))
 }
 
 fn is_recording(p: &Phase) -> bool {
@@ -2224,10 +2251,15 @@ impl Core {
         }
         let show = active && s.preview_shown && source.is_some();
         let camera_source = matches!(source, Some(crate::dto::SourceSpecDto::Camera { .. }));
-        let phone_camera = s
-            .phone_camera
-            .clone()
-            .filter(|d| !d.is_empty() && show && !camera_source && cfg!(target_os = "macos"));
+        let take = (recording || self.starting())
+            .then(|| lock(&self.preview).take_phone.clone())
+            .flatten();
+        self.emit("stage-take", take_json(take.as_ref()));
+        let phone_camera = crate::preview::bubble_phone(
+            s.phone_camera.as_deref(),
+            take.as_ref().map(Option::as_deref),
+        )
+        .filter(|_| show && !camera_source && cfg!(target_os = "macos"));
         let place = {
             let mut p = lock(&self.preview);
             p.phone = phone_camera;
@@ -2586,6 +2618,7 @@ impl Core {
     }
 
     pub fn preview_state(&self) -> Reply {
+        let in_take = self.phase().is_recording() || self.starting();
         let p = lock(&self.preview);
         Ok(json!({
             "shown": p.stage.is_some(),
@@ -2597,6 +2630,7 @@ impl Core {
             "canvas": p.last.map(|f| f.canvas),
             "camera_px": p.last.and_then(|f| f.camera).map(|r| json!([r.x, r.y, r.w, r.h])),
             "camera_open": self.camera.open_device(),
+            "take": take_json(p.take_phone.as_ref().filter(|_| in_take)),
         }))
     }
 }

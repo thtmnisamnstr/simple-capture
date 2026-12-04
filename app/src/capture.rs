@@ -338,6 +338,84 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_without_the_camera_phone_lists_no_phone_camera() {
+        let request = |s: &RecorderSettings| {
+            let remote = phones(s)
+                .into_iter()
+                .map(|(device, mic, camera)| {
+                    entry(&CaptureSpec {
+                        device,
+                        name: "Ada’s iPhone".into(),
+                        model: String::new(),
+                        session: "5f1c2a9e0b7d4c31".into(),
+                        mic,
+                        camera: camera.then(|| "front".to_owned()),
+                    })
+                })
+                .collect();
+            let dto = crate::dto::RecordRequestDto {
+                source: crate::dto::SourceSpecDto::Display {
+                    display_id: "1".into(),
+                },
+                via: sc_core::project::Via::OwnChooser,
+                title: None,
+                settings: s.clone(),
+            };
+            let spec = dto.source.to_spec(|_| None).expect("spec");
+            let req = crate::dto::record_request(
+                &dto,
+                spec,
+                crate::dto::RequestEnv {
+                    projects_dir: PathBuf::from("/p"),
+                    exclude: Vec::new(),
+                    default_canvas: ProjectV1::new_recording(
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        sc_core::time::ClockKind::MachHost,
+                    )
+                    .output
+                    .canvas,
+                },
+            )
+            .expect("request");
+            crate::dto::with_remote(req, remote)
+        };
+        let chosen = RecorderSettings {
+            phone_camera: Some("a".into()),
+            phone_mic: Some("b".into()),
+            ..RecorderSettings::default()
+        };
+        let with = request(&chosen);
+        assert!(with.keys_without_camera);
+        assert!(with.remote.iter().any(|r| r.camera && r.device_id == "a"));
+
+        let without = RecorderSettings {
+            phone_camera: None,
+            camera: None,
+            ..chosen.clone()
+        };
+        let req = request(&without);
+        assert!(
+            !req.keys_without_camera,
+            "no keys for a camera nobody records"
+        );
+        assert!(
+            req.remote.iter().all(|r| !r.camera),
+            "no pending phone camera: {:?}",
+            req.remote
+        );
+        assert_eq!(
+            req.remote.len(),
+            1,
+            "the other phone still records the sound"
+        );
+        assert!(req.remote[0].mic && req.remote[0].device_id == "b");
+        assert_eq!(req.camera, None);
+    }
+
+    #[test]
     fn the_launch_scan_finds_pending_captures_of_recent_projects() {
         let root = std::env::temp_dir().join(format!("sc-capture-scan-{}", sc_core::ids::new_id()));
         let dir = root.join("2026-12-04 10.00.00 Walkthrough.sc");

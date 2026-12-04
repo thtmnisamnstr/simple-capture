@@ -5,8 +5,11 @@ import {
   chip,
   endedText,
   isStagePhone,
+  isStageTake,
   phoneBubbleText,
   stageHasBubble,
+  stageSettings,
+  withoutPhone,
   phoneOf,
   phoneOptions,
   phoneStatus,
@@ -15,6 +18,7 @@ import {
   waitingFor,
 } from '../src/lib/capture.ts';
 import type { LinkCapture } from '../src/lib/appinfo.ts';
+import type { EditorFrame } from '../src/lib/editor.ts';
 
 const phones = [
   { id: 'a', name: 'Ada’s iPhone', online: true, capture: 'mc' },
@@ -118,3 +122,48 @@ test('a phone camera bubble names the phone until its picture shows, and says wh
   assert.equal(isStagePhone({ name: 3 }), false);
 });
 
+
+test('the editor’s stand-in says what the Preview window’s placeholder says (ADR-088)', () => {
+  const frame: Pick<EditorFrame, 'phone'> = { phone: { name: 'Ada’s iPhone', picture: false, lost: false } };
+  assert.deepEqual(phoneBubbleText(frame.phone), phoneBubbleText({ name: 'Ada’s iPhone', picture: false, lost: false }));
+  assert.deepEqual(phoneBubbleText(frame.phone), { title: 'Ada’s iPhone camera', note: null });
+  assert.deepEqual(phoneBubbleText({ name: 'Ada’s iPhone', picture: false, lost: true }), { title: 'Ada’s iPhone camera', note: 'No picture' });
+  assert.equal(phoneBubbleText({ name: 'Ada’s iPhone', picture: true, lost: true }), null, 'the last picture, without words');
+  assert.equal(phoneBubbleText(({} as Pick<EditorFrame, 'phone'>).phone), null, 'not a stand-in: no words');
+});
+
+test('“Record without <iPhone>” leaves the phone out of that recording only (ADR-089)', () => {
+  const chosen = { camera: null, mic: null, phone_camera: 'a', phone_mic: 'a', fps: 30 };
+  const snap = withoutPhone(chosen, 'a', 'built-in');
+  assert.deepEqual(snap, { camera: null, mic: 'built-in', phone_camera: null, phone_mic: null, fps: 30 });
+  assert.equal(chosen.phone_camera, 'a', 'the settings keep the choice for the next recording');
+  assert.deepEqual(withoutPhone({ camera: null, mic: 'm', phone_camera: 'a', phone_mic: 'b' }, 'b', 'x'), {
+    camera: null,
+    mic: 'x',
+    phone_camera: 'a',
+    phone_mic: null,
+  });
+  assert.deepEqual(withoutPhone({ camera: null, mic: null, phone_camera: 'a', phone_mic: 'b' }, 'a', null), {
+    camera: null,
+    mic: null,
+    phone_camera: null,
+    phone_mic: 'b',
+  });
+});
+
+test('the Preview window’s bubble follows what is being recorded, not the choice (ADR-089)', () => {
+  const screen = { kind: 'display' };
+  const st = { camera: null, phone_camera: 'a', source: screen };
+  assert.equal(stageHasBubble(stageSettings(st, null)), true, 'no recording: the chosen phone');
+  assert.equal(stageHasBubble(stageSettings(st, { phone_camera: 'a' })), true, 'recording with it');
+  assert.equal(stageHasBubble(stageSettings(st, { phone_camera: null })), false, 'recording without it: no bubble');
+  assert.equal(stageSettings(st, { phone_camera: null }).phone_camera, null);
+  assert.equal(st.phone_camera, 'a', 'the settings are not changed');
+  const mac = { camera: 'FaceTime', phone_camera: null, source: screen };
+  assert.equal(stageHasBubble(stageSettings(mac, { phone_camera: null })), true, 'a Mac camera keeps its bubble');
+  assert.equal(isStageTake(null), true);
+  assert.equal(isStageTake({ phone_camera: null }), true);
+  assert.equal(isStageTake({ phone_camera: 'a' }), true);
+  assert.equal(isStageTake({ phone_camera: 3 }), false);
+  assert.equal(isStageTake({}), false);
+});

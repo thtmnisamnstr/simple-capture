@@ -69,6 +69,8 @@ pub struct Composed {
     pub camera_overlay: Option<String>,
     pub screen: Option<SegmentFrame>,
     pub camera: Option<(FrameBuffer, CameraPlacement)>,
+    /// `camera` is the stand-in set with [`TimelineVideo::set_camera_stand_in`] (ADR-088).
+    pub camera_stand_in: bool,
     pub text: Vec<TextFrame>,
     pub redact: Vec<Redact>,
     pub fit: Fit,
@@ -204,19 +206,21 @@ impl TimelineVideo {
         let camera_overlay = overlay.map(|o| o.id.clone());
         let keys = overlay.map(|o| o.keyframes.clone());
         let mut camera = None;
+        let mut camera_stand_in = false;
         let stand_in = shown
             .as_ref()
             .filter(|(t, _)| self.main_camera.as_ref() == Some(t))
             .and_then(|_| self.stand_in.clone());
         if let Some((track, cam_rec)) = shown
-            && let Some(f) = match self.camera_source(&track)? {
-                Some(src) => src.frame_at(cam_rec)?,
-                None => stand_in,
+            && let Some((f, standing_in)) = match self.camera_source(&track)? {
+                Some(src) => src.frame_at(cam_rec)?.map(|f| (f, false)),
+                None => stand_in.map(|f| (f, true)),
             }
         {
             let placement = keys.and_then(|k| camera_at(&k, cam_rec));
             if screen_shown {
                 camera = placement.map(|p| (f, p));
+                camera_stand_in = standing_in && camera.is_some();
             } else {
                 screen = Some(full_frame(f));
             }
@@ -243,6 +247,7 @@ impl TimelineVideo {
             camera_overlay,
             screen,
             camera,
+            camera_stand_in,
             text,
             redact,
             fit,
