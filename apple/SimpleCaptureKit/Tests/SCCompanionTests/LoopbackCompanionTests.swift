@@ -155,4 +155,126 @@ final class LoopbackCompanionTests: XCTestCase {
         XCTAssertFalse(out.lines.contains(Hex.encode(key)))
         await companion.shutdown()
     }
+
+    /// ADR-085 with the built `sc-companion` binary serving on 127.0.0.1, its stdin scripted as
+    /// the app would, and a `LinkClient` as the phone.
+    func testTheHelperBinaryBridgesAPhoneRemoteToItsStdio() async throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let binary = products.appendingPathComponent("sc-companion")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: binary.path), "build the package first: \(binary.path)")
+        let dir = try T.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let state = dir.appendingPathComponent("state")
+        let library = dir.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let phone = DeviceInfo(deviceID: "0123abcd00000000000000000000beef", deviceName: "Ada’s iPhone", model: "iPhone18,1", app: "tests")
+        try PeerStore(directory: state).save(
+            Peer(deviceID: phone.deviceID, deviceName: phone.deviceName, model: phone.model, key: Data(repeating: 7, count: 32), role: "phone"))
+
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["link", "--state-dir", state.path, "--cache-dir", dir.appendingPathComponent("cache").path]
+        process.environment = ["SC_LINK_LOOPBACK": "1"]
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let lines = HelperLines(stdout.fileHandleForReading)
+        func send(_ v: JSONValue) throws {
+            try stdin.fileHandleForWriting.write(contentsOf: v.line() + Data("\n".utf8))
+        }
+
+        let recording = RemoteState(
+            phase: .recording, elapsedNs: 3_000_000_000, sourceName: "Built-in Display", camera: RemoteCamera(present: false, visible: true),
+            can: RemoteCan(record: true, pause: true, switch: true, camera: false, mark: true))
+        try send([
+            "cmd": "serve_start", "library_root": .string(library.path), "exports_dir": .string(library.path),
+            "staging_dir": .string(library.appendingPathComponent(".sc-incoming/link-staging").path),
+        ])
+        try send(["cmd": "remote_enable", "on": true])
+        try send(["cmd": "remote_state", "seq": 1, "state": try JSONValue.from(recording)])
+        let serving = try await lines.wait("serving")
+        let port = UInt16(try XCTUnwrap(serving["port"]?.int))
+        let macKey = try Data(contentsOf: state.appendingPathComponent("link_key"))
+
+        let client = try await LinkClient.connect(
+            to: .hostPort("127.0.0.1", port), key: macKey, options: LinkClient.Options(app: "tests", connectTimeout: .seconds(5), identity: phone))
+        let features = await client.peer.features
+        XCTAssertTrue(features.contains(LinkFeature.remote), "\(features)")
+        let first = try await client.remoteState(since: 0, waitMs: 1000)
+        XCTAssertEqual(first.seq, 1)
+        XCTAssertEqual(first.state, recording)
+        let peer = try await lines.wait("remote_peer")
+        XCTAssertEqual(peer["connected"], true)
+
+        let marking = Task { try await client.remoteAction(.mark, expect: .recording, label: "Intro done") }
+        let ev = try await lines.wait("remote")
+        XCTAssertEqual(ev["action"], "mark")
+        XCTAssertEqual(ev["label"], "Intro done")
+        XCTAssertEqual(ev["device"]?.string, phone.deviceID)
+        var marked = recording
+        marked.markers = 1
+        try send(["cmd": "remote_state", "seq": 2, "state": try JSONValue.from(marked)])
+        try send(["cmd": "remote_done", "id": try XCTUnwrap(ev["id"]), "ok": true, "pending": false])
+        let ok = try await marking.value
+        XCTAssertEqual(ok.seq, 2)
+        XCTAssertEqual(ok.state.markers, 1)
+        XCTAssertFalse(ok.pending)
+
+        await client.close()
+        try stdin.fileHandleForWriting.close()
+        let exited = try await lines.waitForExit(process)
+        XCTAssertTrue(exited, "the helper exits once stdin closes")
+        XCTAssertFalse(lines.text.contains(Hex.encode(macKey)))
+    }
+}
+
+/// Reads a helper's stdout as JSON lines on a background thread.
+final class HelperLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [JSONValue] = []
+    private var raw = ""
+
+    init(_ handle: FileHandle) {
+        let t = Thread { [weak self] in
+            var buffer = Data()
+            while case let chunk = handle.availableData, !chunk.isEmpty {
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer[buffer.startIndex..<nl]
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    self?.add(Data(line))
+                }
+            }
+        }
+        t.start()
+    }
+
+    private func add(_ line: Data) {
+        lock.withLock {
+            raw += String(decoding: line, as: UTF8.self) + "\n"
+            if let v = JSONValue.parse(line) { events.append(v) }
+        }
+    }
+
+    var text: String { lock.withLock { raw } }
+
+    func wait(_ ev: String, timeout: Duration = .seconds(10)) async throws -> JSONValue {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let v = lock.withLock({ events.first { $0["ev"]?.string == ev } }) { return v }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("no \(ev) in:\n\(text)")
+        throw CancellationError()
+    }
+
+    func waitForExit(_ p: Process, timeout: Duration = .seconds(5)) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while p.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        return !p.isRunning
+    }
 }

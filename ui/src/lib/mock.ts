@@ -413,6 +413,8 @@ const link = {
   macPaired: false,
   share: true,
   keep: true,
+  remote: true,
+  remoteConnected: q.get('remote') === '1',
   codeShared: 0,
   peer: null as Record<string, unknown> | null,
   pulled: new Set<string>(),
@@ -432,7 +434,7 @@ const linkSnapshot = () => ({
   devices: linkDevices(),
   pairing: link.pairing,
   pair_error: link.pairError,
-  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep },
+  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep, remote: link.remote, remote_connected: link.remote && link.remoteConnected },
   projects: link.projects,
   exports: link.exports,
   transfer: link.transfer,
@@ -465,7 +467,7 @@ function linkTransfer(t: Record<string, unknown>, total: number, finish: () => R
 function mockLink(action: string, a: Record<string, unknown>): unknown {
   switch (action) {
     case 'link_status':
-      return { available: true, on: link.share, keep: link.keep, active: link.share && (link.running || link.keep), browse: link.running ? 'ready' : null };
+      return { available: true, on: link.share, keep: link.keep, active: link.share && (link.running || link.keep), browse: link.running ? 'ready' : null, remote: link.remote, remote_connected: link.remote && link.remoteConnected };
     case 'link_open':
       link.running = true;
       linkChanged();
@@ -505,6 +507,11 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
       });
       return null;
     }
+    case 'link_remote':
+      link.remote = !!a.on;
+      busEmit('remote-peer', { connected: link.remote && link.remoteConnected });
+      linkChanged();
+      return null;
     case 'link_keep':
       link.keep = !!a.on;
       if (link.keep) link.share = true;

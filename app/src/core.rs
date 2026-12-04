@@ -114,6 +114,7 @@ pub struct Core {
     pub tray: OnceLock<crate::tray::Tray>,
     #[cfg(target_os = "macos")]
     pub(crate) link: OnceLock<Arc<crate::link::Link>>,
+    pub(crate) remote: crate::remote::RemoteNotes,
 }
 
 impl Core {
@@ -176,6 +177,7 @@ impl Core {
             tray: OnceLock::new(),
             #[cfg(target_os = "macos")]
             link: OnceLock::new(),
+            remote: crate::remote::RemoteNotes::default(),
         }
     }
 
@@ -204,9 +206,22 @@ impl Core {
                 json!({"event": event, "rec_ns": self.rec_ns_now(), "payload": payload})
             );
         }
+        self.remote_note(event, &payload);
         if let Err(e) = self.app.emit(event, payload) {
             tracing::warn!(event, "emit failed: {e}");
         }
+    }
+
+    /// The source of the recording started last.
+    pub(crate) fn last_request_source(&self) -> Option<SourceSpecDto> {
+        lock(&self.last_request).as_ref().map(|r| r.source.clone())
+    }
+
+    /// The camera of the recording started last.
+    pub(crate) fn last_request_camera(&self) -> Option<String> {
+        lock(&self.last_request)
+            .as_ref()
+            .and_then(|r| r.settings.camera.clone())
     }
 
     /// Recording time now, extrapolated from the last 1 Hz health snapshot.

@@ -26,6 +26,7 @@ mod meter;
 mod objc;
 mod preview;
 mod protocol;
+mod remote;
 #[cfg(target_os = "macos")]
 mod sandbox;
 mod settings;
