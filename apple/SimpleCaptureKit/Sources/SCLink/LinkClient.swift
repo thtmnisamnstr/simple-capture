@@ -63,11 +63,14 @@ public actor LinkClient {
         /// Who this device is, sent in `hello` and `pair` (ADR-076). Nil sends what a G.5 Mac
         /// sends: `role: "mac"` and no ids.
         public var identity: DeviceInfo?
+        /// `connect` tries again after each of these pauses while the other device answers
+        /// `busy` (ADR-082): it serves a few connections at once and is often free a moment later.
+        public var busyRetries: [Duration]
 
         public init(
             app: String, connectTimeout: Duration = .seconds(10), requestTimeout: Duration = LinkConstants.requestTimeout,
             manifestTimeout: Duration = LinkConstants.manifestTimeout, pingInterval: Duration = LinkConstants.pingInterval,
-            identity: DeviceInfo? = nil
+            identity: DeviceInfo? = nil, busyRetries: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2)]
         ) {
             self.app = app
             self.connectTimeout = connectTimeout
@@ -75,6 +78,7 @@ public actor LinkClient {
             self.manifestTimeout = manifestTimeout
             self.pingInterval = pingInterval
             self.identity = identity
+            self.busyRetries = busyRetries
         }
     }
 
@@ -95,9 +99,17 @@ public actor LinkClient {
         peer = HelloOK(re: 0, deviceID: "", deviceName: "", model: "", app: "")
     }
 
-    /// Connects with the other device's link key (identity `sc-link-1`) and says `hello`.
+    /// Connects with the other device's link key (identity `sc-link-1`) and says `hello`. A
+    /// `busy` answer is tried again after each of `options.busyRetries`.
     public static func connect(to endpoint: LinkEndpoint, key: Data, options: Options) async throws -> LinkClient {
-        try await open(endpoint, identity: LinkConstants.linkIdentity, key: key, options: options, pings: true)
+        var retries = options.busyRetries[...]
+        while true {
+            do {
+                return try await open(endpoint, identity: LinkConstants.linkIdentity, key: key, options: options, pings: true)
+            } catch LinkClientError.remote(.busy, let message) where !retries.isEmpty {
+                do { try await Task.sleep(for: retries.removeFirst()) } catch { throw LinkClientError.remote(.busy, message) }
+            }
+        }
     }
 
     /// Pairs one way, as a G.5 Mac does: `pair(at:code:ownIdentity:ownKey:…)` with

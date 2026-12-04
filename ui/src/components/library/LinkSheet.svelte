@@ -19,6 +19,7 @@
     folderName,
     isListing,
     linkApi,
+    listingErrorText,
     linkPosterUrl,
     pairErrorText,
     resultText,
@@ -311,7 +312,7 @@
           {/if}
 
           <h3>Projects</h3>
-          {#if projects?.error}<p class="caption bad">{projects.error.message}</p>{/if}
+          {#if projects?.error}<p class="caption bad">{listingErrorText(projects.error, devices, device)}</p>{/if}
           {#if loading && !projects}<p class="caption muted">Asking {current.name}…</p>{/if}
           <ul class="projects">
             {#each projects?.items ?? [] as p (p.id)}
@@ -336,7 +337,7 @@
           </ul>
 
           <h3>Videos</h3>
-          {#if videos?.error}<p class="caption bad">{videos.error.code === 'unknown_type' ? `Update simple-capture on your ${kind} to copy its videos.` : videos.error.message}</p>{/if}
+          {#if videos?.error}<p class="caption bad">{videos.error.code === 'unknown_type' ? `Update simple-capture on your ${kind} to copy its videos.` : listingErrorText(videos.error, devices, device)}</p>{/if}
           <ul class="videos">
             {#each videos?.items ?? [] as v (v.id)}
               <li>

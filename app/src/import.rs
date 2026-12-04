@@ -311,6 +311,36 @@ fn sweep_older_than(root: &Path, age: Duration) -> usize {
     removed
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Deletes the entries of `dir` (files or folders) that nothing has changed for `age`; returns
+/// how many.
+pub fn sweep_entries(dir: &Path, age: Duration) -> usize {
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        let idle = newest_change(&path)
+            .and_then(|t| now.duration_since(t).ok())
+            .unwrap_or(Duration::ZERO);
+        if idle < age {
+            continue;
+        }
+        let gone = if e.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match gone {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "swept stale link staging");
+                removed += 1;
+            }
+            Err(e) => tracing::warn!(path = %path.display(), "sweep link staging: {e}"),
+        }
+    }
+    removed
+}
+
 /// "Add from folder…": copies the project folder `src` into `.sc-incoming/<id>.part/` in the
 /// Library at `root`, then [`land`]s it. The `.part` folder is deleted when anything fails.
 pub fn import_folder(src: &Path, root: &Path) -> Result<PathBuf, String> {
@@ -628,6 +658,21 @@ mod tests {
         assert!(root.0.join(INCOMING).join("note.part").is_file());
         assert!(root.0.join(INCOMING).join("other").is_dir());
         assert_eq!(sweep(&Scratch::new().0), 0, "no .sc-incoming");
+    }
+
+    #[test]
+    fn sweep_entries_deletes_what_nothing_changed_for_the_age() {
+        let root = Scratch::new();
+        let dir = root.0.join("link-staging");
+        std::fs::create_dir_all(dir.join("token/data/tracks")).expect("staging");
+        std::fs::write(dir.join("token/data/tracks/screen.mov"), b"part").expect("file");
+        std::fs::write(dir.join("loose"), b"x").expect("file");
+        assert_eq!(sweep_entries(&dir, STALE_AFTER), 0, "fresh entries stay");
+        assert!(dir.join("token/data/tracks/screen.mov").is_file());
+        assert_eq!(sweep_entries(&dir, Duration::ZERO), 2);
+        assert!(dir.is_dir(), "the staging folder itself stays");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+        assert_eq!(sweep_entries(&root.0.join("none"), Duration::ZERO), 0);
     }
 
     #[test]

@@ -360,7 +360,7 @@ const FAILURES: Record<string, string> = {
   unknown_device: 'This {kind} is not paired any more. Pair it again.',
   no_space: 'There isn’t enough free space.',
   too_large: 'There isn’t enough free space on the {kind}.',
-  busy: 'Another copy is running.',
+  busy: 'The {kind} is busy with another copy. Try again in a moment.',
   not_found: 'It is no longer on the {kind}.',
   not_ready: 'It is still being recorded or saved on the {kind}. Try again in a moment.',
   changed: 'It changed on the {kind} while it was being copied. Try again.',
@@ -368,6 +368,17 @@ const FAILURES: Record<string, string> = {
   background: 'simple-capture on the {kind} stayed closed. Open it and try again.',
   unknown_type: 'The simple-capture app on the {kind} needs an update for this.',
 };
+
+/** Why a device's projects or videos could not be listed. */
+export function listingErrorText(e: { code: string; message: string }, devices: LinkDevice[], device: string | null | undefined): string {
+  return ((e.code && FAILURES[e.code]) || e.message || 'The list could not be loaded. Try again.').replaceAll('{kind}', kindOf(devices, device));
+}
+
+/** Opening a `.scpair` file asks before pairing (ADR-082). */
+export function pairAskTitle(name: string): string {
+  return `Pair with “${name}”?`;
+}
+export const PAIR_ASK_BODY = 'Pair only with your own devices. A paired device can copy projects and videos to and from this Mac.';
 
 /** What the sheet says when a copy ends; `null` for a cancelled copy. */
 export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | null {

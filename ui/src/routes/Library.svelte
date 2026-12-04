@@ -13,7 +13,10 @@
     folderName,
     isEditable,
     itemLength,
+    linkApi,
     LIBRARY_SORTS,
+    PAIR_ASK_BODY,
+    pairAskTitle,
     posterUrl,
     sortItems,
     whenLabel,
@@ -46,6 +49,18 @@
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
   const mac = hostOs() === 'macos';
   let linkSheet = $state<{ send: LibraryItem | null; notice?: string | null } | null>(null);
+  /** An opened `.scpair` file waiting for Pair or Cancel (ADR-082). */
+  let pairAsk = $state<{ name: string; code: string } | null>(null);
+
+  async function pairFromFile(code: string) {
+    pairAsk = null;
+    linkSheet = { send: null };
+    try {
+      await linkApi.pairEnter(code);
+    } catch (e) {
+      linkSheet = { send: null, notice: errorText(e) };
+    }
+  }
 
   function open(i: LibraryItem) {
     clearTimeout(renameTimer);
@@ -99,6 +114,9 @@
       onEvent('recording-state', isObject, () => load()),
       onEvent('link-show', isObject, (v) => {
         linkSheet = { send: null, notice: typeof v.error === 'string' ? v.error : null };
+      }),
+      onEvent('link-pair-ask', isObject, (v) => {
+        if (typeof v.code === 'string') pairAsk = { name: typeof v.name === 'string' && v.name ? v.name : 'the other device', code: v.code };
       }),
       onEvent('library-opened', isObject, (v) => {
         const said = openedText(v as { dir?: string; error?: string; path?: string });
@@ -194,6 +212,10 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (pairAsk) {
+      if (e.key === 'Escape') pairAsk = null;
+      return;
+    }
     if (linkSheet) {
       if (e.key === 'Escape') linkSheet = null;
       return;
@@ -375,6 +397,19 @@
         <button onclick={() => api.reveal(r.dir)}>{revealLabel()}</button>
         <button onclick={() => ((confirming = [r]), (recoveryOf = null))}><Icon name="trash" size={14} />Move to Trash</button>
         <button class="primary" disabled={!(r.duration_ns ?? 0)} onclick={() => run(() => editor.open(r.dir)).then(() => (recoveryOf = null))}>Edit</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if pairAsk}
+    {@const ask = pairAsk}
+    <div class="scrim" role="presentation" onclick={() => (pairAsk = null)}></div>
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="pair-ask-h">
+      <h2 id="pair-ask-h">{pairAskTitle(ask.name)}</h2>
+      <p class="caption">{PAIR_ASK_BODY}</p>
+      <div class="row">
+        <button onclick={() => (pairAsk = null)}>Cancel</button>
+        <button class="primary" onclick={() => pairFromFile(ask.code)}>Pair</button>
       </div>
     </div>
   {/if}

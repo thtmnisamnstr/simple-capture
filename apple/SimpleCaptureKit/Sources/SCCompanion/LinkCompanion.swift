@@ -33,6 +33,9 @@ public actor LinkCompanion {
         public var landTimeout: Duration = .seconds(240)
         /// `hello.app` and `hello_ok.app`.
         public var app = "sc-companion 1"
+        /// Keeps the Mac from idle sleep while a copy runs or a device is connected (ADR-082):
+        /// starts holding with a reason and returns how to let go.
+        public var keepAwake: @Sendable (String) -> @Sendable () -> Void = SystemAwake.hold
 
         public init(stateDir: URL, cacheDir: URL, endpoint: LinkEndpoint? = nil, endpointKey: Data? = nil) {
             self.stateDir = stateDir
@@ -66,6 +69,11 @@ public actor LinkCompanion {
     private var server: LinkServer?
     /// Pushes waiting for the app's `received_done`, by id.
     private var landings: [String: CheckedContinuation<LandResult, any Error>] = [:]
+    /// Devices with a `list` or `exports` running, and who waits for each (ADR-082): one at a
+    /// time per device, so opening a device does not take several connections at once.
+    private var asking: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /// Let go of when the last device that connected to this Mac's server leaves.
+    private var servingAwake: (@Sendable () -> Void)?
 
     public init(
         configuration: Configuration, transport: any LinkTransport, emit: @escaping Emit,
@@ -284,6 +292,8 @@ public actor LinkCompanion {
     }
 
     private func list(device: String) async {
+        await waitTurn(device)
+        defer { endTurn(device) }
         let dir = posterDir(device)
         func failed(_ code: String, _ message: String) {
             emit([
@@ -323,6 +333,34 @@ public actor LinkCompanion {
         }
     }
 
+    /// Waits until no other `list` or `exports` runs for `device`, then takes the turn.
+    private func waitTurn(_ device: String) async {
+        guard asking[device] != nil else {
+            asking[device] = []
+            return
+        }
+        await withCheckedContinuation { asking[device, default: []].append($0) }
+    }
+
+    private func endTurn(_ device: String) {
+        guard var waiting = asking[device] else { return }
+        if waiting.isEmpty {
+            asking[device] = nil
+        } else {
+            let next = waiting.removeFirst()
+            asking[device] = waiting
+            next.resume()
+        }
+    }
+
+    /// Connects for a copy once the listings already asked of `device` are answered, so the copy
+    /// never races them for the device's connections; later listings do not wait for the copy.
+    private func connectForTransfer(device: String, endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection {
+        await waitTurn(device)
+        defer { endTurn(device) }
+        return try await transport.connect(to: endpoint, key: key)
+    }
+
     // MARK: - Pull
 
     private func pullStart(device: String, project: String, dest: String) {
@@ -341,7 +379,11 @@ public actor LinkCompanion {
     }
 
     private func runPull(device: String, project: String, dest: URL, generation: Int) async {
-        defer { if pullGeneration == generation { pull = nil } }
+        let awake = config.keepAwake("Copying a project from another device")
+        defer {
+            awake()
+            if pullGeneration == generation { pull = nil }
+        }
         let route = route(device)
         guard case .found(let endpoint, let key) = route else {
             if case .failed(let code, let message) = route {
@@ -350,7 +392,7 @@ public actor LinkCompanion {
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, key: key) } catch {
             let f = Self.failure(error)
             emit(Self.pullFailed(project, code: f.code, message: f.message, resumable: f.resumable))
             return
@@ -387,6 +429,8 @@ public actor LinkCompanion {
     // MARK: - Exports and push (ADR-074)
 
     private func exports(device: String) async {
+        await waitTurn(device)
+        defer { endTurn(device) }
         func failed(_ code: String, _ message: String) {
             emit(["ev": "exports", "device": .string(device), "exports": [], "error": ["code": .string(code), "message": .string(message)]])
         }
@@ -462,14 +506,18 @@ public actor LinkCompanion {
         device: String, generation: Int, failed: Failed, meter: ProgressMeter,
         work: @Sendable (any LinkConnection, ProgressMeter) async throws -> JSONValue
     ) async {
-        defer { if pullGeneration == generation { pull = nil } }
+        let awake = config.keepAwake("Copying with another device")
+        defer {
+            awake()
+            if pullGeneration == generation { pull = nil }
+        }
         let route = route(device)
         guard case .found(let endpoint, let key) = route else {
             if case .failed(let code, let message) = route { emit(failed(code, message, code == "offline")) }
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, key: key) } catch {
             let f = Self.failure(error)
             emit(failed(f.code, f.message, f.resumable))
             return
@@ -750,6 +798,8 @@ public actor LinkCompanion {
     private func serveStop(quiet: Bool = false) async {
         guard let s = server else { return }
         server = nil
+        servingAwake?()
+        servingAwake = nil
         await s.stop()
         for (_, c) in landings { c.resume(throwing: ReceiverError.io("this Mac stopped sharing")) }
         landings = [:]
@@ -759,6 +809,8 @@ public actor LinkCompanion {
     private func serverEvent(_ e: LinkServerEvent, from source: LinkServer) {
         guard source === server else { return }
         switch e {
+        case .connected:
+            if servingAwake == nil { servingAwake = config.keepAwake("Another device is copying with this Mac") }
         case .identified(let p):
             var v: JSONValue = ["ev": "peer", "state": "connected", "role": .string(p.role)]
             if let id = p.deviceID, Self.safeName(id) != nil { v["device"] = .string(id) }
@@ -766,6 +818,8 @@ public actor LinkCompanion {
             if let m = p.model { v["model"] = .string(m) }
             emit(v)
         case .disconnected:
+            servingAwake?()
+            servingAwake = nil
             emit(["ev": "peer", "state": "disconnected"])
         case .failed(let message):
             log("serving: \(message)")
@@ -873,5 +927,25 @@ final class ProgressMeter: @unchecked Sendable {
             ]
         }
         if let event { emit(event) }
+    }
+}
+
+/// Holds a `ProcessInfo` activity that keeps the Mac from idle sleep (ADR-082).
+public enum SystemAwake {
+    private final class Token: @unchecked Sendable {
+        let lock = NSLock()
+        var activity: (any NSObjectProtocol)?
+        init(_ a: any NSObjectProtocol) { activity = a }
+    }
+
+    public static func hold(_ reason: String) -> @Sendable () -> Void {
+        let token = Token(ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: reason))
+        return {
+            let a: (any NSObjectProtocol)? = token.lock.withLock {
+                defer { token.activity = nil }
+                return token.activity
+            }
+            if let a { ProcessInfo.processInfo.endActivity(a) }
+        }
     }
 }
