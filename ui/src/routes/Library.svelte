@@ -45,7 +45,7 @@
   let draft = $state('');
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
   const mac = hostOs() === 'macos';
-  let linkSheet = $state<{ send: LibraryItem | null } | null>(null);
+  let linkSheet = $state<{ send: LibraryItem | null; notice?: string | null } | null>(null);
 
   function open(i: LibraryItem) {
     clearTimeout(renameTimer);
@@ -98,8 +98,7 @@
       onEvent('library-changed', isObject, () => load()),
       onEvent('recording-state', isObject, () => load()),
       onEvent('link-show', isObject, (v) => {
-        linkSheet = { send: null };
-        if (typeof v.error === 'string') error = v.error;
+        linkSheet = { send: null, notice: typeof v.error === 'string' ? v.error : null };
       }),
       onEvent('library-opened', isObject, (v) => {
         const said = openedText(v as { dir?: string; error?: string; path?: string });
@@ -345,7 +344,7 @@
   </footer>
 
   {#if linkSheet}
-    <LinkSheet send={linkSheet.send} onclose={() => ((linkSheet = null), load())} />
+    <LinkSheet send={linkSheet.send} notice={linkSheet.notice} onclose={() => ((linkSheet = null), load())} />
   {/if}
 
   {#if recoveryOf}

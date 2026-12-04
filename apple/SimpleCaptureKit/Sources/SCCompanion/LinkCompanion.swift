@@ -183,11 +183,16 @@ public actor LinkCompanion {
 
     private func browseUpdate(_ update: BrowseUpdate) {
         switch update {
-        case .state(.ready): emit(["ev": "state", "browse": "ready"])
-        case .state(.denied): emit(["ev": "state", "browse": "denied"])
+        case .state(.ready):
+            emit(["ev": "state", "browse": "ready"])
+            emitDevices()
+        case .state(.denied):
+            emit(["ev": "state", "browse": "denied"])
+            emitDevices()
         case .state(.failed(let why)):
             log("browse failed: \(why)")
             emit(["ev": "state", "browse": "failed"])
+            emitDevices()
         case .services(let s):
             services = s
             emitDevices()

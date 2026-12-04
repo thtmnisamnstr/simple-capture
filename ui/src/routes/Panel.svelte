@@ -44,7 +44,7 @@
   import { beginPick, beginRegion, hideSelf, showWindow, systemPicker } from '../lib/windows.ts';
   import BackgroundEditor from '../components/BackgroundEditor.svelte';
   import Icon from '../components/Icon.svelte';
-  import { call as appCall } from '../lib/appinfo.ts';
+  import { call as appCall, SHARING_NOTE, sharingNoteDue, sharingNoteSeen } from '../lib/appinfo.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let caps = $state<CapabilitiesDto | null>(null);
@@ -75,6 +75,10 @@
     void refresh();
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
+  });
+  let sharingNote = $state(false);
+  $effect(() => {
+    if (hostOs() === 'macos') sharingNoteDue().then((due) => (sharingNote = due));
   });
   let appDisplay = $state<string | null>(null);
   const PREVIEW_W = 316;
@@ -442,6 +446,16 @@
         </span>
         <Icon name="chevron" size={13} />
       </button>
+    {/if}
+
+    {#if sharingNote}
+      <p class="warn" role="status">
+        <Icon name="phone" size={14} />
+        <span>
+          {SHARING_NOTE}
+          <button class="link" onclick={() => ((sharingNote = false), sharingNoteSeen())}>OK</button>
+        </span>
+      </p>
     {/if}
 
     {#if recovery.length}

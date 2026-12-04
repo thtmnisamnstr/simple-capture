@@ -410,8 +410,8 @@ const link = {
   pairing: null as Record<string, unknown> | null,
   pairError: null as string | null,
   macPaired: false,
-  share: false,
-  keep: false,
+  share: true,
+  keep: true,
   codeShared: 0,
   peer: null as Record<string, unknown> | null,
   pulled: new Set<string>(),
@@ -463,6 +463,8 @@ function linkTransfer(t: Record<string, unknown>, total: number, finish: () => R
 
 function mockLink(action: string, a: Record<string, unknown>): unknown {
   switch (action) {
+    case 'link_status':
+      return { available: true, on: link.share, keep: link.keep, active: link.share && (link.running || link.keep), browse: link.running ? 'ready' : null };
     case 'link_open':
       link.running = true;
       linkChanged();

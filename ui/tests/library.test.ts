@@ -35,6 +35,10 @@ import {
   type LinkProject,
   type LinkResult,
   type LinkState,
+  SHARING_NOTE,
+  LOCAL_NETWORK_WHY,
+  sharingNoteDue,
+  sharingNoteSeen,
 } from '../src/lib/appinfo.ts';
 import { busListen } from '../src/lib/bus.ts';
 import { mockInvoke } from '../src/lib/mock.ts';
@@ -268,7 +272,10 @@ test('mock link: pair, pull a project into the Library, fetch a video, send both
 
 test('mock link: share this Mac, pair another Mac by typing its code', async () => {
   let s = await linkApi.open();
-  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null, keep: false }, 'sharing is off until turned on');
+  assert.deepEqual([s.sharing!.on, s.sharing!.keep], [true, true], 'kept sharing by default (ADR-081)');
+  await linkApi.serve(false);
+  s = await linkApi.open();
+  assert.deepEqual(s.sharing, { on: false, active: false, port: null, peer: null, error: null, keep: false }, 'the switch turns both off');
 
   const connected = linkState((x) => !!x.sharing?.peer);
   await linkApi.serve(true);
@@ -334,7 +341,7 @@ test('one vocabulary with the phone; codes travel by AirDrop; sharing can be kep
   await linkApi.pairCancel();
 
   let s = await linkApi.open();
-  assert.equal(s.sharing!.keep, false, 'off unless turned on');
+  assert.equal(s.sharing!.keep, false, 'off once turned off');
   await linkApi.keep(true);
   s = await linkApi.open();
   assert.deepEqual([s.sharing!.on, s.sharing!.keep], [true, true]);
@@ -343,4 +350,38 @@ test('one vocabulary with the phone; codes travel by AirDrop; sharing can be kep
   s = await linkApi.open();
   assert.deepEqual([s.sharing!.on, s.sharing!.keep], [false, false], 'turning sharing off also stops keeping it');
   await linkApi.close();
+});
+
+test('sharing is kept by default, explained once in the recorder and in Permissions (ADR-081)', async () => {
+  const panel = readFileSync(new URL('../src/routes/Panel.svelte', import.meta.url), 'utf8');
+  assert.match(panel, /hostOs\(\) === 'macos'\) sharingNoteDue\(\)/);
+  assert.match(panel, /\{SHARING_NOTE\}/);
+  const onboarding = readFileSync(new URL('../src/routes/Onboarding.svelte', import.meta.url), 'utf8');
+  assert.match(onboarding, /\{#if hostOs\(\) === 'macos'\}\s*<p class="caption">\{LOCAL_NETWORK_WHY\}<\/p>/);
+  for (const text of [SHARING_NOTE, LOCAL_NETWORK_WHY]) {
+    assert.match(text, /Local Network/);
+    assert.match(text, /Your Devices/);
+    assert.ok(!/System Settings/.test(text), 'the note never sends anyone to System Settings');
+  }
+
+  const seen = new Map<string, string>();
+  const store = { getItem: (k: string) => seen.get(k) ?? null, setItem: (k: string, v: string) => void seen.set(k, v) };
+  await linkApi.keep(true);
+  assert.equal(await sharingNoteDue(store), true, 'shown while sharing is kept');
+  sharingNoteSeen(store);
+  assert.equal(await sharingNoteDue(store), false, 'once');
+  assert.equal(await sharingNoteDue(null), false, 'never without storage');
+  await linkApi.serve(false);
+  assert.equal(await sharingNoteDue(new Map() as unknown as typeof store), false, 'not when turned off');
+  const status = await linkApi.status();
+  assert.deepEqual([status.available, status.keep, status.on], [true, false, false]);
+});
+
+test('Handoff messages open Your Devices with the message in the sheet (ADR-081)', () => {
+  const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
+  assert.match(lib, /linkSheet = \{ send: null, notice: typeof v\.error === 'string' \? v\.error : null \}/);
+  assert.match(lib, /<LinkSheet send=\{linkSheet\.send\} notice=\{linkSheet\.notice\}/);
+  const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
+  assert.match(sheet, /if \(notice\) error = notice;/);
+  assert.match(sheet, /\{#if transfer\}/, 'a Handoff copy shows its progress in the sheet');
 });

@@ -36,7 +36,11 @@
   import { isObject } from '../../lib/guards.ts';
   import Icon from '../Icon.svelte';
 
-  let { send = null, onclose }: { send?: LibraryItem | null; onclose: () => void } = $props();
+  let {
+    send = null,
+    notice = null,
+    onclose,
+  }: { send?: LibraryItem | null; notice?: string | null; onclose: () => void } = $props();
 
   let st = $state<LinkState>({ available: true, browse: 'starting' });
   let progress = $state<LinkProgress | null>(null);
@@ -62,6 +66,10 @@
   const result = $derived(st.result ?? null);
   const left = $derived(st.pairing ? st.pairing.expires_s - (now - pairAt) / 1000 : 0);
   const said = $derived(result ? resultText(result, devices) : null);
+
+  $effect(() => {
+    if (notice) error = notice;
+  });
 
   $effect(() => {
     const offs = [
@@ -272,7 +280,9 @@
         {/if}
         {#if sharing.error}<p class="caption bad" role="alert">{sharing.error}</p>{/if}
         {#if sharing.active}
-          <p class="caption" aria-live="polite">{sharing.peer?.name ? `Connected to ${sharing.peer.name}` : 'Your paired devices can copy with this Mac while this sheet is open.'}</p>
+          <p class="caption" aria-live="polite">{sharing.peer?.name
+              ? `Connected to ${sharing.peer.name}`
+              : `Your paired devices can copy with this Mac while ${sharing.keep ? 'simple-capture' : 'this sheet'} is open.`}</p>
         {/if}
       </aside>
 
