@@ -19,7 +19,6 @@ import {
   isEditable,
   linkApi,
   linkPosterUrl,
-  qrPath,
   resultText,
   sortItems,
   type Library,
@@ -120,9 +119,7 @@ function linkState(ok: (s: LinkState) => boolean): Promise<LinkState> {
 
 const finished = (op: string) => (s: LinkState) => !s.transfer && s.result?.op === op;
 
-test('the QR code is drawn from the module matrix, one unit per module', () => {
-  assert.equal(qrPath(['101', '011', '000']), 'M0 0h1v1h-1zM2 0h1v1h-1zM1 1h2v1h-2z');
-  assert.equal(qrPath(['000']), '');
+test('the countdown and device kinds', () => {
   assert.equal(countdown(120), '2:00');
   assert.equal(countdown(59.2), '1:00');
   assert.equal(countdown(-3), '0:00');
@@ -169,7 +166,10 @@ test('the Library offers the link on the Mac only, and the sheet never opens Sys
   assert.equal(PAIR_DEVICE, 'Pair a Device…');
   assert.equal(ENTER_CODE, 'Enter a Code…');
   const sheet = readFileSync(new URL('../src/components/library/LinkSheet.svelte', import.meta.url), 'utf8');
-  for (const want of ['LOCAL_NETWORK_DENIED', 'qrPath(', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code']) {
+  for (const banned of ['qrPath', '<svg', '.rows', 'QR']) {
+    assert.ok(!sheet.includes(banned), `no QR code in the sheet (${banned})`);
+  }
+  for (const want of ['LOCAL_NETWORK_DENIED', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code']) {
     assert.ok(sheet.includes(want), `the sheet uses ${want}`);
   }
   for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences']) {
@@ -190,8 +190,7 @@ test('mock link: pair, pull a project into the Library, fetch a video, send both
   await linkApi.pairBegin();
   const pairing = (await qr).pairing!;
   assert.equal(pairing.expires_s, 120);
-  const rows = pairing.rows ?? [];
-  assert.ok(rows.length >= 21 && rows.every((r) => /^[01]+$/.test(r) && r.length === rows.length));
+  assert.equal('rows' in pairing, false, 'no QR code');
   assert.equal(pairing.mode, 'show');
   assert.match(pairing.code ?? '', /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
   s = await linkState((x) => !x.pairing && (x.devices ?? []).length === 1);

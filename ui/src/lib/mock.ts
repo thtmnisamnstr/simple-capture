@@ -433,19 +433,6 @@ const linkSnapshot = () => ({
   result: link.result,
 });
 const linkChanged = () => busEmit('link-changed', linkSnapshot());
-function mockQr(): string[] {
-  const n = 25;
-  const finder = (x: number, y: number) => {
-    const m = Math.max(Math.abs(x - 3), Math.abs(y - 3));
-    return m === 0 || m === 1 || m === 3;
-  };
-  return Array.from({ length: n }, (_, y) =>
-    Array.from({ length: n }, (_, x) => {
-      for (const [ox, oy] of [[0, 0], [n - 7, 0], [0, n - 7]]) if (x >= ox && x < ox + 7 && y >= oy && y < oy + 7) return finder(x - ox, y - oy) ? '1' : '0';
-      return (x * 7 + y * 13 + x * y) % 3 === 0 ? '1' : '0';
-    }).join(''),
-  );
-}
 const phoneListing = () => ({
   device: LINK_PHONE.id,
   items: phoneProjects.map((p) => ({ ...p, on_mac: link.pulled.has(p.id) ? 'same' : null })),
@@ -483,7 +470,7 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
       return null;
     case 'link_pair_begin':
       link.pairError = null;
-      link.pairing = { mode: 'show', rows: mockQr(), code: '7KQ4M-X2D9P', expires_s: 120 };
+      link.pairing = { mode: 'show', code: '7KQ4M-X2D9P', expires_s: 120 };
       linkChanged();
       later(800, () => {
         if (!link.pairing) return;

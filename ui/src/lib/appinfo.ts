@@ -185,8 +185,8 @@ export interface LinkResult {
   /** `receive`: the sending device's name. */
   from?: string | null;
 }
-/** Pairing on screen: `show` is this Mac's code (QR and text), `enter` waits for the device whose code was typed. */
-export interface LinkPairing { mode?: 'show' | 'enter'; rows?: string[]; code?: string | null; name?: string; expires_s: number }
+/** Pairing on screen: `show` is this Mac's typed code (never a QR code), `enter` waits for the device whose code was typed. */
+export interface LinkPairing { mode?: 'show' | 'enter'; code?: string | null; name?: string; expires_s: number }
 export interface LinkSharing {
   on: boolean;
   active: boolean;
@@ -214,7 +214,7 @@ export const linkApi = {
   close: () => call<null>('link_close'),
   pairBegin: () => call<null>('link_pair_begin'),
   pairCancel: () => call<null>('link_pair_cancel'),
-  /** "Enter a code": pair with the device showing it (a typed code, or QR text). */
+  /** "Enter a code": pair with the device showing it (its typed code). */
   pairEnter: (code: string) => call<null>('link_pair_enter', { code }),
   /** "Let other devices copy with this Mac": serves only while the sheet is open. */
   serve: (on: boolean) => call<null>('link_serve', { on }),
@@ -252,24 +252,6 @@ export function deviceKind(model: string | undefined | null, role?: string | nul
 export function kindOf(devices: LinkDevice[], id: string | null | undefined): 'iPhone' | 'iPad' | 'Mac' {
   const d = devices.find((x) => x.id === id);
   return deviceKind(d?.model, d?.role);
-}
-
-/** One SVG path drawing every dark module of the QR matrix (rows of '0'/'1'), one unit per module. */
-export function qrPath(rows: string[]): string {
-  let d = '';
-  rows.forEach((row, y) => {
-    let x = 0;
-    while (x < row.length) {
-      if (row[x] !== '1') {
-        x++;
-        continue;
-      }
-      const start = x;
-      while (x < row.length && row[x] === '1') x++;
-      d += `M${start} ${y}h${x - start}v1h${start - x}z`;
-    }
-  });
-  return d;
 }
 
 /** "1:59" from the seconds left. */

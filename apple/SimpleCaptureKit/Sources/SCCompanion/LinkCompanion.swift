@@ -6,7 +6,7 @@ import SCLinkProtocol
 /// `sc-companion link` (docs/IOS_PLAN.md G.6, ADR-074, ADR-076): one JSON command per stdin line
 /// in, one JSON event per stdout line out. Keys, the QR secret and `peers.json` stay inside this
 /// process; no event and no log line carries them. The typed pairing code is the one exception
-/// by design: a person has to read it, so `pair_qr` carries it (it is spent after one use or
+/// by design: a person has to read it, so `pair_code` carries it (it is spent after one use or
 /// 120 seconds).
 public actor LinkCompanion {
     public struct Configuration: Sendable {
@@ -526,7 +526,7 @@ public actor LinkCompanion {
 
     // MARK: - Pairing
 
-    /// Shows a new typed code (ADR-076) as text and as a QR code, then tries each device
+    /// Shows a new typed code (ADR-076; text only, no QR code), then tries each device
     /// listening for a pairing until one takes the code, and pairs both ways: this Mac keeps the
     /// device's key and hands over its own.
     private func pairBegin(macName: String) {
@@ -545,12 +545,12 @@ public actor LinkCompanion {
             emit(["ev": "pair_failed", "code": "internal"])
             return
         }
-        guard let rows = QRMatrix.rows(for: code.text), let typed = code.typed else {
+        guard let typed = code.typed else {
             emit(["ev": "pair_failed", "code": "internal"])
             return
         }
         let seconds = Int64(config.pairLifetime.components.seconds)
-        emit(["ev": "pair_qr", "rows": .array(rows.map { .string($0) }), "code": .string(typed), "expires_s": .int(seconds)])
+        emit(["ev": "pair_code", "code": .string(typed), "expires_s": .int(seconds)])
         if config.endpoint == nil, browser == nil {
             browser = transport.browse { update in Task { await self.browseUpdate(update) } }
         }

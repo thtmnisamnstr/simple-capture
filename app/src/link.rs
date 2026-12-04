@@ -850,10 +850,9 @@ mod mac {
                     Self::resume_if_back(&mut st);
                     self.changed(&st);
                 }
-                "pair_qr" => {
+                "pair_code" => {
                     st.pairing = Some(
-                        json!({ "mode": "show", "rows": v["rows"], "code": v["code"],
-                        "expires_s": v["expires_s"] }),
+                        json!({ "mode": "show", "code": v["code"], "expires_s": v["expires_s"] }),
                     );
                     st.pair_error = None;
                     self.changed(&st);

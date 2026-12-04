@@ -1,4 +1,3 @@
-import CoreImage
 import Foundation
 import SCLink
 import SCLinkProtocol
@@ -120,7 +119,7 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(out.named("state"), [["ev": "state", "browse": "ready"]])
         XCTAssertEqual(devices["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true]])
         await send(c, ["cmd": "pair_begin", "mac_name": "Studio"])
-        try await out.wait("pair_qr")
+        try await out.wait("pair_code")
         await send(c, ["cmd": "pair_cancel"])
         XCTAssertEqual(transport.browses.get.count, 0, "pairing in endpoint mode does not browse either")
     }
@@ -368,25 +367,20 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(try PeerStore(directory: stateDir).load(), [])
     }
 
-    func testPairingShowsAQRCodeAndSavesThePhone() async throws {
+    func testPairingShowsATypedCodeAndSavesThePhone() async throws {
         let phone = FakePhone(deviceID: "5eed5eed00000000000000000000abcd", name: "New iPhone", key: Data((0..<32).map { UInt8($0) }))
         let shown = Locked<PairingCode?>(nil)
         let c = await companion { $0.pairRetry = .milliseconds(20) }
         await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
-        let qr = try await out.wait("pair_qr")
+        let qr = try await out.wait("pair_code")
         XCTAssertEqual(qr["expires_s"], 120)
-        guard case .array(let rowValues)? = qr["rows"] else { return XCTFail("no rows") }
-        let rows = rowValues.compactMap(\.string)
-        XCTAssertEqual(rows.count, rowValues.count)
-        XCTAssertTrue(rows.allSatisfy { $0.count == rows.count && $0.allSatisfy { $0 == "0" || $0 == "1" } })
-        XCTAssertEqual((rows.count - 17) % 4, 0, "a QR code is 17 + 4n modules wide")
+        XCTAssertNil(qr["rows"], "no QR code (owner, 2026-12-03)")
         XCTAssertEqual(transport.browses.get.count, 1, "pairing browses for pair=1 services")
 
-        let text = try XCTUnwrap(QRDecode.text(rows))
+        let text = try XCTUnwrap(qr["code"]?.string)
+        XCTAssertNotNil(text.wholeMatch(of: /[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}/))
         let code = try PairingCode.parse(text)
-        XCTAssertEqual(code.macName, "Gavin's MacBook")
         let macID = try String(contentsOf: stateDir.appendingPathComponent("mac_id"), encoding: .utf8)
-        XCTAssertEqual(code.macID, macID)
 
         // Another phone in pairing mode that did not scan this code is refused once and not retried.
         let stranger = FakePhone(deviceID: "dddd0000000000000000000000000000")
@@ -421,7 +415,6 @@ final class LinkCompanionTests: XCTestCase {
         // ADR-076: the QR carries the typed code shown beside it, and the Mac hands over its own
         // key so the phone can connect back; neither the key nor peers.json reaches an event.
         XCTAssertEqual(code.form, .typed)
-        XCTAssertEqual(qr["code"]?.string, code.typed)
         let ownKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
         XCTAssertEqual(ownKey.count, 32)
         let offer = try XCTUnwrap(transport.pairOffers.get.last)
@@ -431,13 +424,11 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(offer.identity.map { String($0.deviceID.prefix(8)) }, macID)
         assertNoSecrets([ownKey])
 
-        // The same mac_id next time.
+        // A new code next time.
         await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
-        let again = try await out.wait("pair_qr", count: 2)
-        guard case .array(let r2)? = again["rows"] else { return XCTFail("no rows") }
-        let code2 = try PairingCode.parse(try XCTUnwrap(QRDecode.text(r2.compactMap(\.string))))
-        XCTAssertEqual(code2.macID, code.macID)
-        XCTAssertNotEqual(code2.secret, code.secret, "every pairing gets a new secret")
+        let again = try await out.wait("pair_code", count: 2)
+        let code2 = try PairingCode.parse(try XCTUnwrap(again["code"]?.string))
+        XCTAssertNotEqual(code2.secret, code.secret, "every pairing gets a new code")
         await send(c, ["cmd": "pair_cancel"])
         let canceled = try await out.wait("pair_failed")
         XCTAssertEqual(canceled, ["ev": "pair_failed", "code": "canceled"])
@@ -449,7 +440,7 @@ final class LinkCompanionTests: XCTestCase {
             $0.pairRetry = .milliseconds(20)
         }
         await send(c, ["cmd": "pair_begin", "mac_name": "Mac"])
-        let qr = try await out.wait("pair_qr")
+        let qr = try await out.wait("pair_code")
         XCTAssertEqual(qr["expires_s"], 0)
         let failed = try await out.wait("pair_failed", timeout: .seconds(3))
         XCTAssertEqual(failed, ["ev": "pair_failed", "code": "expired"])
@@ -477,33 +468,5 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertNil(LinkCompanion.safeName("a/b"))
         XCTAssertNil(LinkCompanion.safeName(""))
         XCTAssertNil(LinkCompanion.safeName("é"))
-    }
-}
-
-/// Reads a module matrix back with CoreImage's QR detector, so the test proves the rows scan.
-enum QRDecode {
-    static func text(_ rows: [String]) -> String? {
-        let n = rows.count
-        let scale = 8
-        let quiet = 4
-        let size = (n + 2 * quiet) * scale
-        var pixels = [UInt8](repeating: 255, count: size * size)
-        for (y, row) in rows.enumerated() {
-            for (x, c) in row.enumerated() where c == "1" {
-                for dy in 0..<scale {
-                    for dx in 0..<scale {
-                        pixels[((y + quiet) * scale + dy) * size + (x + quiet) * scale + dx] = 0
-                    }
-                }
-            }
-        }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-            let cg = CGImage(
-                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: size, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil, shouldInterpolate: false,
-                intent: .defaultIntent)
-        else { return nil }
-        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
-        return (detector?.features(in: CIImage(cgImage: cg)).first as? CIQRCodeFeature)?.messageString
     }
 }

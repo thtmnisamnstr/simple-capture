@@ -2747,7 +2747,8 @@ they are not a substitute for an M1 run.
   - **`sc-companion link`** (G.6 additions). Commands: `pair_enter{code,mac_name?}` (listen
     with a typed or QR code), `serve_start{library_root,exports_dir,staging_dir,device_name?}`,
     `serve_stop`, `received_done{id,name?,already?,code?,message?}`. `pair_begin` now shows an
-    `SCPAIR2` code and pairs both ways. Events: `pair_qr` gains `code` (`XXXXX-XXXXX`);
+    `SCPAIR2` code and pairs both ways. Events: `pair_code{code,expires_s}` (`XXXXX-XXXXX`)
+    replaces `pair_qr`, which had the QR module rows;
     `pair_waiting{name,expires_s,port}`; `paired` gains `both_ways`; `pair_failed` codes
     `bad_code`, `wrong_code`, `bad_key`, `unsupported`, `listen_failed` besides `expired`,
     `canceled`, `internal`; `devices[]` gain `role`; `serving{on,port?}`, `serve_failed{code,message}`,
@@ -2785,6 +2786,13 @@ they are not a substitute for an M1 run.
     `network.server` from the app). `NSLocalNetworkUsageDescription` becomes "simple-capture uses
     the local network only to copy recordings between your own devices." The D6.4 privacy
     wording is unchanged.
+- **Update (2026-12-03, owner):** No QR codes anywhere. Pairing is by the typed `SCPAIR2` code
+  only: the Mac's "Pair a Device…" shows `XXXXX-XXXXX` with the countdown and nothing else, and
+  nothing generates or draws a QR code (the helper's `QRMatrix` and the sheet's QR drawing are
+  gone; `pair_qr` became `pair_code{code,expires_s}`). Parsing still accepts `SCPAIR1` and
+  `SCPAIR2` QR *text*, so a code pasted or received from an older build keeps working, and the
+  `SCPAIR1` server path stays for G.5 clients. The phone app takes the code by typing it
+  ("Enter a Code") instead of scanning.
 - **Alternatives:** A separate key per pair (more state and a key choice per connection; the
   owner asked to keep one long-term key); a PAKE such as SPAKE2 or CPace (not in CryptoKit, so a
   new dependency; the X25519-under-the-code design gives the same protection against offline
@@ -2796,8 +2804,8 @@ they are not a substitute for an M1 run.
   alerts, trap 29).
 - **Consequences:** The iOS repo adopts this after `just engine-bump`: it switches on the new
   server events (its exhaustive `switch` over `LinkServerEvent` stops compiling until it does),
-  keeps a `PeerStore` of Macs and phones with keys, shows and scans `SCPAIR2` codes, and runs a
-  `LinkClient` and `LinkBrowser` to reach paired devices. A G.5 phone cannot scan the new Mac's
+  keeps a `PeerStore` of Macs and phones with keys, shows and takes typed `SCPAIR2` codes, and runs
+  a `LinkClient` and `LinkBrowser` to reach paired devices. A G.5 phone cannot scan the new Mac's
   code (it parses only `SCPAIR1`) until it is updated. Owner gate D6 adds DL16 to DL22; App Store
   review notes may need to mention that the Mac app listens on the local network while sharing
   is on.

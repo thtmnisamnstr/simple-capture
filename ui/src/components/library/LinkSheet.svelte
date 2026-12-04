@@ -16,7 +16,6 @@
     linkApi,
     linkPosterUrl,
     pairErrorText,
-    qrPath,
     resultText,
     whenLabel,
     type LibraryItem,
@@ -57,7 +56,6 @@
   const transfer = $derived(st.transfer ?? null);
   const result = $derived(st.result ?? null);
   const left = $derived(st.pairing ? st.pairing.expires_s - (now - pairAt) / 1000 : 0);
-  const qrSize = $derived(st.pairing?.rows?.length ?? 0);
   const said = $derived(result ? resultText(result, devices) : null);
 
   $effect(() => {
@@ -208,20 +206,15 @@
       <div class="row center"><button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button></div>
     </div>
   {:else if st.pairing}
-    <div class="pair">
-      <svg class="qr" role="img" aria-label="Pairing code" viewBox="-4 -4 {qrSize + 8} {qrSize + 8}" shape-rendering="crispEdges">
-        <rect x="-4" y="-4" width={qrSize + 8} height={qrSize + 8} fill="#fff" />
-        <path d={qrPath(st.pairing.rows ?? [])} fill="#000" />
-      </svg>
-      <div class="pair-text">
-        {#if st.pairing.code}<p class="code tnum sel" aria-label="Pairing code {st.pairing.code.split('').join(' ')}">{st.pairing.code}</p>{/if}
-        <p>On an iPhone or iPad, open simple-capture, choose Pair, and scan this code.</p>
-        <p>On another Mac, open Copy with Your Devices, choose {ENTER_CODE.replace('…', '')}, and type the code above.</p>
-        <p class="caption tnum" aria-live="polite">{left > 0 ? `The code works once, for ${countdown(left)}.` : 'The code has expired.'}</p>
-        <div class="row">
-          <button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button>
-          {#if left <= 0}<button class="primary" onclick={() => run(() => linkApi.pairBegin())}>Show a New Code</button>{/if}
-        </div>
+    <div class="state" aria-live="polite">
+      <Icon name="link" size={22} />
+      {#if st.pairing.code}<p class="code tnum sel" aria-label="Pairing code {st.pairing.code.split('').join(' ')}">{st.pairing.code}</p>{/if}
+      <p>On the other device, choose Enter a Code and type this code.</p>
+      <p class="caption">On an iPhone or iPad: simple-capture → Copy to Mac → Enter a Code. On another Mac: Copy with Your Devices → {ENTER_CODE.replace('…', '')}. Both need to be on the same Wi-Fi.</p>
+      <p class="caption tnum">{left > 0 ? `The code works once, for ${countdown(left)}.` : 'The code has expired.'}</p>
+      <div class="row center">
+        <button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button>
+        {#if left <= 0}<button class="primary" onclick={() => run(() => linkApi.pairBegin())}>Show a New Code</button>{/if}
       </div>
     </div>
   {:else if entering}
@@ -276,7 +269,7 @@
           <div class="state">
             <Icon name="phone" size={22} />
             <p>No device is paired with this Mac.</p>
-            <p class="caption">Choose “{PAIR_DEVICE}” here and scan the code with an iPhone or iPad, or type it on another Mac. Both need to be on the same Wi-Fi.</p>
+            <p class="caption">Choose “{PAIR_DEVICE}” here and type the code it shows on your iPhone, iPad or other Mac. Both need to be on the same Wi-Fi.</p>
           </div>
         {:else if current && !current.online}
           <div class="state">
@@ -426,22 +419,6 @@
   .state p {
     margin: 0;
     max-width: 440px;
-  }
-  .pair {
-    flex: 1;
-    display: flex;
-    gap: 20px;
-    align-items: center;
-    padding: 20px 24px;
-  }
-  .qr {
-    width: 220px;
-    height: 220px;
-    flex: none;
-    border-radius: 6px;
-  }
-  .pair-text p {
-    margin: 0 0 8px;
   }
   .body {
     flex: 1;
