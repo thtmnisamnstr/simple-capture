@@ -507,6 +507,10 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
       });
       return null;
     }
+    case 'link_captures':
+      return { available: true, captures: [], phones: {} };
+    case 'link_capture_reload':
+      return null;
     case 'link_remote':
       link.remote = !!a.on;
       busEmit('remote-peer', { connected: link.remote && link.remoteConnected });

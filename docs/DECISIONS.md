@@ -3492,6 +3492,19 @@ they are not a substitute for an M1 run.
   live mapping and a 40 ppm clock fit; the merged `camera` is the main camera, the microphone
   lands within 1 ms of the expected `first_sample_offset_ns`, the timeline shows the expected
   phone frame after each pause, and the phone's sound is muted or not by role.
+  D6: `swift test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes for every
+  `cap_*` message and timed `ping`/`pong`, `HostClockTests` against `CMClockGetHostTimeClock`
+  within 1 µs, `CaptureTests` loopback: `syncPing` against a server 5 s ahead, the untimed G.5
+  pong, arm to pull and `done`, mic only, busy and same-device takeover, `no_space`, bad and
+  unknown sessions, `setTXT`; `FixtureBinaryTests` with `--capture`). D8: `cargo test -p
+  simple-capture-app capture` (fake helper: samples refit into `cap_sync`, a refused arm refuses
+  the start, the recorder's instants reach the phone and `.sync/<device>.jsonl`, a reconnect
+  replays the log, `cap_stopped` → copy → merge, an open editor waits for Reload, a failed copy
+  is tried again, the launch scan; with the release helper built, `link::loopback::
+  a_phone_records_for_a_recording_and_lands_in_it` runs `sc-companion` against
+  `sc-link-fixture --capture` and lands and merges into a temporary Library), `swift test`
+  (`CaptureLinkTests`: the helper's link against a canned phone, queued commands delivered once
+  it comes back, `cap_failed`).
 - **Decision:**
   - **Direction.** The Mac is the client of the phone's `LinkServer`; the phone serves while it
     waits ("Record for this Mac"). Pull, `busy` retry and paused copies are reused.
@@ -3539,6 +3552,69 @@ they are not a substitute for an M1 run.
     (iOS stops the camera when it leaves). (6) With no contact from the Mac for 10 minutes the
     phone stops the capture (`mac_lost`); merged captures are deleted from the phone 7 days
     after the Mac's `done`.
+  - **Protocol (D6, feature `capture` and `clock`).** Sixteen optional messages; a server lists
+    `capture` and `clock` when it has a `CaptureProvider` (the phone's `MacCaptureSession`; the
+    Mac's own server never does). `ping{id, t1?}` → `pong{re, t1?, t2?, t3?}`: any server of
+    this build echoes `t1` and stamps `t2` right after the frame arrives and `t3` right before it
+    answers, in `HostClock` ns (`clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, the clock of
+    `CMClockGetHostTimeClock` and the recorder's `mach::now_ns`); a ping without `t1` gets the
+    G.5 pong byte for byte. `cap_hello{}` → `cap_hello_ok{mic, camera:"front"|"back"|null,
+    state, session?, free_bytes}`; `cap_arm{session, mic, camera, title?, mac_project_id?}` →
+    `cap_arm_ok{tracks:[{kind, codec, sample_rate?, width?, height?, fps?}]}`; `cap_sync{session,
+    anchor_mac_ns, offset_ns, skew_ppm, rtt_ns}`, `cap_start{session, start_mac_ns}`,
+    `cap_pause`/`cap_resume{session, at_mac_ns}` and `cap_cancel{session}` → `cap_ok{state}`;
+    `cap_stop{session, at_mac_ns}` → `cap_stop_ok{project:"cap-<session>", total_bytes, ended}`
+    once the files are complete; `cap_status{}` → `cap_status_ok{state, session?, elapsed_ns,
+    free_bytes, warning?, ended?}`; `cap_list{}` → `cap_list_ok{captures:[{session, project,
+    mac_project_id?, state, bytes, merged}]}`. `state` is `idle|waiting|connected|armed|
+    recording|paused|finishing|finished|failed`. Two additions to the spec's table:
+    `cap_arm.mac_project_id?` (the only way `cap_list` can report one) and `camera` as an
+    explicit `null` for no camera. A session id is 8 to 64 lowercase hex digits (the Mac uses
+    16), anything else is `bad_request`, so it is safe as the phone's folder name. A request
+    naming a session takes `capture:<session>` for its connection the way a transfer takes its
+    item (ADR-082): the same Mac on a new connection closes its dead one, another device hears
+    `busy`. Replays change nothing: a pause or resume at an instant the phone already has, a
+    start at the same time, an arm of the session it is armed with, and a stop or cancel of a
+    finished capture answer as the first time. The finished folder is pulled with `manifest`,
+    `get` and `done` as project `cap-<session>`, never listed; `done` means the Mac has the
+    files. The Bonjour TXT `cap=m|c|mc` comes from `LinkServer.setTXT` (`v`, `id` and `pair`
+    stay the server's) and reaches the Mac as `LinkBrowser.Service.capture` and the helper's
+    `devices[].capture`. `sc-link-fixture --capture TEMPLATE [--capture-roles m|c|mc]` is a
+    canned phone (`DirectoryCaptureProvider`) for the tests.
+  - **Orchestration on the Mac (D8, macOS only).** The helper keeps one connection per phone
+    (`cap_open{device}` to `cap_close`): it takes the app's `cap_arm`, `cap_sync`, `cap_start`,
+    `cap_pause`, `cap_resume`, `cap_stop` and `cap_cancel` lines in order (queued while the
+    phone is away), polls `cap_hello` (no session) or `cap_status` (a session) every 2 s, runs a
+    burst of 8 timed pings 20 ms apart when armed, every 15 s while recording and before the
+    stop, and connects again every 3 s while open. It reports `cap_state{device, connected,
+    ready?, state?, session?, mic?, camera?, free_bytes?, elapsed_ns?, warning?, ended?}` on a
+    change, `cap_samples{device, session, samples}`, `cap_stopped{device, session, project,
+    total_bytes, ended}`, `cap_failed{device, op, session?, code, message}` and, for a one-off
+    `cap_list{device}`, `cap_list{device, captures, error?}`. The app (`link.rs`, a `Capture`
+    per phone and recording) refits on every burst with `clocksync::fit` and sends the fit as
+    `cap_sync`; logs every command and burst to `<project>/.sync/<device>.jsonl` (not sent by
+    the link, a dot folder); replays its whole log, with the latest fit after the arm, when the
+    phone comes back after being away; and on `cap_stopped` copies `cap-<session>` into
+    `<project>/.sync/cap-<session>.part` through the one transfer slot (waiting its turn, tried
+    again every 3 s for 10 minutes while the phone may come back), then merges it with the fit
+    from all bursts and the platform's audio reader as the origin, and deletes the copy. While
+    the editor has the project open the merge waits for its Reload (`link_capture_reload`:
+    save, merge, reopen). Record with a phone chosen (`RecorderSettings.phone_camera`,
+    `phone_mic`) waits up to 3 s for it to be reachable and waiting with the role asked;
+    otherwise the start is refused with "Open simple-capture on <iPhone> and choose Camera for
+    Mac." (or Mic, or Camera and Mic) and a `capture-refused` event. The phone is armed before
+    the countdown (session `capture_session_id`, 16 hex digits); after the countdown every
+    phone must have answered within 5 s (a refusal is the start's error). The recording lists
+    each phone in `recording.remote_captures` with `keys_without_camera` for a phone camera; a
+    phone microphone or camera replaces the Mac's. Its start (`start_host_ns`), the instants
+    `Session::pause` and `resume` return, the host time just before `Session::stop` and a
+    discard (`cap_cancel`) reach the phone. With a phone still to land, the editor opens after
+    the Saved window has waited up to 20 s for it (or until the phone is away). At launch,
+    Library projects changed in the last 7 days with a `pending` capture are listed; once their
+    phone is online the Mac asks `cap_list` and copies a finished capture, or stops one still
+    recording at the recording's `stop_host_ns`. The app tells the UI through `capture-changed`
+    (`{captures, phones, devices}`), `capture-refused`, `capture-ready` and `capture-merged`;
+    `link_captures` returns the same snapshot and opens a link to each chosen phone.
 - **Alternatives:** The phone's camera as an ADR-080 take (unlinked: later cuts to the screen
   would not follow, one clip per piece between pauses, its microphone plays only under its own
   clips); correcting drift after the recording (audio is placed by sample count, so it would mean

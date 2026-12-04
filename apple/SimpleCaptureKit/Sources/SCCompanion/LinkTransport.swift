@@ -10,12 +10,15 @@ public struct DiscoveredService: Equatable, Sendable {
     /// TXT `pair=1`.
     public var pairing: Bool
     public var endpoint: LinkEndpoint
+    /// TXT `cap` (ADR-086): the phone waits in "Record for this Mac" offering these roles.
+    public var capture: CaptureRoles?
 
-    public init(name: String, id: String?, pairing: Bool, endpoint: LinkEndpoint) {
+    public init(name: String, id: String?, pairing: Bool, endpoint: LinkEndpoint, capture: CaptureRoles? = nil) {
         self.name = name
         self.id = id
         self.pairing = pairing
         self.endpoint = endpoint
+        self.capture = capture
     }
 }
 
@@ -43,6 +46,39 @@ public protocol LinkConnection: Sendable {
     /// Sends a project folder or an export file to the phone.
     func push(kind: PushKind, source: URL, progress: @escaping @Sendable (PullProgress) -> Void) async throws -> LandResult
     func close(reason: ByeReason?) async
+    // Feature "capture" (ADR-086): this Mac records with a phone's camera or microphone.
+    func syncPing() async throws -> SyncSample
+    func capHello() async throws -> CapHelloOK
+    func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws -> [CaptureTrackInfo]
+    func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws -> CaptureState
+    func capStart(session: String, startMacNs: Int64) async throws -> CaptureState
+    func capPause(session: String, atMacNs: Int64) async throws -> CaptureState
+    func capResume(session: String, atMacNs: Int64) async throws -> CaptureState
+    func capStop(session: String, atMacNs: Int64) async throws -> CapStopOK
+    func capCancel(session: String) async throws -> CaptureState
+    func capStatus() async throws -> CapStatusOK
+    func capList() async throws -> [CaptureSummary]
+}
+
+/// A connection without the capture feature answers every capture request as an older phone
+/// would.
+extension LinkConnection {
+    private var noCapture: LinkClientError { .remote(.unknownType, "this device does not record for a Mac") }
+    public func syncPing() async throws -> SyncSample { throw noCapture }
+    public func capHello() async throws -> CapHelloOK { throw noCapture }
+    public func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws
+        -> [CaptureTrackInfo]
+    { throw noCapture }
+    public func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws
+        -> CaptureState
+    { throw noCapture }
+    public func capStart(session: String, startMacNs: Int64) async throws -> CaptureState { throw noCapture }
+    public func capPause(session: String, atMacNs: Int64) async throws -> CaptureState { throw noCapture }
+    public func capResume(session: String, atMacNs: Int64) async throws -> CaptureState { throw noCapture }
+    public func capStop(session: String, atMacNs: Int64) async throws -> CapStopOK { throw noCapture }
+    public func capCancel(session: String) async throws -> CaptureState { throw noCapture }
+    public func capStatus() async throws -> CapStatusOK { throw noCapture }
+    public func capList() async throws -> [CaptureSummary] { throw noCapture }
 }
 
 /// What the helper needs from the device link; tests swap in a fake.
@@ -78,7 +114,10 @@ public struct SystemLinkTransport: LinkTransport {
             onState: { onUpdate(.state($0)) },
             onServices: { services in
                 onUpdate(
-                    .services(services.map { DiscoveredService(name: $0.name, id: $0.id, pairing: $0.pairing, endpoint: $0.endpoint) }))
+                    .services(
+                        services.map {
+                            DiscoveredService(name: $0.name, id: $0.id, pairing: $0.pairing, endpoint: $0.endpoint, capture: $0.capture)
+                        }))
             })
         b.start()
         return Browser(b)
@@ -127,4 +166,26 @@ struct ClientConnection: LinkConnection {
     }
 
     func close(reason: ByeReason?) async { await client.close(reason: reason) }
+
+    func syncPing() async throws -> SyncSample { try await client.syncPing() }
+    func capHello() async throws -> CapHelloOK { try await client.capHello() }
+    func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws
+        -> [CaptureTrackInfo]
+    {
+        try await client.capArm(session: session, mic: mic, camera: camera, title: title, macProjectID: macProjectID)
+    }
+    func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws -> CaptureState {
+        try await client.capSync(session: session, anchorMacNs: anchorMacNs, offsetNs: offsetNs, skewPpm: skewPpm, rttNs: rttNs)
+    }
+    func capStart(session: String, startMacNs: Int64) async throws -> CaptureState {
+        try await client.capStart(session: session, startMacNs: startMacNs)
+    }
+    func capPause(session: String, atMacNs: Int64) async throws -> CaptureState { try await client.capPause(session: session, atMacNs: atMacNs) }
+    func capResume(session: String, atMacNs: Int64) async throws -> CaptureState {
+        try await client.capResume(session: session, atMacNs: atMacNs)
+    }
+    func capStop(session: String, atMacNs: Int64) async throws -> CapStopOK { try await client.capStop(session: session, atMacNs: atMacNs) }
+    func capCancel(session: String) async throws -> CaptureState { try await client.capCancel(session: session) }
+    func capStatus() async throws -> CapStatusOK { try await client.capStatus() }
+    func capList() async throws -> [CaptureSummary] { try await client.capList() }
 }
