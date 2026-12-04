@@ -54,6 +54,7 @@
         onclose();
       } else if (s === 'failed') {
         phase = 'setup';
+        void editor.takeCancel().catch(() => {});
         error = typeof v.error === 'string' ? v.error : 'The take could not be recorded.';
       } else if (s === 'cancelled') {
         phase = 'setup';

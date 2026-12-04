@@ -95,6 +95,12 @@ impl Core {
         if self.phase().is_recording() {
             return Err("Stop the recording before recording the camera.".into());
         }
+        let ended = lock(&self.editor.take)
+            .as_ref()
+            .is_some_and(|t| matches!(t.session.state(), SessionState::Failed { .. }));
+        if ended {
+            self.take_cancel();
+        }
         if self.take_active() {
             return Err("The camera is already recording.".into());
         }
