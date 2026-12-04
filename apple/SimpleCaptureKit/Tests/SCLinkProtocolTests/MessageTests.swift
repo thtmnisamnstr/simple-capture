@@ -125,6 +125,48 @@ final class MessageTests: XCTestCase {
         ),
         (.pairKey(PairKey(id: 8, sealed: Data([1, 2, 3]), confirm: Data([4, 5]))), #"{"confirm":"BAU=","id":8,"sealed":"AQID","t":"pair_key"}"#),
         (.pairKeyOK(PairKeyOK(re: 8)), #"{"re":8,"t":"pair_key_ok"}"#),
+        // ADR-085: feature "remote".
+        (.remoteState(RemoteStateRequest(id: 20, since: 0, waitMs: 20000)), #"{"id":20,"since":0,"t":"remote_state","wait_ms":20000}"#),
+        (
+            .remoteStateOK(RemoteStateOK(re: 20, seq: 7, state: RemoteState(
+                phase: .recording, elapsedNs: 42_000_000_000, sourceName: "Built-in Display",
+                camera: RemoteCamera(present: true, visible: false),
+                can: RemoteCan(record: true, pause: true, switch: true, camera: true, mark: true), markers: 2))),
+            #"{"re":20,"seq":7,"state":{"camera":{"present":true,"visible":false},"can":{"camera":true,"mark":true,"pause":true,"record":true,"switch":true},"elapsed_ns":42000000000,"markers":2,"phase":"recording","source_name":"Built-in Display"},"t":"remote_state_ok"}"#
+        ),
+        (
+            .remoteStateOK(RemoteStateOK(re: 21, seq: 8, state: RemoteState(phase: .countdown, countdownLeft: 3))),
+            #"{"re":21,"seq":8,"state":{"camera":{"present":false,"visible":false},"can":{"camera":false,"mark":false,"pause":false,"record":false,"switch":false},"countdown_left":3,"elapsed_ns":0,"markers":0,"phase":"countdown"},"t":"remote_state_ok"}"#
+        ),
+        (
+            .remoteStateOK(RemoteStateOK(re: 22, seq: 9, state: RemoteState(phase: .failed, error: "No screen recording permission"))),
+            #"{"re":22,"seq":9,"state":{"camera":{"present":false,"visible":false},"can":{"camera":false,"mark":false,"pause":false,"record":false,"switch":false},"elapsed_ns":0,"error":"No screen recording permission","markers":0,"phase":"failed"},"t":"remote_state_ok"}"#
+        ),
+        (.remoteAction(RemoteActionRequest(id: 23, action: .stop)), #"{"action":"stop","id":23,"t":"remote_action"}"#),
+        (
+            .remoteAction(RemoteActionRequest(id: 24, action: .mark, expect: .recording, label: "Intro done")),
+            #"{"action":"mark","expect":"recording","id":24,"label":"Intro done","t":"remote_action"}"#
+        ),
+        (
+            .remoteAction(RemoteActionRequest(id: 25, action: .switch, expect: .paused, source: "69733382")),
+            #"{"action":"switch","expect":"paused","id":25,"source":"69733382","t":"remote_action"}"#
+        ),
+        (
+            .remoteActionOK(RemoteActionOK(re: 23, seq: 10, state: RemoteState(phase: .stopping), pending: true)),
+            #"{"pending":true,"re":23,"seq":10,"state":{"camera":{"present":false,"visible":false},"can":{"camera":false,"mark":false,"pause":false,"record":false,"switch":false},"elapsed_ns":0,"markers":0,"phase":"stopping"},"t":"remote_action_ok"}"#
+        ),
+        (.remoteSources(RemoteSourcesRequest(id: 26)), #"{"id":26,"t":"remote_sources"}"#),
+        (
+            .remoteSourcesOK(RemoteSourcesOK(re: 26, sources: [
+                RemoteSource(id: "69733382", name: "Built-in Retina Display", current: true),
+                RemoteSource(id: "2", name: "LG UltraFine", current: false),
+            ], pickOnMac: true)),
+            #"{"pick_on_mac":true,"re":26,"sources":[{"current":true,"id":"69733382","kind":"display","name":"Built-in Retina Display"},{"current":false,"id":"2","kind":"display","name":"LG UltraFine"}],"t":"remote_sources_ok"}"#
+        ),
+        (
+            .error(ErrorMessage(re: 23, code: .forbidden, message: "remote control is off on this Mac")),
+            #"{"code":"forbidden","message":"remote control is off on this Mac","re":23,"t":"error"}"#
+        ),
     ]
 
     func testGoldenBytes() throws {
@@ -144,13 +186,13 @@ final class MessageTests: XCTestCase {
     func testEveryTypeIsCovered() {
         let covered = Set(Self.golden.map { $0.0.t })
         XCTAssertEqual(covered, Set(Message.allTypes))
-        XCTAssertEqual(Message.allTypes.count, 33)
+        XCTAssertEqual(Message.allTypes.count, 39)
     }
 
     func testEveryErrorCodeRoundTrips() throws {
         let names = [
             "version_unsupported", "bad_request", "unknown_type", "not_found", "not_ready", "changed", "busy", "io",
-            "too_large", "canceled", "internal",
+            "too_large", "canceled", "internal", "forbidden", "no_space",
         ]
         XCTAssertEqual(LinkErrorCode.all.map(\.rawValue), names)
         for code in LinkErrorCode.all {
@@ -164,12 +206,13 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(
             Set(requests),
             ["hello", "list", "manifest", "get", "done", "ping", "pair", "exports", "get_export", "put_begin", "put", "put_end", "put_commit",
-             "put_cancel", "pair_key"])
+             "put_cancel", "pair_key", "remote_state", "remote_action", "remote_sources"])
         let replies = Self.golden.filter { $0.0.re != nil }.map(\.0.t)
         XCTAssertEqual(
             Set(replies),
             ["hello_ok", "list_ok", "manifest_ok", "get_ok", "get_end", "done_ok", "pong", "pair_ok", "error", "exports_ok", "put_begin_ok",
-             "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok", "pair_key_ok"])
+             "put_ok", "put_end_ok", "put_commit_ok", "put_cancel_ok", "pair_key_ok", "remote_state_ok", "remote_action_ok",
+             "remote_sources_ok"])
     }
 
     func testUnknownKeysAreIgnored() throws {
@@ -185,6 +228,20 @@ final class MessageTests: XCTestCase {
     func testUnknownTypeKeepsId() throws {
         XCTAssertEqual(try Message.decode(Data(#"{"t":"teleport","id":12}"#.utf8)), .unknown(t: "teleport", id: 12))
         XCTAssertEqual(try Message.decode(Data(#"{"t":"teleport"}"#.utf8)), .unknown(t: "teleport", id: nil))
+    }
+
+    func testUnknownRemoteValuesSurviveAndStateKeysAreOptional() throws {
+        let m = try Message.decode(Data(
+            #"{"t":"remote_state_ok","re":1,"seq":2,"state":{"phase":"rehearsing","elapsed_ns":5,"camera":{"present":false,"visible":false},"can":{"record":false,"pause":false,"switch":false,"camera":false,"mark":false,"zoom":true},"markers":0,"future":1}}"#
+                .utf8))
+        guard case .remoteStateOK(let ok) = m else { return XCTFail("\(m)") }
+        XCTAssertEqual(ok.state.phase.rawValue, "rehearsing")
+        XCTAssertNil(ok.state.countdownLeft)
+        XCTAssertNil(ok.state.sourceName)
+        let a = try Message.decode(Data(#"{"t":"remote_action","id":3,"action":"zoom"}"#.utf8))
+        XCTAssertEqual(a, .remoteAction(RemoteActionRequest(id: 3, action: RemoteActionKind(rawValue: "zoom"))))
+        let e = try Message.decode(Data(#"{"t":"error","re":3,"code":"no_space","message":"full"}"#.utf8))
+        XCTAssertEqual(e, .error(ErrorMessage(re: 3, code: .noSpace, message: "full")))
     }
 
     func testUnknownCodesAndStatesSurvive() throws {

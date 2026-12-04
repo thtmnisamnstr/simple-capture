@@ -52,10 +52,10 @@ enum Fixture {
     static func server(
         _ provider: any ProjectProvider, mode: LinkServer.Mode = .normal, maxChunk: Int = FrameLimits.defaultMaxChunk,
         idleTimeout: Duration = .seconds(45), exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
-        stagingRoot: URL? = nil, maxSessions: Int = 4
+        stagingRoot: URL? = nil, maxSessions: Int = 4, remote: (any RemoteControlProvider)? = nil
     ) async throws -> (LinkServer, UInt16, EventLog) {
         let server = LinkServer(
-            provider: provider, exports: exports, receiver: receiver, stagingRoot: stagingRoot, device: device,
+            provider: provider, exports: exports, receiver: receiver, remote: remote, stagingRoot: stagingRoot, device: device,
             configuration: .init(
                 mode: mode, linkKey: linkKey, port: 0, advertise: false, loopbackOnly: true, maxChunk: maxChunk,
                 idleTimeout: idleTimeout, maxSessions: maxSessions))

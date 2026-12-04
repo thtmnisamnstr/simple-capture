@@ -417,6 +417,39 @@ public actor LinkClient {
         guard case .putCancelOK = reply else { throw unexpected(reply) }
     }
 
+    // MARK: - Feature "remote" (ADR-085)
+
+    /// `remote_state`: the Mac's recorder state once its `seq` is past `since`, or the current
+    /// one after `waitMs` (the Mac holds at most 20 s). Run it on its own connection: the reply
+    /// can take that long and only one request is in flight per connection.
+    public func remoteState(since: Int64, waitMs: Int) async throws -> RemoteStateOK {
+        let wait = max(0, min(waitMs, remoteStateMaxWaitMs))
+        let reply = try await request(timeout: .milliseconds(wait) + .seconds(10)) {
+            .remoteState(RemoteStateRequest(id: $0, since: since, waitMs: wait))
+        }
+        guard case .remoteStateOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    /// `remote_action`: start, stop, pause, resume, show or hide the camera, mark, or switch.
+    /// With `expect`, the Mac answers `error changed` unless its recorder is in that phase.
+    public func remoteAction(
+        _ action: RemoteActionKind, expect: RemotePhase? = nil, label: String? = nil, source: String? = nil
+    ) async throws -> RemoteActionOK {
+        let reply = try await request(timeout: options.requestTimeout) {
+            .remoteAction(RemoteActionRequest(id: $0, action: action, expect: expect, label: label, source: source))
+        }
+        guard case .remoteActionOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
+    /// `remote_sources`: what the Mac can switch to.
+    public func remoteSources() async throws -> RemoteSourcesOK {
+        let reply = try await request(timeout: options.requestTimeout) { .remoteSources(RemoteSourcesRequest(id: $0)) }
+        guard case .remoteSourcesOK(let m) = reply else { throw unexpected(reply) }
+        return m
+    }
+
     /// Says `bye{reason}` (when given) and closes. Closing is how a pull is cancelled.
     public func close(reason: ByeReason? = .done) async {
         guard !closed else { return }

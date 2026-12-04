@@ -35,10 +35,14 @@ public struct LinkErrorCode: WireString {
     public static let tooLarge = Self(rawValue: "too_large")
     public static let canceled = Self(rawValue: "canceled")
     public static let `internal` = Self(rawValue: "internal")
+    /// ADR-085: remote control is off on this Mac, or the device is not paired with it.
+    public static let forbidden = Self(rawValue: "forbidden")
+    /// ADR-085/086: not enough free space for what was asked.
+    public static let noSpace = Self(rawValue: "no_space")
 
     public static let all: [LinkErrorCode] = [
         .versionUnsupported, .badRequest, .unknownType, .notFound, .notReady, .changed, .busy, .io,
-        .tooLarge, .canceled, .internal,
+        .tooLarge, .canceled, .internal, .forbidden, .noSpace,
     ]
 }
 
@@ -97,6 +101,9 @@ public enum LinkFeature {
     /// `put_begin`, `put`, `put_end`, `put_commit`, `put_cancel`: the Mac pushes projects and
     /// exports to the phone.
     public static let push = "push"
+    /// `remote_state`, `remote_action`, `remote_sources` (ADR-085): a paired device drives this
+    /// Mac's recorder. Listed only while remote control is on.
+    public static let remote = "remote"
 }
 
 /// The fixed strings of protocol version 1.
