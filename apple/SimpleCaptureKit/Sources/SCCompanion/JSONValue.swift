@@ -42,8 +42,21 @@ public enum JSONValue: Codable, Equatable, Sendable {
         }
     }
 
+    /// A field of an object; setting one on an object adds or replaces it.
     public subscript(key: String) -> JSONValue? {
-        if case .object(let o) = self { return o[key] }
+        get {
+            if case .object(let o) = self { return o[key] }
+            return nil
+        }
+        set {
+            guard case .object(var o) = self else { return }
+            o[key] = newValue
+            self = .object(o)
+        }
+    }
+
+    public var boolValue: Bool? {
+        if case .bool(let b) = self { return b }
         return nil
     }
 

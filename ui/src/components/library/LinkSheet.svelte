@@ -2,7 +2,10 @@
   import { api, errorText } from '../../lib/api.ts';
   import {
     COPY_WITH_PHONE,
+    ENTER_CODE,
     LOCAL_NETWORK_DENIED,
+    PAIR_DEVICE,
+    SHARE_SWITCH,
     PAUSED,
     SEND_VIDEO,
     ALREADY_ON_MAC,
@@ -13,7 +16,6 @@
     linkApi,
     linkPosterUrl,
     pairErrorText,
-    qrPath,
     resultText,
     whenLabel,
     type LibraryItem,
@@ -42,16 +44,18 @@
   let savedFrom = $state<string | null>(null);
   let pairAt = $state(0);
   let now = $state(Date.now());
+  let entering = $state(false);
+  let typed = $state('');
   let lastResult = '';
 
   const devices = $derived(st.devices ?? []);
   const current = $derived(devices.find((d) => d.id === device) ?? null);
   const online = $derived(!!current?.online);
-  const kind = $derived(deviceKind(current?.model));
+  const kind = $derived(deviceKind(current?.model, current?.role));
+  const sharing = $derived(st.sharing ?? { on: false, active: false });
   const transfer = $derived(st.transfer ?? null);
   const result = $derived(st.result ?? null);
   const left = $derived(st.pairing ? st.pairing.expires_s - (now - pairAt) / 1000 : 0);
-  const qrSize = $derived(st.pairing?.rows.length ?? 0);
   const said = $derived(result ? resultText(result, devices) : null);
 
   $effect(() => {
@@ -86,6 +90,16 @@
     if (key === lastResult) return;
     lastResult = key;
     if (r?.op === 'pull' && r.ok && device) loadProjects(device);
+    if (next.pairing) {
+      entering = false;
+      typed = '';
+    }
+  }
+
+  async function enterCode(e: Event) {
+    e.preventDefault();
+    if (!typed.trim()) return;
+    await run(() => linkApi.pairEnter(typed.trim()));
   }
 
   $effect(() => {
@@ -144,6 +158,8 @@
     }
   }
 
+  const savable = (r: LinkResult) => r.ok && !!r.path && (r.op === 'pull_export' || (r.op === 'receive' && r.kind === 'export'));
+
   async function saveVideo(r: LinkResult) {
     if (!r.path) return;
     await run(async () => {
@@ -172,7 +188,7 @@
   {#if st.browse === 'denied'}
     <div class="state" role="alert">
       <Icon name="lock" size={22} />
-      <p>simple-capture can’t look for your iPhone or iPad.</p>
+      <p>simple-capture can’t look for your other devices.</p>
       <p class="caption">{LOCAL_NETWORK_DENIED}</p>
     </div>
   {:else if st.browse === 'failed'}
@@ -181,32 +197,50 @@
       <p>The local network can’t be searched right now.</p>
       <p class="caption">Check that Wi-Fi is on, then close this sheet and open it again.</p>
     </div>
+  {:else if st.pairing?.mode === 'enter'}
+    <div class="state" aria-live="polite">
+      <Icon name="link" size={22} />
+      <p>Waiting for {st.pairing.name || 'the other device'}…</p>
+      <p class="caption">Keep simple-capture open on it, showing the code, on the same Wi-Fi as this Mac.</p>
+      <p class="caption tnum">{left > 0 ? `This works for ${countdown(left)}.` : 'The code has expired.'}</p>
+      <div class="row center"><button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button></div>
+    </div>
   {:else if st.pairing}
-    <div class="pair">
-      <svg class="qr" role="img" aria-label="Pairing code" viewBox="-4 -4 {qrSize + 8} {qrSize + 8}" shape-rendering="crispEdges">
-        <rect x="-4" y="-4" width={qrSize + 8} height={qrSize + 8} fill="#fff" />
-        <path d={qrPath(st.pairing.rows)} fill="#000" />
-      </svg>
-      <div class="pair-text">
-        <p>On your iPhone or iPad, open simple-capture, choose Copy to Mac, then Pair with a Mac, and scan this code.</p>
-        <p class="caption tnum" aria-live="polite">{left > 0 ? `The code works for ${countdown(left)}.` : 'The code has expired.'}</p>
-        <div class="row">
-          <button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button>
-          {#if left <= 0}<button class="primary" onclick={() => run(() => linkApi.pairBegin())}>Show a New Code</button>{/if}
-        </div>
+    <div class="state" aria-live="polite">
+      <Icon name="link" size={22} />
+      {#if st.pairing.code}<p class="code tnum sel" aria-label="Pairing code {st.pairing.code.split('').join(' ')}">{st.pairing.code}</p>{/if}
+      <p>On the other device, choose Enter a Code and type this code.</p>
+      <p class="caption">On an iPhone or iPad: simple-capture → Copy to Mac → Enter a Code. On another Mac: Copy with Your Devices → {ENTER_CODE.replace('…', '')}. Both need to be on the same Wi-Fi.</p>
+      <p class="caption tnum">{left > 0 ? `The code works once, for ${countdown(left)}.` : 'The code has expired.'}</p>
+      <div class="row center">
+        <button onclick={() => run(() => linkApi.pairCancel())}>Cancel</button>
+        {#if left <= 0}<button class="primary" onclick={() => run(() => linkApi.pairBegin())}>Show a New Code</button>{/if}
       </div>
     </div>
+  {:else if entering}
+    <form class="state" onsubmit={enterCode}>
+      <Icon name="link" size={22} />
+      <label for="link-code">Type the code the other device shows.</label>
+      <input id="link-code" class="code-input tnum" bind:value={typed} autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="40" />
+      {#if pairErrorText(st.pair_error)}<p class="caption bad" role="alert">{pairErrorText(st.pair_error)}</p>{/if}
+      <p class="caption">On the other device, choose Pair a Device. Both need to be on the same Wi-Fi.</p>
+      <div class="row center">
+        <button type="button" onclick={() => (entering = false)}>Cancel</button>
+        <button type="submit" class="primary" disabled={!typed.trim()}>Pair</button>
+      </div>
+    </form>
   {:else}
     <div class="body">
-      <aside aria-label="Devices">
+      <aside aria-label="Your devices">
+        <h3>Your devices</h3>
         {#if st.browse === 'starting' && !devices.length}
-          <p class="caption muted">Looking for your iPhone or iPad…</p>
+          <p class="caption muted">Looking for your devices…</p>
         {/if}
         <ul class="devices">
           {#each devices as d (d.id)}
             <li class:on={d.id === device}>
               <button class="device" aria-pressed={d.id === device} onclick={() => (device = d.id)}>
-                <Icon name="phone" size={14} />
+                <Icon name={deviceKind(d.model, d.role) === 'Mac' ? 'display' : 'phone'} size={14} />
                 <span class="dname">{d.name}</span>
                 <span class="dot" class:online={d.online} title={d.online ? 'Nearby' : 'Not nearby'}></span>
               </button>
@@ -214,9 +248,19 @@
           {/each}
         </ul>
         {#if pairErrorText(st.pair_error)}<p class="caption bad" role="alert">{pairErrorText(st.pair_error)}</p>{/if}
-        <button class="pairbtn" disabled={busy} onclick={() => run(() => linkApi.pairBegin())}>Pair an iPhone or iPad…</button>
+        <button class="pairbtn" disabled={busy} onclick={() => run(() => linkApi.pairBegin())}>{PAIR_DEVICE}</button>
+        <button class="pairbtn" disabled={busy} onclick={() => (entering = true)}>{ENTER_CODE}</button>
         {#if current}
           <button class="link" disabled={busy} onclick={() => run(() => linkApi.forget(current!.id))}>Forget {current.name}</button>
+        {/if}
+        <span class="spacer"></span>
+        <label class="share">
+          <input type="checkbox" role="switch" checked={sharing.on} onchange={(e) => run(() => linkApi.serve((e.currentTarget as HTMLInputElement).checked))} />
+          <span>{SHARE_SWITCH}</span>
+        </label>
+        {#if sharing.error}<p class="caption bad" role="alert">{sharing.error}</p>{/if}
+        {#if sharing.active}
+          <p class="caption" aria-live="polite">{sharing.peer?.name ? `Connected to ${sharing.peer.name}` : 'Your paired devices can copy with this Mac while this sheet is open.'}</p>
         {/if}
       </aside>
 
@@ -224,13 +268,17 @@
         {#if !devices.length}
           <div class="state">
             <Icon name="phone" size={22} />
-            <p>No iPhone or iPad is paired with this Mac.</p>
-            <p class="caption">Install simple-capture on it, then choose “Pair an iPhone or iPad…” here. Both need to be on the same Wi-Fi.</p>
+            <p>No device is paired with this Mac.</p>
+            <p class="caption">Choose “{PAIR_DEVICE}” here and type the code it shows on your iPhone, iPad or other Mac. Both need to be on the same Wi-Fi.</p>
           </div>
         {:else if current && !current.online}
           <div class="state">
             <p>{current.name} isn’t nearby.</p>
-            <p class="caption">Open simple-capture on it, choose Copy to Mac, and keep it unlocked on the same Wi-Fi.</p>
+            {#if kind === 'Mac'}
+              <p class="caption">On it, open Copy with Your Devices and turn on “{SHARE_SWITCH}”. Both need to be on the same Wi-Fi.</p>
+            {:else}
+              <p class="caption">Open simple-capture on it, choose Copy to Mac, and keep it unlocked on the same Wi-Fi.</p>
+            {/if}
           </div>
         {:else if current}
           {#if send}
@@ -255,7 +303,7 @@
                 <span class="name" title={p.title}>{p.title}</span>
                 <span class="caption tnum">{whenLabel(p.created_at)} · {formatBytes(p.bytes)}</span>
                 {#if p.state !== 'ready'}
-                  <span class="caption muted">{p.state === 'recording' ? 'Still recording' : 'Busy on the phone'}</span>
+                  <span class="caption muted">{p.state === 'recording' ? 'Still recording' : `Busy on the ${kind}`}</span>
                 {:else if p.on_mac !== 'same'}
                   <button disabled={busy} onclick={() => run(() => linkApi.pull(current!.id, p.id))}>{p.on_mac === 'other' ? 'Copy Again' : 'Copy to Mac'}</button>
                 {/if}
@@ -301,7 +349,7 @@
     <footer class="done" aria-live="polite">
       <Icon name={result.ok || result.already ? 'check' : 'warning'} size={14} />
       <span class="caption sel">{said}</span>
-      {#if result.ok && result.op === 'pull_export' && result.path}
+      {#if savable(result)}
         {#if saved && savedFrom === result.path}
           <span class="caption">Saved.</span>
           <button onclick={() => api.reveal(saved!)}>{revealLabel()}</button>
@@ -372,22 +420,6 @@
     margin: 0;
     max-width: 440px;
   }
-  .pair {
-    flex: 1;
-    display: flex;
-    gap: 20px;
-    align-items: center;
-    padding: 20px 24px;
-  }
-  .qr {
-    width: 220px;
-    height: 220px;
-    flex: none;
-    border-radius: 6px;
-  }
-  .pair-text p {
-    margin: 0 0 8px;
-  }
   .body {
     flex: 1;
     min-height: 0;
@@ -432,6 +464,33 @@
   }
   .dot.online {
     background: var(--green);
+  }
+  .code {
+    margin: 0 0 10px;
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .code-input {
+    width: 220px;
+    font-size: 20px;
+    text-align: center;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .row.center {
+    justify-content: center;
+  }
+  aside h3 {
+    margin: 0 0 2px;
+  }
+  .share {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    font-size: 12px;
   }
   .link {
     background: none;

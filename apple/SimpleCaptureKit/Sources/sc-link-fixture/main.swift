@@ -4,12 +4,12 @@ import SCLink
 import SCLinkProtocol
 
 let usage = """
-    usage: sc-link-fixture --serve DIR --port 0 --key HEX [--pair-secret HEX] [--max-chunk N]
-                           [--exports EXPORTS]
+    usage: sc-link-fixture --serve DIR --port 0 --key HEX [--pair-secret HEX | --pair-code CODE]
+                           [--max-chunk N] [--exports EXPORTS]
 
     Serves every *.sc folder in DIR over the device link on 127.0.0.1 only, without Bonjour,
-    and prints port=N once listening. With --pair-secret it runs in pairing mode and hands out
-    --key in pair_ok. With --exports it also serves the videos in EXPORTS and accepts pushes
+    and prints port=N once listening. With --pair-secret (an SCPAIR1 secret) or --pair-code (a
+    typed SCPAIR2 code, ADR-076) it runs in pairing mode and hands out --key in pair_ok. With --exports it also serves the videos in EXPORTS and accepts pushes
     (ADR-074): pushed projects land in DIR, pushed exports in EXPORTS, staged in
     DIR/.sc-link-staging. Runs until killed.
 
@@ -24,6 +24,7 @@ var dir: String?
 var port: UInt16 = 0
 var key: Data?
 var pairSecret: Data?
+var pairCode: PairingCode?
 var maxChunk = FrameLimits.defaultMaxChunk
 var exportsDir: String?
 var args = CommandLine.arguments.dropFirst()
@@ -41,6 +42,9 @@ while let arg = args.popFirst() {
             fail("--pair-secret needs 64 hex digits")
         }
         pairSecret = s
+    case "--pair-code":
+        guard let c = args.popFirst().flatMap({ try? PairingCode.parse($0) }) else { fail("bad --pair-code") }
+        pairCode = c
     case "--max-chunk":
         guard let n = args.popFirst().flatMap({ Int($0) }), n > 0, n <= 16 << 20 else { fail("bad --max-chunk") }
         maxChunk = n
@@ -64,7 +68,7 @@ let server = LinkServer(
     receiver: exportsURL.map { DirectoryLinkReceiver(projects: root, exports: $0) },
     stagingRoot: root.appendingPathComponent(".sc-link-staging"), device: device,
     configuration: .init(
-        mode: pairSecret.map { .pairing(secret: $0) } ?? .normal, linkKey: key, port: port, advertise: false, loopbackOnly: true,
+        mode: pairCode.map { .pairing(code: $0) } ?? pairSecret.map { .pairing(secret: $0) } ?? .normal, linkKey: key, port: port, advertise: false, loopbackOnly: true,
         maxChunk: maxChunk))
 do {
     let bound = try await server.start()
@@ -75,6 +79,8 @@ do {
     exit(1)
 }
 for await event in server.events {
-    FileHandle.standardError.write(Data("sc-link-fixture: \(event)\n".utf8))
+    // Never print a key.
+    let text = if case .pairedBothWays(let p) = event { "pairedBothWays(\(p.deviceID))" } else { "\(event)" }
+    FileHandle.standardError.write(Data("sc-link-fixture: \(text)\n".utf8))
 }
 #endif

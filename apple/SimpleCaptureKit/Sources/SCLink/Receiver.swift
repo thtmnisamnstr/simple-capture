@@ -33,9 +33,18 @@ public protocol LinkReceiver: Sendable {
     /// their relative paths) for `project`, or the single file for `export`. Whatever is left at
     /// `staged` afterwards is deleted. Throw `ReceiverError` to refuse.
     func land(kind: PushKind, name: String, staged: URL) async throws -> LandResult
+    /// The same, told who sent it (from its `hello`, ADR-076). The server calls this one; by
+    /// default it calls `land(kind:name:staged:)`.
+    func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult
     /// Free space where pushed items land, or nil when unknown; `put_begin` refuses with
     /// `too_large` when `total_bytes × 1.1` does not fit.
     func freeBytes() -> Int64?
+}
+
+extension LinkReceiver {
+    public func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await land(kind: kind, name: name, staged: staged)
+    }
 }
 
 /// Lands exports in `exports` and projects in `projects`, never overwriting: an item identical

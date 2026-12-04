@@ -389,7 +389,9 @@ function shortcutRows() {
 
 // The device link (D6.3): one paired iPhone with two projects and two exported videos.
 // `?link=new` starts unpaired, `?link=denied` without Local Network access.
-const LINK_PHONE = { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'My iPhone', model: 'iPhone', online: true };
+const LINK_PHONE = { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'My iPhone', model: 'iPhone', role: 'phone', online: true };
+// ADR-076: a Mac paired by typing its code, and this Mac's own sharing switch.
+const LINK_MAC = { id: '89abcdef00112233445566778899aabb', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true };
 const phoneProjects = [
   { id: 'phone-take-1', name: 'Bike ride.sc', title: 'Bike ride', created_at: '2026-12-01T08:30:00-08:00', duration_ns: 95 * S, bytes: 48_000_000, rev: 'r1', state: 'ready', poster: null },
   { id: 'phone-take-2', name: 'Kitchen demo.sc', title: 'Kitchen demo', created_at: '2026-12-02T18:05:00-08:00', duration_ns: 210 * S, bytes: 130_000_000, rev: 'r7', state: 'ready', poster: null },
@@ -402,7 +404,11 @@ const link = {
   paired: q.get('link') !== 'new',
   denied: q.get('link') === 'denied',
   running: false,
-  pairing: null as { rows: string[]; expires_s: number } | null,
+  pairing: null as Record<string, unknown> | null,
+  pairError: null as string | null,
+  macPaired: false,
+  share: false,
+  peer: null as Record<string, unknown> | null,
   pulled: new Set<string>(),
   onPhone: new Set<string>(),
   transfer: null as Record<string, unknown> | null,
@@ -411,33 +417,22 @@ const link = {
   projects: {} as Record<string, unknown>,
   exports: {} as Record<string, unknown>,
 };
-const linkDevices = () => (link.running && link.paired && !link.denied ? [LINK_PHONE] : []);
+const linkDevices = () =>
+  link.running && !link.denied ? [...(link.paired ? [LINK_PHONE] : []), ...(link.macPaired ? [LINK_MAC] : [])] : [];
 const linkSnapshot = () => ({
   available: true,
   running: link.running,
   browse: link.running ? (link.denied ? 'denied' : 'ready') : null,
   devices: linkDevices(),
   pairing: link.pairing,
-  pair_error: null,
+  pair_error: link.pairError,
+  sharing: { on: link.share, active: link.share && link.running, port: link.share ? 52000 : null, peer: link.peer, error: null },
   projects: link.projects,
   exports: link.exports,
   transfer: link.transfer,
   result: link.result,
 });
 const linkChanged = () => busEmit('link-changed', linkSnapshot());
-function mockQr(): string[] {
-  const n = 25;
-  const finder = (x: number, y: number) => {
-    const m = Math.max(Math.abs(x - 3), Math.abs(y - 3));
-    return m === 0 || m === 1 || m === 3;
-  };
-  return Array.from({ length: n }, (_, y) =>
-    Array.from({ length: n }, (_, x) => {
-      for (const [ox, oy] of [[0, 0], [n - 7, 0], [0, n - 7]]) if (x >= ox && x < ox + 7 && y >= oy && y < oy + 7) return finder(x - ox, y - oy) ? '1' : '0';
-      return (x * 7 + y * 13 + x * y) % 3 === 0 ? '1' : '0';
-    }).join(''),
-  );
-}
 const phoneListing = () => ({
   device: LINK_PHONE.id,
   items: phoneProjects.map((p) => ({ ...p, on_mac: link.pulled.has(p.id) ? 'same' : null })),
@@ -470,10 +465,12 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
     case 'link_close':
       link.running = !!link.transfer;
       link.pairing = null;
+      link.peer = null;
       linkChanged();
       return null;
     case 'link_pair_begin':
-      link.pairing = { rows: mockQr(), expires_s: 120 };
+      link.pairError = null;
+      link.pairing = { mode: 'show', code: '7KQ4M-X2D9P', expires_s: 120 };
       linkChanged();
       later(800, () => {
         if (!link.pairing) return;
@@ -482,21 +479,57 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
         linkChanged();
       });
       return null;
+    case 'link_pair_enter': {
+      const typed = String(a.code ?? '').toUpperCase().replace(/[\s-]/g, '');
+      if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(typed)) {
+        link.pairError = 'bad_code';
+        linkChanged();
+        return null;
+      }
+      link.pairError = null;
+      link.pairing = { mode: 'enter', name: '', expires_s: 120 };
+      linkChanged();
+      later(400, () => {
+        if (!link.pairing) return;
+        link.pairing = null;
+        link.macPaired = true;
+        linkChanged();
+      });
+      return null;
+    }
+    case 'link_serve':
+      link.share = !!a.on;
+      link.peer = null;
+      linkChanged();
+      if (link.share)
+        later(60, () => {
+          if (!link.share) return;
+          link.peer = { device: LINK_PHONE.id, name: LINK_PHONE.name, model: LINK_PHONE.model, role: 'phone' };
+          link.result = {
+            op: 'receive', ok: true, kind: 'export', device: LINK_PHONE.id, from: LINK_PHONE.name, title: 'Beach.mp4', name: 'Beach.mp4',
+            path: '/Users/me/Library/Application Support/com.simplecapture.desktop/link-cache/exports/y/Beach.mp4',
+          };
+          linkChanged();
+        });
+      return null;
     case 'link_pair_cancel':
       link.pairing = null;
       linkChanged();
       return null;
     case 'link_forget':
-      link.paired = false;
+      if (a.device === LINK_MAC.id) link.macPaired = false;
+      else link.paired = false;
       linkChanged();
       return null;
-    case 'link_projects':
-      link.projects = { [LINK_PHONE.id]: phoneListing() };
+    case 'link_projects': {
+      const l = a.device === LINK_MAC.id ? { device: LINK_MAC.id, items: [], error: null } : phoneListing();
+      link.projects = { ...link.projects, [l.device]: l };
       linkChanged();
-      return phoneListing();
+      return l;
+    }
     case 'link_exports': {
-      const l = { device: LINK_PHONE.id, items: phoneExports, error: null };
-      link.exports = { [LINK_PHONE.id]: l };
+      const l = a.device === LINK_MAC.id ? { device: LINK_MAC.id, items: [], error: null } : { device: LINK_PHONE.id, items: phoneExports, error: null };
+      link.exports = { ...link.exports, [l.device]: l };
       linkChanged();
       return l;
     }

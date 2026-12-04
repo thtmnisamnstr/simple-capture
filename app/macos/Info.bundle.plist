@@ -9,7 +9,7 @@
     <key>NSAudioCaptureUsageDescription</key>
     <string>simple-capture records system audio when you turn system audio on for a recording.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>simple-capture uses the local network only to copy recordings from your own iPhone or iPad.</string>
+    <string>simple-capture uses the local network only to copy recordings between your own devices.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_simplecapture._tcp</string>

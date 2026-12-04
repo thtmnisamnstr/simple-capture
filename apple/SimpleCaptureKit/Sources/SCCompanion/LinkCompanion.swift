@@ -3,9 +3,11 @@ import Foundation
 import SCLink
 import SCLinkProtocol
 
-/// `sc-companion link` (docs/IOS_PLAN.md G.6): one JSON command per stdin line in, one JSON event
-/// per stdout line out. Keys, the QR secret and `peers.json` stay inside this process; no event
-/// and no log line carries them.
+/// `sc-companion link` (docs/IOS_PLAN.md G.6, ADR-074, ADR-076): one JSON command per stdin line
+/// in, one JSON event per stdout line out. Keys, the QR secret and `peers.json` stay inside this
+/// process; no event and no log line carries them. The typed pairing code is the one exception
+/// by design: a person has to read it, so `pair_code` carries it (it is spent after one use or
+/// 120 seconds).
 public actor LinkCompanion {
     public struct Configuration: Sendable {
         /// Holds `peers.json` (mode 0600) and `mac_id`.
@@ -22,12 +24,22 @@ public actor LinkCompanion {
         public var maxPairCandidates = 8
         /// At most four `progress` events a second.
         public var progressInterval: Duration = .milliseconds(250)
+        /// Serve and listen for pairing on 127.0.0.1 only, without Bonjour (tests:
+        /// `SC_LINK_LOOPBACK=1`, and always with `SC_LINK_ENDPOINT`).
+        public var loopback = false
+        /// The port `serve_start` listens on; 0 picks a free one (`SC_LINK_SERVE_PORT`).
+        public var servePort: UInt16 = 0
+        /// How long a received push waits for the app's `received_done`.
+        public var landTimeout: Duration = .seconds(240)
+        /// `hello.app` and `hello_ok.app`.
+        public var app = "sc-companion 1"
 
         public init(stateDir: URL, cacheDir: URL, endpoint: LinkEndpoint? = nil, endpointKey: Data? = nil) {
             self.stateDir = stateDir
             self.cacheDir = cacheDir
             self.endpoint = endpoint
             self.endpointKey = endpointKey
+            loopback = endpoint != nil
         }
     }
 
@@ -48,6 +60,12 @@ public actor LinkCompanion {
     private var pairGeneration = 0
     private var pull: (project: String, task: Task<Void, Never>, connection: (any LinkConnection)?, canceled: Bool)?
     private var pullGeneration = 0
+    /// The pairing listener while this Mac waits for the device whose code was entered.
+    private var pairServer: LinkServer?
+    /// Serving this Mac's Library and videos (`serve_start`, ADR-076).
+    private var server: LinkServer?
+    /// Pushes waiting for the app's `received_done`, by id.
+    private var landings: [String: CheckedContinuation<LandResult, any Error>] = [:]
 
     public init(
         configuration: Configuration, transport: any LinkTransport, emit: @escaping Emit,
@@ -74,8 +92,27 @@ public actor LinkCompanion {
         }
         switch name {
         case "browse_start": await browseStart()
-        case "pair_begin": pairBegin(macName: cmd["mac_name"]?.string ?? Self.defaultMacName())
-        case "pair_cancel": pairCancel()
+        case "pair_begin":
+            await pairCancelQuietly()
+            pairBegin(macName: cmd["mac_name"]?.string ?? Self.defaultMacName())
+        case "pair_enter":
+            guard let code = cmd["code"]?.string else { return log("pair_enter without code") }
+            await pairCancelQuietly()
+            pairGeneration += 1
+            let generation = pairGeneration
+            let name = cmd["mac_name"]?.string ?? Self.defaultMacName()
+            pairTask = Task { await self.pairEnter(text: code, macName: name, generation: generation) }
+        case "pair_cancel": await pairCancel()
+        case "serve_start":
+            guard let library = cmd["library_root"]?.string, let exports = cmd["exports_dir"]?.string,
+                let staging = cmd["staging_dir"]?.string
+            else { return log("serve_start without library_root, exports_dir or staging_dir") }
+            await serveStart(
+                library: library, exports: exports, staging: staging, name: cmd["device_name"]?.string ?? Self.defaultMacName())
+        case "serve_stop": await serveStop()
+        case "received_done":
+            guard let id = cmd["id"]?.string else { return log("received_done without id") }
+            receivedDone(id: id, cmd)
         case "list":
             guard let device = cmd["device"]?.string else { return log("list without device") }
             Task { await self.list(device: device) }
@@ -105,16 +142,20 @@ public actor LinkCompanion {
         }
     }
 
-    /// Stops browsing and closes any connection.
+    /// Stops browsing, serving and listening, and closes any connection.
     public func shutdown() async {
         browser?.stop()
         browser = nil
         pairTask?.cancel()
+        await pairServer?.stop()
+        pairServer = nil
+        await serveStop()
         if let c = pull?.connection { await c.close(reason: .user) }
         pull?.task.cancel()
     }
 
-    static func defaultMacName() -> String {
+    /// This Mac's name as people see it, for example "Ada's MacBook Air".
+    public static func defaultMacName() -> String {
         #if os(macOS)
         return Host.current().localizedName ?? "Mac"
         #else
@@ -171,18 +212,31 @@ public actor LinkCompanion {
         }
     }
 
+    /// Paired phones, iPads and Macs, with whether each is on the network now. `role` is
+    /// `phone` or `mac` (ADR-076; a peer saved before then is a phone).
     private func emitDevices() {
         var list: [JSONValue] = []
         var seen = Set<String>()
         if let p = endpointPeer {
             seen.insert(p.deviceID)
-            list.append(["id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model), "online": true])
+            list.append([
+                "id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model),
+                "role": .string(p.role ?? LinkConstants.rolePhone), "online": true,
+            ])
         }
         for p in storedPeers() where !seen.contains(p.deviceID) {
             let online = config.endpoint == nil && service(for: p) != nil
-            list.append(["id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model), "online": .bool(online)])
+            list.append([
+                "id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model),
+                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(online),
+            ])
         }
         emit(["ev": "devices", "devices": .array(list)])
+    }
+
+    /// The TXT `id` this Mac advertises, so it never lists or pairs with itself.
+    private var ownServiceID: String? {
+        (try? LocalDevice.macID(stateDir: config.stateDir))
     }
 
     private func service(for peer: Peer) -> DiscoveredService? {
@@ -472,44 +526,63 @@ public actor LinkCompanion {
 
     // MARK: - Pairing
 
+    /// Shows a new typed code (ADR-076; text only, no QR code), then tries each device
+    /// listening for a pairing until one takes the code, and pairs both ways: this Mac keeps the
+    /// device's key and hands over its own.
     private func pairBegin(macName: String) {
-        pairTask?.cancel()
+        stopPairing()
         pairGeneration += 1
         let generation = pairGeneration
         let code: PairingCode
+        let me: DeviceInfo
+        let key: Data
         do {
-            let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-            code = try PairingCode(secret: secret, macID: try macID(), macName: String(macName.prefix(64)))
+            let name = String(macName.prefix(64))
+            me = try LocalDevice.info(stateDir: config.stateDir, name: name, app: config.app)
+            key = try LocalDevice.linkKey(stateDir: config.stateDir)
+            code = try PairingCode.generate(shownBy: me.serviceID, name: name)
         } catch {
             emit(["ev": "pair_failed", "code": "internal"])
             return
         }
-        guard let rows = QRMatrix.rows(for: code.text) else {
+        guard let typed = code.typed else {
             emit(["ev": "pair_failed", "code": "internal"])
             return
         }
         let seconds = Int64(config.pairLifetime.components.seconds)
-        emit(["ev": "pair_qr", "rows": .array(rows.map { .string($0) }), "expires_s": .int(seconds)])
+        emit(["ev": "pair_code", "code": .string(typed), "expires_s": .int(seconds)])
         if config.endpoint == nil, browser == nil {
             browser = transport.browse { update in Task { await self.browseUpdate(update) } }
         }
-        pairTask = Task { await self.runPairing(code: code, generation: generation) }
+        pairTask = Task { await self.runPairing(code: code, me: me, key: key, generation: generation) }
     }
 
-    private func pairCancel() {
-        guard pairTask != nil else { return }
+    /// Cancels whichever pairing is running.
+    private func pairCancel() async {
+        let running = pairTask != nil || pairServer != nil
+        stopPairing()
+        if let s = pairServer {
+            pairServer = nil
+            await s.stop()
+        }
+        pairGeneration += 1
+        if running { emit(["ev": "pair_failed", "code": "canceled"]) }
+    }
+
+    private func stopPairing() {
         pairTask?.cancel()
         pairTask = nil
-        pairGeneration += 1
-        emit(["ev": "pair_failed", "code": "canceled"])
     }
 
     private func pairCandidates() -> [(key: String, endpoint: LinkEndpoint)] {
         if let e = config.endpoint { return [("endpoint", e)] }
-        return services.filter(\.pairing).prefix(config.maxPairCandidates).map { ($0.name, $0.endpoint) }
+        let own = ownServiceID
+        return services.filter { $0.pairing && ($0.id == nil || $0.id != own) }.prefix(config.maxPairCandidates).map {
+            ($0.name, $0.endpoint)
+        }
     }
 
-    private func runPairing(code: PairingCode, generation: Int) async {
+    private func runPairing(code: PairingCode, me: DeviceInfo, key: Data, generation: Int) async {
         let deadline = ContinuousClock.now + config.pairLifetime
         var refused = Set<String>()
         let store = peers
@@ -519,13 +592,15 @@ public actor LinkCompanion {
             for c in candidates where !refused.contains(c.key) {
                 guard !Task.isCancelled, pairGeneration == generation, ContinuousClock.now < deadline else { break }
                 do {
-                    let peer = try await transport.pair(at: c.endpoint, code: code, handshakeTimeout: config.pairHandshakeTimeout) { p in
+                    let peer = try await transport.pair(
+                        at: c.endpoint, code: code, ownIdentity: me, ownKey: key, handshakeTimeout: config.pairHandshakeTimeout
+                    ) { p in
                         try store.save(Peer(p))
                     }
                     guard pairGeneration == generation else { return }
                     pairTask = nil
                     pairGeneration += 1
-                    emit(["ev": "paired", "device": .string(peer.deviceID)])
+                    emit(["ev": "paired", "device": .string(peer.deviceID), "both_ways": .bool(peer.bothWays)])
                     emitDevices()
                     return
                 } catch {
@@ -541,18 +616,218 @@ public actor LinkCompanion {
         emit(["ev": "pair_failed", "code": "expired"])
     }
 
-    /// This Mac's 8-hex-digit `mac_id`, made once and kept in the state folder.
-    private func macID() throws -> String {
-        let url = config.stateDir.appendingPathComponent("mac_id")
-        if let s = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-            Hex.isLowerHex(s, count: 8)
-        {
-            return s
+    /// "Enter a code" (ADR-076): listens for pairing with the code another device shows (typed,
+    /// or `SCPAIR1`/`SCPAIR2` QR text), advertising `pair=1`, until that device connects, the
+    /// code is spent, or 120 seconds pass. Saves the device and its key.
+    private func pairEnter(text: String, macName: String, generation: Int) async {
+        let code: PairingCode
+        do {
+            code = try PairingCode.parse(text)
+        } catch {
+            guard pairGeneration == generation else { return }
+            pairTask = nil
+            emit(["ev": "pair_failed", "code": "bad_code"])
+            return
         }
-        let id = Hex.encode(SymmetricKey(size: .bits128).withUnsafeBytes { Array($0.prefix(4)) })
-        try FileManager.default.createDirectory(at: config.stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try Data(id.utf8).write(to: url, options: .atomic)
-        return id
+        let server: LinkServer
+        let port: UInt16
+        do {
+            let me = try LocalDevice.info(stateDir: config.stateDir, name: String(macName.prefix(64)), app: config.app)
+            let key = try LocalDevice.linkKey(stateDir: config.stateDir)
+            server = LinkServer(
+                provider: EmptyProvider(), device: me,
+                configuration: .init(
+                    mode: .pairing(code: code), linkKey: key, port: 0, advertise: !config.loopback, loopbackOnly: config.loopback))
+            port = try await server.start()
+        } catch {
+            log("pairing listener: \(error)")
+            guard pairGeneration == generation else { return }
+            pairTask = nil
+            emit(["ev": "pair_failed", "code": "listen_failed"])
+            return
+        }
+        guard pairGeneration == generation else { return await server.stop() }
+        pairServer = server
+        let seconds = Int64(config.pairLifetime.components.seconds)
+        emit([
+            "ev": "pair_waiting", "name": .string(code.macName), "expires_s": .int(seconds), "port": .int(Int64(port)),
+        ])
+        let lifetime = config.pairLifetime
+        let events = server.events
+        let timer = Task {
+            try? await Task.sleep(for: lifetime)
+            await server.stop()
+        }
+        var outcome: JSONValue = ["ev": "pair_failed", "code": "expired"]
+        for await e in events {
+            switch e {
+            case .pairedBothWays(let peer):
+                do {
+                    try peers.save(peer)
+                    outcome = ["ev": "paired", "device": .string(peer.deviceID), "both_ways": true]
+                } catch {
+                    log("cannot update peers.json")
+                    outcome = ["ev": "pair_failed", "code": "internal"]
+                }
+            case .paired:
+                outcome = ["ev": "pair_failed", "code": "unsupported"]
+            case .pairingFailed(let why):
+                outcome = ["ev": "pair_failed", "code": .string(why)]
+            default:
+                continue
+            }
+            break
+        }
+        timer.cancel()
+        await server.stop()
+        guard pairGeneration == generation, pairServer === server else { return }
+        pairServer = nil
+        pairTask = nil
+        pairGeneration += 1
+        emit(outcome)
+        if outcome["ev"]?.string == "paired" { emitDevices() }
+    }
+
+    private func pairCancelQuietly() async {
+        stopPairing()
+        if let s = pairServer {
+            pairServer = nil
+            await s.stop()
+        }
+    }
+
+    // MARK: - Serving (ADR-076)
+
+    /// Serves the Library's projects, the videos in `exports` and takes pushes, staged in
+    /// `staging`, until `serve_stop`. Advertises `_simplecapture._tcp` unless in loopback mode.
+    private func serveStart(library: String, exports: String, staging: String, name: String) async {
+        guard [library, exports, staging].allSatisfy({ $0.hasPrefix("/") }) else {
+            return emit(["ev": "serve_failed", "code": "bad_request", "message": "paths must be absolute"])
+        }
+        await serveStop(quiet: true)
+        let libraryURL = URL(fileURLWithPath: library)
+        let server: LinkServer
+        do {
+            let me = try LocalDevice.info(stateDir: config.stateDir, name: String(name.prefix(64)), app: config.app)
+            let key = try LocalDevice.linkKey(stateDir: config.stateDir)
+            let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, sender in
+                try await self.receive(kind: kind, name: name, staged: staged, from: sender)
+            }
+            server = LinkServer(
+                provider: DirectoryProjectProvider(root: libraryURL), exports: DirectoryExportProvider(folder: URL(fileURLWithPath: exports)),
+                receiver: receiver, stagingRoot: URL(fileURLWithPath: staging), device: me,
+                configuration: .init(
+                    mode: .normal, linkKey: key, port: config.servePort, advertise: !config.loopback, loopbackOnly: config.loopback))
+        } catch {
+            return emit(["ev": "serve_failed", "code": "internal", "message": "this Mac's link identity could not be made"])
+        }
+        self.server = server
+        let events = server.events
+        Task { [weak self] in
+            for await e in events { await self?.serverEvent(e, from: server) }
+        }
+        do {
+            let port = try await server.start()
+            guard self.server === server else { return }
+            emit(["ev": "serving", "on": true, "port": .int(Int64(port))])
+        } catch {
+            guard self.server === server else { return }
+            self.server = nil
+            await server.stop()
+            emit(["ev": "serve_failed", "code": "listen_failed", "message": .string("\(error)")])
+        }
+    }
+
+    private func serveStop(quiet: Bool = false) async {
+        guard let s = server else { return }
+        server = nil
+        await s.stop()
+        for (_, c) in landings { c.resume(throwing: ReceiverError.io("this Mac stopped sharing")) }
+        landings = [:]
+        if !quiet { emit(["ev": "serving", "on": false]) }
+    }
+
+    private func serverEvent(_ e: LinkServerEvent, from source: LinkServer) {
+        guard source === server else { return }
+        switch e {
+        case .identified(let p):
+            var v: JSONValue = ["ev": "peer", "state": "connected", "role": .string(p.role)]
+            if let id = p.deviceID, Self.safeName(id) != nil { v["device"] = .string(id) }
+            if let n = p.deviceName { v["name"] = .string(n) }
+            if let m = p.model { v["model"] = .string(m) }
+            emit(v)
+        case .disconnected:
+            emit(["ev": "peer", "state": "disconnected"])
+        case .failed(let message):
+            log("serving: \(message)")
+        default:
+            break
+        }
+    }
+
+    /// A push arrived complete: the app lands it (projects with `import::land`, videos into its
+    /// downloads) and answers `received_done`, whose result goes back to the sender.
+    private func receive(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
+        let id = UUID().uuidString.lowercased()
+        var v: JSONValue = ["ev": "received", "id": .string(id), "kind": .string(kind.rawValue), "name": .string(name), "staged": .string(staged.path)]
+        if let d = sender?.deviceID, Self.safeName(d) != nil { v["device"] = .string(d) }
+        if let n = sender?.deviceName { v["device_name"] = .string(n) }
+        let timeout = config.landTimeout
+        return try await withCheckedThrowingContinuation { c in
+            landings[id] = c
+            emit(v)
+            Task {
+                try? await Task.sleep(for: timeout)
+                self.landTimedOut(id)
+            }
+        }
+    }
+
+    private func landTimedOut(_ id: String) {
+        landings.removeValue(forKey: id)?.resume(throwing: ReceiverError.io("the Mac app did not take it"))
+    }
+
+    private func receivedDone(id: String, _ cmd: JSONValue) {
+        guard let c = landings.removeValue(forKey: id) else { return log("received_done for nothing waiting") }
+        if let code = cmd["code"]?.string {
+            let message = cmd["message"]?.string ?? code
+            c.resume(throwing: code == "bad_request" ? ReceiverError.badRequest(message) : ReceiverError.io(message))
+        } else {
+            c.resume(returning: LandResult(name: cmd["name"]?.string ?? "", already: cmd["already"]?.boolValue ?? false))
+        }
+    }
+
+}
+
+/// What the pairing listener serves: nothing (pairing mode answers no project requests).
+private struct EmptyProvider: ProjectProvider {
+    func projects() async throws -> [ProjectSummary] { [] }
+    func files(of project: String) async throws -> [FileEntry] { throw ProviderError.notFound }
+    func openFile(project: String, path: String, offset: Int64) async throws -> any ProjectFileReader { throw ProviderError.notFound }
+    func poster(of project: String) async throws -> Data? { nil }
+    func markDone(project: String, rev: String) async throws {}
+}
+
+/// Hands each complete push to the app (`received`) and waits for its `received_done`.
+struct CompanionReceiver: LinkReceiver {
+    let volume: URL
+    let handler: @Sendable (PushKind, String, URL, ConnectedPeer?) async throws -> LandResult
+
+    init(volume: URL, handler: @escaping @Sendable (PushKind, String, URL, ConnectedPeer?) async throws -> LandResult) {
+        self.volume = volume
+        self.handler = handler
+    }
+
+    func land(kind: PushKind, name: String, staged: URL) async throws -> LandResult {
+        try await handler(kind, name, staged, nil)
+    }
+
+    func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await handler(kind, name, staged, sender)
+    }
+
+    func freeBytes() -> Int64? {
+        DirectoryLinkReceiver(projects: volume, exports: volume).freeBytes()
     }
 }
 

@@ -2630,3 +2630,182 @@ they are not a substitute for an M1 run.
   approval of pull request #17, so the About text still says the app has no networking code
   until then. The owner's gate D6 runs DL0 to DL15 on a signed bundle. The bundle's helper is
   arm64 only, like the rest of the macOS build.
+
+## ADR-076: Device link: every device copies with every other (Apple devices)
+
+- **Status:** Accepted (2026-12-03, at the owner's request: "If a device is paired with a
+  computer (or if 2 devices are paired or 2 computers are paired) via simple-capture, they should
+  be able to transfer between each other – device to pc, pc to device, pc to pc, and device to
+  device"; the integrator renumbers this entry if another branch takes the number first).
+  Apple devices only (iPhone, iPad, Mac); Windows and Linux keep the `{"available": false}`
+  stub. Extends docs/IOS_PLAN.md G.5 and G.6 and ADR-074/ADR-075. Replaces, for the
+  `network.server` entitlement only, Part I trap 27 ("Adding `network.server` … the Mac is a
+  client; entitlements are frozen until D9"): the owner approved adding it on 2026-12-03.
+  Provisional until ★ Gate D6.
+- **Context:** In G.5 the phone is always the TLS-PSK server and the Mac always the client;
+  pairing hands the phone's key to the Mac only, so the phone can never reach the Mac and two
+  Macs or two phones cannot pair at all (a Mac has no camera to scan a QR code). Each device
+  already keeps one long-term 32-byte link key and connects to a peer with that peer's key.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (all suites pass; new:
+  `MutualPairingTests` 10, `ServeAndEnterTests` 4, `PairingCodeTests` +4, golden bytes for the six
+  new or extended messages, the companion's pairing test now checks the Mac offers its own key):
+  a typed code pairs both ways and then each side lists the other's projects with the key it
+  was handed; a `SCPAIR1` code pairs both ways with a new client; a wrong typed code fails the
+  handshake and three failures spend the code (`pairingFailed("wrong_code")`, a later right
+  code gets `already used`); a client key or confirmation that was tampered with ends the pairing
+  (`bad_key`, nothing saved); a client refuses a `pair_ok` whose sealed key was tampered with
+  (nothing persisted); a G.5 phone answering an `SCPAIR1` code in the clear still pairs (one way)
+  but a clear key under a typed code is refused; a typed code refuses a `pair` without `epk`;
+  the companion serves a Library project (the PNG poster sent as a 480-px JPEG), a Library-root
+  video, takes a pushed video and project through `received`/`received_done` (a refusal reaches
+  the sender), stops on `serve_stop`; `pair_enter` pairs both ways with a client and the Mac then
+  lists that device with the saved key while the device lists the Mac with the handed key.
+  `cargo test --locked -p simple-capture-app link::`: the D6 loopback test goes on with
+  `link_serve`, a second `sc-companion` (another Mac) lists the Mac's Library and videos,
+  fetches a video and pushes a project (landed by `import::land` with
+  `imported_from.device_id` = the sender's id) and a video (into the downloads); no key in any
+  event. `pnpm --dir ui test` (mock: sharing, a peer connecting, a received video, entering a
+  wrong and a right code, a paired Mac). `scripts/mas-check.sh --entitlements` passes with the
+  new key required. Loopback only throughout; no test advertises or browses.
+- **Decision:**
+  - **Topology.** Every device can serve (`LinkServer`) and connect (`LinkClient`). A device that
+    shows a pairing code connects; a device that scans or types a code listens in pairing mode
+    (TXT `pair=1`), as in G.5. One pairing makes both able to connect to each other later: each
+    keeps its ONE long-term link key, hands it to the other sealed, and stores the other's in its
+    peer store; a client still connects with the server's key (identity `sc-link-1`), chosen by
+    the TXT `id`. Protocol version stays 1; every change below is an optional key or a new
+    message, so G.5 peers keep working (unknown keys are ignored; unknown `t` is
+    `unknown_type`).
+  - **Pairing codes.** `SCPAIR1` QR text stays accepted everywhere. New `SCPAIR2`: ten Crockford
+    base32 characters (`0-9A-Z` without `I L O U`; 50 bits; random from the system CSPRNG),
+    shown as `XXXXX-XXXXX`, valid 120 s and one use. Typed input ignores case, spaces and dashes
+    and reads `O` as `0`, `I`/`L` as `1`. QR text: `SCPAIR2.<10 chars>.<shower id, 8 hex>.<base64url
+    UTF-8 name>` (a typed code carries no id or name). TLS for a pairing session: `SCPAIR1` uses
+    identity `sc-pair-1` and the 32-byte secret (G.5); `SCPAIR2` uses identity `sc-pair-2` and
+    PSK = HKDF-SHA256(ikm: the 10 ASCII characters, salt: `"sc-pair-2 psk"`, info: empty, 32
+    bytes). Golden: code `7KQ4MX2D9P` → PSK
+    `c68eef8e12dec34505d76058ad5228b4e5bdc648826aa0efd750a2f74a76a36c`.
+  - **Key exchange inside the pairing session.** Each side makes an ephemeral X25519 key
+    (CryptoKit `Curve25519.KeyAgreement`). Both derive 64 bytes
+    `HKDF-SHA256(ikm: X25519 shared secret, salt: SHA-256("sc-pair-2 salt\0" ‖ code secret),
+    info: "sc-pair-2 keys\0" ‖ client device id ‖ "\0" ‖ server device id ‖ "\0" ‖ client epk ‖
+    server epk)`; the code secret is the 32-byte `SCPAIR1` secret or the 10 ASCII characters; the
+    client id is `pair.device_id` (or `mac_id` from a client without one). The first 32 bytes
+    seal: AES-256-GCM, combined form (12-byte nonce ‖ ciphertext ‖ 16-byte tag), AAD
+    `"sc-pair-2 server key"` or `"sc-pair-2 client key"`. The last 32 confirm:
+    HMAC-SHA256(key, `"sc-pair-2 confirm server\0"` or `"…client\0"` ‖ the transcript (client id
+    ‖ "\0" ‖ server id ‖ "\0" ‖ client epk ‖ server epk)), checked in constant time. An all-zero
+    shared secret is refused.
+  - **Messages** (JSON frames as in G.5; base64 is standard base64):
+
+    | Message | Change |
+    |---|---|
+    | `hello{proto,role,app,device_id?,device_name?,model?}` | `role` is `mac` (the Mac app's helper), `phone` (the iPhone and iPad app) or `peer` (any other client); the ids say who the client is. A G.5 client sends `role:"mac"` and no ids |
+    | `hello_ok{…,role?}` | the server's role; absent from G.5 servers (phones) |
+    | `pair{id,mac_id,mac_name,device_id?,device_name?,model?,role?,epk?}` | `mac_id` is the first 8 hex digits of the client's id, `mac_name` its name (G.5 names kept); `device_id` must start with `mac_id` (8 to 64 lowercase hex); `epk` is the client's 32-byte X25519 public key |
+    | `pair_ok{re,device_id,device_name,model,role?,key?,epk?,sealed?,confirm?}` | when `pair` had `epk`: `epk`, `sealed` (the server's link key) and `confirm` (server side), never `key`; without `epk` (a G.5 client with an `SCPAIR1` code): `key` in the clear as G.5 |
+    | `pair_key{id,sealed,confirm}` → `pair_key_ok{re}` | new: the client's own link key, sealed, with the client-side confirmation; only after a sealed `pair_ok`, and only when `pair` had `device_id` |
+    | `pair_done{}` | unchanged: sent after the client saved the server; the server then records the client (both ways when it got `pair_key`) |
+
+    A server listening with a typed code answers a `pair` without `epk` with
+    `error bad_request` and keeps the code. A `pair_key` whose confirmation or seal does not
+    check out gets `error bad_request` and the connection closes; nothing is saved. A client
+    refuses a `pair_ok` whose confirmation or seal does not check out, and one that sends `key`
+    in the clear under a typed code.
+  - **Spending a code.** The first `pair` spends it (G.5). With a typed code the listener also
+    gives up after 3 failed TLS handshakes (`LinkServer.Configuration.maxFailedPairingHandshakes`),
+    each being one online guess; it then reports `wrong_code`. A secret (`SCPAIR1`) code has no
+    such limit, since 256 bits cannot be guessed and other Macs' tries must not end it.
+  - **Threat model.** Passive: someone on the network records the pairing session and later
+    guesses the code offline (2^50 work against the TLS-PSK Finished message; TLS_PSK has no
+    forward secrecy, so the recorded session can then be decrypted). They see `epk`s, `sealed`
+    and `confirm`, but not the X25519 shared secret, so they learn neither long-term key. Active:
+    an attacker must complete the TLS handshake with the code's PSK while the code is live —
+    within 120 s, before the real device spends it, with at most 3 tries against the listener
+    (each 2^-50). Pretending to be a listener (advertising `pair=1`) lets the attacker capture the
+    shower's handshake for an offline guess, but by the time 2^50 guesses are done the code is
+    spent or expired; and even a MITM that knew the code would need it inside HKDF too (salt) and
+    could not read keys sealed to the honest side. Long-term keys never cross a session protected
+    only by the code. Not covered (as G.5): a device that keeps a key after being forgotten can
+    still connect while the other device serves, until that device replaces its key; there is
+    no forward secrecy for normal sessions.
+  - **Peer stores** keep `{device_id, device_name, model, key, role?}` (`role` is new and
+    optional; old files read as before, as phones). On the Mac, `peers.json` is still read and
+    written only by `sc-companion`, which now also keeps `device_id` (32 hex, starting with the
+    existing `mac_id`) and `link_key` (32 random bytes, mode 0600) in its state folder, made once.
+  - **Library API** (SCLink, for the phone app): `PairingCode` (`generate(shownBy:name:)`,
+    `parse(_:)` for both QR forms and typed text, `text`, `typed`, `form`, `psk`, `pskIdentity`,
+    `isShort`); `LinkBrowser` (unchanged, usable on iOS; `Service.id`, `.pairing`);
+    `LinkClient.Options.identity`; `LinkClient.pair(at:code:ownIdentity:ownKey:options:handshakeTimeout:persist:)`
+    (the old `pair(at:code:options:…)` pairs one way); `PairedPeer.role`/`.bothWays`;
+    `LinkServer.Mode.pairing(code:)` (`.pairing(secret:)` kept: it takes an `SCPAIR1` secret or an
+    `SCPAIR2` code's `secret`, so `.pairing(secret: code.secret)` works for either);
+    `DeviceInfo.role`; `Peer.role`; `PeerStore.removeAll()`; server events
+    `identified(ConnectedPeer)`, `pairedBothWays(Peer)`, `pairingFailed(String)` (the old
+    `paired(macID:macName:)` now means one way); `LinkReceiver.land(kind:name:staged:from:)`
+    (defaults to the old method).
+  - **`sc-companion link`** (G.6 additions). Commands: `pair_enter{code,mac_name?}` (listen
+    with a typed or QR code), `serve_start{library_root,exports_dir,staging_dir,device_name?}`,
+    `serve_stop`, `received_done{id,name?,already?,code?,message?}`. `pair_begin` now shows an
+    `SCPAIR2` code and pairs both ways. Events: `pair_code{code,expires_s}` (`XXXXX-XXXXX`)
+    replaces `pair_qr`, which had the QR module rows;
+    `pair_waiting{name,expires_s,port}`; `paired` gains `both_ways`; `pair_failed` codes
+    `bad_code`, `wrong_code`, `bad_key`, `unsupported`, `listen_failed` besides `expired`,
+    `canceled`, `internal`; `devices[]` gain `role`; `serving{on,port?}`, `serve_failed{code,message}`,
+    `peer{state:"connected"|"disconnected",role?,device?,name?,model?}`,
+    `received{id,kind,name,staged,device?,device_name?}` (the helper waits up to 240 s for
+    `received_done`, whose result or error goes back to the sender in `put_commit_ok` or
+    `error`). Test hooks: `SC_LINK_LOOPBACK=1` (also on with `SC_LINK_ENDPOINT`) serves and
+    listens for pairing on 127.0.0.1 without Bonjour; `SC_LINK_SERVE_PORT`. The Mac never lists
+    or pairs with its own service. `sc-link-fixture --pair-code CODE` listens with a typed code.
+  - **What a Mac serves:** its Library (`DirectoryProjectProvider` over the `.sc` folders in the
+    Library root, G.5 file rules; the Mac's `thumbs/poster-v1.png` is sent as a JPEG at most 480 px
+    wide) and, as exports, the videos directly in the Library folder, which is where exports land
+    by default; videos exported to other folders are not offered (the helper's inherited sandbox
+    cannot reach run-time grants, ADR-075). Chosen over a separate "Shared videos" folder (a new
+    place people would have to learn to copy into) and the export cache (holds nothing the person
+    exported). Pushes are staged in `<Library>/.sc-incoming/link-staging` (same volume, so a
+    project lands with one rename; the Library listing skips it).
+  - **Mac app.** Actions `link_serve{on}` and `link_pair_enter{code}`; `link-changed` gains
+    `sharing{on,active,port,peer,error}`, `pairing.mode` (`show` with `rows` and `code`, or
+    `enter` with `name`) and results with `op:"receive"` (`kind`, `from`, and `dir` or `path`).
+    The helper advertises only while the sheet is open and the switch is on; the switch starts
+    off at every launch and is never turned on by the app; closing the sheet stops serving. A
+    received project lands with `import::land` (origin: the sender's `device_id` from its
+    `hello`, `rev` of the staged files; "Already on this Mac" answers `already`); a received
+    video moves to `<data>/link-cache/exports/<random>/` with Save…, as a fetched one (ADR-075).
+    The pairing code shown on screen passes through Rust and the web UI by design (a person
+    reads it); it is never logged, and keys still never leave the helper. The UI says "Your
+    devices", "Pair a Device…", "Enter a Code…", "Let other devices copy with this Mac" and
+    "Connected to <name>"; the footer buttons become "Copy with Your Devices…" and "Send to
+    Another Device…" (replacing ADR-075's iPhone-only labels).
+  - **Entitlements and wording.** `com.apple.security.network.server` in
+    `app/macos/entitlements.plist` and `entitlements.appstore.plist` (owner-approved);
+    `scripts/mas-check.sh --entitlements` now requires it and `network.client`. The helper keeps
+    exactly `app-sandbox` + `inherit` (an inheriting helper may have no other keys; it gets
+    `network.server` from the app). `NSLocalNetworkUsageDescription` becomes "simple-capture uses
+    the local network only to copy recordings between your own devices." The D6.4 privacy
+    wording is unchanged.
+- **Update (2026-12-03, owner):** No QR codes anywhere. Pairing is by the typed `SCPAIR2` code
+  only: the Mac's "Pair a Device…" shows `XXXXX-XXXXX` with the countdown and nothing else, and
+  nothing generates or draws a QR code (the helper's `QRMatrix` and the sheet's QR drawing are
+  gone; `pair_qr` became `pair_code{code,expires_s}`). Parsing still accepts `SCPAIR1` and
+  `SCPAIR2` QR *text*, so a code pasted or received from an older build keeps working, and the
+  `SCPAIR1` server path stays for G.5 clients. The phone app takes the code by typing it
+  ("Enter a Code") instead of scanning.
+- **Alternatives:** A separate key per pair (more state and a key choice per connection; the
+  owner asked to keep one long-term key); a PAKE such as SPAKE2 or CPace (not in CryptoKit, so a
+  new dependency; the X25519-under-the-code design gives the same protection against offline
+  guessing of recorded sessions for this short-lived, one-use code); sending keys under the
+  code's TLS session alone (a recorded session plus 2^50 offline work would reveal both keys);
+  longer typed codes (worse to type; 50 bits with 120 s, one use and 3 tries is far beyond
+  online guessing); the showing device listening instead (would change G.5's roles for phones
+  already shipped in development); serving whenever the app runs (unprompted Local Network
+  alerts, trap 29).
+- **Consequences:** The iOS repo adopts this after `just engine-bump`: it switches on the new
+  server events (its exhaustive `switch` over `LinkServerEvent` stops compiling until it does),
+  keeps a `PeerStore` of Macs and phones with keys, shows and takes typed `SCPAIR2` codes, and runs
+  a `LinkClient` and `LinkBrowser` to reach paired devices. A G.5 phone cannot scan the new Mac's
+  code (it parses only `SCPAIR1`) until it is updated. Owner gate D6 adds DL16 to DL22; App Store
+  review notes may need to mention that the Mac app listens on the local network while sharing
+  is on.

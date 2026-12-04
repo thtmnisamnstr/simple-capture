@@ -145,6 +145,8 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
     let browses = Locked<[FakeBrowse]>([])
     let updates = Locked<(@Sendable (BrowseUpdate) -> Void)?>(nil)
     let pairAttempts = Locked<[UInt16]>([])
+    /// What each pairing offered of the Mac itself (ADR-076).
+    let pairOffers = Locked<[(identity: DeviceInfo?, key: Data?)]>([])
 
     func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle {
         updates.mutate { $0 = onUpdate }
@@ -167,15 +169,18 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
     }
 
     func pair(
-        at endpoint: LinkEndpoint, code: PairingCode, handshakeTimeout: Duration,
+        at endpoint: LinkEndpoint, code: PairingCode, ownIdentity: DeviceInfo?, ownKey: Data?, handshakeTimeout: Duration,
         persist: @escaping @Sendable (PairedPeer) async throws -> Void
     ) async throws -> PairedPeer {
         let port = Self.port(endpoint)
         pairAttempts.mutate { $0.append(port) }
+        pairOffers.mutate { $0.append((ownIdentity, ownKey)) }
         guard let p = pairing.get[port], let shown = p.scanned(), shown.secret == code.secret else {
             throw LinkClientError.transport(.connectFailed("-9820: bad MAC"))
         }
-        let peer = PairedPeer(deviceID: p.phone.hello.deviceID, deviceName: p.phone.hello.deviceName, model: p.phone.hello.model, key: p.phone.key)
+        let peer = PairedPeer(
+            deviceID: p.phone.hello.deviceID, deviceName: p.phone.hello.deviceName, model: p.phone.hello.model, key: p.phone.key,
+            role: p.phone.hello.role, bothWays: ownKey != nil)
         try await persist(peer)
         return peer
     }

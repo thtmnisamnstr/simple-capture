@@ -1,7 +1,9 @@
-//! The device link in the Mac app (docs/IOS_PLAN.md D6.2, G.5, G.6, ADR-074, ADR-075): the
-//! `link_*` app actions drive `sc-companion link`, which is spawned by `link_open` and never at
-//! launch, because its first browse can show the Local Network prompt. Other OSes answer every
-//! action with `{"available": false}`.
+//! The device link in the Mac app (docs/IOS_PLAN.md D6.2, G.5, G.6, ADR-074, ADR-075, ADR-076):
+//! the `link_*` app actions drive `sc-companion link`, which is spawned by `link_open` and never
+//! at launch, because its first browse can show the Local Network prompt. This Mac copies with
+//! every paired iPhone, iPad and Mac, and serves its own Library to them only while the sheet is
+//! open and "Let other devices copy with this Mac" is on. Other OSes answer every action with
+//! `{"available": false}`.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -10,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{arg, opt_arg};
 
-pub const ACTIONS: [&str; 12] = [
+pub const ACTIONS: [&str; 14] = [
     "link_open",
     "link_close",
     "link_pair_begin",
@@ -23,6 +25,8 @@ pub const ACTIONS: [&str; 12] = [
     "link_pull_export",
     "link_push",
     "link_save_export",
+    "link_serve",
+    "link_pair_enter",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +64,12 @@ pub enum Request {
     Cancel,
     Forget {
         device: String,
+    },
+    Serve {
+        on: bool,
+    },
+    PairEnter {
+        code: String,
     },
 }
 
@@ -153,6 +163,18 @@ pub fn parse(action: &str, args: &Value) -> Result<Request, String> {
             path: absolute(args, "path")?.ok_or("missing argument \"path\"")?,
             folder: absolute(args, "folder")?,
         },
+        "link_serve" => Request::Serve {
+            on: arg(args, "on")?,
+        },
+        "link_pair_enter" => {
+            let code: String = arg(args, "code")?;
+            let ok =
+                !code.trim().is_empty() && code.len() <= 600 && !code.chars().any(char::is_control);
+            if !ok {
+                return Err("argument \"code\": not a pairing code".into());
+            }
+            Request::PairEnter { code }
+        }
         other => return Err(format!("unknown app action {other:?}")),
     })
 }
@@ -164,6 +186,12 @@ pub fn state_dir(data: &Path) -> PathBuf {
 
 pub fn cache_dir(data: &Path) -> PathBuf {
     data.join("link-cache")
+}
+
+/// Where pushes from other devices are staged while this Mac serves (ADR-076): inside the
+/// Library's `.sc-incoming`, so landing a project is one rename and the Library listing skips it.
+pub fn push_staging(library: &Path) -> PathBuf {
+    library.join(crate::library::INCOMING).join("link-staging")
 }
 
 /// The poster `list` fetched for a phone project, served as `sc://linkposter/<device>/<id>.jpg`.
@@ -351,6 +379,11 @@ mod mac {
         transfer: Option<Transfer>,
         result: Option<Value>,
         waiters: Vec<Waiter>,
+        /// "Let other devices copy with this Mac" (off until turned on; kept until the app quits).
+        share: bool,
+        /// What the helper reported while serving: `{port, peer}`.
+        serving: Option<Value>,
+        serve_error: Option<String>,
     }
 
     pub struct Link {
@@ -416,6 +449,13 @@ mod mac {
                 "exports": st.exports,
                 "transfer": st.transfer.as_ref().map(Transfer::json),
                 "result": st.result,
+                "sharing": {
+                    "on": st.share,
+                    "active": st.serving.is_some(),
+                    "port": st.serving.as_ref().map(|s| s["port"].clone()),
+                    "peer": st.serving.as_ref().map(|s| s["peer"].clone()),
+                    "error": st.serve_error,
+                },
             })
         }
 
@@ -479,6 +519,7 @@ mod mac {
             st.browse = None;
             st.devices.clear();
             st.pairing = None;
+            st.serving = None;
             st.waiters.clear();
         }
 
@@ -498,7 +539,41 @@ mod mac {
                 }
             }
             self.ensure_helper(&mut st)?;
+            if st.share {
+                self.serve_start(&mut st)?;
+            }
             Ok(Self::snapshot(&st))
+        }
+
+        fn serve_start(&self, st: &mut State) -> Result<(), String> {
+            let library = &self.cfg.library;
+            let staging = crate::link::push_staging(library);
+            std::fs::create_dir_all(&staging)
+                .map_err(|e| format!("create {}: {e}", staging.display()))?;
+            st.serve_error = None;
+            Self::send(
+                st,
+                json!({ "cmd": "serve_start", "library_root": library, "exports_dir": library,
+                    "staging_dir": staging }),
+            )
+        }
+
+        /// The switch: serving starts now (the sheet is open) and stops with the sheet.
+        pub fn serve(&self, on: bool) -> Reply {
+            let mut st = lock(&self.state);
+            st.share = on;
+            if on {
+                self.ensure_helper(&mut st)?;
+                self.serve_start(&mut st)?;
+            } else {
+                if st.helper.is_some() {
+                    Self::send(&st, json!({ "cmd": "serve_stop" }))?;
+                }
+                st.serving = None;
+                st.serve_error = None;
+            }
+            self.changed(&st);
+            Ok(Value::Null)
         }
 
         pub fn close(&self) -> Reply {
@@ -506,6 +581,9 @@ mod mac {
             st.open = false;
             if st.pairing.take().is_some() {
                 let _ = Self::send(&st, json!({ "cmd": "pair_cancel" }));
+            }
+            if st.serving.take().is_some() || st.share {
+                let _ = Self::send(&st, json!({ "cmd": "serve_stop" }));
             }
             Self::maybe_stop(&mut st);
             self.changed(&st);
@@ -517,6 +595,15 @@ mod mac {
             self.ensure_helper(&mut st)?;
             st.pair_error = None;
             Self::send(&st, json!({ "cmd": "pair_begin" }))?;
+            Ok(Value::Null)
+        }
+
+        /// "Enter a code": this Mac listens for the device showing it. The code is not logged.
+        pub fn pair_enter(&self, code: &str) -> Reply {
+            let mut st = lock(&self.state);
+            self.ensure_helper(&mut st)?;
+            st.pair_error = None;
+            Self::send(&st, json!({ "cmd": "pair_enter", "code": code }))?;
             Ok(Value::Null)
         }
 
@@ -763,9 +850,51 @@ mod mac {
                     Self::resume_if_back(&mut st);
                     self.changed(&st);
                 }
-                "pair_qr" => {
-                    st.pairing = Some(json!({ "rows": v["rows"], "expires_s": v["expires_s"] }));
+                "pair_code" => {
+                    st.pairing = Some(
+                        json!({ "mode": "show", "code": v["code"], "expires_s": v["expires_s"] }),
+                    );
                     st.pair_error = None;
+                    self.changed(&st);
+                }
+                "pair_waiting" => {
+                    st.pairing = Some(json!({ "mode": "enter", "name": v["name"],
+                        "expires_s": v["expires_s"] }));
+                    st.pair_error = None;
+                    self.changed(&st);
+                }
+                "serving" => {
+                    st.serving = (v["on"] == true && st.share)
+                        .then(|| json!({ "port": v["port"], "peer": null }));
+                    self.changed(&st);
+                }
+                "serve_failed" => {
+                    st.serving = None;
+                    st.share = false;
+                    tracing::warn!("link serving: {}", v["code"]);
+                    st.serve_error = Some("Other devices can’t reach this Mac right now.".into());
+                    self.changed(&st);
+                }
+                "peer" => {
+                    if let Some(s) = st.serving.as_mut() {
+                        s["peer"] = if v["state"] == "connected" {
+                            json!({ "device": v["device"], "name": v["name"], "model": v["model"],
+                                "role": v["role"] })
+                        } else {
+                            Value::Null
+                        };
+                    }
+                    self.changed(&st);
+                }
+                "received" => {
+                    drop(st);
+                    let (reply, result) = self.received(&v);
+                    let mut st = lock(&self.state);
+                    if st.epoch != epoch {
+                        return;
+                    }
+                    let _ = Self::send(&st, reply);
+                    st.result = Some(result);
                     self.changed(&st);
                 }
                 "paired" => {
@@ -825,6 +954,100 @@ mod mac {
                     self.changed(&st);
                 }
                 _ => {}
+            }
+        }
+
+        /// Another device pushed something to this Mac (ADR-076): a project lands in the Library
+        /// with [`import::land`] as a pulled one does, a video goes to the downloads with a Save…
+        /// button as a fetched one does. Returns the helper's `received_done` and the sheet's
+        /// result.
+        fn received(&self, v: &Value) -> (Value, Value) {
+            let id = v["id"].clone();
+            let kind = v["kind"].as_str().unwrap_or("");
+            let name = v["name"].as_str().unwrap_or("").to_owned();
+            let staged = PathBuf::from(v["staged"].as_str().unwrap_or(""));
+            let device = v["device"].as_str().map(str::to_owned);
+            let mut result = json!({ "op": "receive", "ok": true, "kind": kind, "device": device,
+                "from": v["device_name"], "title": name });
+            let staging = crate::link::push_staging(&self.cfg.library);
+            if !staged.starts_with(&staging) || name.is_empty() {
+                result["ok"] = json!(false);
+                result["message"] = json!("not a staged push");
+                return (
+                    json!({ "cmd": "received_done", "id": id, "code": "bad_request",
+                        "message": "not a staged push" }),
+                    result,
+                );
+            }
+            let failed = |result: &mut Value, code: &str, message: &str| {
+                result["ok"] = json!(false);
+                result["code"] = json!(code);
+                result["message"] = json!(message);
+                json!({ "cmd": "received_done", "id": id, "code": code, "message": message })
+            };
+            match kind {
+                "project" => {
+                    let origin = import::Origin {
+                        device_id: device,
+                        rev: import::rev(&staged).unwrap_or_default(),
+                    };
+                    if let Ok(p) = sc_core::project::ProjectV1::load(&staged) {
+                        result["title"] = json!(p.title);
+                    }
+                    match import::land(&staged, &self.cfg.library, &origin) {
+                        Ok(dir) => {
+                            (self.cfg.emit)("library-changed", json!({}));
+                            let landed = crate::link::file_name(&dir);
+                            result["dir"] = json!(dir);
+                            (
+                                json!({ "cmd": "received_done", "id": id, "name": landed,
+                                    "already": false }),
+                                result,
+                            )
+                        }
+                        Err(e) if e == import::ALREADY_HERE => {
+                            result["already"] = json!(true);
+                            (
+                                json!({ "cmd": "received_done", "id": id, "name": name,
+                                    "already": true }),
+                                result,
+                            )
+                        }
+                        Err(e) => {
+                            tracing::warn!("link: land a received project: {e}");
+                            let reply = failed(&mut result, "bad_request", &e);
+                            (reply, result)
+                        }
+                    }
+                }
+                "export" => {
+                    let dir = self.exports_dir().join(sc_core::ids::new_id());
+                    let to = dir.join(&name);
+                    let moved = std::fs::create_dir_all(&dir).and_then(|()| {
+                        std::fs::rename(&staged, &to)
+                            .or_else(|_| std::fs::copy(&staged, &to).map(|_| ()))
+                    });
+                    match moved {
+                        Ok(()) => {
+                            result["path"] = json!(to);
+                            result["name"] = json!(name);
+                            (
+                                json!({ "cmd": "received_done", "id": id, "name": name,
+                                    "already": false }),
+                                result,
+                            )
+                        }
+                        Err(e) => {
+                            remove_dir(&dir);
+                            let reply = failed(&mut result, "io", &format!("save {name}: {e}"));
+                            (reply, result)
+                        }
+                    }
+                }
+                _ => {
+                    let reply = failed(&mut result, "bad_request", "unknown kind");
+                    (reply, result)
+                }
             }
         }
 
@@ -1039,6 +1262,8 @@ impl crate::core::Core {
             Request::Close => link.close(),
             Request::PairBegin => link.pair_begin(),
             Request::PairCancel => link.pair_cancel(),
+            Request::PairEnter { code } => link.pair_enter(&code),
+            Request::Serve { on } => link.serve(on),
             Request::Cancel => link.cancel(),
             Request::Projects { device } => link.projects(&device),
             Request::Exports { device } => link.exports(&device),
@@ -1162,9 +1387,19 @@ mod tests {
             p("link_forget", json!({ "device": DEV })),
             Ok(Request::Forget { device: DEV.into() })
         );
+        assert_eq!(
+            p("link_serve", json!({ "on": true })),
+            Ok(Request::Serve { on: true })
+        );
+        assert_eq!(
+            p("link_pair_enter", json!({ "code": "7kq4m x2d9p" })),
+            Ok(Request::PairEnter {
+                code: "7kq4m x2d9p".into()
+            })
+        );
         for a in ACTIONS {
             let full = json!({ "device": DEV, "project": "p", "export": "e.mp4", "kind": "export",
-                "path": std::env::temp_dir().join("x.mp4") });
+                "path": std::env::temp_dir().join("x.mp4"), "on": true, "code": "7KQ4M-X2D9P" });
             assert!(parse(a, &full).is_ok(), "{a}");
         }
     }
@@ -1201,6 +1436,14 @@ mod tests {
         );
         assert!(refused("link_save_export", json!({})).contains("\"path\""));
         assert!(refused("link_save_export", json!({ "path": "x.mp4" })).contains("absolute"));
+        assert!(refused("link_serve", json!({})).contains("\"on\""));
+        assert!(refused("link_serve", json!({ "on": "yes" })).contains("on"));
+        for c in ["", "   ", "ab\ncd", &"x".repeat(601)] {
+            assert!(
+                refused("link_pair_enter", json!({ "code": c })).contains("pairing code"),
+                "{c:?}"
+            );
+        }
         assert!(refused("link_bogus", json!({})).contains("unknown app action"));
     }
 
@@ -1542,10 +1785,141 @@ mod loopback {
             bytes(700_000, 1)
         );
 
+        // ADR-076: this Mac shares its Library; another Mac (a second helper, given this Mac's
+        // key the way pairing would) copies from it and sends to it.
+        std::fs::write(library.join("Shared.mp4"), bytes(200_000, 5)).expect("shared video");
+        link.serve(true).expect("serve");
+        let sharing = next(&rx, "sharing", |ev, v| {
+            ev == "link-changed" && v["sharing"]["active"] == true
+        });
+        assert_eq!(sharing["sharing"]["on"], true);
+        let port = sharing["sharing"]["port"].as_u64().expect("port");
+        let mac_key = std::fs::read(dir.join("state/link_key")).expect("this Mac's key");
+        assert_eq!(mac_key.len(), 32);
+        let mac_key_hex: String = mac_key.iter().map(|b| format!("{b:02x}")).collect();
+        let mut c = Command::new(&companion);
+        c.arg("link")
+            .arg("--state-dir")
+            .arg(dir.join("other-state"))
+            .arg("--cache-dir")
+            .arg(dir.join("other-cache"))
+            .env("SC_LINK_ENDPOINT", format!("127.0.0.1:{port}"))
+            .env("SC_LINK_KEY", &mac_key_hex);
+        let mut other = sc_helpers::JsonLines::spawn_command(c).expect("second helper");
+        let wait = |other: &sc_helpers::JsonLines, ev: &str| -> Value {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let v = other
+                    .recv_timeout(left)
+                    .unwrap_or_else(|e| panic!("second helper, waiting for {ev}: {e:?}"));
+                if v["ev"] == ev {
+                    return v;
+                }
+            }
+        };
+        other.send(&json!({ "cmd": "browse_start" })).expect("send");
+        let found = wait(&other, "devices");
+        let mac = found["devices"][0]["id"]
+            .as_str()
+            .expect("this Mac")
+            .to_owned();
+        assert_eq!(found["devices"][0]["role"], "mac", "{found}");
+        assert!(
+            mac.starts_with(
+                std::fs::read_to_string(dir.join("state/mac_id"))
+                    .expect("mac_id")
+                    .trim()
+            )
+        );
+        next(&rx, "peer", |ev, v| {
+            ev == "link-changed" && v["sharing"]["peer"]["role"] == "mac"
+        });
+
+        other
+            .send(&json!({ "cmd": "list", "device": mac }))
+            .expect("send");
+        let listed = wait(&other, "projects");
+        assert!(listed["error"].is_null(), "{listed}");
+        assert_eq!(listed["projects"][0]["id"], id, "the Library project");
+        other
+            .send(&json!({ "cmd": "exports", "device": mac }))
+            .expect("send");
+        let videos = wait(&other, "exports");
+        assert_eq!(videos["exports"], json!([videos["exports"][0]]), "{videos}");
+        assert_eq!(videos["exports"][0]["id"], "Shared.mp4");
+        let downloads = dir.join("other-downloads");
+        other
+            .send(
+                &json!({ "cmd": "pull_export", "device": mac, "export": "Shared.mp4",
+                "dest": downloads }),
+            )
+            .expect("send");
+        let fetched = wait(&other, "pull_done");
+        assert_eq!(
+            std::fs::read(fetched["path"].as_str().expect("path")).expect("fetched"),
+            bytes(200_000, 5)
+        );
+
+        let second_id = "7a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d";
+        let theirs = dir.join("Their take.sc");
+        phone_project(&theirs, second_id);
+        other
+            .send(&json!({ "cmd": "push", "device": mac, "path": theirs, "kind": "project" }))
+            .expect("send");
+        let got = next(&rx, "receive", |ev, v| {
+            ev == "link-changed" && v["result"]["op"] == "receive"
+        })["result"]
+            .clone();
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!(got["kind"], "project");
+        let arrived = PathBuf::from(got["dir"].as_str().expect("dir"));
+        assert_eq!(arrived.parent(), Some(library.as_path()));
+        let p = ProjectV1::load(&arrived).expect("received project loads");
+        assert_eq!(p.id, second_id);
+        let other_id = std::fs::read_to_string(dir.join("other-state/device_id")).expect("id");
+        assert_eq!(p.extra["imported_from"]["device_id"], other_id.trim());
+        assert_eq!(
+            std::fs::read(arrived.join("tracks/screen-000.mov")).expect("track"),
+            bytes(700_000, 1)
+        );
+        let pushed = wait(&other, "push_done");
+        assert_eq!(pushed["already"], false, "{pushed}");
+        assert_eq!(pushed["name"], json!(crate::link::file_name(&arrived)));
+
+        other
+            .send(&json!({ "cmd": "push", "device": mac, "path": clip, "kind": "export" }))
+            .expect("send");
+        let got = next(&rx, "receive video", |ev, v| {
+            ev == "link-changed"
+                && v["result"]["op"] == "receive"
+                && v["result"]["kind"] == "export"
+        })["result"]
+            .clone();
+        assert_eq!(got["ok"], true, "{got}");
+        let video = PathBuf::from(got["path"].as_str().expect("path"));
+        assert!(video.starts_with(dir.join("cache/exports")));
+        assert_eq!(std::fs::read(&video).expect("video"), bytes(300_000, 4));
+        wait(&other, "push_done");
+        let _ = other.close(Duration::from_secs(1));
+        assert!(
+            std::fs::read_dir(super::push_staging(&library))
+                .map(|d| d.count())
+                .unwrap_or(0)
+                == 0,
+            "nothing is left in staging"
+        );
+        link.serve(false).expect("stop sharing");
+        assert_eq!(link.state()["sharing"]["active"], false);
+
         let seen: Vec<(String, Value)> = rx.try_iter().collect();
         let all =
             serde_json::to_string(&seen.iter().map(|s| &s.1).collect::<Vec<_>>()).expect("json");
         assert!(!all.contains(KEY_HEX), "the link key reached an event");
+        assert!(
+            !all.contains(&mac_key_hex),
+            "this Mac's key reached an event"
+        );
         assert!(
             crate::core::lock(&names)
                 .iter()

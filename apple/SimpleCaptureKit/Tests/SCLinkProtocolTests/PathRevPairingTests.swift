@@ -135,6 +135,63 @@ final class PairingCodeTests: XCTestCase {
         XCTAssertEqual(try PairingCode.parse(code.text), code)
     }
 
+    // MARK: ADR-076 typed codes
+
+    func testTypedCodeGolden() throws {
+        let code = try PairingCode.parse("SCPAIR2.7KQ4MX2D9P.89abcdef.QWRh4oCZcyBNYWM")
+        XCTAssertEqual(code.form, .typed)
+        XCTAssertEqual(code.typed, "7KQ4M-X2D9P")
+        XCTAssertEqual(code.macID, "89abcdef")
+        XCTAssertEqual(code.macName, "Ada’s Mac")
+        XCTAssertEqual(code.secret, Data("7KQ4MX2D9P".utf8))
+        XCTAssertEqual(code.text, "SCPAIR2.7KQ4MX2D9P.89abcdef.QWRh4oCZcyBNYWM")
+        XCTAssertEqual(code.pskIdentity, "sc-pair-2")
+        XCTAssertTrue(code.isShort)
+        // HKDF-SHA256(ikm: "7KQ4MX2D9P", salt: "sc-pair-2 psk", info: ""), worked out outside Swift.
+        XCTAssertEqual(Hex.encode(code.psk), "c68eef8e12dec34505d76058ad5228b4e5bdc648826aa0efd750a2f74a76a36c")
+
+        let typed = try PairingCode.parse("7KQ4M-X2D9P")
+        XCTAssertEqual(typed.secret, code.secret)
+        XCTAssertEqual(typed.psk, code.psk)
+        XCTAssertEqual(typed.macID, "")
+        XCTAssertEqual(typed.macName, "")
+    }
+
+    func testTypedCodeIsForgivingAboutHowItIsTyped() throws {
+        let want = Data("7KQ401X2D1".utf8)
+        for text in ["7KQ401X2D1", "7kq40-1x2d1", " 7kq4o i x2dL \n", "7KQ4O‐IX2DL", "7KQ40 1X2D1"] {
+            XCTAssertEqual(try PairingCode.parse(text).secret, want, text)
+        }
+        for text in ["7KQ4MX2D9", "7KQ4MX2D9PP", "7KQ4MX2D9U", "7KQ4M.X2D9P", "SCPAIR2.7KQ4MX2D9.89abcdef.QQ", "SCPAIR2.7KQ4MX2D9P..QQ"] {
+            XCTAssertThrowsError(try PairingCode.parse(text), text)
+        }
+    }
+
+    func testGeneratedCodesAreRandomAndRoundTrip() throws {
+        var seen = Set<Data>()
+        for _ in 0..<200 {
+            let code = try PairingCode.generate(shownBy: "89ABCDEF", name: "Ada’s Mac")
+            XCTAssertEqual(code.form, .typed)
+            XCTAssertEqual(code.macID, "89abcdef")
+            XCTAssertEqual(code.secret.count, PairingCode.typedLength)
+            XCTAssertTrue(String(decoding: code.secret, as: UTF8.self).allSatisfy { PairingCode.alphabet.contains($0) })
+            XCTAssertEqual(try PairingCode.parse(code.text), code)
+            XCTAssertEqual(try PairingCode.parse(try XCTUnwrap(code.typed)).secret, code.secret)
+            seen.insert(code.secret)
+        }
+        XCTAssertEqual(seen.count, 200)
+        XCTAssertThrowsError(try PairingCode.generate(shownBy: "89abcde", name: "x"))
+    }
+
+    func testSecretCodesKeepTheirG5Keys() throws {
+        let code = try PairingCode(secret: secret, macID: "89abcdef", macName: "x")
+        XCTAssertEqual(code.form, .secret)
+        XCTAssertNil(code.typed)
+        XCTAssertEqual(code.psk, secret)
+        XCTAssertEqual(code.pskIdentity, "sc-pair-1")
+        XCTAssertFalse(code.isShort)
+    }
+
     func testBase64URL() {
         XCTAssertEqual(Base64URL.encode(Data([0xfb, 0xff])), "-_8")
         XCTAssertEqual(Base64URL.decode("-_8"), Data([0xfb, 0xff]))
