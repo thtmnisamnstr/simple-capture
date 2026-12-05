@@ -96,6 +96,7 @@ public actor LinkCompanion {
         self.emit = emit
         self.log = log
         peers = PeerStore(directory: configuration.stateDir)
+        do { try LocalDevice.prepare(stateDir: configuration.stateDir) } catch { log("state folder: \(error)") }
         remote = CompanionRemote(emit: emit, peers: peers, timeout: configuration.remoteTimeout)
     }
 

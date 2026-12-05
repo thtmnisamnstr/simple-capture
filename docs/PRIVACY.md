@@ -40,8 +40,9 @@ simple-capture saves these files on your computer, and only there:
 - **Your Devices (macOS).** In the same folder: a random identifier for this Mac, the list of
   devices you paired (their names, models and the random identifiers simple-capture made for
   them), the keys that encrypt the link with them, small poster pictures of their projects, and
-  files waiting to be sent. The keys are files that only the app can read; like the rest of the folder,
-  they are included in your Time Machine backups.
+  files waiting to be sent. The keys are files that only the app can read. The identifier, the
+  list and the keys are left out of Time Machine and other backups, so a Mac restored from a
+  backup pairs with your devices again.
 - **Diagnostics reports.** Created only when you run Diagnostics. A report lists the app's
   version, your displays, cameras and microphones, the encoders that work and the test results,
   with your home folder's name removed. It holds no recordings. It stays on your computer unless

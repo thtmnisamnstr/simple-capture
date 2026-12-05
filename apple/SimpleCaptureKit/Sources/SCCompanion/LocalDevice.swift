@@ -31,6 +31,7 @@ public enum LocalDevice {
     /// made once as for the link. Never the key.
     public static func identityLine(stateDir: URL, name: String) -> JSONValue {
         do {
+            try prepare(stateDir: stateDir)
             return ["ok": true, "device_id": .string(try deviceID(stateDir: stateDir)), "device_name": .string(name)]
         } catch {
             return ["ok": false, "code": "internal", "message": "this Mac's link identity could not be made"]
@@ -80,10 +81,21 @@ public enum LocalDevice {
         (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Makes the state folder (0700) if needed and leaves it out of Time Machine and other
+    /// backups (ADR-094): its keys belong to this Mac, and restoring them onto another one would
+    /// clone its pairings. Idempotent, so a folder made by an older build gets it on next launch.
+    public static func prepare(stateDir: URL) throws {
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var url = stateDir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
     /// Mode 0600 in a 0700 folder, replaced atomically.
     private static func write(_ data: Data, to url: URL, in dir: URL) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try prepare(stateDir: dir)
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
