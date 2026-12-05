@@ -1,9 +1,13 @@
-simple-capture is a screen recorder with a small video editor built in. Record a display, a window, an app, or a region you draw, with your camera in a corner and your mic and system audio on their own tracks. An iPhone or iPad screen and camera work as input sources too, both wired and wireless. Before you record, pick a frame shape to match where the video is going, from 16:9 down to vertical 9:16 for short-form video.
+simple-capture is a screen recorder with a small video editor built in. Record a display, a window, an app, or a region you draw, with your camera in a corner and your mic and system audio on their own tracks. An iPhone or iPad works as an input too: its screen and sound over a cable, or its camera and microphone over your local network, with a live preview of its camera while you line up the shot. Before you record, pick a frame shape to match where the video is going, from 16:9 down to vertical 9:16 for short-form video.
 
-When you stop, the editor opens. Trim and split clips, speed them up, blur anything private, and add text with outlines, shadows, and simple animations.
+Your iPhone can be a remote: start, pause, and stop the recording from it, and mark the good moments as you go. Marks show up as flags in the editor.
+
+When you stop, the editor opens. Trim and split clips, speed them up, blur anything private, and add text with outlines, shadows, and simple animations. Record more camera takes right in the editor. On macOS 26 or later, turn speech into captions, recognized on your Mac.
 
 Export to MP4, MOV, WebM, GIF, or animated WebP. There are presets for email, team chat, video sites, and vertical video, and you get a size estimate before the export starts.
 
-You don't need an account, and the app never connects to the internet. Recordings stay on your Mac.
+Pair your iPhone, iPad, or another Mac with a short code, and copy recordings and exports between them over your local network, or send them with AirDrop. Handoff picks up the project you were editing on your other device.
+
+You don't need an account, and the app never connects to the internet. Recordings stay on your devices.
 
 Open source under the MIT license. Requires macOS 14 or later on a Mac with Apple silicon.

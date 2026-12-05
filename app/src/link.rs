@@ -4476,8 +4476,17 @@ mod loopback {
         );
 
         // ADR-076: this Mac shares its Library; another Mac (a second helper, given this Mac's
-        // key the way pairing would) copies from it and sends to it.
+        // key the way pairing would) copies from it and sends to it. ADR-091: only a device
+        // paired the old way holds that key, and the Mac takes it only while one is paired.
         std::fs::write(library.join("Shared.mp4"), bytes(200_000, 5)).expect("shared video");
+        std::fs::write(
+            dir.join("state/peers.json"),
+            json!({ "v": 1, "peers": [{ "device_id": "89abcdef00112233445566778899aabb",
+                "device_name": "Other Mac", "model": "Mac14,2", "role": "mac",
+                "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }] })
+            .to_string(),
+        )
+        .expect("a device paired the old way");
         link.serve(true).expect("serve");
         let sharing = next(&rx, "sharing", |ev, v| {
             ev == "link-changed" && v["sharing"]["active"] == true

@@ -215,7 +215,7 @@ test('the Library offers the link on the Mac only, and the sheet never opens Sys
   for (const banned of ['qrPath', '<svg', '.rows', 'QR']) {
     assert.ok(!sheet.includes(banned), `no QR code in the sheet (${banned})`);
   }
-  for (const want of ['LOCAL_NETWORK_DENIED', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code', "'link-serve-progress'", 'servedText(', 'etaText(']) {
+  for (const want of ['LOCAL_NETWORK_DENIED', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code', "'link-serve-progress'", 'servedText(', 'etaText(', 'OLD_PAIRING', 'current.pair_key === false']) {
     assert.ok(sheet.includes(want), `the sheet uses ${want}`);
   }
   for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences']) {

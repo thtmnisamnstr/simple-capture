@@ -176,10 +176,10 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
         (1...UInt16(200)).first { LinkEndpoint.hostPort("127.0.0.1", $0) == e } ?? 0
     }
 
-    func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection {
+    func connect(to endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection {
         guard let phone = phones.get[Self.port(endpoint)] else { throw LinkClientError.transport(.connectFailed("refused")) }
         phone.connects.mutate { $0 += 1 }
-        guard phone.key == key else { throw LinkClientError.transport(.connectFailed("-9820: bad MAC")) }
+        guard credential == .linkKey(phone.key) else { throw LinkClientError.transport(.connectFailed("-9820: bad MAC")) }
         let now = phone.open.mutate { n in
             n += 1
             return n

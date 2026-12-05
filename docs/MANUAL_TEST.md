@@ -1064,6 +1064,10 @@ Link reliability (ADR-082). Needs: the phone paired both ways (DL1), this Mac sh
 | LR12 | iPhone or a second Mac: Copy Here a Mac project and a Mac video while Your Devices is open on the Mac | The Mac shows "<device> is copying “<title>” · …" for each in turn, with time left, and the rows go when each finishes |
 | LR13 | LR11, then turn Wi-Fi off on the phone midway | The Mac's row goes within a minute; sending again resumes and the row starts above zero |
 | LR14 | Mac: copy a project of several GB from the phone and watch the bar at the end of each large file | No pause of several seconds after the last byte of each file before the next one starts (the hash is worked out while copying); the project lands and plays |
+| LR15 | Pair the iPhone (this build) with the Mac by a code, then copy a project each way | Both copies work; the Mac's `link/peers.json` (in the app's data folder; look, do not edit) has a `key_id` for the phone (ADR-091) |
+| LR16 | LR15, then on the Mac: Your Devices → Forget the phone while the phone is connected (for example listing the Mac) | The phone's listing fails at once; Copy Here or Send on the phone to this Mac fails ("can't reach"); pairing again with a new code works |
+| LR17 | A phone paired with an earlier build (no `key_id`), then update only the Mac | Both directions keep working without pairing again |
+| LR18 | LR17, then forget that phone on the Mac (no other old-way device paired) | The phone can no longer reach the Mac; `link_key` in the Mac's link folder has changed; devices paired with this build keep working |
 
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 

@@ -43,6 +43,18 @@ final class ServeAndEnterTests: XCTestCase {
         await c.handle(line: v.line())
     }
 
+    static func items(_ v: JSONValue?) -> [JSONValue] {
+        if case .array(let a)? = v { return a }
+        return []
+    }
+
+    /// The phone was paired before pair keys (ADR-076): it holds this Mac's link key, which the
+    /// Mac then accepts (ADR-091).
+    func pairedTheOldWay() throws {
+        try PeerStore(directory: stateDir).save(
+            Peer(deviceID: Self.phone.deviceID, deviceName: "Ada’s iPhone", model: "iPhone18,1", key: Self.phoneKey, role: "phone"))
+    }
+
     static func bytes(_ n: Int, _ seed: UInt8) -> Data { Data((0..<n).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ Int(seed)) }) }
 
     static func png(width: Int, height: Int) throws -> Data {
@@ -82,6 +94,7 @@ final class ServeAndEnterTests: XCTestCase {
         let demo = Self.bytes(120_000, 9)
         try demo.write(to: library.appendingPathComponent("Demo.mp4"))
         let staging = library.appendingPathComponent(".sc-incoming/link-staging")
+        try pairedTheOldWay()
 
         let c = await companion()
         await send(c, [
@@ -216,6 +229,7 @@ final class ServeAndEnterTests: XCTestCase {
     func testSeveralConnectionsAtOnceKeepTheMacAwakeUntilTheLastCloses() async throws {
         let library = dir.appendingPathComponent("Library")
         _ = try macProject(in: library)
+        try pairedTheOldWay()
         let awake = Locked(0)
         let c = await companion { config in
             config.keepAwake = { _ in
@@ -254,6 +268,7 @@ final class ServeAndEnterTests: XCTestCase {
         await c.shutdown()
     }
 
+    /// A phone of an earlier build (no pair keys) pairs the ADR-076 way.
     func testEnteringACodePairsBothWaysAndEachSideReachesTheOther() async throws {
         let phoneRoot = dir.appendingPathComponent("phone")
         try FileManager.default.createDirectory(at: phoneRoot, withIntermediateDirectories: true)
@@ -270,7 +285,7 @@ final class ServeAndEnterTests: XCTestCase {
         XCTAssertEqual(waiting["expires_s"], 120)
         let pairPort = UInt16(try XCTUnwrap(waiting["port"]?.int))
 
-        let options = LinkClient.Options(app: "simple-capture 0.1.0", connectTimeout: .seconds(5))
+        let options = LinkClient.Options(app: "simple-capture 0.1.0", connectTimeout: .seconds(5), usesPairKeys: false)
         let mac = try await LinkClient.pair(
             at: .hostPort("127.0.0.1", pairPort), code: shown, ownIdentity: Self.phone, ownKey: Self.phoneKey, options: options
         ) { _ in }
@@ -308,6 +323,130 @@ final class ServeAndEnterTests: XCTestCase {
         for k in [Self.phoneKey, mac.key] {
             XCTAssertFalse(text.contains(Hex.encode(k)) || text.contains(k.base64EncodedString()), "a key reached an event")
         }
+    }
+
+    /// ADR-091: a phone of this build pairs with a key for the pair alone; each side reaches the
+    /// other with it and not with a link key, and forgetting the phone on the Mac ends its
+    /// connection and refuses the next.
+    func testEnteringACodeWithAPhoneOfThisBuildMakesAPairKeyAndForgettingRevokesIt() async throws {
+        let phoneRoot = dir.appendingPathComponent("phone")
+        try FileManager.default.createDirectory(at: phoneRoot, withIntermediateDirectories: true)
+        let phoneServer = LinkServer(
+            provider: DirectoryProjectProvider(root: phoneRoot), device: Self.phone,
+            configuration: .init(mode: .normal, linkKey: Self.phoneKey, port: 0, advertise: false, loopbackOnly: true))
+        let phonePort = try await phoneServer.start()
+        defer { Task { await phoneServer.stop() } }
+
+        let c = await companion(endpoint: phonePort)
+        let shown = try PairingCode.generate(shownBy: Self.phone.serviceID, name: Self.phone.deviceName)
+        await send(c, ["cmd": "pair_enter", "code": .string(try XCTUnwrap(shown.typed)), "mac_name": "Ada’s Mac"])
+        let waiting = try await out.wait("pair_waiting", timeout: .seconds(10))
+        let pairPort = UInt16(try XCTUnwrap(waiting["port"]?.int))
+        let options = LinkClient.Options(
+            app: "simple-capture 0.1.0", connectTimeout: .seconds(5), identity: Self.phone, busyRetries: [], usesPairKeys: true)
+        let mac = try await LinkClient.pair(
+            at: .hostPort("127.0.0.1", pairPort), code: shown, ownIdentity: Self.phone, ownKey: Self.phoneKey, options: options
+        ) { _ in }
+        let keyID = try XCTUnwrap(mac.keyID)
+        let macKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
+        XCTAssertNotEqual(mac.key, macKey, "the Mac's link key never crossed")
+        _ = try await out.wait("paired", timeout: .seconds(10))
+        let saved = try PeerStore(directory: stateDir).load()
+        XCTAssertEqual(saved.map(\.keyID), [keyID])
+        let listedDevices = try await out.wait("devices", timeout: .seconds(10))
+        XCTAssertEqual(Self.items(listedDevices["devices"]).last?["pair_key"], true, "the sheet need not warn about this one")
+        XCTAssertEqual(saved.first?.key, mac.key)
+
+        // The Mac reaches the phone with the pair key, the phone taking only that.
+        let pairKey = LinkPairKey(id: keyID, secret: mac.key, deviceID: mac.deviceID)
+        try await phoneServer.setKeys(pairKeys: [pairKey], acceptsLinkKey: false)
+        await send(c, ["cmd": "list", "device": .string(Self.phone.deviceID)])
+        let listed = try await out.wait("projects", timeout: .seconds(10))
+        XCTAssertNil(listed["error"], out.lines)
+
+        // The phone reaches the Mac with it, and not with the Mac's link key.
+        let library = dir.appendingPathComponent("Library")
+        _ = try macProject(in: library)
+        await send(c, [
+            "cmd": "serve_start", "library_root": .string(library.path), "exports_dir": .string(library.path),
+            "staging_dir": .string(library.appendingPathComponent(".sc-incoming/link-staging").path),
+        ])
+        let serving = try await out.wait("serving", timeout: .seconds(10))
+        let macPort = UInt16(try XCTUnwrap(serving["port"]?.int))
+        let toMac = try await LinkClient.connect(to: .hostPort("127.0.0.1", macPort), credential: .pairKey(pairKey), options: options)
+        let macList = try await toMac.list().map(\.id)
+        XCTAssertEqual(macList, ["mac1"])
+        do {
+            _ = try await LinkClient.connect(to: .hostPort("127.0.0.1", macPort), key: macKey, options: options)
+            XCTFail("no device paired the old way, so the Mac takes no link key")
+        } catch LinkClientError.transport(.connectFailed) {}
+
+        // Forget: the open connection ends and the next is refused; the link key stays (no device
+        // used it).
+        await send(c, ["cmd": "forget", "device": .string(Self.phone.deviceID)])
+        try await out.wait("devices", count: 2, timeout: .seconds(10))
+        do {
+            _ = try await toMac.list()
+            XCTFail("the forgotten phone's connection is closed")
+        } catch {}
+        do {
+            _ = try await LinkClient.connect(to: .hostPort("127.0.0.1", macPort), credential: .pairKey(pairKey), options: options)
+            XCTFail("the forgotten phone cannot connect again")
+        } catch LinkClientError.transport(.connectFailed) {}
+        XCTAssertEqual(try Data(contentsOf: stateDir.appendingPathComponent("link_key")), macKey)
+        await send(c, ["cmd": "serve_stop"])
+        await c.shutdown()
+        let text = out.lines
+        for k in [Self.phoneKey, mac.key, macKey] {
+            XCTAssertFalse(text.contains(Hex.encode(k)) || text.contains(k.base64EncodedString()), "a key reached an event")
+        }
+    }
+
+    /// ADR-091 migration: a device paired the old way keeps the link key; once the last one is
+    /// forgotten the Mac stops taking that key and makes a new one, while pair keys go on.
+    func testForgettingTheLastOldWayDeviceRetiresTheLinkKey() async throws {
+        let library = dir.appendingPathComponent("Library")
+        _ = try macProject(in: library)
+        try pairedTheOldWay()
+        let ipadKey = LinkPairKey(id: "0011223344556677", secret: Data(repeating: 5, count: 32), deviceID: "fedcba9800000000000000000000cafe")
+        try PeerStore(directory: stateDir).save(
+            Peer(deviceID: ipadKey.deviceID, deviceName: "Ada’s iPad", model: "iPad16,3", key: ipadKey.secret, role: "phone", keyID: ipadKey.id))
+        let c = await companion()
+        await send(c, [
+            "cmd": "serve_start", "library_root": .string(library.path), "exports_dir": .string(library.path),
+            "staging_dir": .string(library.appendingPathComponent(".sc-incoming/link-staging").path), "device_name": "Ada’s Mac",
+        ])
+        let serving = try await out.wait("serving", timeout: .seconds(10))
+        let port = UInt16(try XCTUnwrap(serving["port"]?.int))
+        let macKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
+        let macID = try String(contentsOf: stateDir.appendingPathComponent("device_id"), encoding: .utf8)
+        let options = LinkClient.Options(app: "simple-capture 0.1.0", connectTimeout: .seconds(5), identity: Self.phone, busyRetries: [])
+        let ipad = LinkPairKey(id: ipadKey.id, secret: ipadKey.secret, deviceID: macID)
+
+        let old = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: options)
+        _ = try await old.list()
+        var asIPad = options
+        asIPad.identity = DeviceInfo(deviceID: ipadKey.deviceID, deviceName: "Ada’s iPad", model: "iPad16,3", app: "simple-capture 0.1.0")
+        let new = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), credential: .pairKey(ipad), options: asIPad)
+        _ = try await new.list()
+
+        await send(c, ["cmd": "browse_start"])
+        let before = try await out.wait("devices", timeout: .seconds(10))
+        let flags = Self.items(before["devices"]).map { $0["pair_key"] }
+        XCTAssertEqual(flags, [false, true], "the old-way phone is marked so the sheet can say Forget may not lock it out")
+        await send(c, ["cmd": "forget", "device": .string(Self.phone.deviceID)])
+        try await out.wait("devices", count: 2, timeout: .seconds(10))
+        do {
+            _ = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: options)
+            XCTFail("the old link key is retired")
+        } catch LinkClientError.transport(.connectFailed) {}
+        XCTAssertNotEqual(try Data(contentsOf: stateDir.appendingPathComponent("link_key")), macKey, "a new link key for any later old-way pairing")
+        let still = try await new.list().map(\.id)
+        XCTAssertEqual(still, ["mac1"], "a pair key's connection stays")
+        await new.close()
+        await old.close()
+        await send(c, ["cmd": "serve_stop"])
+        await c.shutdown()
     }
 
     func testEnteringABadCodeOrCancellingSaysSo() async throws {
