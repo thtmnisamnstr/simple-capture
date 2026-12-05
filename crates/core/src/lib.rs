@@ -11,6 +11,7 @@ pub mod ids;
 pub mod image;
 pub mod journal;
 pub mod landing;
+pub mod library;
 pub mod project;
 pub mod remote_capture;
 pub mod sessionlog;

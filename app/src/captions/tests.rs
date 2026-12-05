@@ -1,6 +1,6 @@
 //! D7.3 checks with `SC_CAPTIONS_FAKE` (no microphone, model, helper or network): generate,
-//! apply, one-step undo, remove, an edited caption keeps its `caption` key, regenerate after a
-//! cut, and a project captioned on an iPhone reads as captioned here.
+//! apply, one-step undo, remove, an edited caption keeps its `caption` key and regenerate after a
+//! cut. The shared parts are tested in `sc_core::captions` and `sc_decode::speech` (ADR-090).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -170,6 +170,10 @@ fn generate_apply_undo_edit_and_remove() {
     assert_eq!(st["cached"], json!([]));
     assert_eq!(st["count"], 0);
     assert_eq!(st["captions"], Value::Null);
+    assert_eq!(
+        st["busy"], false,
+        "the Mac adds whether captions are being made"
+    );
 
     let (t, stages) = generate(dir, &p, &fake_transcript(dir));
     assert_eq!(stages, ["reading", "recognizing"]);
@@ -275,103 +279,10 @@ fn a_cut_offers_regenerate_and_the_cache_needs_no_recognizer() {
 }
 
 #[test]
-fn the_wav_is_16k_mono_16_bit_of_the_mic_in_recording_time() {
-    let tmp = Temp::new("wav");
-    let dir = &tmp.0;
-    let p = project(dir, true);
-    let path = write_wav(Arc::new(SctrkDecoder), dir, &p, TrackKind::Mic, LEN).expect("wav");
-    assert_eq!(path, dir.join("thumbs/speech-mic.wav"));
-    let b = std::fs::read(&path).expect("read");
-    assert_eq!(&b[0..4], b"RIFF");
-    assert_eq!(&b[8..12], b"WAVE");
-    assert_eq!(u16::from_le_bytes([b[20], b[21]]), 1, "integer PCM");
-    assert_eq!(u16::from_le_bytes([b[22], b[23]]), 1, "mono");
-    assert_eq!(u32::from_le_bytes([b[24], b[25], b[26], b[27]]), 16_000);
-    assert_eq!(u16::from_le_bytes([b[34], b[35]]), 16, "16-bit");
-    let data = u32::from_le_bytes([b[40], b[41], b[42], b[43]]) as usize;
-    assert_eq!(data, 3 * 16_000 * 2, "three seconds of recording time");
-    assert_eq!(b.len(), 44 + data);
-    let peak = |from_ms: usize, to_ms: usize| {
-        b[44 + from_ms * 32..44 + to_ms * 32]
-            .chunks(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
-            .max()
-            .unwrap_or(0)
-    };
-    let (loud, quiet) = (peak(600, 1_100), peak(1_300, 1_900));
-    assert!(
-        loud > quiet * 10,
-        "loud where it was recorded: {loud} vs {quiet}"
-    );
-    assert!(!dir.join("thumbs/speech-mic.wav.part").exists());
-}
-
-#[test]
-fn a_camera_take_microphone_is_not_the_recording_sound() {
-    let tmp = Temp::new("take-mic");
-    let dir = &tmp.0;
-    let mut p = project(dir, true);
-    p.recording.tracks[0].take = Some("camera-2".into());
-    assert_eq!(
-        choose_track(&p),
-        None,
-        "a take's microphone runs on its own clock"
-    );
-    let e = write_wav(Arc::new(SctrkDecoder), dir, &p, TrackKind::Mic, LEN).expect_err("no mic");
-    assert!(e.contains("no mic track"), "{e}");
-}
-
-#[test]
-fn no_sound_means_no_track() {
-    let tmp = Temp::new("silent");
-    let dir = &tmp.0;
-    let p = project(dir, false);
-    let doc = sc_player::timeline_doc(&p);
-    let st = status(dir, &p, &doc);
-    assert_eq!(st["track"], Value::Null);
-    let e = resolve_track(&p, None).expect_err("no sound");
-    assert_eq!(e, "This recording has no sound to caption.");
-    assert!(resolve_track(&p, Some("screen")).is_err());
-    let e = write_wav(Arc::new(SctrkDecoder), dir, &p, TrackKind::Mic, LEN).expect_err("no mic");
-    assert!(e.contains("no mic track"), "{e}");
-}
-
-#[test]
-fn a_project_captioned_on_an_iphone_reads_as_captioned() {
-    let tmp = Temp::new("phone");
-    let dir = &tmp.0;
-    let p = project(dir, true);
-    let mut doc = sc_player::timeline_doc(&p);
-    let mut phone = TextItem::new(100 * MS, 1_100 * MS, "Hello there, friend.");
-    let marker: sc_core::project::Extra = serde_json::from_value(json!({
-        "caption": { "v": 1, "track": "mic", "locale": "en-US",
-                     "words": [[0, 300_000_000, "Hello"]], "from_a_newer_phone": true }
-    }))
-    .expect("marker");
-    phone.extra = marker;
-    doc.text.push(phone);
-    OutputCaptions::new(TrackKind::Mic, "en-US", &doc).write(&mut doc.output);
-    let st = status(dir, &p, &doc);
-    assert_eq!(st["count"], 1);
-    assert_eq!(st["captions"]["locale"], "en-US");
-    assert_eq!(st["regenerate"], false);
-    let mut h = History::new(doc);
-    assert_eq!(remove_all(&mut h, &LIM).expect("remove").0, 1);
-}
-
-#[test]
-fn locales_and_failures() {
-    assert!(check_locale("en-US").is_ok());
-    assert!(check_locale("zh_Hant_TW").is_ok());
-    for bad in ["", "../x", "en US", "a/b"] {
-        assert!(check_locale(bad).is_err(), "{bad:?}");
-    }
+fn recognizer_failures() {
     let tmp = Temp::new("fail");
     let dir = &tmp.0;
     let p = project(dir, true);
-    let mut h = History::new(sc_player::timeline_doc(&p));
-    let e = apply_cached(&mut h, &LIM, dir, TrackKind::Mic, "fr-FR").expect_err("nothing cached");
-    assert!(e.contains("generate captions first"), "{e}");
     let rec = Recognizer::Fake(dir.join("missing.json"));
     let e = transcribe_track(
         Arc::new(SctrkDecoder),
@@ -408,13 +319,4 @@ fn locales_and_failures() {
         helper_ok(json!({"ok": false, "code": "model_not_installed"}), "en-US"),
         Err("The speech model for en-US isn't on this Mac. Download it from Apple first.".into())
     );
-}
-
-#[test]
-fn the_reveal_lands_the_last_word_when_it_is_said() {
-    let a = words_anim(2_000_000_000, 1_500_000_000, 4);
-    let d = a.in_.expect("in").duration_s;
-    assert!((d - 2.0).abs() < 1e-9, "{d}");
-    let one = words_anim(500_000_000, 0, 1);
-    assert!((one.in_.expect("in").duration_s - 0.1).abs() < 1e-9);
 }

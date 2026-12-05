@@ -61,14 +61,27 @@ pub struct VideoPick {
     pub software_kbps: Option<u32>,
 }
 
-const SOFTWARE_BPP: [f64; 3] = [0.034, 0.056, 0.1];
+/// Bits per pixel for the small, balanced and high quality tiers when an encoder takes only a
+/// bitrate (Apple's software H.264 encoder, AVAssetWriter).
+pub const SOFTWARE_BPP: [f64; 3] = [0.034, 0.056, 0.1];
+/// The share of H.264's bitrate HEVC needs for the same look.
+pub const HEVC_GAIN: f64 = 0.7;
 
-fn software_kbps(q: Quality, canvas: SizePx, fps: u32) -> u32 {
+/// The bitrate in kbps for an encoder that takes only a bitrate: a custom bitrate as given,
+/// otherwise [`SOFTWARE_BPP`] for the quality tier, times [`HEVC_GAIN`] for HEVC. At least 1.
+pub fn target_kbps(q: Quality, video: VideoCodec, canvas: SizePx, fps: u32) -> u32 {
     if let Quality::Custom { kbps: Some(k), .. } = q {
         return k;
     }
+    let gain = if video == VideoCodec::Hevc {
+        HEVC_GAIN
+    } else {
+        1.0
+    };
     let px_per_s = f64::from(canvas.w) * f64::from(canvas.h) * f64::from(fps.max(1));
-    (px_per_s * SOFTWARE_BPP[tier(q)] / 1000.0).round().max(1.0) as u32
+    (px_per_s * SOFTWARE_BPP[tier(q)] * gain / 1000.0)
+        .round()
+        .max(1.0) as u32
 }
 
 /// `Best` takes the encoder the settings name, or the VideoToolbox one when the helper lacks it
@@ -98,7 +111,7 @@ pub fn pick_video_encoder(
     let software = hw == "h264_videotoolbox" && !h264_hw_fits();
     Some(VideoPick {
         encoder: hw,
-        software_kbps: software.then(|| software_kbps(st.quality, canvas, fps)),
+        software_kbps: software.then(|| target_kbps(st.quality, st.video, canvas, fps)),
     })
 }
 
@@ -622,6 +635,49 @@ mod tests {
         assert_eq!(c.software_kbps, Some(9000));
         let a = video_args_with(&st, c, None, Path::new("o.mp4")).expect("custom");
         assert!(has(&a, ["-allow_sw", "1"]) && has(&a, ["-b:v", "9000k"]));
+    }
+
+    #[test]
+    fn the_bitrate_target_follows_the_tier_and_hevc_needs_less() {
+        let hd = SizePx { w: 1920, h: 1080 };
+        let px = 1920.0 * 1080.0 * 30.0;
+        for (q, bpp) in [
+            (Quality::Small, 0.034),
+            (Quality::Balanced, 0.056),
+            (Quality::High, 0.1),
+        ] {
+            let h264 = target_kbps(q, VideoCodec::H264, hd, 30);
+            assert_eq!(h264, (px * bpp / 1000.0_f64).round() as u32, "{q:?}");
+            assert_eq!(
+                target_kbps(q, VideoCodec::Hevc, hd, 30),
+                (px * bpp * 0.7 / 1000.0_f64).round() as u32,
+                "{q:?}"
+            );
+        }
+        assert_eq!(
+            target_kbps(Quality::Balanced, VideoCodec::H264, hd, 30),
+            3_484
+        );
+        assert_eq!(
+            target_kbps(Quality::Balanced, VideoCodec::Hevc, hd, 30),
+            2_439
+        );
+        assert_eq!(
+            target_kbps(Quality::High, VideoCodec::H264, FIVE_K, 30),
+            44_237,
+            "what the Mac's software H.264 encoder is given"
+        );
+        let custom = Quality::Custom {
+            crf: None,
+            kbps: Some(9000),
+        };
+        assert_eq!(
+            target_kbps(custom, VideoCodec::Hevc, hd, 30),
+            9000,
+            "as given"
+        );
+        let tiny = SizePx { w: 2, h: 2 };
+        assert_eq!(target_kbps(Quality::Small, VideoCodec::H264, tiny, 0), 1);
     }
 
     #[test]

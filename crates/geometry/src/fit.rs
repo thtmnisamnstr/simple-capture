@@ -246,3 +246,16 @@ pub fn small_content(canvas: SizePx, content: SizePx) -> bool {
     let dst = contain_fit(canvas, content);
     u64::from(dst.w) * 4 < u64::from(canvas.w) || u64::from(dst.h) * 4 < u64::from(canvas.h)
 }
+
+/// The largest even-sized `ratio` rectangle inside `inner` (a preview's frame in its window), at
+/// least 2×2.
+pub fn even_fit(ratio: Ratio, inner: SizePx) -> SizePx {
+    let r = ratio.as_f64();
+    let (w, h) = (f64::from(inner.w), f64::from(inner.h));
+    let (fw, fh) = if w / h > r { (h * r, h) } else { (w, w / r) };
+    let even_cap = |v: u32| (v & !1).max(2);
+    SizePx {
+        w: even_round(fw).min(even_cap(inner.w)),
+        h: even_round(fh).min(even_cap(inner.h)),
+    }
+}

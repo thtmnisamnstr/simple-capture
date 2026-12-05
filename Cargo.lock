@@ -4116,6 +4116,7 @@ version = "0.1.1"
 dependencies = [
  "simple-capture-core",
  "simple-capture-geometry",
+ "simple-capture-helpers",
  "simple-capture-platform",
  "tracing",
 ]
