@@ -68,6 +68,22 @@ final class PeerStoreTests: XCTestCase {
         XCTAssertEqual(keys.pairKeys, [pairKey])
     }
 
+    func testANewNameOrModelIsKeptAndAnEmptyOneIsNot() throws {
+        let dir = try Fixture.tempDir("sclink-peers")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PeerStore(directory: dir)
+        let a = Peer(deviceID: "aaaa1111bbbb", deviceName: "iPhone", model: "iPhone15,2", key: Data(repeating: 1, count: 32), keyID: "0011223344556677")
+        try store.save(a)
+        XCTAssertFalse(try store.update(deviceID: a.deviceID, name: nil, model: ""), "an older device sends no name")
+        XCTAssertFalse(try store.update(deviceID: a.deviceID, name: "iPhone", model: "iPhone15,2"))
+        XCTAssertTrue(try store.update(deviceID: a.deviceID, name: " Ada’s iPhone ", model: nil))
+        var b = a
+        b.deviceName = "Ada’s iPhone"
+        XCTAssertEqual(try store.load(), [b], "key, key id and model stay")
+        XCTAssertFalse(try store.update(deviceID: "cccc2222dddd", name: "Stranger", model: "Mac14,2"))
+        XCTAssertEqual(try store.load(), [b], "an unknown device is not added")
+    }
+
     func testEndpointParse() {
         XCTAssertEqual(LinkEndpoint.parse("127.0.0.1:5000"), .hostPort("127.0.0.1", 5000))
         XCTAssertEqual(LinkEndpoint.parse("[::1]:80"), .hostPort("::1", 80))

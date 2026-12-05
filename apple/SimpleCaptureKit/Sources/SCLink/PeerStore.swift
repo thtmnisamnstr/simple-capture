@@ -71,6 +71,23 @@ public struct PeerStore: Sendable {
         try write(peers)
     }
 
+    /// A paired device said who it is now (its `hello` or `hello_ok`): keeps its new name and
+    /// model, so a renamed phone shows its new name without pairing again. Empty values (an
+    /// older device sends none) keep what is stored. Returns whether anything changed; an
+    /// unknown device is not added.
+    @discardableResult
+    public func update(deviceID: String, name: String?, model: String?) throws -> Bool {
+        var peers = try load()
+        guard let i = peers.firstIndex(where: { $0.deviceID == deviceID }) else { return false }
+        var p = peers[i]
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { p.deviceName = String(name.prefix(256)) }
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty { p.model = String(model.prefix(64)) }
+        guard p != peers[i] else { return false }
+        peers[i] = p
+        try write(peers)
+        return true
+    }
+
     /// Returns whether a peer was removed.
     @discardableResult
     public func remove(deviceID: String) throws -> Bool {

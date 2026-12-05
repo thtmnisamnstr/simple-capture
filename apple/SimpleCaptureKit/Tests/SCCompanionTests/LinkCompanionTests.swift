@@ -72,6 +72,27 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(out.all.first, ["ev": "ready", "v": 1])
     }
 
+    /// A phone renamed since pairing (iOS ADR-081) gives its new name in `hello_ok`: the Mac
+    /// keeps it and lists the device under it at once, without pairing again.
+    func testARenamedPhoneIsListedUnderItsNewName() async throws {
+        let phone = try pairedPhone(port: 10)
+        let store = PeerStore(directory: stateDir)
+        try store.save(Peer(deviceID: phone.hello.deviceID, deviceName: "iPhone", model: "iPhone15,2", key: phone.key))
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        transport.send(.state(.ready))
+        announce(phone, port: 10)
+        await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
+        _ = try await out.wait("projects")
+        XCTAssertEqual(try store.load().map(\.deviceName), ["Test iPhone"])
+        XCTAssertEqual(try store.load().map(\.model), ["iPhone18,1"])
+        XCTAssertEqual(try store.load().map(\.key), [phone.key], "only the name and model change")
+        let listed = out.named("devices").last
+        XCTAssertEqual(listed?["devices"], [
+            ["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true, "pair_key": false]
+        ])
+    }
+
     func testBrowseReportsStateAndPairedDevicesOnline() async throws {
         let phone = try pairedPhone(port: 10)
         let c = await companion()
