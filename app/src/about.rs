@@ -83,7 +83,7 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
     let mut out = vec![Entry {
         title: "simple-capture",
         license: "MIT",
-        note: "This app. It has no networking code: nothing you record leaves this computer.",
+        note: "This app. It never connects to the internet: what you record leaves this computer only when you copy or share it.",
         files: [app_license].into_iter().filter(|p| p.is_file()).collect(),
         source: false,
     }];

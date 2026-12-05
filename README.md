@@ -1,8 +1,9 @@
 # simple-capture
 
 A desktop screen recorder for macOS, Windows and Linux: record the screen, your camera and
-sound, edit, add text, and export. No account, and it makes no network connections: what you
-record stays on your computer.
+sound, edit, add text, and export. No account, and it never connects to the internet: what you
+record stays on your computer, and on a Mac goes to your own iPhone, iPad or other Mac over your
+local network only when you copy it there.
 
 ## What it does
 
@@ -85,11 +86,18 @@ cross-built with mingw-w64), then `scripts/stage-helpers.sh`.
 
 ## Privacy
 
-simple-capture makes no network connections: there is no networking code in the app, and the
-bundled FFmpeg is built with networking disabled. The Mac app holds the sandbox's
-outgoing-network entitlement only because macOS's web view, which draws the app's windows, needs
-it. Recordings, settings and self-test reports stay in your Movies/Videos folder and the app's
-data folder (on macOS, its sandbox container). The full privacy policy is in
+simple-capture never connects to the internet: no account, no analytics, no crash reporting and
+no update checks, and the bundled FFmpeg is built with networking disabled. On Windows and Linux
+the app never opens a network connection. On macOS the only networking code is the device link
+in the bundled `sc-companion` helper: a direct, encrypted connection on your local network to
+the iPhones, iPads and Macs you paired with a one-time code, for copying projects and videos
+either way, the phone as a remote, and the phone as a camera or microphone for a Mac recording.
+For it the Mac app holds the sandbox's outgoing- and incoming-network entitlements (the outgoing
+one is also needed by macOS's web view, which draws the app's windows), and macOS asks once for
+Local Network access. Handoff, AirDrop and the share sheet are Apple's own services, and
+captions are recognized on your Mac. Recordings, settings and self-test reports stay in your
+Movies/Videos folder and the app's data folder (on macOS, its sandbox container). The full
+privacy policy, which also covers simple-capture for iPhone and iPad, is in
 [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Licenses
