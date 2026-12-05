@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, NS, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -105,4 +105,40 @@ test('; and \' jump to the marker before and after the playhead', () => {
   assert.equal(markerJump(markers, 3 * NS, -1, eps), 2 * NS);
   assert.equal(markerJump(markers, 2 * NS, -1, eps), null);
   assert.equal(markerJump([], 3 * NS, 1, eps), null);
+});
+
+test('blur boxes: added, drawn and listed as on the phone', () => {
+  const b = newRedaction('a', 2 * NS, 10 * NS);
+  assert.deepEqual(b.rect_norm, BLUR_DEFAULT_RECT);
+  assert.deepEqual([b.start_rec_ns, b.end_rec_ns, b.style], [2 * NS, 5 * NS, 'pixelate']);
+  const drawnBox = newRedaction('d', 9.95 * NS, 10 * NS, { x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
+  assert.deepEqual(drawnBox.rect_norm, { x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
+  assert.deepEqual([drawnBox.start_rec_ns, drawnBox.end_rec_ns], [9.9 * NS, 10 * NS]);
+  b.rect_norm.x = 0.9;
+  assert.equal(BLUR_DEFAULT_RECT.x, 0.35, 'a new box never shares the default rect');
+
+  const near = (r: { x: number; y: number; w: number; h: number } | null) => r && Object.values(r).map((v) => Math.round(v * 1000) / 1000);
+  assert.deepEqual(near(drawnRect({ x: 0.6, y: 0.7 }, { x: 0.2, y: 0.1 })), [0.2, 0.1, 0.4, 0.6], 'any direction');
+  assert.deepEqual(near(drawnRect({ x: -0.3, y: 0.5 }, { x: 0.5, y: 1.4 })), [0, 0.5, 0.5, 0.5], 'clamped to the picture');
+  assert.equal(drawnRect({ x: 0.5, y: 0.5 }, { x: 0.51, y: 0.9 }), null, 'too narrow');
+  assert.equal(drawnRect({ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }), null, 'a click is not a box');
+  assert.ok(drawnRect({ x: 0.5, y: 0.5 }, { x: 0.52, y: 0.52 }));
+
+  assert.equal(blurLabel('pixelate'), 'Blur box');
+  assert.equal(blurLabel('black'), 'Black box');
+
+  const clips = [clip(0, 4), clip(10, 14, 2, 1)];
+  const late = { ...newRedaction('late', 11 * NS, 14 * NS), style: 'black' as const };
+  const gone = newRedaction('gone', 6 * NS, 8 * NS);
+  assert.deepEqual(firstSpan(clips, late), [4.5 * NS, 6 * NS]);
+  assert.equal(firstSpan(clips, gone), null);
+  const rows = blurRows(clips, [late, gone, newRedaction('first', NS, 4 * NS)]);
+  assert.deepEqual(
+    rows.map((r) => [r.box.id, r.label, r.at]),
+    [
+      ['first', 'Blur box', NS],
+      ['gone', 'Blur box', null],
+      ['late', 'Black box', 4.5 * NS],
+    ],
+  );
 });
