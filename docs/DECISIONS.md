@@ -2184,6 +2184,109 @@ they are not a substitute for an M1 run.
   library and arrive with D4.3/D7.2's helper work. A real run on a `say`-generated WAV is still
   owed by hand, after the D3 spike's P5 shows no permission prompt appears.
 
+## ADR-064: Device link: phone listens, Mac pulls, QR-bootstrapped TLS-PSK
+
+- **Status:** Accepted as the plan's starting point (2026-12-02, docs/IOS_PLAN.md D2.1); the
+  wording waits for the owner's ★ Gate D2. Written after the fact: the number was kept free for
+  pull request #17 while later entries were merged. The topology and the pairing below have since
+  been extended or replaced: ADR-074 (the Mac pushes projects and videos and fetches the phone's
+  videos), ADR-076 (every Apple device serves and connects, pairing hands keys both ways, the Mac
+  gets `network.server`; its 2026-12-03 update drops QR codes for a typed `SCPAIR2` code),
+  ADR-078 (pairing code sent with AirDrop), ADR-081 (the Mac serves from launch unless the person
+  turns sharing off), ADR-082 (several connections, reliability), ADR-085 (the phone as a
+  remote), ADR-086 and ADR-088 (the phone as a microphone or camera for a Mac recording, with a
+  low-rate preview picture) and ADR-091 (progress on both sides). What stays from this entry: one
+  `_simplecapture._tcp` Bonjour service on the local network, TLS-PSK with a per-device link key,
+  length-prefixed JSON and data frames, resumable copies checked by SHA-256, and landing through
+  `.sc-incoming` without overwriting.
+- **Context:** The Mac app should pull projects from the phone on demand (decision 8 of the plan)
+  without a cloud service, an account or a new Mac entitlement. iOS suspends background apps, and
+  the Mac already holds the outgoing-network entitlement.
+- **Decision (as planned):** The phone runs an `NWListener` and advertises `_simplecapture._tcp`
+  only while the app is in the foreground and "Copy to Mac" is on; the Mac runs an `NWBrowser`
+  and one `NWConnection` only while its copy sheet is open or a pull runs (`includePeerToPeer` on
+  both). TLS 1.2 with `TLS_PSK_WITH_AES_128_GCM_SHA256`: identity `sc-link-1` with the phone's
+  random 32-byte link key, or `sc-pair-1` with a one-use 120-second secret that the Mac shows as
+  a QR code (`SCPAIR1.<secret>.<mac id>.<mac name>`). Length-prefixed JSON and data frames, one
+  request in flight, resumable `get` with a SHA-256 per file and a `rev` per project
+  (IOS_PLAN.md G.5; wire details in ADR-061). Projects land through `.sc-incoming/<id>.part/` and
+  are never overwritten.
+- **Alternatives:** The Mac listening (a new entitlement and an inbound surface; adopted later by
+  ADR-076 so phones and other Macs can reach a Mac); MultipeerConnectivity (no resume); HTTP (a
+  server on the phone and an HTTP client on the Mac, which the policy forbids); a typed pairing
+  code (brute-forceable offline; adopted later by ADR-076 with a 50-bit code, a limit of three
+  failed handshakes and a sealed X25519 key exchange inside the session).
+- **Consequences:** No forward secrecy for the link-key sessions: a captured session can be
+  decrypted by someone who later learns that link key (ADR-076's pairing session adds an X25519
+  exchange, the copies after it do not). Forgetting a device deletes its key here; a device that
+  keeps a key after being forgotten can still connect while the other one serves, until it is
+  given a new key (ADR-076's threat model). Over a USB cable the link is expected to work through
+  the same Bonjour route, but this is not promised.
+
+## ADR-065: Swift lives in a bundled helper, sc-companion
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D2.1; the D3 spike confirmed it, ADR-071).
+  Written after the fact (see ADR-064's status). Since ADR-081 the app starts the helper at launch
+  while "Keep sharing while simple-capture is open" is on (the default), not only when the copy
+  sheet opens or captions are generated.
+- **Context:** The device link (Network.framework) and on-device captions (SpeechAnalyzer) are
+  Swift-only APIs. The Rust app must keep zero networking symbols, and a Swift crash must not take
+  down a recording.
+- **Decision:** `apple/SimpleCaptureKit` builds a bare executable `sc-companion` that the Tauri app
+  bundles next to the FFmpeg helpers. It speaks one JSON object per line over stdin/stdout
+  (IOS_PLAN.md G.6, extended by ADR-072 to ADR-091) and exits within a second of stdin closing.
+  Link keys and `peers.json` never pass through Rust. Its entitlements are exactly `app-sandbox`
+  and `inherit`.
+- **Alternatives:** Linking Swift into the Tauri binary (`swift-rs`); Network.framework through
+  objc2 from Rust.
+- **Consequences:** The planned fallback (the same package as a static library with three
+  `@_cdecl` functions) was not needed (ADR-071). Every networking symbol of the Mac app is in this
+  helper; `scripts/ci/netcheck.sh` keeps it that way.
+
+## ADR-066: "Never connects to the internet" replaces "no networking code"
+
+- **Status:** Proposed (2026-12-02, docs/IOS_PLAN.md D2.1); waits for the owner's ★ Gate D2.
+  Written after the fact (see ADR-064's status) and brought up to date on 2026-12-04 with what
+  the apps do now. Replaces SPEC.md's "100% local" non-negotiable and its "No networking code
+  anywhere" definition-of-done line.
+- **Context:** The privacy promise was "no networking code". The device link needs networking
+  code on the local network, while the promise users care about is that their recordings never go
+  to a server. Since D2.1 was written the link has grown: every Apple device pairs with every other
+  and copies projects and exported videos both ways (ADR-074, ADR-076), the Mac shares from launch
+  unless turned off (ADR-081), the phone can be a remote for the Mac's recorder (ADR-085) and a
+  microphone or camera for a Mac recording with a low-rate preview picture (ADR-086, ADR-088).
+  Handoff (ADR-081) and AirDrop and the share sheet (ADR-077) use Apple's own system services, and
+  macOS may download a speech model from Apple when the person asks for it (ADR-063).
+- **Decision:** The promise is "the app never connects to the internet". The only networking
+  code is the device link in `apple/SimpleCaptureKit/Sources/SCLink` (the Mac app reaches it
+  through `sc-companion`): local network only, encrypted, and only with devices the person paired.
+  Windows and Linux builds contain none. Things the system does on the person's request are
+  described as Apple's, not the app's: AirDrop and the share sheet, Handoff, and the speech-model
+  download. iCloud Drive (D9) is not built, so no text mentions it until it is; when it is, it is
+  off by default and described where it exists. `scripts/ci/netcheck.sh` enforces where
+  networking APIs may appear and forbids URL loading everywhere. User-facing texts change with
+  D6.4, not here.
+- **Alternatives:** Keeping "no network connections" and treating the link as an exception (it is
+  not true once a Mac serves at launch); listing every Bonjour and TLS detail in the promise (the
+  ADRs and PRIVACY.md carry them).
+- **Consequences:** The SPEC's non-negotiable and definition-of-done lines change (this pull
+  request). README, PRIVACY.md, the About text and the App Review notes say the same sentence
+  (D6.4).
+
+## ADR-067: Phone projects use existing source kinds; unreadable projects stay visible
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D2.1). Written after the fact (see ADR-064's
+  status); the second half was built in D5.1 and is recorded in detail in ADR-068.
+- **Context:** `ProjectV1::load` fails on an unknown enum variant, so a phone project with a new
+  source kind would vanish from older Mac versions' Library.
+- **Decision:** Phone projects are ordinary version-1 projects with existing `SourceDescriptor`
+  variants (`Camera`, `Display`), existing container and codec strings, and provenance in `extra`
+  (`recording.ios`, top-level `imported_from`). The Mac Library keeps a `.sc` folder that fails to
+  load visible, greyed out, with Show and Move to Trash (D5.1), instead of dropping it.
+- **Consequences:** A phone project made today loads in desktop 0.1.0 unchanged; the iOS repo's
+  `assemble.rs` and its tests guard the shapes, and `crates/core/tests/phone_fixture.rs` (D5.3)
+  loads a phone-made fixture.
+
 ## ADR-068: Unreadable projects stay in the Library
 
 - **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.1).
