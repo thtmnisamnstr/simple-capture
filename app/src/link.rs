@@ -370,6 +370,52 @@ pub fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// What Your Devices calls an item another device copies with this Mac (ADR-091). `dir` is
+/// `receiving` (a push: `name` is the folder or file name it sent) or `sending` (a copy from this
+/// Mac: `name` is the project id, or the video's file name).
+pub fn served_title(library: &Path, dir: &str, kind: &str, name: &str) -> String {
+    if kind != "project" {
+        return name.to_owned();
+    }
+    if dir == "sending" {
+        let found = std::fs::read_dir(library)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| sc_core::folder::is_project_dir(p))
+            .find_map(|p| {
+                let project = sc_core::project::ProjectV1::load(&p).ok()?;
+                (project.id == name).then(|| {
+                    Some(project.title.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| folder_title(&file_name(&p)))
+                })
+            });
+        return found.unwrap_or_else(|| name.to_owned());
+    }
+    folder_title(name)
+}
+
+/// A project folder's name as people read it: `2026-12-01 09.30.00 Walk.sc` reads "Walk" (the
+/// phone app's rule), any other folder loses only `.sc`.
+fn folder_title(folder: &str) -> String {
+    let stem = folder.strip_suffix(".sc").unwrap_or(folder);
+    let b = stem.as_bytes();
+    let dated = b.len() > 20
+        && b[..20].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 | 19 => *c == b' ',
+            13 | 16 => *c == b'.',
+            _ => c.is_ascii_digit(),
+        });
+    if dated {
+        stem[20..].to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::{CaptureEvent, CaptureSpec, Link, LinkConfig, PendingCapture};
 
@@ -791,6 +837,9 @@ mod mac {
         pictures: BTreeMap<String, crate::phone_cam::PhonePicture>,
         /// Why a phone has no picture now (`not_ready`, `unsupported`, `offline`).
         picture_none: BTreeMap<String, String>,
+        /// What other devices copy with this Mac's server now (ADR-091), by the helper's id:
+        /// `{id, dir, kind, title, device, from, done_bytes, total_bytes}`.
+        served: BTreeMap<String, Value>,
     }
 
     pub struct Link {
@@ -878,6 +927,7 @@ mod mac {
                     "keep": st.keep,
                     "remote": st.remote,
                     "remote_connected": st.remote_peer,
+                    "transfers": st.served.values().cloned().collect::<Vec<_>>(),
                 },
             })
         }
@@ -951,6 +1001,7 @@ mod mac {
             st.listed = false;
             st.pairing = None;
             st.serving = None;
+            st.served.clear();
             st.remote_peer = false;
             st.waiters.clear();
             st.phones.clear();
@@ -1122,6 +1173,7 @@ mod mac {
                     Self::send(&st, json!({ "cmd": "serve_stop" }))?;
                 }
                 st.serving = None;
+                st.served.clear();
                 st.serve_error = None;
             }
             self.changed(&st);
@@ -2246,7 +2298,49 @@ mod mac {
                 "serving" => {
                     st.serving = (v["on"] == true && st.share)
                         .then(|| json!({ "port": v["port"], "peer": null }));
+                    if st.serving.is_none() {
+                        st.served.clear();
+                    }
                     self.changed(&st);
+                }
+                "serve_progress" => {
+                    let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) else {
+                        return;
+                    };
+                    let fresh = !st.served.contains_key(id);
+                    if fresh {
+                        let dir = v["dir"].as_str().unwrap_or("receiving");
+                        let kind = v["kind"].as_str().unwrap_or("project");
+                        let title = crate::link::served_title(
+                            &self.cfg.library,
+                            dir,
+                            kind,
+                            v["name"].as_str().unwrap_or(""),
+                        );
+                        st.served.insert(
+                            id.to_owned(),
+                            json!({ "id": id, "dir": dir, "kind": kind, "title": title,
+                                "device": v["device"], "from": v["device_name"] }),
+                        );
+                    }
+                    let Some(t) = st.served.get_mut(id) else {
+                        return;
+                    };
+                    t["done_bytes"] = v["done_bytes"].clone();
+                    t["total_bytes"] = v["total_bytes"].clone();
+                    let mut p = t.clone();
+                    p["bps"] = v["bps"].clone();
+                    (self.cfg.emit)("link-serve-progress", p);
+                    if fresh {
+                        self.changed(&st);
+                    }
+                }
+                "serve_ended" => {
+                    if let Some(id) = v["id"].as_str()
+                        && st.served.remove(id).is_some()
+                    {
+                        self.changed(&st);
+                    }
                 }
                 "serve_failed" => {
                     st.serving = None;
@@ -3293,6 +3387,132 @@ mod mac {
         }
     }
 
+    /// ADR-091: what other devices copy with this Mac shows in Your Devices with its bytes.
+    #[cfg(test)]
+    mod served {
+        use super::*;
+
+        struct Lib(PathBuf);
+        impl Drop for Lib {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+        fn link() -> (Arc<Link>, Seen, Lib) {
+            let lib =
+                Lib(std::env::temp_dir().join(format!("sc-served-{}", sc_core::ids::new_id())));
+            let seen: Seen = Arc::default();
+            let into = seen.clone();
+            let link = Link::new(LinkConfig {
+                library: lib.0.join("Library"),
+                state_dir: lib.0.join("state"),
+                cache_dir: lib.0.join("cache"),
+                helper: Box::new(|| Err("no helper in this test".into())),
+                emit: Box::new(move |ev, v| lock(&into).push((ev.to_owned(), v))),
+                free_bytes: Box::new(|_| None),
+                prefs: lib.0.join("prefs.json"),
+                remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+                remote_state: Box::new(|| json!({ "phase": "idle" })),
+                merge: Box::new(|_, _, _| Err("no merge in this test".into())),
+                editing: Box::new(|_| false),
+            });
+            let (tx, _rx) = mpsc::channel();
+            let mut st = lock(&link.state);
+            st.helper = Some(tx);
+            st.share = true;
+            drop(st);
+            link.on_event(0, json!({ "ev": "serving", "on": true, "port": 4000 }));
+            (link, seen, lib)
+        }
+
+        fn named(seen: &Seen, ev: &str) -> Vec<Value> {
+            lock(seen)
+                .iter()
+                .filter(|(e, _)| e == ev)
+                .map(|(_, v)| v.clone())
+                .collect()
+        }
+
+        #[test]
+        fn a_push_from_another_device_shows_its_bytes_and_pace_until_it_ends() {
+            let (link, seen, _lib) = link();
+            let progress = |done: u64, bps: u64| {
+                json!({ "ev": "serve_progress", "id": "push:0123", "dir": "receiving",
+                    "kind": "project", "name": "2026-12-01 09.30.00 Walk.sc",
+                    "device": "0123abcd", "device_name": "Ada’s iPhone",
+                    "done_bytes": done, "total_bytes": 1000, "bps": bps })
+            };
+            link.on_event(0, progress(0, 0));
+            let t = &link.state()["sharing"]["transfers"];
+            assert_eq!(t.as_array().map(Vec::len), Some(1));
+            assert_eq!(t[0]["title"], "Walk");
+            assert_eq!(t[0]["from"], "Ada’s iPhone");
+            assert_eq!(t[0]["dir"], "receiving");
+            let changes = named(&seen, "link-changed").len();
+
+            link.on_event(0, progress(400, 2000));
+            let p = named(&seen, "link-serve-progress");
+            assert_eq!(p.len(), 2);
+            assert_eq!(p[1]["done_bytes"], 400);
+            assert_eq!(p[1]["total_bytes"], 1000);
+            assert_eq!(p[1]["bps"], 2000);
+            assert_eq!(p[1]["title"], "Walk");
+            assert_eq!(
+                named(&seen, "link-changed").len(),
+                changes,
+                "bytes go out on their own event"
+            );
+            assert_eq!(link.state()["sharing"]["transfers"][0]["done_bytes"], 400);
+
+            link.on_event(
+                0,
+                json!({ "ev": "serve_ended", "id": "push:0123", "completed": true }),
+            );
+            assert_eq!(link.state()["sharing"]["transfers"], json!([]));
+            assert_eq!(named(&seen, "link-changed").len(), changes + 1);
+        }
+
+        #[test]
+        fn a_copy_from_this_mac_is_named_by_its_library_title_and_stopping_clears_it() {
+            let (link, _seen, lib) = link();
+            let dir = lib.0.join("Library/2026-12-03 10.00.00 Mac take.sc");
+            let p = sc_core::project::ProjectV1::new_recording(
+                "mac1".into(),
+                "Mac take".into(),
+                "2026-12-03T10:00:00Z".into(),
+                "0.1.0".into(),
+                sc_core::time::ClockKind::MachHost,
+            );
+            std::fs::create_dir_all(&dir).expect("dir");
+            p.save(&dir).expect("project");
+            link.on_event(
+                0,
+                json!({ "ev": "serve_progress", "id": "project:mac1", "dir": "sending",
+                    "kind": "project", "name": "mac1", "done_bytes": 5, "total_bytes": 10,
+                    "bps": 0 }),
+            );
+            link.on_event(
+                0,
+                json!({ "ev": "serve_progress", "id": "export:Demo.mp4", "dir": "sending",
+                    "kind": "export", "name": "Demo.mp4", "done_bytes": 0, "total_bytes": 10,
+                    "bps": 0 }),
+            );
+            let t = link.state()["sharing"]["transfers"].clone();
+            let titles: Vec<&str> = t
+                .as_array()
+                .expect("list")
+                .iter()
+                .filter_map(|x| x["title"].as_str())
+                .collect();
+            assert_eq!(titles, ["Demo.mp4", "Mac take"]);
+            link.on_event(0, json!({ "ev": "serving", "on": false }));
+            assert_eq!(link.state()["sharing"]["transfers"], json!([]));
+        }
+    }
+
     /// ADR-082: a paused copy is tried again while its device is listed online.
     #[cfg(test)]
     mod paused {
@@ -3622,6 +3842,28 @@ impl crate::core::Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn served_items_read_as_people_name_them() {
+        let none = std::env::temp_dir().join(format!("sc-none-{}", sc_core::ids::new_id()));
+        assert_eq!(
+            served_title(&none, "receiving", "project", "2026-12-01 09.30.00 Walk.sc"),
+            "Walk"
+        );
+        assert_eq!(
+            served_title(&none, "receiving", "project", "Take 2.sc"),
+            "Take 2"
+        );
+        assert_eq!(
+            served_title(&none, "receiving", "export", "Clip.mov"),
+            "Clip.mov"
+        );
+        assert_eq!(
+            served_title(&none, "sending", "project", "unknown-id"),
+            "unknown-id",
+            "a project this Mac cannot find keeps its id"
+        );
+    }
 
     fn p(action: &str, args: Value) -> Result<Request, String> {
         parse(action, &args)

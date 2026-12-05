@@ -3880,3 +3880,114 @@ they are not a substitute for an M1 run.
   The bubble of a recording without the phone disappears at Record (not only at the start), and
   the phone's bubble returns when the recording ends or the start is cancelled. The editor's
   stand-in reads the same as the Preview window's placeholder.
+
+## ADR-091: Device link: progress on both sides, hashing while copying, link keys at rest
+
+- **Status:** Accepted (2026-12-04, from the device-link review's open items; ADR-090 is taken by
+  the shared-engine branch, the integrator renumbers if needed). Apple devices only; Windows and
+  Linux builds do not change. Extends docs/IOS_PLAN.md G.5 (frozen) and ADR-074, ADR-076 and
+  ADR-082; replaces, for the receiving side's hash check, G.5 landing step 3 "After each file the
+  Mac hashes the complete file on disk" (now: the file's SHA-256 is worked out while it is
+  written, with the same comparison and the same outcome). Protocol version stays 1 and no wire
+  message changes in this part. Provisional until ★ Gate D6.
+- **Context:** The side being copied with showed no percentage: a phone receiving a push, or a
+  Mac whose Library another device copies from, only said "Connected to …". Every received file
+  was read again after its last byte to hash it (`LinkClient.get` and `pullExport`, and
+  `StagingInbox.finish` for pushes), which adds seconds per gigabyte at the end of each file. A
+  sender hashed every file before `put_begin`, even the phone, whose `LinkHashCache` already has
+  those hashes. And the Mac keeps its link key and the keys of paired devices as 0600 files in
+  the app's data folder, which Time Machine backs up.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (new `ServedProgressTests`: a
+  push reports 0 to the total on the receiving side, then its end, then `received`; a pull reports
+  on the sending side, ends when marked `done`, and a video ends when sent whole; posters report
+  nothing; a push cut off midway ends uncompleted and resumes above 0 under the same id; a fresh
+  download reads 0 bytes back from disk and a resumed one reads only what was already there, with
+  the same final hash; a damaged part already on disk still gives `shaMismatch` and is deleted;
+  the staging checks the hash worked out while writing (40 000 bytes of a resumed file read
+  once, nothing at `put_end`), falls back to reading the file without one, and still deletes a
+  damaged file; a push given hashes reads no file to hash it, and a wrong given hash is refused
+  with `error io`; the companion's `serve_progress` and `serve_ended` for a project copied from
+  the Mac, a video and a received push, with the device's name and `bps`). `cargo test --locked
+  -p simple-capture-app served` (`link::mac::served::*`: bytes on `link-serve-progress` without a
+  `link-changed` per step, titles from the Library or the folder name, cleared when sharing
+  stops). `pnpm --dir ui test` (`etaText`, `servedText`, the sheet listens to
+  `link-serve-progress`). Device checks: docs/MANUAL_TEST.md LR11 to LR14.
+- **Decision:**
+  - **Progress where items are served (SCLink).** `LinkServerEvent` gains
+    `transferProgress(ServedTransfer)` and `transferEnded(ServedTransfer, completed: Bool)`.
+    `ServedTransfer{id, direction, kind, name, peer, doneBytes, totalBytes}`: `id` is the
+    ADR-082 claim key (`push:<token>`, `project:<id>`, `export:<id>`), `direction` is
+    `receiving` (a push) or `sending` (a project's files or a video copied from this device),
+    `name` the pushed folder or file name, the project id or the video's name, `peer` the other
+    device from its `hello`. A push counts what `put_begin` found staged plus each `put`'s bytes
+    (a file `put_end` refuses goes back to 0); a project being copied counts the files before the
+    requested one in transfer order plus the bytes sent (a pull goes through them in that order);
+    a video counts from the requested offset. Progress is reported when an item starts (a resumed
+    item starts above 0), at most every `Configuration.progressInterval` (250 ms) and when its last
+    byte has moved. It ends `completed` when a push lands (`transferEnded` comes before
+    `received`), a project is marked `done`, a video went out whole, or the connection ended
+    after every byte moved; otherwise uncompleted (cancelled, refused by the receiver, or the
+    connection ended early; the other device may resume it, with the same id). Posters report
+    nothing. Server events now go straight into the stream, so they keep their order.
+  - **`TransferRate`** (SCLink, public): bytes a second since the first sample and the seconds
+    left at that pace; bytes already there when a transfer starts or resumes do not count. The
+    helper's `progress` events use it, as do the new served events; the phone can use it for its
+    own percentage and time left.
+  - **On the Mac.** `sc-companion` emits `serve_progress{id, dir, kind, name, device?,
+    device_name?, done_bytes, total_bytes, bps}` and `serve_ended{id, dir, kind, name, …,
+    completed}` while serving. The app keeps them in `link-changed`'s `sharing.transfers`
+    (`{id, dir, kind, title, device, from, done_bytes, total_bytes}`; the title is the Library
+    project's title for a copy from this Mac, the folder name without `.sc` and a leading
+    `YYYY-MM-DD HH.MM.SS ` for a received project, the file name for a video) and sends the bytes
+    on their own event, `link-serve-progress` (the same object with `bps`), so the sheet's state
+    is not rebuilt four times a second. Your Devices shows a row per item: "Receiving “Walk” from
+    Ada’s iPhone · 120 MB of 1.2 GB · About 2 minutes left" or "Ada’s iPhone is copying “Mac
+    take” · …", with a progress bar; the Mac's own copy gains the same time left. `etaText`:
+    "Less than a minute left", "About N minutes left" (rounded up), "About N hours left";
+    nothing while the pace is unknown or the copy is paused.
+  - **Hashing while copying.** `LinkClient.get` and `pullExport` feed every written chunk into a
+    SHA-256; a resumed file's bytes already on disk are read and hashed once before the request.
+    `StagingInbox.openForWrite` does the same for a push (hashing the staged prefix once), the
+    `StagedFileWriter` hashes what it writes, and the server hands the digest to the inbox
+    (`streamed(token:path:size:sha256:)`) when a `put` has written the file's last byte.
+    `finish` (`put_end`) compares that digest; without one (a restart between the `put` and the
+    `put_end`, or a `put_end` on another connection) it reads the file as before. The comparison,
+    the deletion of a damaged file, the one retry and every error stay as they were; only where
+    the digest comes from changed. A write that fails throws as before, so the digest is never
+    of bytes that did not reach the file.
+  - **Pushes with hashes the sender already has.** `LinkClient.push(kind:source:hashes:progress:)`
+    takes `PushHashes { file, path, size in … }`, asked once per file with its URL, the path the
+    push sends it under and its size; nil reads every file as before. It is a struct, not a bare
+    closure, so `push(kind:source:) { progress in … }` keeps meaning the progress closure. A
+    stale hash is caught by the receiver (`put_end` → `error io`, the file is sent once more,
+    then the push fails with `io`), so a cache must key on path, size and modification time, as
+    the phone's `LinkHashCache` does.
+  - **Link keys at rest (stopped for the owner).** The requested storage, generic password items
+    with this-device-only accessibility and no iCloud sync, is only honoured by the data-protection
+    keychain (`kSecUseDataProtectionKeychain`); the file-based login keychain ignores
+    `kSecAttrAccessible`, is itself backed up by Time Machine, and ties items to the code
+    signature of the binary that made them, so every rebuilt or ad hoc signed `sc-companion` would
+    raise a keychain access dialog (and steal focus). On macOS the data-protection keychain needs
+    an application identifier or `keychain-access-groups` in the process's entitlements (checked
+    on this Mac: a binary built without entitlements gets `errSecMissingEntitlement`, -34018, from
+    `SecItemAdd` with `kSecUseDataProtectionKeychain`, and nothing is stored). The keys
+    live only in `sc-companion`, whose entitlements are exactly `app-sandbox` + `inherit` (an
+    inheriting helper may carry no other key, ADR-076), and the direct-distribution app's
+    `entitlements.plist` has no application identifier either. Moving the keys into the app
+    process instead would break G.5's rule that keys never pass through Rust. So this needs an
+    entitlements decision (for example a non-inheriting helper with its own application
+    identifier and keychain group, or keys moved into the app with the identifier added to
+    `entitlements.plist` and a provisioning profile for the direct build), which C.3 reserves for
+    the owner. Nothing was changed; the question is in docs/STATUS.md. The keys stay 0600 files in
+    a 0700 folder.
+- **Alternatives:** Progress as a separate stream beside the events (two streams to keep in
+  order); a `transferProgress` per data frame (thousands of events a second on a fast link);
+  hashing on a background reader after each file (the same bytes read twice, as before);
+  passing a whole precomputed file list to `push` (the caller would have to repeat the link's
+  file rules); a bare closure parameter for the hashes (it would take the trailing progress
+  closure of every existing call, including the phone's).
+- **Consequences:** The iOS repo adopts this after `just engine-bump`: its exhaustive `switch`
+  over `LinkServerEvent` needs the two new cases (show the percentage of what is being received
+  or copied from the phone, and clear it on `transferEnded`), and it can pass `PushHashes` from
+  `LinkHashCache` to `push`. Older peers see no difference: nothing on the wire changed. The Mac's
+  link keys stay in files until the owner decides on entitlements.
