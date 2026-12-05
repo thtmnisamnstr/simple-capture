@@ -608,6 +608,43 @@ class ListingRules(Tmp):
             self.assertEqual(len(problems(text)), 1, text)
             self.assertIn(word, problems(text)[0])
         self.assertIn("4001 characters", problems("x" * 4001)[0])
+        for text in ("It makes no network connections.", "It has no networking code."):
+            self.assertEqual(len(problems(text)), 1, text)
+        self.assertEqual(problems("The app never connects to the internet."), [])
+
+    def check_json_with(self, notes):
+        check = self.load_check()
+        self.write("app_info.json", json.dumps({
+            "primaryCategory": "PHOTO_AND_VIDEO", "secondaryCategory": "PRODUCTIVITY",
+            "copyright": "2026 Someone", "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}))
+        self.write("age_rating.json", json.dumps({"advertising": False}))
+        self.write("review.json", json.dumps({"notes": notes}))
+        problems = []
+        with mock.patch.object(check, "ROOT", check.Path(self.tmp)):
+            check.check_json(problems, {})
+        return problems
+
+    def test_review_notes_say_the_app_never_connects_to_the_internet(self):
+        self.assertEqual(self.check_json_with("No account; the app never connects to the internet."), [])
+        missing = self.check_json_with("No account is needed.")
+        self.assertEqual(len(missing), 1)
+        self.assertIn("must say the app never connects to the internet", missing[0])
+        claim = self.check_json_with("It makes no network connections and never connects to the internet.")
+        self.assertEqual(len(claim), 1)
+        self.assertIn('not "no network"', claim[0])
+
+    def test_listing_text_may_not_say_no_network(self):
+        check = self.load_check()
+        loc = os.path.dirname(self.write("metadata/en-US/name.txt", "simple-capture\n"))
+        for name, body in (("subtitle.txt", "Screen Recorder & Editor"), ("keywords.txt", "record,gif"),
+                           ("promotional_text.txt", "Record your screen."),
+                           ("description.txt", "A recorder with no networking code."),
+                           ("support_url.txt", "https://example.com"), ("marketing_url.txt", "https://example.com"),
+                           ("privacy_url.txt", "https://example.com")):
+            self.write("metadata/en-US/" + name, body + "\n")
+        problems = []
+        check.check_locale(check.Path(loc), problems, {})
+        self.assertEqual(problems, [f"{loc}/description.txt: say the app never connects to the internet"])
 
     def test_whats_new_is_checked_after_the_oldest_version(self):
         check = self.load_check()
