@@ -83,7 +83,7 @@ final class LinkCompanionTests: XCTestCase {
 
         let listed = try await out.wait("devices")
         XCTAssertEqual(
-            listed["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false]],
+            listed["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false, "pair_key": false]],
             "paired devices are listed as soon as browsing starts, before any is found (Handoff, ADR-081)")
 
         announce(phone, port: 10)
@@ -92,11 +92,11 @@ final class LinkCompanionTests: XCTestCase {
             devices,
             [
                 "ev": "devices",
-                "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true]],
+                "devices": [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": true, "pair_key": false]],
             ])
         transport.send(.services([]))
         let gone = try await out.wait("devices", count: 3)
-        XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false]])
+        XCTAssertEqual(gone["devices"], [["id": .string(phone.hello.deviceID), "name": "Test iPhone", "model": "iPhone18,1", "role": "phone", "online": false, "pair_key": false]])
 
         await send(c, ["cmd": "browse_start"])
         XCTAssertEqual(transport.browses.get.count, 1, "a second browse_start reuses the browser")
@@ -491,7 +491,7 @@ final class LinkCompanionTests: XCTestCase {
             if afterPairing == nil { try await Task.sleep(for: .milliseconds(5)) }
         }
         XCTAssertEqual(
-            afterPairing?["devices"], [["id": "5eed5eed00000000000000000000abcd", "name": "New iPhone", "model": "iPhone18,1", "role": "phone", "online": false]])
+            afterPairing?["devices"], [["id": "5eed5eed00000000000000000000abcd", "name": "New iPhone", "model": "iPhone18,1", "role": "phone", "online": false, "pair_key": false]])
         XCTAssertEqual(out.named("pair_failed"), [])
         assertNoSecrets([phone.key, code.secret])
 

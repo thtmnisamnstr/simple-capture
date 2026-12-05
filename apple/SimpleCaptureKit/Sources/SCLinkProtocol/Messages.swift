@@ -16,16 +16,22 @@ public struct Hello: LinkPayload {
     public var deviceID: String?
     public var deviceName: String?
     public var model: String?
+    /// ADR-091: the pair key this connection was made with, and proof of it bound to this TLS
+    /// session; absent from connections made with the server's link key.
+    public var keyID: String?
+    public var keyProof: Data?
 
     enum CodingKeys: String, CodingKey {
         case id, proto, role, app, model
         case deviceID = "device_id"
         case deviceName = "device_name"
+        case keyID = "key_id"
+        case keyProof = "key_proof"
     }
 
     public init(
         id: Int64, proto: [Int] = [LinkConstants.protocolVersion], role: String = LinkConstants.roleMac, app: String,
-        deviceID: String? = nil, deviceName: String? = nil, model: String? = nil
+        deviceID: String? = nil, deviceName: String? = nil, model: String? = nil, keyID: String? = nil, keyProof: Data? = nil
     ) {
         self.id = id
         self.proto = proto
@@ -34,6 +40,8 @@ public struct Hello: LinkPayload {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
+        self.keyID = keyID
+        self.keyProof = keyProof
     }
 }
 
@@ -278,9 +286,12 @@ public struct PairRequest: LinkPayload {
     public var role: String?
     /// 32 bytes, standard base64 on the wire.
     public var epk: Data?
+    /// ADR-091: what the client can do in this pairing; `pair_keys` asks for a key for this pair
+    /// alone instead of exchanging link keys.
+    public var features: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case id, model, role, epk
+        case id, model, role, epk, features
         case macID = "mac_id"
         case macName = "mac_name"
         case deviceID = "device_id"
@@ -289,7 +300,7 @@ public struct PairRequest: LinkPayload {
 
     public init(
         id: Int64, macID: String, macName: String, deviceID: String? = nil, deviceName: String? = nil, model: String? = nil,
-        role: String? = nil, epk: Data? = nil
+        role: String? = nil, epk: Data? = nil, features: [String]? = nil
     ) {
         self.id = id
         self.macID = macID
@@ -299,6 +310,7 @@ public struct PairRequest: LinkPayload {
         self.model = model
         self.role = role
         self.epk = epk
+        self.features = features
     }
 }
 
@@ -319,16 +331,20 @@ public struct PairOK: LinkPayload {
     /// AES-GCM combined form: 12-byte nonce, ciphertext, 16-byte tag.
     public var sealed: Data?
     public var confirm: Data?
+    /// ADR-091: the id of the key both sides derived for this pair (16 lowercase hex digits);
+    /// with it, `sealed` and `key` are absent: no link key crosses.
+    public var keyID: String?
 
     enum CodingKeys: String, CodingKey {
         case re, model, key, role, epk, sealed, confirm
         case deviceID = "device_id"
         case deviceName = "device_name"
+        case keyID = "key_id"
     }
 
     public init(
         re: Int64, deviceID: String, deviceName: String, model: String, key: Data?, role: String? = nil, epk: Data? = nil,
-        sealed: Data? = nil, confirm: Data? = nil
+        sealed: Data? = nil, confirm: Data? = nil, keyID: String? = nil
     ) {
         self.re = re
         self.deviceID = deviceID
@@ -339,6 +355,7 @@ public struct PairOK: LinkPayload {
         self.epk = epk
         self.sealed = sealed
         self.confirm = confirm
+        self.keyID = keyID
     }
 }
 
@@ -363,10 +380,13 @@ public struct PairKeyOK: LinkPayload {
     public init(re: Int64) { self.re = re }
 }
 
-/// Sent by the Mac after it has saved the peer; no reply.
+/// Sent by the Mac after it has saved the peer; no reply. After a `pair_ok` with `key_id`
+/// (ADR-091) it carries the client's confirmation; the server records the client only when it
+/// checks out.
 public struct PairDone: LinkPayload {
     public static let t = "pair_done"
-    public init() {}
+    public var confirm: Data?
+    public init(confirm: Data? = nil) { self.confirm = confirm }
 }
 
 public struct Bye: LinkPayload {

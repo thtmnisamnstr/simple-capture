@@ -114,6 +114,10 @@ public enum LinkFeature {
     /// `cap_preview` (ADR-088): a small live picture of the phone's camera for the Mac's preview
     /// bubble. Listed by a phone whose `CaptureProvider` offers it; the Mac asks no other phone.
     public static let capturePreview = "capture_preview"
+    /// ADR-091: pairing makes a key for this pair alone (`pair.features`, `pair_ok.key_id`,
+    /// `pair_done.confirm`), and connections may use it (`sc-link-2.<key id>`, `hello.key_id`).
+    /// Listed by a listener that is pairing; a client asks for it in `pair.features`.
+    public static let pairKeys = "pair_keys"
 }
 
 /// The fixed strings of protocol version 1.
@@ -125,6 +129,8 @@ public enum LinkConstants {
     public static let pairIdentity = "sc-pair-1"
     /// The PSK identity of a session paired with an `SCPAIR2` code (ADR-076).
     public static let pairIdentity2 = "sc-pair-2"
+    /// ADR-091: a connection with a pair's own key uses identity `sc-link-2.<key id>`.
+    public static let pairKeyIdentityPrefix = "sc-link-2."
     public static let keyLength = 32
     /// `hello.role` values (ADR-076): the Mac app's helper, the iPhone and iPad app, or any other
     /// simple-capture client.

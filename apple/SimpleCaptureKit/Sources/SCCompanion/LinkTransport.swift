@@ -89,7 +89,8 @@ extension LinkConnection {
 public protocol LinkTransport: Sendable {
     /// Starts Bonjour browsing. Never called in `SC_LINK_ENDPOINT` mode.
     func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle
-    func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection
+    /// Connects with a device's link key or the pair's own key (ADR-091), as `Peer.credential` says.
+    func connect(to endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection
     /// G.5 pairing steps 3 and 4 with ADR-076's sealed keys, both ways when `ownKey` is given:
     /// `persist` runs before `pair_done` is sent.
     func pair(
@@ -103,8 +104,9 @@ public struct SystemLinkTransport: LinkTransport {
     public let options: LinkClient.Options
 
     /// `identity` is sent in every `hello` (ADR-076).
+    /// Pairs with pair keys where the other device has them (ADR-091).
     public init(app: String, identity: DeviceInfo? = nil) {
-        options = LinkClient.Options(app: app, identity: identity)
+        options = LinkClient.Options(app: app, identity: identity, usesPairKeys: true)
     }
 
     private final class Browser: BrowseHandle {
@@ -127,8 +129,8 @@ public struct SystemLinkTransport: LinkTransport {
         return Browser(b)
     }
 
-    public func connect(to endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection {
-        ClientConnection(client: try await LinkClient.connect(to: endpoint, key: key, options: options))
+    public func connect(to endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection {
+        ClientConnection(client: try await LinkClient.connect(to: endpoint, credential: credential, options: options))
     }
 
     public func pair(

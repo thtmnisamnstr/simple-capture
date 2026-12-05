@@ -1,34 +1,43 @@
 import Foundation
 import SCLinkProtocol
 
-/// A paired device as this device remembers it: an iPhone, an iPad or a Mac (ADR-076). Its `key`
-/// is the one this device connects to it with.
+/// A paired device as this device remembers it: an iPhone, an iPad or a Mac (ADR-076).
 public struct Peer: Codable, Equatable, Sendable {
     public var deviceID: String
     public var deviceName: String
     public var model: String
-    /// The peer's 32-byte link key, standard base64 in the file.
+    /// Standard base64 in the file. Without `keyID`: the peer's 32-byte link key, which this
+    /// device connects to it with (G.5, ADR-076). With `keyID`: the 32-byte secret of the key
+    /// the two made for each other when they paired (ADR-091), which both connect with.
     public var key: Data
     /// `phone`, `mac` or `peer`; nil in files written before ADR-076 (those peers are phones).
     public var role: String?
+    /// ADR-091: the pair key's id (16 hex digits); nil for a device paired before it, which
+    /// still uses the link keys.
+    public var keyID: String?
 
     enum CodingKeys: String, CodingKey {
         case model, key, role
         case deviceID = "device_id"
         case deviceName = "device_name"
+        case keyID = "key_id"
     }
 
-    public init(deviceID: String, deviceName: String, model: String, key: Data, role: String? = nil) {
+    public init(deviceID: String, deviceName: String, model: String, key: Data, role: String? = nil, keyID: String? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
         self.key = key
         self.role = role
+        self.keyID = keyID
     }
 
     public init(_ p: PairedPeer) {
-        self.init(deviceID: p.deviceID, deviceName: p.deviceName, model: p.model, key: p.key, role: p.role)
+        self.init(deviceID: p.deviceID, deviceName: p.deviceName, model: p.model, key: p.key, role: p.role, keyID: p.keyID)
     }
+
+    /// Paired before ADR-091: it may connect here with this device's link key.
+    public var usesLinkKeys: Bool { pairKey == nil }
 
     /// The Bonjour TXT `id` this peer advertises.
     public var serviceID: String { String(deviceID.prefix(8)).lowercased() }
@@ -80,6 +89,13 @@ public struct PeerStore: Sendable {
     /// The peer whose `device_id` starts with a service's TXT `id`.
     public func peer(serviceID: String) throws -> Peer? {
         try load().first { $0.serviceID == serviceID.lowercased() }
+    }
+
+    /// The keys a server accepts (ADR-091): every pair key, and whether any peer was paired
+    /// before them and may still use this device's link key.
+    public func serverKeys() throws -> (pairKeys: [LinkPairKey], acceptsLinkKey: Bool) {
+        let peers = try load()
+        return (peers.compactMap(\.pairKey), peers.contains { $0.usesLinkKeys })
     }
 
     private func write(_ peers: [Peer]) throws {

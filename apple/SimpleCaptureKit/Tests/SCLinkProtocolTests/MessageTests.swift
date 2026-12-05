@@ -125,6 +125,26 @@ final class MessageTests: XCTestCase {
         ),
         (.pairKey(PairKey(id: 8, sealed: Data([1, 2, 3]), confirm: Data([4, 5]))), #"{"confirm":"BAU=","id":8,"sealed":"AQID","t":"pair_key"}"#),
         (.pairKeyOK(PairKeyOK(re: 8)), #"{"re":8,"t":"pair_key_ok"}"#),
+        // ADR-091: pair keys.
+        (
+            .hello(Hello(
+                id: 1, role: "phone", app: "simple-capture 0.2.0", deviceID: "0123abcd00000000000000000000beef", keyID: "0123456789abcdef",
+                keyProof: Data([6, 7]))),
+            #"{"app":"simple-capture 0.2.0","device_id":"0123abcd00000000000000000000beef","id":1,"key_id":"0123456789abcdef","key_proof":"Bgc=","proto":[1],"role":"phone","t":"hello"}"#
+        ),
+        (
+            .pair(PairRequest(
+                id: 7, macID: "89abcdef", macName: "Ada’s Mac", deviceID: "89abcdef0011223344556677", role: "mac", epk: key,
+                features: ["pair_keys"])),
+            #"{"device_id":"89abcdef0011223344556677","epk":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","features":["pair_keys"],"id":7,"mac_id":"89abcdef","mac_name":"Ada’s Mac","role":"mac","t":"pair"}"#
+        ),
+        (
+            .pairOK(PairOK(
+                re: 7, deviceID: "0123abcd", deviceName: "Test iPhone", model: "iPhone18,1", key: nil, role: "phone", epk: key,
+                confirm: Data([4, 5]), keyID: "0123456789abcdef")),
+            #"{"confirm":"BAU=","device_id":"0123abcd","device_name":"Test iPhone","epk":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","key_id":"0123456789abcdef","model":"iPhone18,1","re":7,"role":"phone","t":"pair_ok"}"#
+        ),
+        (.pairDone(PairDone(confirm: Data([8, 9]))), #"{"confirm":"CAk=","t":"pair_done"}"#),
         // ADR-085: feature "remote".
         (.remoteState(RemoteStateRequest(id: 20, since: 0, waitMs: 20000)), #"{"id":20,"since":0,"t":"remote_state","wait_ms":20000}"#),
         (
