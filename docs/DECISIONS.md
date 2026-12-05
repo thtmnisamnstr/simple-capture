@@ -3991,3 +3991,79 @@ they are not a substitute for an M1 run.
   or copied from the phone, and clear it on `transferEnded`), and it can pass `PushHashes` from
   `LinkHashCache` to `push`. Older peers see no difference: nothing on the wire changed. The Mac's
   link keys stay in files until the owner decides on entitlements.
+
+## ADR-090: One copy of the logic the Mac and the phone share
+
+- **Status:** Accepted (2026-12-04). Follows ADR-084's pattern (`sc_core::landing`). Replaces,
+  once the phone moves its engine pin, the phone's ports listed in its `docs/PORTED_FROM.md` for
+  `app/src/captions.rs` (all but recognition), `app/src/library.rs`, `app/src/exports.rs`,
+  `app/src/dto.rs` (`export_state`, `export_progress`, `recovery`), `app/src/stage.rs` (`fit`)
+  and the bitrate target of `crates/export/src/encode.rs`. The project format and every JSON
+  shape are unchanged.
+- **Context:** The iPhone and iPad app's Rust (`simple-capture-ios` `rust/sc-mobile`) carried
+  copies of Mac app code: the captions track choice, WAV, cache and caption items; the Library
+  listing; the export store, options and estimate; three event shapes; the preview's `fit`; and
+  the bitrate a bitrate-only encoder is given. The copies had started to drift: the phone wrote its
+  own WAV header, kept its own `INCOMING` constant, skipped the transcript version check for a
+  cached transcript, and applied a 0.7 HEVC gain the Mac's table did not name. Every Mac change
+  had to be ported by hand.
+- **Evidence:** `cargo test --locked -p simple-capture-core captions:: library::`
+  (`captions::editor::tests`: cache, apply in one undo step, an edit keeps the caption key,
+  remove, regenerate after a cut, a take's microphone is not the recording's sound, no sound,
+  another device's captions, locales and a bad transcript refused, the reveal; `library::tests`:
+  unreadable folders listed, `.sc-incoming` skipped, a device marker at the top level,
+  `project_in`); `cargo test --locked -p simple-capture-decode --test speech_wav` (16 kHz mono
+  16-bit in recording time, every track of the kind mixed, take microphones and too long
+  refused); `cargo test --locked -p simple-capture-export --test export_store --test
+  export_poster` and `--lib` (`dto::tests`, `encode::tests::the_bitrate_target_follows_the_tier_and_hevc_needs_less`);
+  `cargo test --locked -p simple-capture-record --lib recovery::json`;
+  `cargo test --locked -p simple-capture-geometry --test geometry_fit`; the Mac's own
+  `cargo test --locked -p simple-capture-app` (captions with the fake recognizer, dto, import,
+  link and document tests that list the Library) unchanged and passing; `scripts/ci/ios-check.sh`.
+- **Decision:**
+  - **Captions** (`sc_core::captions`, the existing module): `TRACK_ORDER`, `track_name`,
+    `parse_track`, `choose_track` (camera-take tracks skipped), `resolve_track`, `check_locale`,
+    `wav_path`, `transcript_path`, `cached_locales`, `read_cached`, `check_transcript`,
+    `save_transcript` (checks, then writes `thumbs/transcript-v1-<track>-<locale>.json`),
+    `caption_style`, `words_anim`, `caption_items`, `with_captions`, `apply_transcript` and
+    `apply_cached` (one sealed undo step: `(count, changed)`), `remove_all` and `status` (the
+    Captions panel's keys, without `busy`, which the Mac adds). The WAV is
+    `sc_decode::speech::write_wav(decoder: Arc<dyn Decoder>, dir, project, track, len_ns)` with
+    `SAMPLE_RATE` 16000, written by `sc_helpers::wav::WavWriter` (`sc_decode` now depends on
+    `sc_helpers`, a workspace crate). Recognition stays in each app: the Mac's `sc-companion`
+    helper and fake recognizer, the phone's Speech framework.
+  - **Library** (`sc_core::library`): `ProjectSummary`, `summarize`, `list`, `latest_editable`,
+    `project_in`, `INCOMING`. Folders whose project does not load are listed as `unreadable` and
+    `.sc-incoming` is never listed (both already the Mac's behaviour). A device's own marker goes
+    in the new `ProjectSummary::extra` map, flattened into the summary and empty on the Mac, so
+    the Mac's JSON is unchanged: the phone puts `on_mac: true` there when its `.on-mac.json`
+    marker is in the folder. `free_folder_name` and the marker stay phone-side. The poster is
+    `sc_export::poster::poster(dir, decoder)` (and `poster_path`), since drawing it needs the
+    renderer.
+  - **Export sheet** (`sc_export::store`): `ExportStore` (its `folder_bookmarks` exists on macOS
+    only, as before), `NamedSettings`, `format_key`, `store_path`, `load`, `save`, `remember`,
+    `save_preset`, `delete_preset`, `availability(encoder_ok, gifski)`, `named_encoder_ok`,
+    `options(project, dir, data, available, formats)` and `estimate(project, dir, settings,
+    out_path, now, allowed)`. A device that exports fewer formats passes them: `formats` adds the
+    `formats` key to the options, and `allowed` checks the normalized settings before the
+    estimate (the phone's `phone_format_ok` and `PHONE_FORMATS` stay in the phone). Folder access,
+    `choose_folder`, the file actions and starting the export stay in each app.
+  - **Small shared pieces:** `sc_export::dto::{export_state, export_progress}`,
+    `sc_record::recovery::report_json`, `sc_geometry::even_fit` (the Mac's `stage::fit`), and
+    `sc_export::target_kbps(quality, video, canvas, fps)` with the now public `SOFTWARE_BPP` and
+    `HEVC_GAIN` (0.7). The Mac's software H.264 encoder uses `target_kbps`; its result for H.264
+    is the old `software_kbps` exactly. `sink::show` is not shared: the Mac's sink publishes
+    through its live hub and the phone's is one `Compositor::present` call.
+  - The Mac's modules keep their names as thin re-exports (`library`, `stage::fit`,
+    `dto::recovery`), so callers are unchanged.
+- **Alternatives:** Generating the phone's copies from the Mac's files (still two compiled
+  copies, and the phone's differences become patches); a new `sc-shared` crate (another crate
+  for code whose dependencies already sit in `core`, `decode` and `export`); passing the phone's
+  format check as data (format, codec and sound lists) instead of a closure (cannot carry the
+  phone's sentence).
+- **Consequences:** Once the phone moves its pin and calls these, a Mac change to any of them
+  reaches the phone with no port. For the phone, behaviour changes slightly: a cached transcript
+  is version-checked before it is applied (the Mac's rule); its bitrate is
+  `target_kbps(...) * 1000`, rounded to the whole kbps instead of the whole bit per second (under
+  0.5 kbps different); `status` and the WAV are the Mac's byte for byte (they already matched).
+  Nothing changes on the Mac, Windows or Linux.
