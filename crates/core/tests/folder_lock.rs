@@ -3,8 +3,9 @@ mod common;
 use common::TempDir;
 use sc_core::Error;
 use sc_core::folder::{
-    LocalDateTime, MAX_TITLE_BYTES, PROJECT_SUFFIX, ProjectLock, create_project_dir,
-    is_project_dir, project_folder_name, rename_project_dir, rfc3339, titled_stem,
+    LocalDateTime, MAX_TITLE_BYTES, MAX_TITLE_CHARS, PROJECT_SUFFIX, ProjectLock,
+    create_project_dir, is_project_dir, project_folder_name, rename_project_dir, rfc3339,
+    titled_stem,
 };
 
 const T: LocalDateTime = LocalDateTime {
@@ -62,9 +63,51 @@ fn long_titles_are_capped_at_a_char_boundary() {
             .and_then(|n| n.strip_suffix(PROJECT_SUFFIX))
             .expect("shape");
         assert!(!t.is_empty() && t.len() <= MAX_TITLE_BYTES, "{}", t.len());
+        assert!(t.chars().count() <= MAX_TITLE_CHARS);
         assert!(name.len() < 255);
+        assert!(name.encode_utf16().count() < 255);
         assert!(!t.ends_with('\u{200D}'));
     }
+}
+
+fn folder_title(title: &str) -> String {
+    project_folder_name(&T, title)
+        .strip_prefix("2026-11-09 07.05.03 ")
+        .and_then(|n| n.strip_suffix(PROJECT_SUFFIX))
+        .expect("shape")
+        .to_string()
+}
+
+#[test]
+fn titles_are_capped_in_characters_not_bytes() {
+    for (one, keep) in [
+        ("x", 100),
+        ("é", 100),
+        ("Ж", 100),
+        ("ש", 100),
+        ("字", 66),
+        ("😀", 50),
+    ] {
+        let t = folder_title(&one.repeat(300));
+        assert_eq!(t, one.repeat(keep), "{one}");
+    }
+    let typed = format!("Café {}", "é".repeat(95));
+    assert_eq!(typed.chars().count(), 100);
+    assert_eq!(
+        folder_title(&typed),
+        typed,
+        "100 typed characters are kept whole"
+    );
+    assert_eq!(folder_title(&format!("{typed}x")), typed);
+    let mixed = "Démo 東京 ☕ naïve — résumé";
+    assert_eq!(folder_title(mixed), mixed);
+    assert_eq!(
+        titled_stem(
+            std::path::Path::new("/x/2026-11-09 07.05.03 a.sc"),
+            &"é".repeat(150)
+        ),
+        format!("2026-11-09 07.05.03 {}", "é".repeat(100))
+    );
 }
 
 #[test]

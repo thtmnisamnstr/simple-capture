@@ -456,6 +456,25 @@ impl Hub {
         }
     }
 
+    /// Queues `e` for every `watch_system` sink at the current host time; false when nothing
+    /// watches.
+    pub(super) fn emit_now(&self, e: ScriptedEvent) -> bool {
+        let now = self.clock.now();
+        let mut st = lock(&self.state);
+        let mut sent = false;
+        for em in &mut st.emitters {
+            if let Gen::Events(g) = &mut em.source {
+                let at = now - g.base;
+                let i = g.i + g.events[g.i..].partition_point(|(t, _)| *t <= at);
+                g.events.insert(i, (at, e.clone()));
+                sent = true;
+            }
+        }
+        drop(st);
+        self.cv.notify_all();
+        sent
+    }
+
     pub(super) fn active_screen_streams(&self) -> usize {
         lock(&self.state)
             .emitters
