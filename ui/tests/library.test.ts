@@ -23,6 +23,7 @@ import {
   clickSelect,
   countdown,
   deviceKind,
+  etaText,
   folderName,
   isEditable,
   linkApi,
@@ -31,6 +32,7 @@ import {
   pairAskTitle,
   PAIR_ASK_BODY,
   resultText,
+  servedText,
   sortItems,
   type Library,
   type LibraryItem,
@@ -38,6 +40,7 @@ import {
   type LinkListing,
   type LinkProject,
   type LinkResult,
+  type LinkServed,
   type LinkState,
   SHARING_NOTE,
   LOCAL_NETWORK_WHY,
@@ -180,6 +183,20 @@ test('copy results read as the plan words them', () => {
   assert.equal(linkPosterUrl('dev', { ...p, poster: null }, 'Macintosh'), null);
 });
 
+test('time left reads in plain words from the pace, and served copies say who and how far (ADR-091)', () => {
+  assert.equal(etaText(0, 100, 0), null, 'no pace yet');
+  assert.equal(etaText(100, 100, 50), null, 'nothing left');
+  assert.equal(etaText(0, 1_000, 100), 'Less than a minute left');
+  assert.equal(etaText(0, 60_000, 1_000), 'About 1 minute left');
+  assert.equal(etaText(0, 61_000, 1_000), 'About 2 minutes left');
+  assert.equal(etaText(0, 7_200_000, 1_000), 'About 2 hours left');
+  const t: LinkServed = { id: 'push:1', dir: 'receiving', kind: 'project', title: 'Walk', from: 'Ada’s iPhone', done_bytes: 0, total_bytes: 1_000_000 };
+  assert.equal(servedText(t), 'Receiving “Walk” from Ada’s iPhone · 0 B of 1.0 MB');
+  assert.equal(servedText(t, { done_bytes: 250_000, total_bytes: 1_000_000, bps: 5_000 }), 'Receiving “Walk” from Ada’s iPhone · 250 KB of 1.0 MB · About 3 minutes left');
+  assert.equal(servedText({ ...t, dir: 'sending', from: null, done_bytes: undefined }), 'Another device is copying “Walk”');
+  assert.equal(servedText({ ...t, dir: 'sending', kind: 'export', title: 'Demo.mp4' }), 'Ada’s iPhone is copying “Demo.mp4” · 0 B of 1.0 MB');
+});
+
 test('the Library offers the link on the Mac only, and the sheet never opens System Settings', () => {
   const lib = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
   assert.match(lib, /\{#if mac\}<button[^\n]*\{COPY_WITH_PHONE\}<\/button>\{\/if\}/);
@@ -198,7 +215,7 @@ test('the Library offers the link on the Mac only, and the sheet never opens Sys
   for (const banned of ['qrPath', '<svg', '.rows', 'QR']) {
     assert.ok(!sheet.includes(banned), `no QR code in the sheet (${banned})`);
   }
-  for (const want of ['LOCAL_NETWORK_DENIED', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code']) {
+  for (const want of ['LOCAL_NETWORK_DENIED', 'countdown(', 'ALREADY_ON_MAC', 'SEND_VIDEO', 'PAUSED', 'linkApi.pull(', 'linkApi.pullExport(', 'linkApi.pushProject(', 'linkApi.pushVideo(', 'linkApi.saveExport(', 'linkApi.serve(', 'linkApi.pairEnter(', 'SHARE_SWITCH', 'Your devices', 'st.pairing.code', "'link-serve-progress'", 'servedText(', 'etaText(']) {
     assert.ok(sheet.includes(want), `the sheet uses ${want}`);
   }
   for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences']) {
@@ -288,7 +305,7 @@ test('mock link: share this Mac, pair another Mac by typing its code', async () 
   s = await linkApi.open();
   assert.deepEqual(
     s.sharing,
-    { on: false, active: false, port: null, peer: null, error: null, keep: false, remote: true, remote_connected: false },
+    { on: false, active: false, port: null, peer: null, error: null, keep: false, remote: true, remote_connected: false, transfers: [] },
     'the switch turns both off; remote control stays as chosen',
   );
 

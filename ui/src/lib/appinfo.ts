@@ -2,7 +2,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri, viaMock } from './api.ts';
-import { basename, scUrl } from './format.ts';
+import { basename, formatBytes, scUrl } from './format.ts';
 
 export interface LicenseFile { name: string; path: string; html: boolean }
 export interface LicenseEntry { title: string; license: string; note: string; files: LicenseFile[]; source?: boolean }
@@ -254,7 +254,24 @@ export interface LinkSharing {
   remote?: boolean;
   /** A paired phone follows the recorder now. */
   remote_connected?: boolean;
+  transfers?: LinkServed[];
 }
+/**
+ * An item another device copies with this Mac while it shares (ADR-091): `receiving` is a push
+ * to this Mac, `sending` a project or video copied from it. Bytes come with `link-serve-progress`.
+ */
+export interface LinkServed {
+  id: string;
+  dir: 'receiving' | 'sending';
+  kind: 'project' | 'export' | string;
+  title: string;
+  device?: string | null;
+  /** The other device's name. */
+  from?: string | null;
+  done_bytes?: number;
+  total_bytes?: number;
+}
+export interface LinkServedProgress extends LinkServed { bps: number }
 export interface LinkState {
   available: boolean;
   running?: boolean;
@@ -485,6 +502,31 @@ export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | 
 }
 
 export const ALREADY_ON_MAC = 'Already on this Mac';
+
+/** Time left at `bps` bytes a second (ADR-091), or null while the pace is unknown or nothing is left. */
+export function etaText(done: number, total: number, bps: number): string | null {
+  if (!(bps > 0) || !(total > done)) return null;
+  const s = (total - done) / bps;
+  if (s < 60) return 'Less than a minute left';
+  if (s < 3600) {
+    const m = Math.ceil(s / 60);
+    return `About ${m} minute${m === 1 ? '' : 's'} left`;
+  }
+  const h = Math.round(s / 3600);
+  return `About ${h} hour${h === 1 ? '' : 's'} left`;
+}
+
+/** One line for an item another device copies with this Mac (ADR-091). */
+export function servedText(t: LinkServed, p: { done_bytes?: number; total_bytes?: number; bps: number } | null = null): string {
+  const who = t.from || 'another device';
+  let line = t.dir === 'receiving' ? `Receiving “${t.title}” from ${who}` : `${who[0].toUpperCase()}${who.slice(1)} is copying “${t.title}”`;
+  const done = p?.done_bytes ?? t.done_bytes;
+  const total = p?.total_bytes ?? t.total_bytes;
+  if (done !== undefined && total !== undefined && total > 0) line += ` · ${formatBytes(done)} of ${formatBytes(total)}`;
+  const eta = p && done !== undefined && total !== undefined ? etaText(done, total, p.bps) : null;
+  if (eta) line += ` · ${eta}`;
+  return line;
+}
 
 /** The phone poster `link_projects` fetched, through the app's sc: scheme. */
 export function linkPosterUrl(device: string, p: LinkProject, ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): string | null {

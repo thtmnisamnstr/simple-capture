@@ -1060,6 +1060,10 @@ Link reliability (ADR-082). Needs: the phone paired both ways (DL1), this Mac sh
 | LR8 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | The Library shows "Pair with “<phone name>”?" and "Pair only with your own devices. A paired device can copy projects and videos to and from this Mac." with Cancel and Pair. Cancel: nothing pairs, Your Devices does not open. Repeat and press Pair: Your Devices opens, "Waiting for …", and pairing finishes |
 | LR9 | iPhone: open a project the Mac does not have; turn off "Let Other Devices Copy" on the phone (or quit its app); Mac: accept the Handoff | Your Devices opens and says "Open simple-capture on <phone name> and turn on Your Devices, then try again." |
 | LR10 | Editor → Export → Cancel while exporting | The status line reads "Export cancelled." (British spelling, as "colour" elsewhere on the Mac) |
+| LR11 | iPhone: send a project of a few hundred MB to the Mac (Your Devices open on the Mac) | Your Devices shows "Receiving “<title>” from <phone> · X of Y · About N minutes left" with a bar that fills; the row goes when it lands and the result says it is in the Library (ADR-091) |
+| LR12 | iPhone or a second Mac: Copy Here a Mac project and a Mac video while Your Devices is open on the Mac | The Mac shows "<device> is copying “<title>” · …" for each in turn, with time left, and the rows go when each finishes |
+| LR13 | LR11, then turn Wi-Fi off on the phone midway | The Mac's row goes within a minute; sending again resumes and the row starts above zero |
+| LR14 | Mac: copy a project of several GB from the phone and watch the bar at the end of each large file | No pause of several seconds after the last byte of each file before the next one starts (the hash is worked out while copying); the project lands and plays |
 
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import SCLinkProtocol
@@ -96,6 +97,9 @@ public actor LinkClient {
     private var lastActivity = ContinuousClock.now
     private var pingTask: Task<Void, Never>?
     private var closed = false
+    /// Bytes read back from disk to hash them: only the part of a resumed file that was already
+    /// there (ADR-091). Tests show what hashing while writing saves.
+    private(set) var bytesHashedFromDisk: Int64 = 0
 
     private init(conn: FramedConnection, options: Options) {
         self.conn = conn
@@ -208,9 +212,11 @@ public actor LinkClient {
         guard case .pong = reply else { throw unexpected(reply) }
     }
 
-    /// Downloads `path` to `destination`, resuming from the length already on disk, then hashes
-    /// the whole file and compares it with `get_end.sha256` (and `expectedSHA256` when given). On
-    /// a mismatch the file is deleted and `shaMismatch` thrown. Returns the offset it resumed from.
+    /// Downloads `path` to `destination`, resuming from the length already on disk, and compares
+    /// the whole file's SHA-256 with `get_end.sha256` (and `expectedSHA256` when given). The hash
+    /// is worked out while the bytes are written (ADR-091); a resumed file's existing bytes are
+    /// read and hashed once first. On a mismatch the file is deleted and `shaMismatch` thrown.
+    /// Returns the offset it resumed from.
     @discardableResult
     public func get(
         project: String, rev: String, path: String, to destination: URL, expectedSHA256: String? = nil,
@@ -236,6 +242,11 @@ public actor LinkClient {
             throw LinkClientError.io("cannot open \(destination.lastPathComponent)")
         }
         defer { try? handle.close() }
+        var hash = SHA256()
+        if offset > 0 {
+            do { try FileHash.update(&hash, with: destination, upTo: offset) } catch { throw LinkClientError.io("cannot hash \(path)") }
+            bytesHashedFromDisk += offset
+        }
 
         let id = takeID()
         try await sendMessage(.get(GetRequest(id: id, project: project, rev: rev, path: path, offset: offset)))
@@ -254,6 +265,7 @@ public actor LinkClient {
                     throw LinkClientError.protocolViolation("more data than get_ok announced")
                 }
                 do { try handle.write(contentsOf: chunk) } catch { throw LinkClientError.io("write failed: \(error)") }
+                hash.update(data: chunk)
                 have += Int64(chunk.count)
                 progress?(have)
             case .json(let json):
@@ -269,8 +281,7 @@ public actor LinkClient {
         } catch {
             throw LinkClientError.io("cannot finish \(destination.lastPathComponent)")
         }
-        let actual: String
-        do { actual = try FileHash.sha256(of: destination) } catch { throw LinkClientError.io("cannot hash \(path)") }
+        let actual = Hex.encode(hash.finalize())
         for expected in [end.sha256, expectedSHA256].compactMap({ $0 }) where expected != actual {
             try? fm.removeItem(at: destination)
             throw LinkClientError.shaMismatch(path: path, expected: expected, actual: actual)
@@ -321,6 +332,7 @@ public actor LinkClient {
         guard case .getOK(let ok) = first else { throw unexpected(first) }
         guard ok.offset == 0, ok.bytes >= 0 else { throw LinkClientError.protocolViolation("get_ok offset \(ok.offset), bytes \(ok.bytes)") }
         var have: Int64 = 0
+        var hash = SHA256()
         progress?(PullProgress(doneBytes: 0, totalBytes: ok.bytes))
         while have < ok.bytes {
             let frame = try await receiveFrame(timeout: options.requestTimeout)
@@ -328,6 +340,7 @@ public actor LinkClient {
             case .data(let chunk):
                 guard have + Int64(chunk.count) <= ok.bytes else { throw LinkClientError.protocolViolation("more data than get_ok announced") }
                 do { try handle.write(contentsOf: chunk) } catch { throw LinkClientError.io("write failed: \(error)") }
+                hash.update(data: chunk)
                 have += Int64(chunk.count)
                 progress?(PullProgress(doneBytes: have, totalBytes: ok.bytes))
             case .json(let json):
@@ -342,8 +355,7 @@ public actor LinkClient {
         } catch {
             throw LinkClientError.io("cannot finish \(id)")
         }
-        let actual: String
-        do { actual = try FileHash.sha256(of: partial) } catch { throw LinkClientError.io("cannot hash \(id)") }
+        let actual = Hex.encode(hash.finalize())
         guard actual == end.sha256 else { throw LinkClientError.shaMismatch(path: id, expected: end.sha256, actual: actual) }
         for n in 1...9999 {
             let dest = folder.appendingPathComponent(DirectoryLinkReceiver.candidate(id, n))
