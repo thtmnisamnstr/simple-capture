@@ -4057,6 +4057,23 @@ they are not a substitute for an M1 run.
     way instead of saving a pair secret as if it were a link key. `sc-companion` turns both on
     (its pairing listener and `SystemLinkTransport`); the iPhone app turns them on when it adopts
     the rest.
+  - **Cross-version compatibility (owner rule, 2026-12-04; also in CLAUDE.md).** Every Mac and
+    iOS version keeps working with every other, older or newer. Protocol version stays 1; changes
+    are additive and flag-gated (optional keys, new features); no field is removed, renamed or
+    changed in meaning; unknown keys and values still decode; golden bytes of existing messages
+    are unchanged (the old entries of `MessageTests` pass untouched). Part 1 of this ADR changes
+    nothing on the wire: progress events, hashing while copying and `PushHashes` are local to
+    each device. Pair keys turn on only when both sides advertise `pair_keys`; otherwise a
+    device of this build pairs and connects the ADR-076 (or G.5) way, and pairings made before
+    keep working. Forget revokes only where both sides have pair keys: `sc-companion`'s
+    `devices[]` carry `pair_key` (false for a device paired the old way), and Your Devices then
+    says under "Forget …": "Paired by an earlier version of simple-capture: forgetting it here may
+    not stop it reaching this Mac. To fix that, update simple-capture on it and pair again." Old-peer
+    tests: `CompatibilityTests` (a G.5-style client against a server of this build holding pair
+    keys: same `hello_ok.features`, list, pull, export pull and push; a client of this build
+    against a server without `pair_keys`: pairs the old way, connects with the link key, pulls and
+    pushes with given hashes) and `PairKeyTests.testOlderDevicesStillPairTheOldWay` (each side
+    older in turn).
   - **Security reasoning.** Revocation: a forgotten device's pair key is gone from the server's
     TLS configuration, so it fails the handshake; it never held the server's link key (new
     pairings hand none out), and the link key itself is retired once no old-way device needs it.

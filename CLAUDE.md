@@ -101,3 +101,19 @@ define a second copy of a shared type by hand where a generated or tested mirror
 - A milestone: all its tasks done, `just check` green locally, CI green, the milestone's section
   of `docs/MANUAL_TEST.md` written, and the ★ gate passed by the owner.
 
+
+### Cross-version compatibility (owner rule, 2026-12-04)
+
+Every Mac and iPhone/iPad version must keep working with every other version, older or newer.
+
+- Never break communication with an older Mac or iOS build. A new capability turns on only when
+  both sides advertise it (a feature in `hello_ok.features` or a request field); otherwise the
+  existing path is used, and the UI says when a capability is missing because the other side is
+  older.
+- The device-link protocol stays version 1. Changes are additive and flag-gated: optional keys and
+  new features only; no field is removed, renamed or changed in meaning; unknown keys and values
+  still decode; golden bytes of existing messages do not change.
+- Project-format and shared JSON changes (Part G) are additive only, and unknown fields are
+  preserved when a file is read and written back.
+- Every change to a shared contract gets old-peer tests: a client without the new feature against
+  a new server, and a new client against a server without it (loopback, as in `SCLinkTests`).

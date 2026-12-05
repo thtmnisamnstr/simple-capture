@@ -281,9 +281,10 @@ public actor LinkCompanion {
         }
         for p in storedPeers() where !seen.contains(p.deviceID) {
             let found = config.endpoint == nil ? service(for: p) : nil
+            // `pair_key` false: paired the old way (ADR-091), so forgetting it may not lock it out.
             var d: JSONValue = [
                 "id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model),
-                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(found != nil),
+                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(found != nil), "pair_key": .bool(p.pairKey != nil),
             ]
             if let cap = found?.capture?.txt { d["capture"] = .string(cap) }
             list.append(d)

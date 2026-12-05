@@ -43,6 +43,11 @@ final class ServeAndEnterTests: XCTestCase {
         await c.handle(line: v.line())
     }
 
+    static func items(_ v: JSONValue?) -> [JSONValue] {
+        if case .array(let a)? = v { return a }
+        return []
+    }
+
     /// The phone was paired before pair keys (ADR-076): it holds this Mac's link key, which the
     /// Mac then accepts (ADR-091).
     func pairedTheOldWay() throws {
@@ -348,6 +353,8 @@ final class ServeAndEnterTests: XCTestCase {
         _ = try await out.wait("paired", timeout: .seconds(10))
         let saved = try PeerStore(directory: stateDir).load()
         XCTAssertEqual(saved.map(\.keyID), [keyID])
+        let listedDevices = try await out.wait("devices", timeout: .seconds(10))
+        XCTAssertEqual(Self.items(listedDevices["devices"]).last?["pair_key"], true, "the sheet need not warn about this one")
         XCTAssertEqual(saved.first?.key, mac.key)
 
         // The Mac reaches the phone with the pair key, the phone taking only that.
@@ -423,8 +430,12 @@ final class ServeAndEnterTests: XCTestCase {
         let new = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), credential: .pairKey(ipad), options: asIPad)
         _ = try await new.list()
 
+        await send(c, ["cmd": "browse_start"])
+        let before = try await out.wait("devices", timeout: .seconds(10))
+        let flags = Self.items(before["devices"]).map { $0["pair_key"] }
+        XCTAssertEqual(flags, [false, true], "the old-way phone is marked so the sheet can say Forget may not lock it out")
         await send(c, ["cmd": "forget", "device": .string(Self.phone.deviceID)])
-        try await out.wait("devices", timeout: .seconds(10))
+        try await out.wait("devices", count: 2, timeout: .seconds(10))
         do {
             _ = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: options)
             XCTFail("the old link key is retired")
