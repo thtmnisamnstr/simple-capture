@@ -3,13 +3,17 @@
 mod job;
 
 pub mod audio;
+pub mod dto;
 pub mod encode;
 pub mod plan;
+pub mod poster;
 pub mod probe;
 pub mod recipe;
 pub mod settings;
+pub mod store;
 pub mod validate;
 
+pub use encode::target_kbps;
 pub use job::{
     ExportJob, ExportObserver, ExportProgress, ExportSize, ExportState, QuickExportRequest,
 };

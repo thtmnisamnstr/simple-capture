@@ -11,8 +11,8 @@ pub use camera::{
     lerp, lerp_pose, px_from_1080, shape_size, snap_center,
 };
 pub use fit::{
-    contain_fit, cover_src_rect, even_round, natural_canvas, preset_size, reference_canvas_size,
-    small_content,
+    contain_fit, cover_src_rect, even_fit, even_round, natural_canvas, preset_size,
+    reference_canvas_size, small_content,
 };
 pub use region::{app_bounds_pt, aspect_locked_resize, flip_y, pt_to_px, snap_region_even_px};
 pub use types::{Aspect, Handle, PointF, Ratio, RectNorm, RectPt, RectPx, SizeClass, SizePx};
