@@ -80,6 +80,8 @@ public actor LinkCompanion {
     private var asking: [String: [CheckedContinuation<Void, Never>]] = [:]
     /// Let go of when the last device that connected to this Mac's server leaves.
     private var servingAwake: (@Sendable () -> Void)?
+    /// The pace of each item other devices copy with this Mac's server, by its id (ADR-091).
+    private var servedRates: [String: TransferRate] = [:]
     /// Phones recording for this Mac, by device (`cap_open` to `cap_close`, ADR-086).
     private var captures: [String: CaptureLink] = [:]
     /// The Mac's preview of a phone's camera, by device (`cap_preview`, ADR-088).
@@ -929,9 +931,34 @@ public actor LinkCompanion {
             emit(["ev": "peer", "state": "disconnected"])
         case .failed(let message):
             log("serving: \(message)")
+        case .transferProgress(let t):
+            servedRates[t.id, default: TransferRate()].add(doneBytes: t.doneBytes)
+            var v = Self.served(t)
+            v["ev"] = "serve_progress"
+            v["bps"] = .int(servedRates[t.id]?.bytesPerSecond ?? 0)
+            emit(v)
+        case .transferEnded(let t, let completed):
+            servedRates[t.id] = nil
+            var v = Self.served(t)
+            v["ev"] = "serve_ended"
+            v["completed"] = .bool(completed)
+            emit(v)
         default:
             break
         }
+    }
+
+    /// An item another device copies with this Mac (ADR-091), as `serve_progress` and
+    /// `serve_ended` carry it: `dir` is `receiving` (a push) or `sending` (a copy from this Mac);
+    /// `name` the pushed folder or file name, the project id or the video's name.
+    static func served(_ t: ServedTransfer) -> JSONValue {
+        var v: JSONValue = [
+            "id": .string(t.id), "dir": .string(t.direction.rawValue), "kind": .string(t.kind.rawValue), "name": .string(t.name),
+            "done_bytes": .int(t.doneBytes), "total_bytes": .int(t.totalBytes),
+        ]
+        if let d = t.peer?.deviceID, safeName(d) != nil { v["device"] = .string(d) }
+        if let n = t.peer?.deviceName { v["device_name"] = .string(n) }
+        return v
     }
 
     /// A push arrived complete: the app lands it (projects with `import::land`, videos into its
@@ -1008,8 +1035,7 @@ final class ProgressMeter: @unchecked Sendable {
     private let value: String
     private let interval: Duration
     private let emit: LinkCompanion.Emit
-    private let started = ContinuousClock.now
-    private var startBytes: Int64?
+    private var rate: TransferRate?
     private var last: ContinuousClock.Instant?
 
     init(_ field: String, _ value: String, interval: Duration, emit: @escaping LinkCompanion.Emit) {
@@ -1022,14 +1048,13 @@ final class ProgressMeter: @unchecked Sendable {
     func report(_ p: PullProgress) {
         let now = ContinuousClock.now
         let event: JSONValue? = lock.withLock {
-            if startBytes == nil { startBytes = p.doneBytes }
+            if rate == nil { rate = TransferRate() }
+            rate?.add(doneBytes: p.doneBytes, at: now)
             if let last, now - last < interval { return nil }
             last = now
-            let elapsed = Double((now - started).components.attoseconds) / 1e18 + Double((now - started).components.seconds)
-            let moved = p.doneBytes - (startBytes ?? p.doneBytes)
-            let bps = elapsed > 0 ? Int64(Double(moved) / elapsed) : 0
             return [
-                "ev": "progress", field: .string(value), "done_bytes": .int(p.doneBytes), "total_bytes": .int(p.totalBytes), "bps": .int(bps),
+                "ev": "progress", field: .string(value), "done_bytes": .int(p.doneBytes), "total_bytes": .int(p.totalBytes),
+                "bps": .int(rate?.bytesPerSecond ?? 0),
             ]
         }
         if let event { emit(event) }
