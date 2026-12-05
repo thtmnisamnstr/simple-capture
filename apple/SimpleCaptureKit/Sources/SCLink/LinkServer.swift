@@ -11,13 +11,19 @@ public struct ConnectedPeer: Equatable, Sendable {
     public var deviceID: String?
     public var deviceName: String?
     public var model: String?
+    /// The pair key the connection proved (ADR-091): `deviceID` is then certain. Nil for a
+    /// connection made with the link key, whose `deviceID` is only what the device said.
+    public var pairKeyID: String?
 
-    public init(role: String, app: String, deviceID: String? = nil, deviceName: String? = nil, model: String? = nil) {
+    public init(
+        role: String, app: String, deviceID: String? = nil, deviceName: String? = nil, model: String? = nil, pairKeyID: String? = nil
+    ) {
         self.role = role
         self.app = app
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
+        self.pairKeyID = pairKeyID
     }
 }
 
@@ -640,7 +646,10 @@ actor ServerSession {
             if case .normal = mode {
                 let bound = await bindKey(m)
                 guard bound.ok else { throw LinkTransportError.closed }
-                if let id = bound.deviceID { peer.deviceID = id }
+                if let id = bound.deviceID {
+                    peer.deviceID = id
+                    peer.pairKeyID = boundKeyID
+                }
             }
             helloDone = true
             client = peer

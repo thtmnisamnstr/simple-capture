@@ -4128,6 +4128,20 @@ they are not a substitute for an M1 run.
     device without `key_id` remains, replace its own link key (`LinkKeyStore.replace()`); "Forget
     All Devices" stays as it is. Until it does, a phone of the previous build pairs with this
     Mac the ADR-076 way and keeps working.
+- **Update (2026-12-04): names follow a renamed device.** The iPhone app lets the person rename
+  the device (iOS ADR-081); the new name travels only in the existing `device_name` of `hello`,
+  `hello_ok` and pairing, and as the Bonjour name, so nothing on the wire changes. The Mac's
+  `PeerStore.update(deviceID:name:model:)` keeps a paired device's new name and model (an empty
+  or absent value, as an older device sends, keeps the stored one; an unknown device is not
+  added). `sc-companion` calls it with `hello_ok` whenever it connects to a paired device, and
+  with `hello` when a paired device connects to it (`identified`); a change is saved and
+  `devices` is sent again, so Your Devices, the recorder's phone menus and Handoff's messages,
+  which all read that list, show the new name at once. A device paired with a pair key is
+  renamed only by a connection that proved its key (`ConnectedPeer.pairKeyID`, new and
+  optional), so another paired device cannot relabel it; an old-way device's name follows what
+  it says, as its identity always did. Evidence: `PeerStoreTests.testANewNameOrModelIsKeptAndAnEmptyOneIsNot`,
+  `LinkCompanionTests.testARenamedPhoneIsListedUnderItsNewName`,
+  `ServeAndEnterTests.testADeviceConnectingUnderANewNameIsKeptUnderIt`.
 
 ## ADR-090: One copy of the logic the Mac and the phone share
 
