@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use sc_core::camera::camera_at;
 use sc_core::image::RgbaImage;
 use sc_core::project::Background;
-use sc_geometry::{Ratio, RectPx, SizePx, camera_rects, even_round};
+use sc_geometry::{Ratio, RectPx, SizePx, camera_rects};
 use sc_platform::FrameBuffer;
 use sc_render::{Backend, Compositor, FrameJob, ScreenLayer};
 
@@ -31,17 +31,7 @@ const SNAPSHOT_EVERY: Duration = Duration::from_millis(1000);
 const OFFSCREEN_POLL: Duration = Duration::from_millis(100);
 const CLEAR: [u8; 3] = [0x11, 0x11, 0x11];
 
-/// The largest even-sized `ratio` rectangle inside `inner`.
-pub fn fit(ratio: Ratio, inner: SizePx) -> SizePx {
-    let r = ratio.as_f64();
-    let (w, h) = (f64::from(inner.w), f64::from(inner.h));
-    let (fw, fh) = if w / h > r { (h * r, h) } else { (w, w / r) };
-    let even_cap = |v: u32| (v & !1).max(2);
-    SizePx {
-        w: even_round(fw).min(even_cap(inner.w)),
-        h: even_round(fh).min(even_cap(inner.h)),
-    }
-}
+pub use sc_geometry::even_fit as fit;
 
 pub struct StageInputs {
     pub source: Option<sc_platform::SourceSpec>,
@@ -332,27 +322,6 @@ pub fn spawn(core: &Arc<Core>) {
         .spawn(move || render_loop(weak))
     {
         tracing::warn!("stage renderer thread: {e}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fit_keeps_the_frame_shape_inside_the_window() {
-        assert_eq!(
-            fit(Ratio::new(16, 9), SizePx { w: 960, h: 960 }),
-            SizePx { w: 960, h: 540 }
-        );
-        assert_eq!(
-            fit(Ratio::new(9, 16), SizePx { w: 960, h: 600 }),
-            SizePx { w: 338, h: 600 }
-        );
-        assert_eq!(
-            fit(Ratio::new(1, 1), SizePx { w: 3, h: 3 }),
-            SizePx { w: 2, h: 2 }
-        );
     }
 }
 

@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+mod editor;
+
+pub use editor::{
+    TRACK_ORDER, apply_cached, apply_transcript, cached_locales, caption_items, caption_style,
+    check_locale, check_transcript, choose_track, parse_track, read_cached, remove_all,
+    resolve_track, save_transcript, status, track_name, transcript_path, wav_path, with_captions,
+    words_anim,
+};
+
 use crate::edit::{Doc, starts, tl_of};
 use crate::project::{Edl, Extra, Output, Speed, TextItem, TrackKind};
 

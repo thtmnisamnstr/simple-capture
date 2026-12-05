@@ -202,8 +202,8 @@ impl Core {
             "close" => self.editor_close(),
             "silences" => self.editor_silences(
                 opt(args, "threshold_db")?,
-                opt(args, "min_ms")?.unwrap_or(750),
-                opt(args, "pad_ms")?.unwrap_or(150),
+                opt(args, "min_ms")?.unwrap_or(sc_core::silence::DEFAULT_MIN_MS),
+                opt(args, "pad_ms")?.unwrap_or(sc_core::silence::DEFAULT_PAD_MS),
             ),
             "rename" => {
                 let dir = self
@@ -733,6 +733,17 @@ fn timeline_markers(p: &ProjectV1, doc: &Doc) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_silences_default_is_where_the_panel_starts() {
+        let panel = include_str!("../../ui/src/components/editor/SilencePanel.svelte");
+        let start = format!("let minMs = $state({});", sc_core::silence::DEFAULT_MIN_MS);
+        assert!(panel.contains(&start), "the panel starts at {start}");
+        assert!(
+            !panel.contains("pad_ms"),
+            "the panel sends no padding, so it gets DEFAULT_PAD_MS"
+        );
+    }
 
     #[test]
     fn editor_markers_follow_the_edited_timeline() {

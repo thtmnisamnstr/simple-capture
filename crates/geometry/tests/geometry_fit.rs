@@ -384,3 +384,25 @@ fn cover_src_rect_properties() {
         );
     }
 }
+
+#[test]
+fn even_fit_keeps_the_frame_shape_inside_the_window() {
+    use sc_geometry::even_fit;
+    assert_eq!(
+        even_fit(Ratio::new(16, 9), SizePx { w: 960, h: 960 }),
+        SizePx { w: 960, h: 540 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(9, 16), SizePx { w: 960, h: 600 }),
+        SizePx { w: 338, h: 600 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(1, 1), SizePx { w: 3, h: 3 }),
+        SizePx { w: 2, h: 2 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(16, 9), SizePx { w: 1001, h: 2000 }),
+        SizePx { w: 1000, h: 564 },
+        "an odd width is capped to the even pixel below"
+    );
+}
