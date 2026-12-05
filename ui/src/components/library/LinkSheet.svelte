@@ -17,6 +17,8 @@
     ALREADY_ON_MAC,
     countdown,
     deviceKind,
+    etaText,
+    servedText,
     folderName,
     isListing,
     linkApi,
@@ -31,6 +33,7 @@
     type LinkProgress,
     type LinkProject,
     type LinkResult,
+    type LinkServedProgress,
     type LinkState,
   } from '../../lib/appinfo.ts';
   import { onEvent } from '../../lib/events.ts';
@@ -46,6 +49,8 @@
 
   let st = $state<LinkState>({ available: true, browse: 'starting' });
   let progress = $state<LinkProgress | null>(null);
+  /** Bytes and pace of what other devices copy with this Mac, by id (ADR-091). */
+  let servedProgress = $state<Record<string, LinkServedProgress>>({});
   let device = $state<string | null>(null);
   let projects = $state<LinkListing<LinkProject> | null>(null);
   let videos = $state<LinkListing<LinkExport> | null>(null);
@@ -65,6 +70,7 @@
   const kind = $derived(deviceKind(current?.model, current?.role));
   const sharing = $derived(st.sharing ?? { on: false, active: false });
   const transfer = $derived(st.transfer ?? null);
+  const served = $derived(sharing.transfers ?? []);
   const result = $derived(st.result ?? null);
   const left = $derived(st.pairing ? st.pairing.expires_s - (now - pairAt) / 1000 : 0);
   const said = $derived(result ? resultText(result, devices) : null);
@@ -77,6 +83,10 @@
     const offs = [
       onEvent('link-changed', isObject, (v) => apply(v as unknown as LinkState)),
       onEvent('link-progress', isObject, (v) => (progress = v as unknown as LinkProgress)),
+      onEvent('link-serve-progress', isObject, (v) => {
+        const p = v as unknown as LinkServedProgress;
+        servedProgress = { ...servedProgress, [p.id]: p };
+      }),
     ];
     linkApi
       .open()
@@ -97,6 +107,10 @@
     }
     st = next;
     if (!next.transfer) progress = null;
+    const live = new Set((next.sharing?.transfers ?? []).map((t) => t.id));
+    if (Object.keys(servedProgress).some((id) => !live.has(id))) {
+      servedProgress = Object.fromEntries(Object.entries(servedProgress).filter(([id]) => live.has(id)));
+    }
     if (!device || !(next.devices ?? []).some((d) => d.id === device)) {
       device = (next.devices ?? []).find((d) => d.online)?.id ?? next.devices?.[0]?.id ?? null;
     }
@@ -188,6 +202,11 @@
 
   const busy = $derived(!!transfer);
   const pct = $derived(progress && progress.total_bytes > 0 ? Math.round((100 * progress.done_bytes) / progress.total_bytes) : 0);
+  const eta = $derived(progress ? etaText(progress.done_bytes, progress.total_bytes, progress.bps) : null);
+
+  function servedPct(done: number | undefined, total: number | undefined): number {
+    return done !== undefined && total ? Math.round((100 * done) / total) : 0;
+  }
 </script>
 
 <div class="scrim" role="presentation" onclick={onclose}></div>
@@ -363,11 +382,20 @@
     </div>
   {/if}
 
+  {#each served as t (t.id)}
+    {@const p = servedProgress[t.id] ?? null}
+    <footer class="progress served" aria-live="polite">
+      <Icon name={t.dir === 'receiving' ? 'phone' : 'export'} size={14} />
+      <span class="caption sel">{servedText(t, p)}</span>
+      <progress max="100" value={servedPct(p?.done_bytes ?? t.done_bytes, p?.total_bytes ?? t.total_bytes)} aria-label={t.dir === 'receiving' ? 'Receiving progress' : 'Copying progress'}></progress>
+    </footer>
+  {/each}
   {#if transfer}
     <footer class="progress" aria-live="polite">
       <span class="caption sel">
         {transfer.op === 'push' ? `Sending “${transfer.title}”` : `Copying “${transfer.title}”`}
         {progress ? ` · ${formatBytes(progress.done_bytes)} of ${formatBytes(progress.total_bytes)}` : ''}
+        {eta && !transfer.paused ? ` · ${eta}` : ''}
       </span>
       {#if transfer.paused}<span class="caption warn-text">{PAUSED}</span>{/if}
       <progress max="100" value={pct} aria-label="Copy progress"></progress>

@@ -424,6 +424,8 @@ const link = {
   result: null as Record<string, unknown> | null,
   projects: {} as Record<string, unknown>,
   exports: {} as Record<string, unknown>,
+  /** ADR-091: what another device copies with this Mac (`?served=1` starts one when the sheet opens). */
+  served: [] as Record<string, unknown>[],
 };
 const linkDevices = () =>
   link.running && !link.denied ? [...(link.paired ? [LINK_PHONE] : []), ...(link.macPaired ? [LINK_MAC] : [])] : [];
@@ -434,7 +436,7 @@ const linkSnapshot = () => ({
   devices: linkDevices(),
   pairing: link.pairing,
   pair_error: link.pairError,
-  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep, remote: link.remote, remote_connected: link.remote && link.remoteConnected },
+  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep, remote: link.remote, remote_connected: link.remote && link.remoteConnected, transfers: link.served },
   projects: link.projects,
   exports: link.exports,
   transfer: link.transfer,
@@ -464,12 +466,29 @@ function linkTransfer(t: Record<string, unknown>, total: number, finish: () => R
   }, 40);
 }
 
+function mockServed() {
+  const total = 64_000_000;
+  const t = { id: 'push:0f1e2d3c4b5a69788796a5b4c3d2e1f0', dir: 'receiving', kind: 'project', title: 'Bike ride', device: LINK_PHONE.id, from: LINK_PHONE.name, done_bytes: 0, total_bytes: total };
+  link.served = [t];
+  let done = 0;
+  const timer = setInterval(() => {
+    done = Math.min(total, done + 4_000_000);
+    t.done_bytes = done;
+    busEmit('link-serve-progress', { ...t, bps: 16_000_000 });
+    if (done < total) return;
+    clearInterval(timer);
+    link.served = [];
+    linkChanged();
+  }, 250);
+}
+
 function mockLink(action: string, a: Record<string, unknown>): unknown {
   switch (action) {
     case 'link_status':
       return { available: true, on: link.share, keep: link.keep, active: link.share && (link.running || link.keep), browse: link.running ? 'ready' : null, remote: link.remote, remote_connected: link.remote && link.remoteConnected };
     case 'link_open':
       link.running = true;
+      if (q.get('served') === '1' && link.share && !link.served.length) mockServed();
       linkChanged();
       return linkSnapshot();
     case 'link_close':

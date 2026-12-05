@@ -133,7 +133,9 @@ enum ProjectFiles {
         var url: URL
     }
 
-    static func scan(_ folder: URL) throws -> [Item] {
+    /// The files the link sends from `folder`, hashed unless `hashing` is off (then `sha256` is
+    /// empty, for a caller that hashes them its own way).
+    static func scan(_ folder: URL, hashing: Bool = true) throws -> [Item] {
         let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: base), includingPropertiesForKeys: keys) else {
@@ -147,8 +149,10 @@ enum ProjectFiles {
             guard full.hasPrefix(base + "/") else { continue }
             let rel = String(full.dropFirst(base.count + 1)).precomposedStringWithCanonicalMapping
             guard LinkPath.isSent(rel), LinkPath.isValid(rel) else { continue }
-            let sha: String
-            do { sha = try FileHash.sha256(of: url) } catch { throw ReceiverError.io("cannot hash \(rel)") }
+            var sha = ""
+            if hashing {
+                do { sha = try FileHash.sha256(of: url) } catch { throw ReceiverError.io("cannot hash \(rel)") }
+            }
             out.append(Item(entry: FileEntry(path: rel, bytes: Int64(values.fileSize ?? 0), sha256: sha), url: url))
         }
         return out

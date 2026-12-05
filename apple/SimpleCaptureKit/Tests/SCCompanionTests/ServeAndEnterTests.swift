@@ -132,6 +132,23 @@ final class ServeAndEnterTests: XCTestCase {
         let fetched = try await client.pullExport(id: "Demo.mp4", to: dir.appendingPathComponent("phone-videos"))
         XCTAssertEqual(try Data(contentsOf: fetched), demo)
 
+        // ADR-091: this Mac reports the bytes of what other devices copy from it, with their pace.
+        let copied = out.named("serve_progress").filter { $0["id"] == "project:mac1" }
+        XCTAssertEqual(copied.first?["dir"], "sending")
+        XCTAssertEqual(copied.first?["kind"], "project")
+        XCTAssertEqual(copied.first?["name"], "mac1")
+        XCTAssertEqual(copied.first?["device_name"], "Ada’s iPhone")
+        XCTAssertEqual(copied.last?["done_bytes"]?.int, m.totalBytes)
+        XCTAssertEqual(copied.last?["total_bytes"]?.int, m.totalBytes)
+        XCTAssertNotNil(copied.last?["bps"]?.int)
+        let projectEnded = try await out.wait("serve_ended")
+        XCTAssertEqual(projectEnded["id"], "project:mac1")
+        XCTAssertEqual(projectEnded["completed"], true)
+        let videoEnded = try await out.wait("serve_ended", count: 2)
+        XCTAssertEqual(videoEnded["id"], "export:Demo.mp4")
+        XCTAssertEqual(videoEnded["completed"], true)
+        XCTAssertEqual(out.named("serve_progress").filter { $0["id"] == "export:Demo.mp4" }.last?["done_bytes"]?.int, Int64(demo.count))
+
         // A pushed video goes to the app, which answers received_done.
         let clip = dir.appendingPathComponent("Clip.mov")
         try Self.bytes(90_000, 4).write(to: clip)
@@ -147,6 +164,14 @@ final class ServeAndEnterTests: XCTestCase {
         await send(c, ["cmd": "received_done", "id": try XCTUnwrap(received["id"]), "name": "Clip 2.mov", "already": false])
         let landed = try await pushing.value
         XCTAssertEqual(landed, LandResult(name: "Clip 2.mov", already: false))
+        let receiving = out.named("serve_progress").filter { $0["dir"] == "receiving" }
+        XCTAssertEqual(receiving.first?["kind"], "export")
+        XCTAssertEqual(receiving.first?["name"], "Clip.mov")
+        XCTAssertEqual(receiving.first?["device"]?.string, Self.phone.deviceID)
+        XCTAssertEqual(receiving.last?["done_bytes"]?.int, 90_000)
+        let pushEnded = try await out.wait("serve_ended", count: 3)
+        XCTAssertEqual(pushEnded["id"], receiving.first?["id"])
+        XCTAssertEqual(pushEnded["completed"], true)
 
         // A refusal from the app reaches the sender.
         let mine = dir.appendingPathComponent("Phone take.sc")

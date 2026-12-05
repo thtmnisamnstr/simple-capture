@@ -67,4 +67,19 @@ public enum FileHash {
     public static func sha256(of data: Data) -> String {
         Hex.encode(SHA256.hash(data: data))
     }
+
+    /// Feeds the file's first `count` bytes into `hash` (ADR-091: a resumed transfer hashes what
+    /// is already on disk once, then the bytes as they arrive). Throws when the file is shorter.
+    public static func update(_ hash: inout SHA256, with url: URL, upTo count: Int64) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var left = count
+        while left > 0 {
+            guard let chunk = try handle.read(upToCount: Int(min(left, 1 << 20))), !chunk.isEmpty else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            hash.update(data: chunk)
+            left -= Int64(chunk.count)
+        }
+    }
 }

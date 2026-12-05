@@ -54,14 +54,14 @@ enum Fixture {
         idleTimeout: Duration = .seconds(45), exports: (any ExportProvider)? = nil, receiver: (any LinkReceiver)? = nil,
         stagingRoot: URL? = nil, maxSessions: Int = 4, remote: (any RemoteControlProvider)? = nil,
         capture: (any CaptureProvider)? = nil, txt: [String: String] = [:],
-        clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
+        clock: @escaping @Sendable () -> Int64 = HostClock.nowNs, progressInterval: Duration = .milliseconds(250)
     ) async throws -> (LinkServer, UInt16, EventLog) {
         let server = LinkServer(
             provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture, stagingRoot: stagingRoot,
             device: device,
             configuration: .init(
                 mode: mode, linkKey: linkKey, port: 0, advertise: false, loopbackOnly: true, maxChunk: maxChunk,
-                idleTimeout: idleTimeout, maxSessions: maxSessions, txt: txt, clock: clock))
+                idleTimeout: idleTimeout, maxSessions: maxSessions, txt: txt, clock: clock, progressInterval: progressInterval))
         let log = EventLog(server.events)
         let port = try await server.start()
         return (server, port, log)
