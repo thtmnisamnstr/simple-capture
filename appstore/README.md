@@ -9,10 +9,18 @@ version control.
 The listing describes the Mac app, which is the same sandboxed app as the GitHub DMG
 (DECISIONS ADR-058): its FFmpeg is LGPL-only (no x264 or x265, so H.264 and HEVC are encoded by
 VideoToolbox), and it has no gifski (GIFs use FFmpeg's palette mode). Don't promise those
-encoders, other platforms, prices or "beta" anywhere in the listing. The app makes no network
-connections; say it that way, not "no network access": the app carries the `network.client`
-entitlement because its WKWebView windows need it in the sandbox (`review.json` explains this
-to App Review).
+encoders, other platforms, prices or "beta" anywhere in the listing. The app never connects to
+the internet; say it that way, never "no network" or "no networking": the device link copies
+with the person's own paired devices on the local network (ADR-076). `review.json`
+explains both network entitlements to App Review: `network.client` (the WKWebView windows, and
+the link connecting to a paired device) and `network.server` (the link listening for them), and
+must contain "never connects to the internet" (`check.py` checks it).
+
+The App Store record is shared with simple-capture for iPhone and iPad (the same bundle ID). The
+name, subtitle, privacy policy URL, categories and age rating belong to the record, so they are
+the iPhone and iPad listing's too, and this folder sets them on every Mac release. Keep them true
+of both apps: the subtitle "Screen Recorder & Editor" is, since the phone app records the screen
+too (ADR-093).
 
 Check the listing after every edit:
 
