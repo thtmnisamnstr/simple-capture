@@ -685,6 +685,13 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       library.push(it);
       return { dir: it.dir };
     }
+    case 'library_import_video': {
+      const it = libItem('2026-12-04 10.00.00', 'Team demo', 0.8, 20, true);
+      if (!library.some((i) => i.dir === it.dir)) library.push(it);
+      return { started: true };
+    }
+    case 'library_import_video_cancel':
+      return null;
     case 'library_share': {
       if (!folderOf(a)) throw new Error('no such recording in the library');
       if (!(Number(a.x) >= 0 && Number(a.y) >= 0) || !['library', 'editor'].includes(String(a.window))) throw new Error('argument "x": not a position');

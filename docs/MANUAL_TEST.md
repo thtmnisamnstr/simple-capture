@@ -1107,7 +1107,7 @@ Text tab).
 
 | # | Step | Expected |
 |---|---|---|
-| UX1 | Look at the inspector tabs | Clip, Text, Camera, Frame, Audio |
+| UX1 | Look at the inspector tabs | Clip, Text, Blur, Camera, Frame, Audio (Blur added by ADR-092) |
 | UX2 | Look at the timeline; add text (T) and a blur box (B) | Lanes top to bottom: Text, Blur, Screen, Camera; the chain button still sits between Screen and Camera; dragging and trimming text, blur and clips works in every lane |
 | UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
 | UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
@@ -1117,6 +1117,28 @@ Text tab).
 | UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
 | UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
 | UX10 | Bring the Library or the recorder panel to the front; open Playback | Its items are greyed out |
+
+## 10l. Import Video and blur boxes on the Mac (ADR-092)
+
+Have a few clips ready: a portrait iPhone video (Photos › Export Unmodified Original), an HDR
+(Dolby Vision) iPhone clip, a landscape MP4 with sound, a silent M4V, and a large 4K or 8K file.
+
+| # | Step | Expected |
+|---|---|---|
+| IV1 | Library › Import Video…, choose the portrait iPhone clip | A strip says "Preparing “name”… n%" with a bar and Cancel; the new project appears selected, titled with the file's name |
+| IV2 | Edit it and play | Upright (not sideways), the same length as the clip, picture and sound in step |
+| IV3 | File › Import Video… (⌘I) with the editor in front; choose the HDR clip | The Library comes forward and imports it; colours look normal, not washed out or blown out |
+| IV4 | Drag the MP4, the M4V and a `.sc` project from Finder onto the Library together | A dashed "Drop to add to the Library" frame while dragging; the project is added at once, the videos import one after the other ("1 more waiting"); the silent M4V has no sound track |
+| IV5 | Start importing the large file, then Cancel | The strip goes away; no new project, nothing left in the Library folder's `.sc-incoming` |
+| IV6 | Import a `.txt` renamed to `.mov` | "“name”: This video can't be read. …" and no project |
+| IV7 | The original files | Still where they were, unchanged |
+| BB1 | Editor › Blur tab, Add Box | A "Blur box" is selected at the playhead; the tab shows Look, Shows <start> – <end>, the Blur lane hint and Delete Box |
+| BB2 | Draw Box, then drag across the preview | A dashed rectangle follows the drag; on release a box covers exactly that area and Draw Box turns off |
+| BB3 | Draw Box, then Escape; Draw Box again and click without dragging | Escape cancels; a click adds nothing and drawing stays on |
+| BB4 | Look › Black | The preview's box turns black; the list row says "Black box" |
+| BB5 | ‹ All Boxes, then click a row | Boxes listed by start time with their time on the timeline; clicking one selects it, opens it in the tab and moves the playhead into it |
+| BB6 | Select a box on the preview or the Blur lane, or press B | The inspector switches to the Blur tab with that box |
+| BB7 | Delete Box; then check the tab in light and dark mode and with the keyboard alone | The box is gone; every control is reachable and readable |
 
 ## 11. Results log
 

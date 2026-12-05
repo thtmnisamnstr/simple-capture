@@ -259,6 +259,10 @@ impl Core {
                 Ok(json!({ "dir": to }))
             }
             "library_import" => self.library_import(),
+            #[cfg(target_os = "macos")]
+            "library_import_video" => self.import_video_choose(),
+            #[cfg(target_os = "macos")]
+            "library_import_video_cancel" => self.import_video_cancel(),
             "library_share" => {
                 let dir = self.library_dir(args)?;
                 self.share_path(&dir, args)
