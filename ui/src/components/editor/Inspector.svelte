@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -7,6 +7,7 @@
   import { api, errorText } from '../../lib/api.ts';
   import { editor } from '../../lib/editor.ts';
   import TextInspector from './TextInspector.svelte';
+  import BlurInspector from './BlurInspector.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
 
@@ -36,6 +37,15 @@
     ontextdelete,
     onpick,
     onseal,
+    clips = [],
+    blur = null,
+    drawingBlur = false,
+    canDrawBlur = false,
+    onaddblur = () => {},
+    ondrawblur = () => {},
+    onselectblur = () => {},
+    onblurstyle = () => {},
+    ondeleteblur = () => {},
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -46,7 +56,7 @@
     cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
-    tab?: 'clip' | 'text' | 'camera' | 'audio' | 'frame';
+    tab?: 'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
     onsplit: () => void;
     onduplicate: () => void;
@@ -64,6 +74,17 @@
     onpick: () => Promise<Rgba | null>;
     /** Ends the undo step: a slider or colour drag is released, or a picker closes. */
     onseal?: () => void;
+    /** The timeline's clips, for where each blur box shows. */
+    clips?: Clip[];
+    /** The selected blur box. */
+    blur?: Redaction | null;
+    drawingBlur?: boolean;
+    canDrawBlur?: boolean;
+    onaddblur?: () => void;
+    ondrawblur?: (on: boolean) => void;
+    onselectblur?: (id: string | null) => void;
+    onblurstyle?: (box: Redaction, style: RedactStyle) => void;
+    ondeleteblur?: () => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -124,7 +145,7 @@
 
 <div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['blur', 'Blur'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>
@@ -203,6 +224,19 @@
           </div>
         {/if}
       {/if}
+    {:else if tab === 'blur'}
+      <BlurInspector
+        boxes={doc.redactions ?? []}
+        {clips}
+        selected={blur}
+        drawing={drawingBlur}
+        canDraw={canDrawBlur}
+        onadd={onaddblur}
+        ondraw={ondrawblur}
+        onselect={onselectblur}
+        onstyle={onblurstyle}
+        ondelete={ondeleteblur}
+      />
     {:else if tab === 'camera'}
       {#if !overlay || !key}
         <p class="empty">{doc.camera_layout.overlays.length ? 'No camera shows at the playhead.' : 'This recording has no camera.'}</p>

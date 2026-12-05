@@ -6,6 +6,7 @@ mod tcc;
 pub(crate) use sc_av_apple::util;
 
 pub mod av;
+pub use sc_av_apple::import;
 pub mod mainloop;
 pub mod material;
 pub mod preview;

@@ -51,6 +51,9 @@ export const appApi = {
   exportFrom: (name: string) => call<null>('library_export', { name }),
   /** Asks for a `.sc` folder and copies it into the Library; `null` when the person cancels. */
   importFolder: () => call<{ dir: string } | null>('library_import'),
+  /** macOS: asks for a video and imports it as a new project (ADR-092); `null` when the person cancels. */
+  importVideo: () => call<{ started: boolean } | null>('library_import_video'),
+  cancelImportVideo: () => call<null>('library_import_video_cancel'),
   /** The system share menu (AirDrop, Messages, Mail …) for a Library recording, under `at` (ADR-077). */
   shareProject: (name: string, window: ShareWindow, at: SharePoint) => call<null>('library_share', { name, window, ...at }),
   /** The same for an exported file. */
@@ -82,6 +85,36 @@ export const ADD_FROM_FOLDER = 'Add from folder…';
 export async function addFromFolder(): Promise<string | null> {
   const r = await appApi.importFolder();
   return r?.dir ?? null;
+}
+
+/** The Library footer button (and File menu item) that turns a video into a new project. */
+export const IMPORT_VIDEO = 'Import Video…';
+
+/** A `video-import` event: one import's progress, or the queue going idle (ADR-092). */
+export interface VideoImport {
+  state: 'preparing' | 'queued' | 'done' | 'failed' | 'cancelled' | 'idle';
+  name?: string;
+  fraction?: number;
+  waiting?: number;
+  error?: string;
+  dir?: string;
+}
+
+export function importProgressText(v: { name?: string; fraction?: number; waiting?: number }): string {
+  const pct = Math.round(Math.min(Math.max(v.fraction ?? 0, 0), 1) * 100);
+  const what = v.name ? `“${v.name}”` : 'the clip';
+  const more = v.waiting ? ` · ${v.waiting} more waiting` : '';
+  return `Preparing ${what}… ${pct}%${more}`;
+}
+
+export function importFailedText(v: { name?: string; error?: string }): string {
+  const why = v.error ?? 'The clip could not be imported.';
+  return v.name ? `“${v.name}”: ${why}` : why;
+}
+
+/** Files a drop on the Library can take: videos to import and `.sc` projects to add. */
+export function droppable(path: string): boolean {
+  return /\.(mp4|mov|m4v|sc)\/?$/i.test(path);
 }
 
 export type LineKind = 'pass' | 'fail' | 'skip' | 'head' | 'info';

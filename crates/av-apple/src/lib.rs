@@ -3,6 +3,7 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 
 pub mod frames;
+pub mod import;
 pub mod pcm;
 pub mod reader;
 pub mod util;
