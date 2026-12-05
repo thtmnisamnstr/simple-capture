@@ -6,6 +6,7 @@
   import {
     NS,
     dragRect,
+    drawnRect,
     editor,
     formatTime,
     keyAt,
@@ -77,7 +78,7 @@
   let pxPerSec = $state(40);
   let fitted = false;
   const initial = hashParams(window.location.hash);
-  let tab = $state<'clip' | 'text' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
+  let tab = $state<'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
   let selectedText = $state<string | null>(initial.get('text'));
   let fonts = $state<FontInfo[]>([]);
   let systemFonts = $state<string[]>([]);
@@ -111,6 +112,9 @@
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
   let selectedBlur = $state<string | null>(null);
+  /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
+  let drawingBlur = $state(false);
+  let drawDrag = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   let silenceMarks = $state<[number, number][]>([]);
 
   function focusSelect(el: HTMLInputElement) {
@@ -706,6 +710,7 @@
       selectedText = null;
       selectedBlur = null;
       editingText = null;
+      armDraw(false);
     },
     add_text: () => addText(),
     add_blur: () => addBlur(),
@@ -780,8 +785,13 @@
   const shownBlurs = $derived(blurs.filter((b) => b.start_rec_ns <= recNs && recNs < b.end_rec_ns));
   const blurSel = $derived(blurs.find((b) => b.id === selectedBlur) ?? null);
 
-  function selectBlur(id: string) {
+  function selectBlur(id: string | null) {
+    if (id === null) {
+      selectedBlur = null;
+      return;
+    }
     selectedBlur = id;
+    tab = 'blur';
     selectedText = null;
     editingText = null;
     selected = [];
@@ -790,14 +800,49 @@
     if (b && first && (recNs < b.start_rec_ns || recNs >= b.end_rec_ns)) seek(first[0] + Math.min(500_000_000, (first[1] - first[0]) / 2), true);
   }
 
-  function addBlur() {
+  function addBlur(rect?: Redaction['rect_norm']) {
     if (!doc) return;
     if (playing) void editor.pause();
     const at = locate(clips, st0, Math.min(Math.max(0, playhead), duration - 1));
     if (!at) return;
-    const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns);
+    const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns, rect);
     void edit({ op: 'upsert_redaction', item: b });
     selectBlur(b.id);
+  }
+
+  function armDraw(on: boolean) {
+    drawingBlur = on;
+    drawDrag = null;
+    if (on && playing) void editor.pause();
+  }
+
+  function drawDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    drawDrag = { x0: x, y0: y, x1: x, y1: y };
+  }
+
+  function drawMove(e: PointerEvent) {
+    if (!drawDrag) return;
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    drawDrag = { ...drawDrag, x1: e.clientX - r.left, y1: e.clientY - r.top };
+  }
+
+  function drawUp(e: PointerEvent) {
+    const d = drawDrag;
+    drawDrag = null;
+    if (!d) return;
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const rect = drawnRect({ x: d.x0 / r.width, y: d.y0 / r.height }, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+    if (!rect) return;
+    drawingBlur = false;
+    addBlur(rect);
   }
 
   function deleteBlur() {
@@ -1033,6 +1078,33 @@
             </div>
           {/each}
         {/if}
+        {#if drawingBlur && frame?.screen && !playing && previewEl}
+          {@const origin = previewEl.getBoundingClientRect()}
+          {@const sc = frame.screen}
+          <div
+            class="drawarea"
+            style:left="{frame.rect.x - origin.left + sc.x}px"
+            style:top="{frame.rect.y - origin.top + sc.y}px"
+            style:width="{sc.w}px"
+            style:height="{sc.h}px"
+            role="application"
+            aria-label="Drawing area: drag across what to hide"
+            onpointerdown={drawDown}
+            onpointermove={drawMove}
+            onpointerup={drawUp}
+            onpointercancel={() => (drawDrag = null)}
+          >
+            {#if drawDrag}
+              <span
+                class="drawn"
+                style:left="{Math.min(drawDrag.x0, drawDrag.x1)}px"
+                style:top="{Math.min(drawDrag.y0, drawDrag.y1)}px"
+                style:width="{Math.abs(drawDrag.x1 - drawDrag.x0)}px"
+                style:height="{Math.abs(drawDrag.y1 - drawDrag.y0)}px"
+              ></span>
+            {/if}
+          </div>
+        {/if}
         {#if camRect && frame?.phone && previewEl}
           {@const origin = previewEl.getBoundingClientRect()}
           <div
@@ -1095,6 +1167,15 @@
           ontextdelete={deleteText}
           onpick={pickColor}
           onseal={() => void steps.seal()}
+          {clips}
+          blur={blurSel}
+          {drawingBlur}
+          canDrawBlur={!!frame?.screen}
+          onaddblur={() => addBlur()}
+          ondrawblur={armDraw}
+          onselectblur={selectBlur}
+          onblurstyle={(b, style) => void edit({ op: 'upsert_redaction', item: { ...b, style } })}
+          ondeleteblur={deleteBlur}
           onedit={(op, c) => void edit(op, c)}
           onsplit={split}
           onduplicate={duplicate}
@@ -1138,7 +1219,7 @@
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title="Copy (⌘C)">Copy</button>
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title="Paste at playhead (⌘V)">Paste</button>
       <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
-      <button class="plain" onclick={addBlur} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
+      <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
       {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
       <button
@@ -1349,6 +1430,18 @@
     visibility: hidden;
     width: 1px;
     height: 1px;
+  }
+  .drawarea {
+    position: absolute;
+    cursor: crosshair;
+    background: rgba(0, 0, 0, 0.15);
+    touch-action: none;
+  }
+  .drawn {
+    position: absolute;
+    border: 2px dashed var(--accent);
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    pointer-events: none;
   }
   .blurbox {
     position: absolute;

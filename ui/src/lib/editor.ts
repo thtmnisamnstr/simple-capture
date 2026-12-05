@@ -134,17 +134,47 @@ export interface Redaction {
   style: RedactStyle;
 }
 
+export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0.3, h: 0.2 };
+
+export const BLUR_MIN_SIDE = 0.02;
+
 /** A new blur box over the recording at `rec`, three seconds long or to the end of the clip
- *  `clipEnd`, in the middle of the picture. */
-export function newRedaction(id: string, rec: number, clipEnd: number): Redaction {
+ *  `clipEnd`, covering `rect` (the middle of the picture by default). */
+export function newRedaction(id: string, rec: number, clipEnd: number, rect: Redaction['rect_norm'] = BLUR_DEFAULT_RECT): Redaction {
   const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
   return {
     id,
     start_rec_ns: start,
     end_rec_ns: Math.round(Math.min(clipEnd, start + 3_000_000_000)),
-    rect_norm: { x: 0.35, y: 0.4, w: 0.3, h: 0.2 },
+    rect_norm: { ...rect },
     style: 'pixelate',
   };
+}
+
+/** The box dragged out from `a` to `b` (normalized, any direction), clamped to the picture;
+ *  `null` when either side is under `BLUR_MIN_SIDE` (the phone's `BlurEdits.drawnRect`). */
+export function drawnRect(a: { x: number; y: number }, b: { x: number; y: number }): Redaction['rect_norm'] | null {
+  const c = (v: number) => Math.min(Math.max(v, 0), 1);
+  const x0 = c(Math.min(a.x, b.x));
+  const y0 = c(Math.min(a.y, b.y));
+  const x1 = c(Math.max(a.x, b.x));
+  const y1 = c(Math.max(a.y, b.y));
+  if (x1 - x0 < BLUR_MIN_SIDE || y1 - y0 < BLUR_MIN_SIDE) return null;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+export function blurLabel(style: RedactStyle): string {
+  return style === 'black' ? 'Black box' : 'Blur box';
+}
+
+export function firstSpan(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'end_rec_ns'>): [number, number] | null {
+  return onTimeline(clips, b)[0] ?? null;
+}
+
+export function blurRows(clips: Clip[], boxes: Redaction[]): { box: Redaction; label: string; at: number | null }[] {
+  return [...boxes]
+    .sort((a, b) => a.start_rec_ns - b.start_rec_ns)
+    .map((box) => ({ box, label: blurLabel(box.style), at: firstSpan(clips, box)?.[0] ?? null }));
 }
 
 /** Where a blur box's recording span shows on the timeline: once per clip that plays it. */
@@ -179,7 +209,7 @@ export function dragRect(
   dx: number,
   dy: number,
   corner: [number, number] | null,
-  min = 0.02,
+  min = BLUR_MIN_SIDE,
 ): Redaction['rect_norm'] {
   if (!corner) {
     return { ...r, x: Math.min(Math.max(r.x + dx, 0), 1 - r.w), y: Math.min(Math.max(r.y + dy, 0), 1 - r.h) };
