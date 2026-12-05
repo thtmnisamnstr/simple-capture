@@ -110,7 +110,7 @@
 //! assert!(p.free_disk_bytes(std::path::Path::new("/")).unwrap() <= 1 << 30);
 //! ```
 //!
-//! **Scripted events** through `watch_system`: sleep and wake, device lost (that device's
+//! **Scripted events** through `watch_system` (at a time, or now with `emit`): sleep and wake, device lost (that device's
 //! stream stops and it leaves `devices()` until `DevicesChanged`), own windows changed.
 //! ```
 //! use std::time::Duration;
@@ -123,6 +123,9 @@
 //! let w = p.watch_system(sink.clone()).unwrap();
 //! assert!(sink.wait_until(Duration::from_secs(5), |c| c.events().len() == 2));
 //! assert_eq!(sink.events()[1], SourceEvent::SystemWillSleep);
+//! assert!(p.emit(ScriptedEvent::OwnWindowsChanged));
+//! assert!(sink.wait_until(Duration::from_secs(5), |c| c.events().len() == 3));
+//! assert_eq!(sink.events()[2], SourceEvent::OwnWindowsChanged);
 //! w.stop().unwrap();
 //! ```
 //!
@@ -458,6 +461,11 @@ impl SyntheticPlatform {
             writers: w,
             decoder: d,
         })
+    }
+
+    /// Delivers `e` to every `watch_system` sink now; false when nothing watches.
+    pub fn emit(&self, e: ScriptedEvent) -> bool {
+        self.hub.0.emit_now(e)
     }
 
     /// Screen streams started and not yet stopped (or dropped).

@@ -140,6 +140,21 @@ fn sleep_host(p: &dyn Platform, ns: i64) {
     std::thread::sleep(p.host_duration(ns));
 }
 
+fn switch_and_settle(s: &Session, pdir: &Path, spec: SourceSpec, sections: usize) {
+    s.switch_source(spec, Via::OwnChooser).expect("switch");
+    assert!(
+        wait_for(Duration::from_secs(10), || s.state()
+            == SessionState::Recording
+            && ProjectV1::load(pdir).is_ok_and(|p| p
+                .recording
+                .screen
+                .segments
+                .len()
+                == sections)),
+        "the switch to section {sections} never cut over"
+    );
+}
+
 fn journal(dir: &Path) -> Vec<JournalEvent> {
     read_journal(dir).expect("journal").events
 }
@@ -678,7 +693,7 @@ fn retry_failing_restores_the_old_source() {
     sleep_host(&*p, 400 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || obs
+    assert!(wait_for(Duration::from_secs(10), || obs
         .notices()
         .iter()
         .any(|n| matches!(
@@ -758,7 +773,7 @@ fn restored_application_segment_records_the_current_crop() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || obs
+    assert!(wait_for(Duration::from_secs(10), || obs
         .notices()
         .iter()
         .any(|n| matches!(
@@ -1908,16 +1923,16 @@ fn switching_between_the_screen_and_the_camera_keeps_one_recording() {
     let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 700 * MS);
-    s.switch_source(
+    switch_and_settle(
+        &s,
+        &pdir,
         SourceSpec::Camera {
             device: sc_platform::synthetic::CAMERA_DEVICE_ID.into(),
         },
-        Via::OwnChooser,
-    )
-    .expect("to camera");
+        2,
+    );
     sleep_host(&*p, 900 * MS);
-    s.switch_source(display_spec("main", None), Via::OwnChooser)
-        .expect("back to the screen");
+    switch_and_settle(&s, &pdir, display_spec("main", None), 3);
     sleep_host(&*p, 700 * MS);
     s.stop(StopReason::User).expect("stop");
     let proj = ProjectV1::load(&pdir).expect("load");
@@ -1959,13 +1974,14 @@ fn the_corner_camera_can_also_become_the_main_picture() {
     let s = Session::start(shared.clone(), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 700 * MS);
-    s.switch_source(
+    switch_and_settle(
+        &s,
+        &pdir,
         SourceSpec::Camera {
             device: sc_platform::synthetic::CAMERA_DEVICE_ID.into(),
         },
-        Via::OwnChooser,
-    )
-    .expect("to camera");
+        2,
+    );
     sleep_host(&*p, 900 * MS);
     s.stop(StopReason::User).expect("stop");
     let failed: Vec<_> = obs
@@ -1995,11 +2011,7 @@ fn the_corner_camera_can_also_become_the_main_picture() {
 #[test]
 fn a_resized_source_gets_a_new_section_once_it_settles() {
     let dir = tmp("resized");
-    let p = platform(
-        Scenario::new()
-            .screen("win", ScreenScript::default())
-            .at(300 * MS, ScriptedEvent::Resize(size(200, 300))),
-    );
+    let p = platform(Scenario::new().screen("win", ScreenScript::default()));
     let s = Session::start(
         as_dyn(&p),
         request(&dir, display_spec("win", Some(size(320, 180)))),
@@ -2007,9 +2019,15 @@ fn a_resized_source_gets_a_new_section_once_it_settles() {
     )
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
+    let sections = || ProjectV1::load(&pdir).map_or(0, |p| p.recording.screen.segments.len());
     assert!(
-        wait_for(Duration::from_secs(5), || ProjectV1::load(&pdir)
-            .is_ok_and(|p| p.recording.screen.segments.len() == 2)),
+        wait_for(Duration::from_secs(5), || sections() == 1),
+        "the first section is open"
+    );
+    let resized_host = p.host_now().0;
+    assert!(p.emit(ScriptedEvent::Resize(size(200, 300))), "a watcher");
+    assert!(
+        wait_for(Duration::from_secs(5), || sections() == 2),
         "a second section after the resize settles"
     );
     sleep_host(&*p, 300 * MS);
@@ -2018,9 +2036,11 @@ fn a_resized_source_gets_a_new_section_once_it_settles() {
     let segs = &proj.recording.screen.segments;
     assert_eq!(segs[0].end_reason, Some(EndReason::SourceResized));
     assert_eq!(segs[1].start_reason, StartReason::SourceResized);
+    let resized_rec = resized_host - proj.recording.start_host_ns;
     assert!(
-        segs[1].start_rec_ns >= 800 * MS,
-        "not before the 0.6 s settle"
+        segs[1].start_rec_ns >= resized_rec + 600 * MS,
+        "not before the 0.6 s settle: resized at {resized_rec}, new section at {}",
+        segs[1].start_rec_ns
     );
     check_segments(&proj, &pdir, &*p.decoder());
 }

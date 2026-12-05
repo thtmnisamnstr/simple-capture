@@ -13,6 +13,13 @@ pub struct QuietRule {
     pub pad_ns: i64,
 }
 
+/// The shortest pause Remove Silences looks for when the caller names none: the "1 s" both the
+/// Mac and the phone panels start at.
+pub const DEFAULT_MIN_MS: i64 = 1000;
+
+/// Quiet kept on each side of a pause when the caller names none (neither panel sends one).
+pub const DEFAULT_PAD_MS: i64 = 150;
+
 /// Timeline ranges shorter than this are left alone.
 pub const MIN_CUT_NS: i64 = 40_000_000;
 

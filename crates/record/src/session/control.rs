@@ -704,6 +704,7 @@ impl Control {
         }
 
         let start_host = platform.host_now().0;
+        self.router(RouterCmd::StartAt { start_host });
         self.sh.start_host.store(start_host, Ordering::Release);
         if let Some(d) = self.req.duration_ns {
             self.sh
@@ -1159,18 +1160,20 @@ impl Control {
         self.save();
         self.follow_app();
         if settling {
-            if let Some(error) = restored_from {
-                self.sh.notice(Notice::SwitchFailed {
-                    error,
-                    restored: true,
-                });
-            }
-            self.settled();
+            self.settle_with(restored_from.map(|error| Notice::SwitchFailed {
+                error,
+                restored: true,
+            }));
         }
     }
 
-    fn settled(&mut self) {
+    /// Back to recording, then `notice`, then any queued switch: an observer that hears how a
+    /// switch ended already sees the session recording again.
+    fn settle_with(&mut self, notice: Option<Notice>) {
         self.sh.set_state(SessionState::Recording);
+        if let Some(n) = notice {
+            self.sh.notice(n);
+        }
         if let Some((spec, via)) = self.queued.take() {
             self.request_switch(spec, via);
         }
@@ -1249,11 +1252,8 @@ impl Control {
                 error: error.clone(),
                 next: SwitchNext::KeepOld,
             });
-            self.sh.notice(Notice::SwitchFailed {
-                error,
-                restored: self.screen.is_some(),
-            });
-            self.settled();
+            let restored = self.screen.is_some();
+            self.settle_with(Some(Notice::SwitchFailed { error, restored }));
             return;
         }
         self.switch = Some(sw);
@@ -1390,11 +1390,10 @@ impl Control {
                     error: error.clone(),
                     next: SwitchNext::KeepOld,
                 });
-                self.sh.notice(Notice::SwitchFailed {
+                self.settle_with(Some(Notice::SwitchFailed {
                     error,
                     restored: true,
-                });
-                self.settled();
+                }));
             }
             Stage::First | Stage::Retry => self.restore(sw, error),
             Stage::Restore => self.lose(sw, error),
@@ -1452,11 +1451,10 @@ impl Control {
             self.stop_screen(old.stream, "old");
         }
         self.lose_active(&error);
-        self.sh.notice(Notice::SwitchFailed {
+        self.settle_with(Some(Notice::SwitchFailed {
             error,
             restored: false,
-        });
-        self.settled();
+        }));
     }
 
     fn lose_active(&mut self, reason: &str) {

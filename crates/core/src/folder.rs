@@ -45,10 +45,15 @@ impl LocalDateTime {
 
 pub const PROJECT_SUFFIX: &str = ".sc";
 
-/// Longest title kept in a folder name, in UTF-8 bytes. With the date prefix, a collision
-/// suffix and `.sc` the name stays far below the 255-byte limit of APFS, NTFS and ext4, and
-/// Windows paths stay short.
-pub const MAX_TITLE_BYTES: usize = 100;
+/// Longest title kept in a folder or export name, in characters: the rename fields' limit on
+/// the Mac and the phone, so a title typed there is kept whole.
+pub const MAX_TITLE_CHARS: usize = 100;
+
+/// A ceiling in UTF-8 bytes under [`MAX_TITLE_CHARS`], reached only by scripts of three or more
+/// bytes a character (Chinese, Japanese, emoji). With the date prefix, a collision suffix and
+/// `.sc` the name stays below the 255-byte limit of ext4 and the 255 UTF-16 units of APFS and
+/// NTFS, and Windows paths stay short.
+pub const MAX_TITLE_BYTES: usize = 200;
 
 const DEFAULT_TITLE: &str = "Recording";
 
@@ -136,7 +141,8 @@ pub fn rename_project_dir(dir: &Path, title: &str) -> Result<PathBuf> {
 }
 
 /// Replaces characters that are invalid in a file name on any of the three OSes (and control
-/// characters) with `-`, collapses whitespace, trims, and caps the length at a char boundary.
+/// characters) with `-`, collapses whitespace, trims, and keeps at most [`MAX_TITLE_CHARS`]
+/// characters and [`MAX_TITLE_BYTES`] bytes, cut at a char boundary.
 pub fn sanitize_title(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut last_space = true;
@@ -156,8 +162,12 @@ pub fn sanitize_title(title: &str) -> String {
             last_space = false;
         }
     }
-    if out.len() > MAX_TITLE_BYTES {
-        let mut cut = MAX_TITLE_BYTES;
+    let cut = out
+        .char_indices()
+        .nth(MAX_TITLE_CHARS)
+        .map_or(out.len(), |(i, _)| i);
+    if cut < out.len() || out.len() > MAX_TITLE_BYTES {
+        let mut cut = cut.min(MAX_TITLE_BYTES);
         while !out.is_char_boundary(cut) {
             cut -= 1;
         }
