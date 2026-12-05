@@ -3880,3 +3880,65 @@ they are not a substitute for an M1 run.
   The bubble of a recording without the phone disappears at Record (not only at the start), and
   the phone's bubble returns when the recording ends or the start is cancelled. The editor's
   stand-in reads the same as the Preview window's placeholder.
+
+## ADR-092: Import Video and blur boxes on the Mac, as on the phone
+
+- **Status:** Accepted (2026-12-04).
+- **Context:** The iPhone and iPad app imports any video as a new project (iOS ADR-028, ADR-063:
+  Photos, Files, drag and drop) and has a blur-box list with a Draw Box mode (iOS ADR-045,
+  `BlurPanel.swift`, `TextBlurOverlay.swift`). The Mac only added `.sc` folders ("Add from
+  folder…", opening a package) and only made blur boxes with B or the toolbar, with no list.
+- **Evidence:** `crates/av-apple/tests/import.rs` writes a landscape clip with the recorder's
+  writers, turns it portrait with a composition track's `preferredTransform`, adds 44.1 kHz mono
+  sound, and checks the import is 240×320 with the white half on top, 60 frames at exact 1/30 s
+  steps and about 96 000 sound frames (48 kHz) for two seconds; cancel and refusal cases too.
+  `app/src/video_import.rs` tests a clip becoming a finalized Library project (title, tracks,
+  length, segment, EDL, host times, nothing left in `.sc-incoming`) and that cancel, too little
+  space and an unreadable file leave nothing. `ui/tests/import_video.test.ts` and
+  `ui/tests/editor.test.ts` cover the Library wiring and the blur helpers.
+- **Decision:**
+  - **The phone's conversion rules** (iOS ADR-028 rules 1–5, 8) run in `sc_av_apple::import`,
+    shared Apple code: an `AVVideoComposition` applies the track's `preferredTransform` moved to
+    the origin, scales the long side to at most 3840, rounds to even sizes, renders a whole
+    frame rate clamped to 1…60 (30 when unknown) and converts to SDR BT.709 (HDR tone-mapped by
+    AVFoundation); every sound track is mixed to 48 kHz stereo float. The frames and sound go
+    through the recorder's own `VideoWriter`/`AudioWriter` (HEVC at the recorder's bits per
+    pixel, AAC 192 kbit/s, 1 s fragments), first frame at file time zero, earlier sound
+    trimmed. Free space: 500 MB plus the estimated tracks, with the shortfall in the message.
+  - **The project** has the phone import's shape: one segment `s0` from the source "Imported
+    video" (`mac:import`), `screen-000` and, with sound, `device_audio`; provenance
+    `recording.extra.mac = {"origin":"import","kind":"video"}` (the phone writes `extra.ios`
+    for its own imports; the Mac does not claim to be the phone).
+  - **Where it is built:** in `<Library>/.sc-incoming/<id>.part/`, finalized there, then moved
+    into the Library with one rename to a name made as `create_project_dir` makes one. The
+    Library never lists a half-made import; a crash leaves a `.part` folder that
+    `import::sweep` removes; a failure or Cancel deletes it.
+  - **Title:** the file's name without its extension, at most 100 characters ("Video" when
+    empty). The phone titles every import "Video" because Photos gives no name; on the Mac the
+    file name is what the person knows the clip by.
+  - **Entry points:** File › Import Video… (⌘I), a Library footer button "Import Video…" next to
+    "Add from folder…", and dropping files on the Library window (videos are imported, `.sc`
+    projects are added as when opened). MP4, MOV and M4V. One import runs at a time; others
+    wait in a queue. The Library shows "Preparing “name”… n%" with a bar and Cancel (which also
+    drops the queue); a new project is selected when it lands, as "Add from folder…" does. The
+    phone opens the editor; the Mac keeps the Library's behaviour.
+  - **Blur boxes** get an inspector tab, Blur, between Text and Camera (the Mac's tabs, where
+    the phone has a tool sheet), with the phone's words: Add Box, Draw Box / Cancel Drawing,
+    "Drag across the preview over what to hide.", the explanatory note, "On the Timeline" rows
+    ("Blur box"/"Black box" and where each first shows, or "Not on the timeline"), and for a
+    selected box ‹ All Boxes, Look (Blur/Black), Shows start – end, the Blur lane hint and
+    Delete Box. Selecting a box anywhere (preview, lane, list, B) shows this tab.
+  - **Draw Box** is a mouse drag over the screen picture (shaded, crosshair) drawing a dashed
+    box; release adds a box from the playhead covering it (`drawnRect`, sides at least 2 %) and
+    turns drawing off. A click without a drag adds nothing and stays armed; Escape, Clear
+    Selection and Cancel Drawing turn it off; arming pauses playback, as on the phone. The
+    phone's VoiceOver "double-tap adds a box in the middle" is Add Box and B on the Mac.
+- **Alternatives:** Remuxing the file without re-encoding (keeps rotation metadata and HDR the
+  editor does not handle, and variable frame rates). An `AVAssetExportSession` (cannot write
+  through the recorder's writers). Building in place in the Library (shows a "recording" item
+  during the import). A floating blur panel like Remove Silences (the box list belongs with the
+  selected item's inspector). Drawing on any preview drag without a mode (would steal the
+  drags that move the camera bubble and text).
+- **Consequences:** Imports cost a full re-encode (slow for long 4K clips). The import is
+  macOS-only (`cfg(target_os = "macos")`); Windows and Linux builds are unchanged. A Mac-made
+  import sent to a phone is an ordinary project there, without the phone's `extra.ios` marker.
