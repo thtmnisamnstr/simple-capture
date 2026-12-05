@@ -37,10 +37,10 @@ simple-capture saves these files on your computer, and only there:
   - Windows: `%APPDATA%\com.simplecapture.desktop`
   - Linux: `$XDG_DATA_HOME/com.simplecapture.desktop`, or
     `~/.local/share/com.simplecapture.desktop` when `XDG_DATA_HOME` is not set
-- **Your Devices (macOS).** In the same folder: a random identifier for this Mac, its link key,
-  and the list of devices you paired (their names, models, the random identifiers simple-capture
-  made for them, and their link keys), plus small poster pictures of their projects and files
-  waiting to be sent. The keys are files that only the app can read; like the rest of the folder,
+- **Your Devices (macOS).** In the same folder: a random identifier for this Mac, the list of
+  devices you paired (their names, models and the random identifiers simple-capture made for
+  them), the keys that encrypt the link with them, small poster pictures of their projects, and
+  files waiting to be sent. The keys are files that only the app can read; like the rest of the folder,
   they are included in your Time Machine backups.
 - **Diagnostics reports.** Created only when you run Diagnostics. A report lists the app's
   version, your displays, cameras and microphones, the encoders that work and the test results,
@@ -88,8 +88,8 @@ the Mac.
 
 - **Pairing.** You pair two devices once by typing a short code that one of them shows (or by
   sending that code to your other device with AirDrop). The code works for two minutes and only
-  once, and is never stored. During pairing the two devices hand each other their link keys,
-  sealed inside the encrypted pairing connection, so only they know them.
+  once, and is never stored. During pairing the two devices set up the keys that encrypt their
+  link, inside an encrypted pairing connection, so only they know them.
 - **Finding each other.** While sharing is on, the app announces itself on your local network
   with Bonjour (`_simplecapture._tcp`), under the device's name, with a random identifier made by
   simple-capture. Other devices on the same network can see that announcement, as they can for
@@ -109,9 +109,9 @@ the Mac.
   low-rate pictures from the camera (a few a second, at most 320 pixels on the long side) so you
   can frame yourself in the Mac's preview. They go only to that Mac, over the local network, and
   are never stored by either device.
-- **Encryption.** Every connection is encrypted with TLS using the link key of the device being
-  connected to, goes directly from one of your devices to the other, and passes through no
-  server; the developer never receives it. Forget a device in Your Devices to delete its key.
+- **Encryption.** Every connection is encrypted with TLS using a key that only the two devices
+  know, goes directly from one of your devices to the other, and passes through no server; the
+  developer never receives it. Forget a device in Your Devices to delete its key.
 
 ## Handoff, AirDrop and the share sheet (macOS, iPhone and iPad)
 
@@ -158,7 +158,7 @@ phone app's privacy manifests declare no tracking and no collected data.
   app's Exports folder (for your other devices).
 - **Your Devices.** A random identifier for this device, the list of devices you paired (their
   names, models, the random identifiers simple-capture made for them, and when you paired them),
-  and the link keys. The keys are kept in the iOS Keychain on this device only; they are not
+  and the keys that encrypt the link with them. The keys are kept in the iOS Keychain on this device only; they are not
   synced to iCloud Keychain and are not in backups that can be restored to another device.
 - **Recordings for a Mac.** When you use Record for This Mac, the phone's camera and microphone
   files for that recording are kept in the app's folders until the Mac has collected them, and
