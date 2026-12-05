@@ -41,6 +41,16 @@ public enum LinkServerEvent: Equatable, Sendable {
     case markedDone(project: String, rev: String)
     /// A push landed (or was already there) under `name`.
     case received(kind: PushKind, name: String, already: Bool)
+    /// Bytes of an item moving through this server (ADR-091): a push being received, or a
+    /// project's files or a video being copied by the connected device. Sent when the item
+    /// starts moving (a resumed item starts above 0), at most every
+    /// `Configuration.progressInterval` while it moves, and when its last byte has moved.
+    case transferProgress(ServedTransfer)
+    /// The item stopped moving on this connection: `completed` when every byte arrived (a push
+    /// landed, a copied project was marked `done`, a video went out whole, or all bytes had moved
+    /// when the connection ended); otherwise the push was cancelled, failed to land, or the
+    /// connection ended early (the other device may resume it, with the same `id`).
+    case transferEnded(ServedTransfer, completed: Bool)
     case failed(String)
 }
 
@@ -95,11 +105,15 @@ public actor LinkServer {
         public var txt: [String: String]
         /// The host clock that times pings (`pong.t2`, `t3`); tests give it an offset.
         public var clock: @Sendable () -> Int64
+        /// At most one `transferProgress` per item this often (ADR-091), besides its first and
+        /// last.
+        public var progressInterval: Duration
 
         public init(
             mode: Mode = .normal, linkKey: Data, port: UInt16 = 0, advertise: Bool = true, loopbackOnly: Bool = false,
             maxChunk: Int = FrameLimits.defaultMaxChunk, idleTimeout: Duration = .seconds(45), maxFailedPairingHandshakes: Int = 3,
-            maxSessions: Int = 4, txt: [String: String] = [:], clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
+            maxSessions: Int = 4, txt: [String: String] = [:], clock: @escaping @Sendable () -> Int64 = HostClock.nowNs,
+            progressInterval: Duration = .milliseconds(250)
         ) {
             self.mode = mode
             self.linkKey = linkKey
@@ -112,6 +126,7 @@ public actor LinkServer {
             self.maxSessions = maxSessions
             self.txt = txt
             self.clock = clock
+            self.progressInterval = progressInterval
         }
     }
 
@@ -274,15 +289,18 @@ public actor LinkServer {
             }
             return
         }
+        // Events go straight into the stream, so they arrive in the order the session reports them
+        // (a transfer's progress before its end).
+        let sink = eventSink
         let s = ServerSession(
             conn: conn, provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture, inbox: inbox,
             device: device, mode: config.mode, clock: config.clock,
             linkKey: config.linkKey,
-            maxChunk: config.maxChunk, idleTimeout: config.idleTimeout,
+            maxChunk: config.maxChunk, idleTimeout: config.idleTimeout, progressInterval: config.progressInterval,
             consumePairing: { [weak self] in await self?.consumePairing() ?? false },
             claim: { [weak self] key, session, device in await self?.claim(key, by: session, device: device) ?? false },
             release: { [weak self] session in await self?.release(session) },
-            onEvent: { [weak self] e in Task { await self?.emit(e) } })
+            onEvent: { e in sink.yield(e) })
         sessions.append(s)
         if sessions.count == 1 { emit(.connected) }
         Task {
@@ -369,12 +387,22 @@ actor ServerSession {
     private var clientKey: Data?
     private var client: ConnectedPeer?
     private var closed = false
+    private let progressInterval: Duration
+    /// What this connection moves now (ADR-091; one item per connection, as ADR-082 claims).
+    private var moving: Moving?
+
+    private struct Moving {
+        var transfer: ServedTransfer
+        var lastReport: ContinuousClock.Instant
+        /// A push: bytes the receiver has of each file.
+        var have: [String: Int64] = [:]
+    }
 
     init(
         conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
         remote: (any RemoteControlProvider)? = nil, capture: (any CaptureProvider)? = nil, inbox: StagingInbox?, device: DeviceInfo,
         mode: LinkServer.Mode, clock: @escaping @Sendable () -> Int64 = HostClock.nowNs, linkKey: Data, maxChunk: Int,
-        idleTimeout: Duration,
+        idleTimeout: Duration, progressInterval: Duration = .milliseconds(250),
         consumePairing: @escaping @Sendable () async -> Bool,
         claim: @escaping @Sendable (String, ServerSession, String?) async -> Bool = { _, _, _ in true },
         release: @escaping @Sendable (ServerSession) async -> Void = { _ in },
@@ -393,6 +421,7 @@ actor ServerSession {
         self.linkKey = linkKey
         self.maxChunk = maxChunk
         self.idleTimeout = idleTimeout
+        self.progressInterval = progressInterval
         self.consumePairing = consumePairing
         claimKey = claim
         releaseKeys = release
@@ -431,6 +460,41 @@ actor ServerSession {
         }
         closed = true
         conn.cancel()
+        endMoving(completed: nil)
+    }
+
+    // MARK: - Progress (ADR-091)
+
+    /// Starts reporting `t` (ending what this connection moved before) and reports it at once.
+    private func beginMoving(_ t: ServedTransfer, have: [String: Int64] = [:]) {
+        if moving?.transfer.id != t.id { endMoving(completed: nil) }
+        moving = Moving(transfer: t, lastReport: .now, have: have)
+        onEvent(.transferProgress(t))
+    }
+
+    /// Reports `done` for the item `id`, at most every `progressInterval` unless `force`.
+    private func advance(_ id: String, to done: Int64, force: Bool = false) {
+        guard var m = moving, m.transfer.id == id else { return }
+        m.transfer.doneBytes = done
+        let now = ContinuousClock.now
+        let report = force || done >= m.transfer.totalBytes || now - m.lastReport >= progressInterval
+        if report { m.lastReport = now }
+        moving = m
+        if report { onEvent(.transferProgress(m.transfer)) }
+    }
+
+    /// A push's file `path` now has `bytes` on this device.
+    private func pushed(_ id: String, path: String, bytes: Int64, force: Bool = false) {
+        guard moving?.transfer.id == id else { return }
+        moving?.have[path] = bytes
+        advance(id, to: moving?.have.values.reduce(0, +) ?? 0, force: force)
+    }
+
+    /// Ends what this connection moves; `completed` nil means "if every byte moved".
+    private func endMoving(_ id: String? = nil, completed: Bool?) {
+        guard let m = moving, id == nil || m.transfer.id == id else { return }
+        moving = nil
+        onEvent(.transferEnded(m.transfer, completed: completed ?? (m.transfer.doneBytes >= m.transfer.totalBytes)))
     }
 
     func close(reason: ByeReason) async {
@@ -548,6 +612,7 @@ actor ServerSession {
                 }
                 try await provider.markDone(project: m.project, rev: m.rev)
                 await releaseKeys(self)
+                endMoving("project:" + m.project, completed: true)
                 onEvent(.markedDone(project: m.project, rev: m.rev))
                 try await send(.doneOK(DoneOK(re: m.id)))
             } catch {
@@ -573,6 +638,12 @@ actor ServerSession {
                 }
                 guard try await claim("push:" + StagingInbox.token(kind: m.kind, name: m.name, files: m.files), m.id) else { return }
                 let (token, have) = try await push.inbox.begin(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
+                var staged: [String: Int64] = [:]
+                for h in have { staged[h.path] = h.bytes }
+                beginMoving(
+                    ServedTransfer(
+                        id: "push:" + token, direction: .receiving, kind: m.kind, name: m.name, peer: client,
+                        doneBytes: staged.values.reduce(0, +), totalBytes: m.totalBytes), have: staged)
                 try await send(.putBeginOK(PutBeginOK(re: m.id, token: token, have: have)))
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
@@ -586,6 +657,7 @@ actor ServerSession {
             guard try await claim("push:" + m.token, m.id) else { return }
             do {
                 guard try await push.inbox.finish(token: m.token, path: m.path) else {
+                    pushed("push:" + m.token, path: m.path, bytes: 0, force: true)
                     return try await fail(m.id, .io, "\(m.path) does not match its sha256")
                 }
                 try await send(.putEndOK(PutEndOK(re: m.id)))
@@ -597,9 +669,16 @@ actor ServerSession {
             guard try await claim("push:" + m.token, m.id) else { return }
             do {
                 let item = try await push.inbox.ready(token: m.token)
-                let landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
+                let landed: LandResult
+                do {
+                    landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
+                } catch {
+                    endMoving("push:" + m.token, completed: false)
+                    throw error
+                }
                 try? await push.inbox.remove(token: m.token)
                 await releaseKeys(self)
+                endMoving("push:" + m.token, completed: true)
                 onEvent(.received(kind: item.kind, name: landed.name, already: landed.already))
                 try await send(.putCommitOK(PutCommitOK(re: m.id, name: landed.name, already: landed.already)))
             } catch {
@@ -611,6 +690,7 @@ actor ServerSession {
             do {
                 try await push.inbox.remove(token: m.token)
                 await releaseKeys(self)
+                endMoving("push:" + m.token, completed: false)
                 try await send(.putCancelOK(PutCancelOK(re: m.id)))
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
@@ -796,6 +876,10 @@ actor ServerSession {
             return try await fail(m.id, Self.code(error), "\(error)")
         }
         try await send(.getOK(GetOK(re: m.id, bytes: size, offset: m.offset)))
+        let moveID = "export:" + m.export
+        beginMoving(
+            ServedTransfer(
+                id: moveID, direction: .sending, kind: .export, name: m.export, peer: client, doneBytes: m.offset, totalBytes: size))
         var hash = SHA256()
         var at: Int64 = 0
         do {
@@ -811,6 +895,7 @@ actor ServerSession {
                 hash.update(data: chunk)
                 if at >= m.offset { try await conn.send(.data(chunk)) }
                 at += Int64(chunk.count)
+                if at > m.offset { advance(moveID, to: at) }
             }
         } catch let e as LinkTransportError {
             await reader.close()
@@ -821,6 +906,7 @@ actor ServerSession {
         }
         await reader.close()
         try await send(.getEnd(GetEnd(re: m.id, sha256: Hex.encode(hash.finalize()))))
+        endMoving(moveID, completed: true)
     }
 
     /// `put`: answers `put_ok`, then reads data frames totalling `bytes − offset` into the staged
@@ -836,6 +922,8 @@ actor ServerSession {
         }
         defer { writer.close() }
         try await send(.putOK(PutOK(re: m.id)))
+        let moveID = "push:" + m.token
+        pushed(moveID, path: m.path, bytes: m.offset, force: true)
         var left = bytes - m.offset
         while left > 0 {
             let frame = try await conn.receiveFrame(maxChunk: maxChunk, timeout: LinkConstants.requestTimeout)
@@ -854,7 +942,9 @@ actor ServerSession {
                 throw LinkTransportError.closed
             }
             left -= Int64(chunk.count)
+            pushed(moveID, path: m.path, bytes: bytes - left)
         }
+        await inbox.streamed(token: m.token, path: m.path, size: bytes, sha256: writer.digest())
     }
 
     private func normalMode(_ id: Int64) async throws -> Bool {
@@ -930,6 +1020,9 @@ actor ServerSession {
         let size: Int64
         let sha: String
         let reader: any ProjectFileReader
+        // A project's file: where it sits in the whole copy (files before it in transfer order
+        // are on the other device already, since a pull goes through them in that order).
+        var place: (before: Int64, total: Int64)?
         do {
             if m.path == LinkConstants.posterPath {
                 guard let data = try await provider.poster(of: m.project) else {
@@ -948,12 +1041,26 @@ actor ServerSession {
                 guard m.offset >= 0, m.offset <= entry.bytes else { return try await fail(m.id, .badRequest, "bad offset") }
                 size = entry.bytes
                 sha = entry.sha256
+                let before = files.prefix { $0.path != m.path }.reduce(Int64(0)) { $0 + $1.bytes }
+                place = (before, files.reduce(Int64(0)) { $0 + $1.bytes })
                 reader = try await provider.openFile(project: m.project, path: m.path, offset: m.offset)
             }
         } catch {
             return try await fail(m.id, Self.code(error), "\(error)")
         }
         try await send(.getOK(GetOK(re: m.id, bytes: size, offset: m.offset)))
+        let moveID = "project:" + m.project
+        if let place {
+            let t = ServedTransfer(
+                id: moveID, direction: .sending, kind: .project, name: m.project, peer: client, doneBytes: place.before + m.offset,
+                totalBytes: place.total)
+            if moving?.transfer.id == moveID {
+                moving?.transfer.totalBytes = place.total
+                advance(moveID, to: t.doneBytes, force: true)
+            } else {
+                beginMoving(t)
+            }
+        }
         var left = size - m.offset
         do {
             while left > 0 {
@@ -965,6 +1072,7 @@ actor ServerSession {
                 }
                 try await conn.send(.data(chunk))
                 left -= Int64(chunk.count)
+                if let place { advance(moveID, to: place.before + size - left) }
             }
         } catch let e as LinkTransportError {
             await reader.close()

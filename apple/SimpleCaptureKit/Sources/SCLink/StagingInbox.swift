@@ -8,6 +8,11 @@ import SCLinkProtocol
 /// on disk, so a push resumes on a new connection and after the app restarts.
 public actor StagingInbox {
     public let root: URL
+    /// SHA-256 worked out while each file's last `put` wrote it (ADR-091), by `<token>/<path>`, so
+    /// `put_end` need not read the file again.
+    private var streamedHashes: [String: (size: Int64, sha256: String)] = [:]
+    /// Bytes read back from disk to hash them (tests show what streaming saves).
+    private(set) var bytesHashedFromDisk: Int64 = 0
 
     struct State: Codable, Equatable {
         var v = 1
@@ -94,6 +99,7 @@ public actor StagingInbox {
                 size = 0
             }
             if size == f.bytes {
+                if !state.verified.contains(f.path) { bytesHashedFromDisk += f.bytes }
                 if state.verified.contains(f.path) || (try? FileHash.sha256(of: url)) == f.sha256 {
                     verified.append(f.path)
                 } else {
@@ -109,7 +115,8 @@ public actor StagingInbox {
     }
 
     /// Opens a staged file for writing at `offset` (cutting anything after it) and returns it with
-    /// the file's full size from `put_begin`.
+    /// the file's full size from `put_begin`. The writer hashes what it writes; when resuming, the
+    /// bytes already staged are hashed once first (ADR-091).
     public func openForWrite(token: String, path: String, offset: Int64) throws -> (writer: StagedFileWriter, bytes: Int64) {
         var state = try load(token)
         guard let entry = state.files.first(where: { $0.path == path }) else { throw ProviderError.notFound }
@@ -120,25 +127,50 @@ public actor StagingInbox {
             state.verified.removeAll { $0 == path }
             try write(state, token: token)
         }
+        streamedHashes[token + "/" + path] = nil
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
             let handle = try FileHandle(forWritingTo: url)
             try handle.truncate(atOffset: UInt64(offset))
             try handle.seek(toOffset: UInt64(offset))
-            return (StagedFileWriter(handle), entry.bytes)
+            var hash = SHA256()
+            if offset > 0 {
+                try FileHash.update(&hash, with: url, upTo: offset)
+                bytesHashedFromDisk += offset
+            }
+            return (StagedFileWriter(handle, hash: hash), entry.bytes)
         } catch {
             throw ReceiverError.io("cannot write \(path)")
         }
     }
 
-    /// Hashes the complete staged file. True and marked verified when it matches `put_begin`;
-    /// otherwise the file is deleted and the answer is false.
+    /// A `put` wrote the last byte of `path`: `sha256` is the whole file's, hashed as it was
+    /// written, and `put_end` checks it instead of reading the file again.
+    public func streamed(token: String, path: String, size: Int64, sha256: String) {
+        streamedHashes[token + "/" + path] = (size, sha256)
+    }
+
+    /// Checks the complete staged file against `put_begin`'s hash: the hash its last `put`
+    /// worked out while writing, or (after a restart, or without a `put` on this run) the file
+    /// read again. True and marked verified when it matches; otherwise the file is deleted and
+    /// the answer is false.
     public func finish(token: String, path: String) throws -> Bool {
         var state = try load(token)
         guard let entry = state.files.first(where: { $0.path == path }) else { throw ProviderError.notFound }
         let url = dataURL(token: token, path: path)
-        guard Self.size(url) == entry.bytes, (try? FileHash.sha256(of: url)) == entry.sha256 else {
+        let streamed = streamedHashes.removeValue(forKey: token + "/" + path)
+        let size = Self.size(url)
+        let sha: String?
+        if let streamed, streamed.size == entry.bytes, size == entry.bytes {
+            sha = streamed.sha256
+        } else if size == entry.bytes {
+            sha = try? FileHash.sha256(of: url)
+            bytesHashedFromDisk += entry.bytes
+        } else {
+            sha = nil
+        }
+        guard size == entry.bytes, sha == entry.sha256 else {
             try? FileManager.default.removeItem(at: url)
             return false
         }
@@ -166,6 +198,7 @@ public actor StagingInbox {
     /// Deletes a push's staging folder; an unknown token is not an error.
     public func remove(token: String) throws {
         guard Hex.isLowerHex(token, count: 32) else { throw ReceiverError.badRequest("bad token") }
+        streamedHashes = streamedHashes.filter { !$0.key.hasPrefix(token + "/") }
         try? FileManager.default.removeItem(at: root.appendingPathComponent(token))
     }
 
@@ -198,15 +231,28 @@ public actor StagingInbox {
     }
 }
 
-/// Appends to one staged file.
+/// Appends to one staged file, hashing the file as it goes (the bytes before the first write
+/// were hashed when it was opened).
 public final class StagedFileWriter: @unchecked Sendable {
     private let handle: FileHandle
+    private var hash: SHA256
     private let lock = NSLock()
 
-    init(_ handle: FileHandle) { self.handle = handle }
+    init(_ handle: FileHandle, hash: SHA256 = SHA256()) {
+        self.handle = handle
+        self.hash = hash
+    }
 
     public func write(_ data: Data) throws {
-        try lock.withLock { try handle.write(contentsOf: data) }
+        try lock.withLock {
+            try handle.write(contentsOf: data)
+            hash.update(data: data)
+        }
+    }
+
+    /// Lowercase hex SHA-256 of the whole file as written so far.
+    public func digest() -> String {
+        lock.withLock { Hex.encode(hash.finalize()) }
     }
 
     public func close() {
