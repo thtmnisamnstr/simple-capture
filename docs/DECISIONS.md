@@ -3905,7 +3905,7 @@ they are not a substitute for an M1 run.
   for either app may say it records the screen.
 - **Alternatives:** "Record and Edit Videos" or "Video Recorder & Editor" (the plan's examples):
   vaguer for the Mac, where screen recording is the main use, and no longer needed.
-- **Consequences:** No subtitle change before the first iOS submission. The iOS repo's checker
-  (`appstore/ios/check.py --release`, its trap-33 subtitle rule and its rule against screen
-  recording claims) and its `docs/RELEASING.md` still say the subtitle must change; they need the
-  same update there.
+- **Consequences:** No subtitle change before the first iOS submission. On the iOS side the
+  same conclusion is its ADR-075 (release branch, 2026-12-04): `appstore/ios/check.py --release`
+  now checks the shared name and subtitle against its listing rules instead of failing on
+  "Screen Recorder & Editor", and its `docs/RELEASING.md` says the subtitle stays.
