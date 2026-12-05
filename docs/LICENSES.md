@@ -8,7 +8,7 @@ Sources: S1-S4 are the M0 spikes (`spikes/01-helpers`, `02-preview-transport`, `
 
 | What | Allowed licenses | How it ships |
 |---|---|---|
-| simple-capture's own code | MIT | The app binary and CLI. |
+| simple-capture's own code | MIT | The app binary and CLI, and on macOS the `sc-companion` helper (Swift, `apple/SimpleCaptureKit`: the device link and speech recognition), a separate bundled executable. |
 | Everything linked into the app binary (Rust crates, C/C++ libraries compiled into crates, the TypeScript UI bundle) | MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, plus MPL-2.0 only as a named per-crate exception | Statically or dynamically linked, no restrictions beyond notices. |
 | LGPL code | LGPL-2.1-or-later (or LGPL-3.0-or-later) | **Linux:** only dynamically linked, the FFmpeg `lgpl-shared` libraries for in-process decode and hardware recording encode. Ship the `.so` files unmodified as separate files so users can replace them. **macOS (the DMG and the Mac App Store alike):** the `sc-ffmpeg` and `sc-ffprobe` executables, whose whole program is LGPL-2.1-or-later with its full source published (§3.4); never linked into the app. |
 | GPL / AGPL code | GPL-2.0-or-later, GPL-3.0-or-later, AGPL-3.0-or-later | **Only as separate bundled executables** (Tauri sidecars) that we start as processes and talk to over pipes. Never linked into the app. Today, on Windows and Linux: `ffmpeg`, `ffprobe` and `gifski`, bundled as `sc-ffmpeg`, `sc-ffprobe` and `sc-gifski`. Never in any macOS build (§3.4, DECISIONS ADR-058). |
