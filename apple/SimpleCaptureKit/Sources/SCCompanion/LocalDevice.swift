@@ -46,6 +46,13 @@ public enum LocalDevice {
         return key
     }
 
+    /// Makes a new link key (ADR-091), once no paired device uses the old one: a device that
+    /// was forgotten keeps the old key, and a later pairing the old way must not hand it the
+    /// same one again.
+    static func replaceLinkKey(stateDir: URL) throws {
+        try write(random(LinkConstants.keyLength), to: stateDir.appendingPathComponent("link_key"), in: stateDir)
+    }
+
     /// Who this Mac is in `hello`, `hello_ok` and `pair`.
     public static func info(stateDir: URL, name: String, app: String) throws -> DeviceInfo {
         DeviceInfo(deviceID: try deviceID(stateDir: stateDir), deviceName: name, model: model(), app: app, role: LinkConstants.roleMac)

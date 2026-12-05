@@ -7,14 +7,26 @@ import Security
 /// up as in Apple's "Building a custom peer-to-peer protocol" sample (G.5).
 enum LinkTLS {
     static func parameters(identity: String, key: Data) -> NWParameters {
+        parameters(psks: [(identity, key)])
+    }
+
+    /// A server may offer several keys (ADR-091): the handshake picks the one whose identity the
+    /// client sends, and fails for any other identity or a wrong key.
+    static func parameters(psks: [(identity: String, key: Data)]) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         let sec = tls.securityProtocolOptions
-        let keyData = key.withUnsafeBytes { DispatchData(bytes: $0) }
-        let identityData = Data(identity.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
-        sec_protocol_options_add_pre_shared_key(sec, keyData as __DispatchData, identityData as __DispatchData)
+        for (identity, key) in psks {
+            let keyData = key.withUnsafeBytes { DispatchData(bytes: $0) }
+            let identityData = Data(identity.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+            sec_protocol_options_add_pre_shared_key(sec, keyData as __DispatchData, identityData as __DispatchData)
+        }
         sec_protocol_options_append_tls_ciphersuite(sec, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
         sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv12)
+        // ADR-091: every connection proves its key in a full handshake. A resumed session would
+        // skip the PSK, so a device whose key was revoked could come back on a cached session.
+        sec_protocol_options_set_tls_resumption_enabled(sec, false)
+        sec_protocol_options_set_tls_tickets_enabled(sec, false)
 
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true

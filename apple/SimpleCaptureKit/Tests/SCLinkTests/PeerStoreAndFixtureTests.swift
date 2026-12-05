@@ -38,6 +38,36 @@ final class PeerStoreTests: XCTestCase {
         XCTAssertEqual(leftovers, ["peers.json"])
     }
 
+    /// ADR-091: a pair key's id is kept per peer; files from before it read as link-key peers.
+    func testPairKeysAreKeptPerPeerAndOldFilesStillRead() throws {
+        let dir = try Fixture.tempDir("sclink-peers")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PeerStore(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = #"{"v":1,"peers":[{"device_id":"aaaa1111bbbbcccc","device_name":"Phone A","model":"iPhone18,1","key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}]}"#
+        try Data(old.utf8).write(to: store.fileURL)
+        let read = try store.load()
+        XCTAssertEqual(read.map(\.keyID), [nil])
+        XCTAssertEqual(read.first?.credential, .linkKey(Data(repeating: 1, count: 32)))
+        var keys = try store.serverKeys()
+        XCTAssertEqual(keys.pairKeys, [])
+        XCTAssertTrue(keys.acceptsLinkKey)
+
+        let paired = Peer(deviceID: "cccc2222dddd", deviceName: "Pad B", model: "iPad16,3", key: Data(repeating: 2, count: 32), keyID: "00112233aabbccdd")
+        try store.save(paired)
+        let text = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertTrue(text.contains(#""key_id" : "00112233aabbccdd""#), text)
+        let pairKey = LinkPairKey(id: "00112233aabbccdd", secret: Data(repeating: 2, count: 32), deviceID: "cccc2222dddd")
+        XCTAssertEqual(try store.load().last?.credential, .pairKey(pairKey))
+        keys = try store.serverKeys()
+        XCTAssertEqual(keys.pairKeys, [pairKey])
+        XCTAssertTrue(keys.acceptsLinkKey, "Phone A was paired the old way")
+        try store.remove(deviceID: "aaaa1111bbbbcccc")
+        keys = try store.serverKeys()
+        XCTAssertFalse(keys.acceptsLinkKey, "no device uses the link key any more")
+        XCTAssertEqual(keys.pairKeys, [pairKey])
+    }
+
     func testEndpointParse() {
         XCTAssertEqual(LinkEndpoint.parse("127.0.0.1:5000"), .hostPort("127.0.0.1", 5000))
         XCTAssertEqual(LinkEndpoint.parse("[::1]:80"), .hostPort("::1", 80))
