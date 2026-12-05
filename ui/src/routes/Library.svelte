@@ -3,6 +3,11 @@
   import {
     ADD_FROM_FOLDER,
     COPY_WITH_PHONE,
+    IMPORT_VIDEO,
+    droppable,
+    importFailedText,
+    importProgressText,
+    type VideoImport,
     SEND_TO_PHONE,
     SHARE,
     openedText,
@@ -49,6 +54,10 @@
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
   const mac = hostOs() === 'macos';
   let linkSheet = $state<{ send: LibraryItem | null; notice?: string | null } | null>(null);
+  /** The video import running now (ADR-092). */
+  let importing = $state<{ name?: string; fraction: number; waiting: number } | null>(null);
+  /** Files are being dragged over the window. */
+  let dropping = $state(false);
   /** An opened `.scpair` file waiting for Pair or Cancel (ADR-082). */
   let pairAsk = $state<{ name: string; code: string } | null>(null);
 
@@ -126,6 +135,13 @@
           anchor = v.dir;
         }
       }),
+      onEvent('video-import', isObject, (v) => onImport(v as unknown as VideoImport)),
+      onEvent('tauri://drag-enter', isObject, (v) => {
+        const paths = Array.isArray(v.paths) ? (v.paths as unknown[]).map(String) : [];
+        dropping = mac && paths.some(droppable);
+      }),
+      onEvent('tauri://drag-leave', (v): v is unknown => true, () => (dropping = false)),
+      onEvent('tauri://drag-drop', (v): v is unknown => true, () => (dropping = false)),
       onEvent('project-renamed', isObject, (r) => {
         if (typeof r.from === 'string' && typeof r.to === 'string') selected = selected.map((d) => (d === r.from ? (r.to as string) : d));
       }),
@@ -204,6 +220,22 @@
         anchor = dir;
       }
     });
+  }
+
+  function onImport(v: VideoImport) {
+    if (v.state === 'preparing') {
+      importing = { name: v.name, fraction: v.fraction ?? 0, waiting: v.waiting ?? 0 };
+    } else if (v.state === 'queued') {
+      if (importing) importing = { ...importing, waiting: v.waiting ?? importing.waiting };
+    } else if (v.state === 'failed') {
+      error = importFailedText(v);
+    } else if (v.state === 'cancelled' || v.state === 'idle') {
+      importing = null;
+    }
+  }
+
+  function importVideo() {
+    run(() => appApi.importVideo());
   }
 
   function focusSelect(el: HTMLInputElement) {
@@ -338,8 +370,20 @@
     </ul>
   {/if}
 
+  {#if importing}
+    <div class="importing" role="status">
+      <span class="caption tnum">{importProgressText(importing)}</span>
+      <progress max="1" value={importing.fraction} aria-label="Import progress"></progress>
+      <button onclick={() => void appApi.cancelImportVideo()} aria-label="Cancel the import">Cancel</button>
+    </div>
+  {/if}
+  {#if dropping}
+    <div class="dropzone" aria-hidden="true"><span>Drop to add to the Library: videos become new projects.</span></div>
+  {/if}
+
   <footer>
     <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
+    {#if mac}<button class="add" disabled={busy} onclick={importVideo}><Icon name="film" size={14} />{IMPORT_VIDEO}</button>{/if}
     {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="devices" size={14} />{COPY_WITH_PHONE}</button>{/if}
     {#if current?.unreadable}
       <span class="caption sel">{current.title}</span>
@@ -585,6 +629,28 @@
   }
   .add {
     margin-right: 8px;
+  }
+  .importing {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--separator);
+  }
+  .importing progress {
+    flex: 1;
+    min-width: 80px;
+  }
+  .dropzone {
+    position: fixed;
+    inset: 8px;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--accent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    pointer-events: none;
+    font-weight: 600;
   }
   .sel {
     margin-right: auto;

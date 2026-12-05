@@ -35,6 +35,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         "File",
         true,
         &[
+            &item("app:import_video", "Import Video…", Some("CmdOrCtrl+I"))?,
             &item("app:export", "Export…", Some("CmdOrCtrl+E"))?,
             &sep()?,
             &PredefinedMenuItem::close_window(app, None)?,
@@ -174,6 +175,17 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, ev: MenuEvent) {
         "app:about" => core.show_window("about", true),
         "app:recorder" => core.show_window("panel", true),
         "app:library" => core.show_window("library", true),
+        "app:import_video" => core.show_window("library", true).map(|()| {
+            let core = core.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = core.import_video_choose() {
+                    core.emit(
+                        "video-import",
+                        serde_json::json!({ "state": "failed", "error": e }),
+                    );
+                }
+            });
+        }),
         "app:export" if core.editor_dir().is_some() => {
             core.emit("editor-export-sheet", serde_json::json!({}));
             Ok(())

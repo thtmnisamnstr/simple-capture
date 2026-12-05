@@ -40,6 +40,8 @@ mod stage;
 mod state;
 mod still;
 mod tray;
+#[cfg(target_os = "macos")]
+mod video_import;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -308,6 +310,23 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
             event: WindowEvent::Focused(focused),
             ..
         } if label == "editor" => appmenu::editor_focused(app, focused),
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }),
+            ..
+        } if label == "library" => {
+            if let Some(core) = app.try_state::<Arc<Core>>() {
+                let core = core.inner().clone();
+                std::thread::spawn(move || {
+                    let found = document::packages(paths.iter().cloned());
+                    if !found.is_empty() {
+                        core.open_packages(&found);
+                    }
+                    core.import_videos(paths);
+                });
+            }
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if !driver_active() => show_recorder(app),
         #[cfg(target_os = "macos")]
