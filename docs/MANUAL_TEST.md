@@ -1010,6 +1010,7 @@ devices copy with this Mac" is on.
 | DL20 | Mac A: turn sharing on. Mac B: select a recording → Send to Another Device… → A → Send; then In the sheet → Send a video… | A says "Received “title” from <B>. It is in the Library." and its Library lists it; the video arrives as "Received “name” from <B>. Save it to a folder." with Save…; B says "Sent", and sending the project again says "Already on your Mac" |
 | DL21 | Phone 1 shows its pairing code; phone 2 types it. Then copy a project from phone 1 to phone 2 and back | Both phones list each other; copies land on each side (this checks the iOS adoption, not this repo alone) |
 | DL22 | Mac A paired with a phone before this build (DL1 on an older build): open the sheet with this build | The phone is still listed and copies still work (old `peers.json` entries read as phones) |
+| DL23 | After DL1, in Terminal: `tmutil isexcluded ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/link` (on a Mac paired with an older build: open this build once first) | `[Excluded]` (ADR-094): the link keys are left out of Time Machine; the phone stays paired |
 
 AirDrop and the share sheet, no pairing (ADR-077). Needs this build installed (so Launch Services
 knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the same type.

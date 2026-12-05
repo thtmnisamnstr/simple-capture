@@ -4429,3 +4429,36 @@ they are not a substitute for an M1 run.
   same conclusion is its ADR-075 (release branch, 2026-12-04): `appstore/ios/check.py --release`
   now checks the shared name and subtitle against its listing rules instead of failing on
   "Screen Recorder & Editor", and its `docs/RELEASING.md` says the subtitle stays.
+
+## ADR-094: The Mac's link folder is left out of backups
+
+- **Status:** Accepted (2026-12-05, the owner's answer (d) to ADR-091's "Link keys at rest"
+  question in docs/STATUS.md). Adds to ADR-091; the keys stay 0600 files in a 0700 folder.
+- **Context:** `<data>/link`, the `sc-companion` state folder (`crate::link::state_dir`), holds
+  this Mac's `mac_id`, `device_id` and `link_key` and `peers.json` with every paired device's
+  pair key or link key. They are per-device secrets. The folder is inside the app's data folder,
+  which Time Machine backs up, so restoring a backup onto another Mac (Migration Assistant, or a
+  second Mac set up from the same backup) would give it the same identity and keys: two Macs
+  answering as one paired device. Keychain storage needs entitlements the inheriting helper may
+  not carry (ADR-091).
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit --filter LinkCompanionTests`
+  (`testStateFolderIsLeftOutOfBackups`: a folder the link makes, a folder an older build made
+  without the flag, and one only `identity` made all read back
+  `isExcludedFromBackup == true` through a fresh `URL`'s resource values; the folder is 0700).
+- **Decision:** `LocalDevice.prepare(stateDir:)` makes the folder (0700) if needed and sets
+  `URLResourceValues.isExcludedFromBackup` (`NSURLIsExcludedFromBackupKey`, the sticky
+  `com_apple_backup_excludeItem` attribute Time Machine and other backup tools honour) on it.
+  It runs when `LinkCompanion` starts, when `sc-companion identity` runs and before every key
+  file is written. Setting it again is harmless, so a folder made by an older build gets it on
+  the next launch. Only the Mac's helper does this: the phone keeps its keys in its own Keychain
+  (iOS repo), and Windows and Linux have no device link.
+- **Alternatives:** The options (a) to (c) in docs/STATUS.md (a non-inheriting helper with its
+  own keychain group, keys in the app process, the login keychain): each needs an entitlements
+  change, breaks G.5's "keys never pass through Rust", or prompts whenever the helper's signature
+  changes. Excluding only the key files: `peers.json` holds keys too, and a backed-up identity
+  without its key is no use.
+- **Consequences:** A Mac restored from a backup, or a new Mac set up from one, starts with a new
+  identity and no paired devices; each device is paired again (a code, under a minute), and its
+  old entry for that Mac no longer connects and can be forgotten there. `link-cache` (posters, partial copies) is not
+  secret and stays as before. docs/PRIVACY.md says the keys are left out of backups; manual
+  check DL23.

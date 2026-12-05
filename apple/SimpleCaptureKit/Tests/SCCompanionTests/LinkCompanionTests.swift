@@ -149,6 +149,28 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(line, ["ok": true, "device_id": .string(id), "device_name": "Ada’s Mac"], "nothing else, never the key")
     }
 
+    /// ADR-094: the folder with this Mac's keys is left out of Time Machine and other backups,
+    /// whether the link made it, an older build made it, or only `identity` ran.
+    func testStateFolderIsLeftOutOfBackups() async throws {
+        func excluded(_ dir: URL) throws -> Bool? {
+            try URL(fileURLWithPath: dir.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        _ = await companion()
+        XCTAssertEqual(try excluded(stateDir), true, "made by the link")
+        let mode = try FileManager.default.attributesOfItem(atPath: stateDir.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+
+        let older = dir.appendingPathComponent("older")
+        try FileManager.default.createDirectory(at: older, withIntermediateDirectories: true)
+        XCTAssertNotEqual(try excluded(older), true, "an older build's folder starts without the flag")
+        _ = LinkCompanion(configuration: .init(stateDir: older, cacheDir: cacheDir), transport: transport, emit: out.emit)
+        XCTAssertEqual(try excluded(older), true, "set on next launch")
+
+        let identityOnly = dir.appendingPathComponent("identity")
+        XCTAssertEqual(LocalDevice.identityLine(stateDir: identityOnly, name: "Mac")["ok"], true)
+        XCTAssertEqual(try excluded(identityOnly), true, "made by `identity`")
+    }
+
     func testEndpointModeNeverBrowses() async throws {
         let phone = FakePhone()
         transport.phones.mutate { $0[20] = phone }
