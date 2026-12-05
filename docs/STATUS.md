@@ -63,6 +63,7 @@ runs it, and work that depends on a gate is marked provisional.
 - [x] Renamed devices (`companion/link-peer-names`, ADR-091 update): the Mac keeps a paired device's new `device_name` and model from `hello_ok` and `hello` (pair-key devices only from a proven connection) and lists it at once. Verified: `swift test --package-path apple/SimpleCaptureKit` (three new tests)
 - [x] Owner request 2026-12-04, two leftovers of ADR-088 (`companion/preview-tidy`, ADR-089): the editor's stand-in for a phone camera carries the Preview window's words ("<iPhone> camera", "No picture" when lost; shared `PhoneBubbleLabel.svelte`), and the Preview window shows the recording's own camera, so "Record without <iPhone>" shows no phone bubble while the choice stays for the next recording (`stage-take`). Verified: `cargo test -p simple-capture-app` (`preview::bubble_tests`, `capture::tests::a_recording_without_the_camera_phone_lists_no_phone_camera`, `editor_render::tests`), `cargo test -p simple-capture-player --test remote_capture`, `pnpm --dir ui test`, `pnpm --dir ui check`; device checks MANUAL_TEST CP16, CP17
 - [x] Release prep 2026-12-04, shared store fields and the Mac listing (`companion/store-fields`, ADR-093, replaces A.3's "Before M11" subtitle step and trap 33's rule): the subtitle "Screen Recorder & Editor" stays (the phone records the screen since iOS ADR-058); categories, age rating and privacy URL checked against both apps, unchanged; Mac description (phone as input, remote, markers, camera takes, captions, Your Devices, AirDrop, Handoff), keywords (+captions), App Review notes ("never connects to the internet", Local Network prompt, `network.server`, Your Devices, sharing, captions, `sc-companion`) and CHANGELOG `## 0.2.0 (unreleased)` as What's New; `appstore/check.py` bans "no network"/"no networking" and requires "never connects to the internet" in the notes (D6.4's store half). Verified: `python3 -I appstore/check.py`, `--version 0.2.0`, `python3 -I scripts/asc/asc.py check-metadata`, `python3 -I scripts/asc/test_asc.py` (3 new tests). Screenshots and previews still show the look before ADR-087
+- [x] Owner answer 2026-12-05 to the ADR-091 keys question, (d) (`companion/link-backup-exclude`, ADR-094): `<data>/link` is left out of backups (`LocalDevice.prepare(stateDir:)` sets `isExcludedFromBackup` when the helper starts, on `identity` and before each key write); with it, the Export sheet's Size menu lists "Long side 1920" for the vertical destination instead of showing blank (`sizeOptions` in `ui/src/lib/exporting.ts`, as iOS). Verified: `swift test --package-path apple/SimpleCaptureKit` (`testStateFolderIsLeftOutOfBackups`), `pnpm --dir ui test` (Size menu test), `just ci-local-fast`; device check DL23
 
 | ★ Gate | Needs | Result |
 |---|---|---|
@@ -158,7 +159,8 @@ Questions for the owner (companion):
   in the app process with the identifier in `entitlements.plist` (breaks G.5's "keys never pass
   through Rust"); (c) use the login keychain without those guarantees (it is backed up too and
   asks for access whenever the helper's signature changes); (d) exclude `<data>/link` from
-  Time Machine with `NSURLIsExcludedFromBackupKey` (no entitlement; keys stay files). Which one?
+  Time Machine with `NSURLIsExcludedFromBackupKey` (no entitlement; keys stay files). Which one? Answered
+  (d) by the owner (2026-12-05); done in ADR-094.
 
 ## Camera takes (2026-12-03, ADR-080)
 
