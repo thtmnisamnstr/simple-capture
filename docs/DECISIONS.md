@@ -3991,6 +3991,143 @@ they are not a substitute for an M1 run.
   or copied from the phone, and clear it on `transferEnded`), and it can pass `PushHashes` from
   `LinkHashCache` to `push`. Older peers see no difference: nothing on the wire changed. The Mac's
   link keys stay in files until the owner decides on entitlements.
+- **Update (2026-12-04, second pull request): a key for each pair, so Forget revokes.** Replaces,
+  for devices that pair with this build on both sides, docs/IOS_PLAN.md G.5 "Security" (normal
+  mode: identity `sc-link-1`, key = the phone's link key) and "Keys" (one link key per device;
+  only "Forget all Macs" stops a forgotten Mac), and ADR-076's "each keeps its ONE long-term link
+  key" and its rejected alternative "a separate key per pair", which the review asked for.
+  Protocol version stays 1: every change is an optional key or a feature.
+  - **Why.** With one link key per device, every device paired with it holds the same key.
+    Forgetting a device deleted only this side's record; the forgotten device kept the key and
+    could still connect, and the only cure, replacing the key, unpaired everyone.
+  - **Pairing (feature `pair_keys`).** A pairing listener of this build lists `pair_keys` in
+    `hello_ok.features`; a client with an identity sends `pair{…, epk, features:["pair_keys"]}`.
+    When both have it, the ADR-076 X25519 exchange (same code secret, salt, transcript) derives
+    `OKM = HKDF-SHA256(ikm: X25519 secret, salt: SHA-256("sc-pair-2 salt\0" ‖ code secret),
+    info: "sc-pair-3 keys\0" ‖ transcript, 72 bytes)`: bytes 0–31 confirm, 32–63 are the pair's
+    secret, 64–71 its key id (16 lowercase hex digits). The server answers `pair_ok{…, epk,
+    confirm, key_id}` with no `sealed` and no `key`; the client checks the confirmation
+    (HMAC-SHA256 over `"sc-pair-3 confirm server\0" ‖ transcript`) and the key id, saves the
+    peer, and sends `pair_done{confirm}` with its own (`…client\0`); only a confirmation that
+    checks out makes the server record the client (`pairedBothWays(Peer)` with `keyID`), else
+    `pairingFailed("bad_key")`. No link key crosses, so a later pairing never hands anyone a key
+    another device also holds. Either side without the feature pairs the ADR-076 way (or G.5),
+    exactly as before.
+  - **Connecting.** A client connects with TLS-PSK identity `sc-link-2.<key id>` and
+    `PSK = HKDF-SHA256(ikm: pair secret, salt: "sc-link-2 psk", info: server device id, 32
+    bytes)` (golden: secret 00…1f, server `89abcdef00112233445566778899aabb` →
+    `c9d64d6e…31ede`, computed independently with Python). Network.framework takes several PSKs
+    on one listener and picks by the identity the client sends (an unknown identity fails with
+    "unknown PSK identity", a wrong key with "bad MAC"; checked on this Mac), so the identity
+    tells the server which key to use. It names a random key id, not a device id, so the
+    handshake, which is in the clear, does not say which device is connecting. Because the PSK
+    depends on the server's id, a connection redirected back to the device that made it fails.
+    In `hello` the client sends `key_id` and `key_proof = HMAC-SHA256(PSK, "sc-link-2 hello\0" ‖
+    EKM)`, EKM being the session's 32-byte TLS exporter value (label `EXPORTER-sc-link-2`). The
+    server has no API to learn which PSK the handshake used, so the proof binds the connection
+    to one pair: the server checks it against the named key, refuses a `hello` whose
+    `device_id` is not that pair's device, and from then on takes the device id from the key
+    (so remote control and capture takeovers, ADR-082/085/086, can trust it). A proof cannot be
+    replayed on another session. TLS session resumption and tickets are now off on both sides:
+    a resumed session skips the PSK, so a revoked device could otherwise come back on a cached
+    one (the tests caught exactly that).
+  - **Accepting.** `LinkServer.Configuration` gains `pairKeys: [LinkPairKey]`,
+    `acceptsLinkKey` (default true) and `offersPairKeys`; `setKeys(pairKeys:
+    acceptsLinkKey:)` replaces the listener on the same port (a listener's keys are fixed when it
+    is made; accepted connections outlive it) and at once closes open connections made with a key
+    no longer accepted. A connection without `key_id` is refused at `hello` once the link key is
+    no longer accepted. `PeerStore.serverKeys()` gives both: every peer's pair key, and whether
+    any peer was paired before pair keys (`Peer.usesLinkKeys`).
+  - **Forget and migration.** Forgetting a device deletes its pair key on this side and calls
+    `setKeys`: its open connection ends and the next handshake fails. A device paired before
+    keeps its link key and keeps working, both ways, until it is re-paired or forgotten; this
+    device keeps accepting its own link key while any such device is paired. When the last one
+    goes, the link key stops being accepted (so every forgotten old-way device is locked out
+    too) and the Mac makes a new one (`LocalDevice.replaceLinkKey`), so a later old-way pairing
+    hands out a key no forgotten device holds. A device paired the new way never connects with,
+    and is never given, the link key. Re-pairing an old-way device replaces its record (same
+    device id) with a pair-key one.
+  - **Storage.** `Peer` gains `key_id` (optional in `peers.json`; files without it read as
+    before). With `key_id`, `key` is the pair's secret; without, the other device's link key.
+    `Peer.credential` (`LinkCredential.linkKey` / `.pairKey`) is what to connect with;
+    `LinkClient.connect(to:credential:options:)` and `LinkTransport.connect(to:credential:)`
+    replace the key-only forms (`connect(to:key:options:)` stays). `PairedPeer.keyID`.
+  - **Opt-in.** `Configuration.offersPairKeys` and `LinkClient.Options.usesPairKeys` default to
+    false, so an app that takes this engine without storing key ids keeps pairing the ADR-076
+    way instead of saving a pair secret as if it were a link key. `sc-companion` turns both on
+    (its pairing listener and `SystemLinkTransport`); the iPhone app turns them on when it adopts
+    the rest.
+  - **Cross-version compatibility (owner rule, 2026-12-04; also in CLAUDE.md).** Every Mac and
+    iOS version keeps working with every other, older or newer. Protocol version stays 1; changes
+    are additive and flag-gated (optional keys, new features); no field is removed, renamed or
+    changed in meaning; unknown keys and values still decode; golden bytes of existing messages
+    are unchanged (the old entries of `MessageTests` pass untouched). Part 1 of this ADR changes
+    nothing on the wire: progress events, hashing while copying and `PushHashes` are local to
+    each device. Pair keys turn on only when both sides advertise `pair_keys`; otherwise a
+    device of this build pairs and connects the ADR-076 (or G.5) way, and pairings made before
+    keep working. Forget revokes only where both sides have pair keys: `sc-companion`'s
+    `devices[]` carry `pair_key` (false for a device paired the old way), and Your Devices then
+    says under "Forget …": "Paired by an earlier version of simple-capture: forgetting it here may
+    not stop it reaching this Mac. To fix that, update simple-capture on it and pair again." Old-peer
+    tests: `CompatibilityTests` (a G.5-style client against a server of this build holding pair
+    keys: same `hello_ok.features`, list, pull, export pull and push; a client of this build
+    against a server without `pair_keys`: pairs the old way, connects with the link key, pulls and
+    pushes with given hashes) and `PairKeyTests.testOlderDevicesStillPairTheOldWay` (each side
+    older in turn).
+  - **Security reasoning.** Revocation: a forgotten device's pair key is gone from the server's
+    TLS configuration, so it fails the handshake; it never held the server's link key (new
+    pairings hand none out), and the link key itself is retired once no old-way device needs it.
+    Pairing keeps ADR-076's properties: a recorded pairing session plus an offline guess of the
+    code yields the TLS session but not the X25519 secret, hence not the pair secret; an active
+    attacker must know the code within its 120 s and three tries. Confirmations on both sides
+    bind the key id and transcript, and the client's confirmation arrives only after it saved the
+    peer, so a client that did not derive the same secret is never recorded. A paired device
+    cannot pose as another (`key_proof`), and the in-the-clear identity reveals only a random id.
+    What stays: no forward secrecy for normal sessions (as G.5: whoever later learns a pair
+    secret can read recorded sessions of that pair); a device keeps working with another until
+    one side forgets it; an old-way device still shares one key with every other old-way device
+    until the last of them goes.
+  - **Mac helper.** `serve_start` serves with `PeerStore.serverKeys()`; after `pair_begin` or
+    `pair_enter` pairs and after `forget`, the helper replaces the link key when the last old-way
+    device went and calls `setKeys`. `sc-link-fixture` and `SC_LINK_KEY` keep the link key (test
+    hooks).
+  - **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (`PairKeyTests` 9: golden
+    PSK and proof; pairing the new way makes one key both keep and hands over no link key, twice
+    gives two keys; an older device on either side pairs the old way; each side connects to the
+    other with the pair key and not with a link key or a wrong secret; a key opens only the
+    device it was made for; forgetting closes the open connection and fails the next handshake;
+    an old-way device works until the link key is no longer accepted, then its connection ends
+    while pair-key connections stay and the listener comes back on the same port; `hello` must
+    prove the named key on this session, a proof from another session or a claimed id of another
+    device is refused, and a pair-key connection must name its key; `pair_done` without the
+    client's confirmation records nothing. `MessageTests` golden bytes for `hello.key_id/key_proof`,
+    `pair.features`, `pair_ok.key_id`, `pair_done.confirm`. `PeerStoreTests`: old files read,
+    `key_id` kept, `serverKeys`. `ServeAndEnterTests`: a phone of this build pairs by a typed code
+    with a pair key, each reaches the other with it and not the link key, `forget` ends its
+    connection and refuses the next; forgetting the last old-way device retires and replaces the
+    link key while a pair-key device stays connected; an older phone still pairs the old way).
+    `MutualPairingTests` now runs as an ADR-076 server (`offersPairKeys: false`), keeping that
+    path covered. `cargo test --locked -p simple-capture-app loopback` and `-p
+    simple-capture-helpers --test companion_link` with the release helper (the second Mac in the
+    loopback run is paired the old way in `peers.json`). Device checks: docs/MANUAL_TEST.md
+    LR15 to LR18.
+  - **Alternatives:** Keeping one link key and rotating it on every Forget (every other device
+    would have to pair again); a per-pair key checked only in `hello` behind the shared TLS key
+    (a forgotten device could still finish the handshake, and a legacy-looking `hello` would get
+    in); the client's device id as the PSK identity (sent in the clear, it would name the device
+    to anyone listening); one listener per paired device (one port and one Bonjour service each);
+    a PAKE (still not in CryptoKit).
+  - **Consequences (what the iPhone app must adopt after `just engine-bump`):** turn on
+    `offersPairKeys` (its pairing listener) and `usesPairKeys` (its `LinkClient.Options`); store `key_id`
+    beside each paired device and keep the pair secret in its Keychain item (the `peerKey`
+    slot); build `LinkServer.Configuration(pairKeys:acceptsLinkKey:)` from them (`acceptsLinkKey`
+    = any device without `key_id`, including G.5 Macs paired one way) and call `setKeys` after
+    every pairing and Forget; connect with `LinkClient.connect(to:credential:options:)` using
+    `.pairKey(LinkPairKey(id:secret:deviceID:))` for such devices; take `keyID` from
+    `pairedBothWays` and from `LinkClient.pair`'s result; on Forget, delete that key and, when no
+    device without `key_id` remains, replace its own link key (`LinkKeyStore.replace()`); "Forget
+    All Devices" stays as it is. Until it does, a phone of the previous build pairs with this
+    Mac the ADR-076 way and keeps working.
 
 ## ADR-090: One copy of the logic the Mac and the phone share
 

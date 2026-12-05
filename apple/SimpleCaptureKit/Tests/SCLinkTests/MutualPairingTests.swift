@@ -26,12 +26,16 @@ final class MutualPairingTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// A device as ADR-076 built it, before pair keys (ADR-091), which still pairs this way with
+    /// any client: `PairKeyTests` covers two devices that both use pair keys.
     func server(
         _ device: DeviceInfo, key: Data, mode: LinkServer.Mode, root: URL? = nil, maxFailed: Int = 3
     ) async throws -> (LinkServer, UInt16, EventLog) {
         let server = LinkServer(
             provider: DirectoryProjectProvider(root: root ?? dir), device: device,
-            configuration: .init(mode: mode, linkKey: key, port: 0, advertise: false, loopbackOnly: true, maxFailedPairingHandshakes: maxFailed))
+            configuration: .init(
+                mode: mode, linkKey: key, port: 0, advertise: false, loopbackOnly: true, maxFailedPairingHandshakes: maxFailed,
+                offersPairKeys: false))
         let log = EventLog(server.events)
         return (server, try await server.start(), log)
     }

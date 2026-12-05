@@ -39,15 +39,21 @@ public struct PairedPeer: Equatable, Sendable {
     /// `phone`, `mac` or `peer` from `pair_ok`; nil from a G.5 phone.
     public var role: String?
     /// The other device took this device's own link key too (ADR-076), so it can connect back.
+    /// Always true with a pair key (ADR-091), which both keep.
     public var bothWays: Bool
+    /// ADR-091: the pair key's id; `key` is then the pair's secret, not the other device's link key.
+    public var keyID: String?
 
-    public init(deviceID: String, deviceName: String, model: String, key: Data, role: String? = nil, bothWays: Bool = false) {
+    public init(
+        deviceID: String, deviceName: String, model: String, key: Data, role: String? = nil, bothWays: Bool = false, keyID: String? = nil
+    ) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.model = model
         self.key = key
         self.role = role
         self.bothWays = bothWays
+        self.keyID = keyID
     }
 }
 
@@ -69,12 +75,15 @@ public actor LinkClient {
         public var busyRetries: [Duration]
         /// The host clock `syncPing` times with (`t1`, `t4`); tests give it an offset.
         public var clock: @Sendable () -> Int64
+        /// Ask for a key for the pair alone when pairing (ADR-091). Off (the default, so an app
+        /// that has not adopted pair keys keeps pairing as before) pairs the ADR-076 way.
+        public var usesPairKeys: Bool
 
         public init(
             app: String, connectTimeout: Duration = .seconds(10), requestTimeout: Duration = LinkConstants.requestTimeout,
             manifestTimeout: Duration = LinkConstants.manifestTimeout, pingInterval: Duration = LinkConstants.pingInterval,
             identity: DeviceInfo? = nil, busyRetries: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2)],
-            clock: @escaping @Sendable () -> Int64 = HostClock.nowNs
+            clock: @escaping @Sendable () -> Int64 = HostClock.nowNs, usesPairKeys: Bool = false
         ) {
             self.app = app
             self.connectTimeout = connectTimeout
@@ -84,6 +93,7 @@ public actor LinkClient {
             self.identity = identity
             self.busyRetries = busyRetries
             self.clock = clock
+            self.usesPairKeys = usesPairKeys
         }
     }
 
@@ -97,6 +107,8 @@ public actor LinkClient {
     private var lastActivity = ContinuousClock.now
     private var pingTask: Task<Void, Never>?
     private var closed = false
+    /// The pair key this connection was made with (ADR-091), proven in `hello`.
+    private var pairKey: LinkPairKey?
     /// Bytes read back from disk to hash them: only the part of a resumed file that was already
     /// there (ADR-091). Tests show what hashing while writing saves.
     private(set) var bytesHashedFromDisk: Int64 = 0
@@ -110,10 +122,16 @@ public actor LinkClient {
     /// Connects with the other device's link key (identity `sc-link-1`) and says `hello`. A
     /// `busy` answer is tried again after each of `options.busyRetries`.
     public static func connect(to endpoint: LinkEndpoint, key: Data, options: Options) async throws -> LinkClient {
+        try await connect(to: endpoint, credential: .linkKey(key), options: options)
+    }
+
+    /// Connects with the other device's link key, or with the pair's own key (ADR-091: identity
+    /// `sc-link-2.<key id>`, proven in `hello`), as `Peer.credential` says.
+    public static func connect(to endpoint: LinkEndpoint, credential: LinkCredential, options: Options) async throws -> LinkClient {
         var retries = options.busyRetries[...]
         while true {
             do {
-                return try await open(endpoint, identity: LinkConstants.linkIdentity, key: key, options: options, pings: true)
+                return try await open(endpoint, credential: credential, options: options, pings: true)
             } catch LinkClientError.remote(.busy, let message) where !retries.isEmpty {
                 do { try await Task.sleep(for: retries.removeFirst()) } catch { throw LinkClientError.remote(.busy, message) }
             }
@@ -153,11 +171,11 @@ public actor LinkClient {
         var o = options
         o.connectTimeout = handshakeTimeout
         o.identity = ownIdentity
-        let client = try await open(endpoint, identity: code.pskIdentity, key: code.psk, options: o, pings: false)
+        let client = try await open(endpoint, identity: code.pskIdentity, key: code.psk, pairKey: nil, options: o, pings: false)
         do {
-            let peer = try await client.pairRequest(code: code, ownKey: ownKey)
+            let (peer, confirm) = try await client.pairRequest(code: code, ownKey: ownKey)
             try await persist(peer)
-            try await client.sendOneWay(.pairDone(PairDone()))
+            try await client.sendOneWay(.pairDone(PairDone(confirm: confirm)))
             await client.close(reason: .done)
             return peer
         } catch {
@@ -166,9 +184,24 @@ public actor LinkClient {
         }
     }
 
-    private static func open(_ endpoint: LinkEndpoint, identity: String, key: Data, options: Options, pings: Bool) async throws
+    private static func open(_ endpoint: LinkEndpoint, credential: LinkCredential, options: Options, pings: Bool) async throws
         -> LinkClient
     {
+        switch credential {
+        case .linkKey(let key):
+            return try await open(endpoint, identity: LinkConstants.linkIdentity, key: key, pairKey: nil, options: options, pings: pings)
+        case .pairKey(let k):
+            guard LinkPairKey.isValidID(k.id), k.secret.count == LinkConstants.keyLength else {
+                throw LinkClientError.protocolViolation("bad pair key")
+            }
+            return try await open(
+                endpoint, identity: k.pskIdentity, key: k.psk(serverID: k.deviceID), pairKey: k, options: options, pings: pings)
+        }
+    }
+
+    private static func open(
+        _ endpoint: LinkEndpoint, identity: String, key: Data, pairKey: LinkPairKey?, options: Options, pings: Bool
+    ) async throws -> LinkClient {
         let nw = NWConnection(to: endpoint.nw, using: LinkTLS.parameters(identity: identity, key: key))
         let conn = FramedConnection(nw)
         do {
@@ -178,6 +211,7 @@ public actor LinkClient {
             throw LinkClientError.transport(e == .timeout ? .connectFailed("handshake timed out") : e)
         }
         let client = LinkClient(conn: conn, options: options)
+        await client.use(pairKey)
         do {
             try await client.hello()
         } catch {
@@ -589,14 +623,25 @@ public actor LinkClient {
 
     // MARK: - Internals
 
+    private func use(_ key: LinkPairKey?) { pairKey = key }
+
     private func hello() async throws {
         let me = options.identity
+        var proof: Data?
+        if let pairKey {
+            guard let ekm = conn.exporter(LinkPairKey.exporterLabel) else { throw LinkClientError.protocolViolation("no TLS exporter") }
+            proof = pairKey.proof(serverID: pairKey.deviceID, exporter: ekm)
+        }
+        let keyID = pairKey?.id
         let reply = try await request(timeout: options.requestTimeout) {
             .hello(Hello(
                 id: $0, role: me?.role ?? LinkConstants.roleMac, app: self.options.app, deviceID: me?.deviceID,
-                deviceName: me?.deviceName, model: me?.model))
+                deviceName: me?.deviceName, model: me?.model, keyID: keyID, keyProof: proof))
         }
         guard case .helloOK(let ok) = reply else { throw unexpected(reply) }
+        if let pairKey, ok.deviceID != pairKey.deviceID {
+            throw LinkClientError.protocolViolation("the device answering is not the one this key was made with")
+        }
         guard ok.proto == LinkConstants.protocolVersion else {
             throw LinkClientError.remote(.versionUnsupported, "the phone answered with protocol \(ok.proto)")
         }
@@ -606,18 +651,40 @@ public actor LinkClient {
         peer = ok
     }
 
-    private func pairRequest(code: PairingCode, ownKey: Data?) async throws -> PairedPeer {
+    /// The pairing's result and, for a pair key (ADR-091), the confirmation `pair_done` carries.
+    private func pairRequest(code: PairingCode, ownKey: Data?) async throws -> (PairedPeer, Data?) {
         let me = options.identity
         let macID = me.map { String($0.deviceID.prefix(8)).lowercased() } ?? code.macID
         let macName = me?.deviceName ?? code.macName
         guard Hex.isLowerHex(macID, count: 8) else { throw LinkClientError.protocolViolation("no id to pair with") }
         let exchange = PairingExchange()
+        // A pair key needs the client's full id, which the server records it by.
+        let features = options.usesPairKeys && me != nil ? [LinkFeature.pairKeys] : nil
         let reply = try await request(timeout: options.requestTimeout) {
             .pair(PairRequest(
                 id: $0, macID: macID, macName: macName, deviceID: me?.deviceID, deviceName: me?.deviceName, model: me?.model,
-                role: me?.role, epk: exchange.publicKey))
+                role: me?.role, epk: exchange.publicKey, features: features))
         }
         guard case .pairOK(let ok) = reply else { throw unexpected(reply) }
+        if let keyID = ok.keyID {
+            guard features != nil, ok.sealed == nil, ok.key == nil, let epk = ok.epk, let confirm = ok.confirm, let me else {
+                throw LinkClientError.protocolViolation("pair_ok with a key id it should not have")
+            }
+            let made: PairKeyExchange
+            do {
+                made = try exchange.pairKey(
+                    code: code, peerPublicKey: epk, clientID: me.deviceID, serverID: ok.deviceID, clientEPK: exchange.publicKey, serverEPK: epk)
+            } catch {
+                throw LinkClientError.protocolViolation("bad epk")
+            }
+            guard made.verify(confirm, from: .server), made.keyID == keyID else {
+                throw LinkClientError.protocolViolation("the pair key did not check out")
+            }
+            let peer = PairedPeer(
+                deviceID: ok.deviceID, deviceName: ok.deviceName, model: ok.model, key: made.secret, role: ok.role, bothWays: true,
+                keyID: made.keyID)
+            return (peer, made.confirmation(from: .client))
+        }
         let key: Data
         var bothWays = false
         if let sealed = ok.sealed, let epk = ok.epk, let confirm = ok.confirm {
@@ -646,7 +713,7 @@ public actor LinkClient {
             throw LinkClientError.protocolViolation("pair_ok without a sealed key")
         }
         guard key.count == LinkConstants.keyLength else { throw LinkClientError.protocolViolation("link key length") }
-        return PairedPeer(deviceID: ok.deviceID, deviceName: ok.deviceName, model: ok.model, key: key, role: ok.role, bothWays: bothWays)
+        return (PairedPeer(deviceID: ok.deviceID, deviceName: ok.deviceName, model: ok.model, key: key, role: ok.role, bothWays: bothWays), nil)
     }
 
     /// Pings once `pingInterval` has passed since the last frame either way, so an idle link

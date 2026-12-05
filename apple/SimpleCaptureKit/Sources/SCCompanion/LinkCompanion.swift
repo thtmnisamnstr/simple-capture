@@ -167,7 +167,7 @@ public actor LinkCompanion {
         case "cancel": await cancelPull()
         case "forget":
             guard let device = cmd["device"]?.string else { return log("forget without device") }
-            forget(device: device)
+            await forget(device: device)
         case "cap_open":
             guard let device = cmd["device"]?.string else { return log("cap_open without device") }
             captureOpen(device: device)
@@ -252,7 +252,7 @@ public actor LinkCompanion {
     private func refreshEndpointPeer() async {
         guard let endpoint = config.endpoint, let key = config.endpointKey else { return }
         do {
-            let c = try await transport.connect(to: endpoint, key: key)
+            let c = try await transport.connect(to: endpoint, credential: .linkKey(key))
             endpointPeer = await c.peer
             await c.close(reason: .done)
         } catch {
@@ -281,9 +281,10 @@ public actor LinkCompanion {
         }
         for p in storedPeers() where !seen.contains(p.deviceID) {
             let found = config.endpoint == nil ? service(for: p) : nil
+            // `pair_key` false: paired the old way (ADR-091), so forgetting it may not lock it out.
             var d: JSONValue = [
                 "id": .string(p.deviceID), "name": .string(p.deviceName), "model": .string(p.model),
-                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(found != nil),
+                "role": .string(p.role ?? LinkConstants.rolePhone), "online": .bool(found != nil), "pair_key": .bool(p.pairKey != nil),
             ]
             if let cap = found?.capture?.txt { d["capture"] = .string(cap) }
             list.append(d)
@@ -301,32 +302,54 @@ public actor LinkCompanion {
     }
 
     private enum Route {
-        case found(LinkEndpoint, Data)
+        case found(LinkEndpoint, LinkCredential)
         case failed(code: String, message: String)
     }
 
-    /// Where to reach `device` and with which key.
+    /// Where to reach `device` and with which key: the pair's own key for a device paired since
+    /// ADR-091, its link key for one paired before.
     private func route(_ device: String) -> Route {
         if let endpoint = config.endpoint {
-            if let key = config.endpointKey { return .found(endpoint, key) }
-            if let p = storedPeers().first(where: { $0.deviceID == device }) { return .found(endpoint, p.key) }
+            if let key = config.endpointKey { return .found(endpoint, .linkKey(key)) }
+            if let p = storedPeers().first(where: { $0.deviceID == device }) { return .found(endpoint, p.credential) }
             return .failed(code: "unknown_device", message: "no key for this device")
         }
         guard let p = storedPeers().first(where: { $0.deviceID == device }) else {
             return .failed(code: "unknown_device", message: "this device is not paired")
         }
         guard let s = service(for: p) else { return .failed(code: "offline", message: "\(p.deviceName) is not on the network") }
-        return .found(s.endpoint, p.key)
+        return .found(s.endpoint, p.credential)
     }
 
-    private func forget(device: String) {
+    /// Forgets `device` (ADR-091): its pair key is deleted, so it can no longer connect to this
+    /// Mac, and a connection it has open is closed. A device paired before pair keys holds this
+    /// Mac's link key; once no paired device uses that key any more it is no longer accepted and
+    /// is replaced.
+    private func forget(device: String) async {
+        let had = (try? peers.serverKeys().acceptsLinkKey) ?? false
         do {
             try peers.remove(deviceID: device)
         } catch {
             log("cannot update peers.json")
         }
         if endpointPeer?.deviceID == device { endpointPeer = nil }
+        await peersChanged(hadLinkKeyPeers: had)
         emitDevices()
+    }
+
+    /// After the paired devices changed: replaces this Mac's link key when the last device that
+    /// used it went, and gives the server the keys it now accepts.
+    private func peersChanged(hadLinkKeyPeers: Bool) async {
+        guard let keys = try? peers.serverKeys() else { return log("cannot read peers.json") }
+        if hadLinkKeyPeers, !keys.acceptsLinkKey {
+            do { try LocalDevice.replaceLinkKey(stateDir: config.stateDir) } catch { log("cannot replace the link key") }
+        }
+        guard let server else { return }
+        do {
+            try await server.setKeys(pairKeys: keys.pairKeys, acceptsLinkKey: keys.acceptsLinkKey)
+        } catch {
+            log("serving: cannot take the new keys")
+        }
     }
 
     // MARK: - Capture (ADR-086)
@@ -365,7 +388,7 @@ public actor LinkCompanion {
 
     private func captureConnect(_ device: String) async throws -> any LinkConnection {
         switch route(device) {
-        case .found(let endpoint, let key): return try await transport.connect(to: endpoint, key: key)
+        case .found(let endpoint, let credential): return try await transport.connect(to: endpoint, credential: credential)
         case .failed(let code, let message):
             throw code == "offline" ? LinkClientError.transport(.connectFailed(message)) : LinkClientError.remote(.notFound, message)
         }
@@ -408,12 +431,12 @@ public actor LinkCompanion {
                 "error": ["code": .string(code), "message": .string(message)],
             ])
         }
-        guard case .found(let endpoint, let key) = route(device) else {
+        guard case .found(let endpoint, let credential) = route(device) else {
             if case .failed(let code, let message) = route(device) { failed(code, message) }
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+        do { connection = try await transport.connect(to: endpoint, credential: credential) } catch {
             let f = Self.failure(error)
             return failed(f.code, f.message)
         }
@@ -462,10 +485,10 @@ public actor LinkCompanion {
 
     /// Connects for a copy once the listings already asked of `device` are answered, so the copy
     /// never races them for the device's connections; later listings do not wait for the copy.
-    private func connectForTransfer(device: String, endpoint: LinkEndpoint, key: Data) async throws -> any LinkConnection {
+    private func connectForTransfer(device: String, endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection {
         await waitTurn(device)
         defer { endTurn(device) }
-        return try await transport.connect(to: endpoint, key: key)
+        return try await transport.connect(to: endpoint, credential: credential)
     }
 
     // MARK: - Pull
@@ -492,14 +515,14 @@ public actor LinkCompanion {
             if pullGeneration == generation { pull = nil }
         }
         let route = route(device)
-        guard case .found(let endpoint, let key) = route else {
+        guard case .found(let endpoint, let credential) = route else {
             if case .failed(let code, let message) = route {
                 emit(Self.pullFailed(project, code: code, message: message, resumable: code == "offline"))
             }
             return
         }
         let connection: any LinkConnection
-        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, key: key) } catch {
+        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, credential: credential) } catch {
             let f = Self.failure(error)
             emit(Self.pullFailed(project, code: f.code, message: f.message, resumable: f.resumable))
             return
@@ -541,12 +564,12 @@ public actor LinkCompanion {
         func failed(_ code: String, _ message: String) {
             emit(["ev": "exports", "device": .string(device), "exports": [], "error": ["code": .string(code), "message": .string(message)]])
         }
-        guard case .found(let endpoint, let key) = route(device) else {
+        guard case .found(let endpoint, let credential) = route(device) else {
             if case .failed(let code, let message) = route(device) { failed(code, message) }
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, key: key) } catch {
+        do { connection = try await transport.connect(to: endpoint, credential: credential) } catch {
             let f = Self.failure(error)
             return failed(f.code, f.message)
         }
@@ -619,12 +642,12 @@ public actor LinkCompanion {
             if pullGeneration == generation { pull = nil }
         }
         let route = route(device)
-        guard case .found(let endpoint, let key) = route else {
+        guard case .found(let endpoint, let credential) = route else {
             if case .failed(let code, let message) = route { emit(failed(code, message, code == "offline")) }
             return
         }
         let connection: any LinkConnection
-        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, key: key) } catch {
+        do { connection = try await connectForTransfer(device: device, endpoint: endpoint, credential: credential) } catch {
             let f = Self.failure(error)
             emit(failed(f.code, f.message, f.resumable))
             return
@@ -750,6 +773,7 @@ public actor LinkCompanion {
         let deadline = ContinuousClock.now + config.pairLifetime
         var refused = Set<String>()
         let store = peers
+        let had = (try? peers.serverKeys().acceptsLinkKey) ?? false
         while ContinuousClock.now < deadline, !Task.isCancelled, pairGeneration == generation {
             let candidates = pairCandidates()
             if config.endpoint == nil { refused.formIntersection(candidates.map(\.key)) }
@@ -761,6 +785,7 @@ public actor LinkCompanion {
                     ) { p in
                         try store.save(Peer(p))
                     }
+                    await peersChanged(hadLinkKeyPeers: had)
                     guard pairGeneration == generation else { return }
                     pairTask = nil
                     pairGeneration += 1
@@ -801,7 +826,8 @@ public actor LinkCompanion {
             server = LinkServer(
                 provider: EmptyProvider(), device: me,
                 configuration: .init(
-                    mode: .pairing(code: code), linkKey: key, port: 0, advertise: !config.loopback, loopbackOnly: config.loopback))
+                    mode: .pairing(code: code), linkKey: key, port: 0, advertise: !config.loopback, loopbackOnly: config.loopback,
+                    offersPairKeys: true))
             port = try await server.start()
         } catch {
             log("pairing listener: \(error)")
@@ -823,11 +849,13 @@ public actor LinkCompanion {
             await server.stop()
         }
         var outcome: JSONValue = ["ev": "pair_failed", "code": "expired"]
+        let had = (try? peers.serverKeys().acceptsLinkKey) ?? false
         for await e in events {
             switch e {
             case .pairedBothWays(let peer):
                 do {
                     try peers.save(peer)
+                    await peersChanged(hadLinkKeyPeers: had)
                     outcome = ["ev": "paired", "device": .string(peer.deviceID), "both_ways": true]
                 } catch {
                     log("cannot update peers.json")
@@ -877,11 +905,13 @@ public actor LinkCompanion {
             let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, sender in
                 try await self.receive(kind: kind, name: name, staged: staged, from: sender)
             }
+            let keys = (try? peers.serverKeys()) ?? (pairKeys: [], acceptsLinkKey: true)
             server = LinkServer(
                 provider: DirectoryProjectProvider(root: libraryURL), exports: DirectoryExportProvider(folder: URL(fileURLWithPath: exports)),
                 receiver: receiver, remote: remote, stagingRoot: URL(fileURLWithPath: staging), device: me,
                 configuration: .init(
-                    mode: .normal, linkKey: key, port: config.servePort, advertise: !config.loopback, loopbackOnly: config.loopback))
+                    mode: .normal, linkKey: key, port: config.servePort, advertise: !config.loopback, loopbackOnly: config.loopback,
+                    pairKeys: keys.pairKeys, acceptsLinkKey: keys.acceptsLinkKey))
         } catch {
             return emit(["ev": "serve_failed", "code": "internal", "message": "this Mac's link identity could not be made"])
         }

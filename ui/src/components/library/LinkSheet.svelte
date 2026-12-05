@@ -13,6 +13,7 @@
     SHARE_SWITCH,
     REMOTE_SWITCH,
     PAUSED,
+    OLD_PAIRING,
     SEND_VIDEO,
     ALREADY_ON_MAC,
     countdown,
@@ -287,6 +288,7 @@
         <button class="pairbtn" disabled={busy} onclick={() => (entering = true)}>{ENTER_CODE}</button>
         {#if current}
           <button class="link" disabled={busy} onclick={() => run(() => linkApi.forget(current!.id))}>Forget {current.name}</button>
+          {#if current.pair_key === false}<p class="caption">{OLD_PAIRING}</p>{/if}
         {/if}
         <span class="spacer"></span>
         <label class="share">

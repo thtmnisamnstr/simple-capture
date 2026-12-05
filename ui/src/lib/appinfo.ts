@@ -163,7 +163,7 @@ export function clickSelect(
 // The device link (docs/IOS_PLAN.md D6.3, ADR-074, ADR-075, ADR-076): copy projects and exported
 // videos both ways between this Mac and every paired iPhone, iPad and Mac.
 
-export interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string }
+export interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string; pair_key?: boolean }
 export interface LinkProject {
   id: string;
   name: string;
@@ -388,6 +388,9 @@ export function sharingNoteSeen(store: NoteStore | null = noteStore()) {
     /* only a convenience */
   }
 }
+
+/** ADR-091: a device paired by an earlier version shares this Mac's link key, so Forget cannot always lock it out. */
+export const OLD_PAIRING = 'Paired by an earlier version of simple-capture: forgetting it here may not stop it reaching this Mac. To fix that, update simple-capture on it and pair again.';
 
 export const PAUSED = 'Paused: open simple-capture on your iPhone or iPad with Your Devices on. The copy goes on by itself when it is back.';
 
