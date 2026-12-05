@@ -3880,3 +3880,32 @@ they are not a substitute for an M1 run.
   The bubble of a recording without the phone disappears at Record (not only at the start), and
   the phone's bubble returns when the recording ends or the start is cancelled. The editor's
   stand-in reads the same as the Preview window's placeholder.
+
+## ADR-093: The shared store subtitle stays "Screen Recorder & Editor"
+
+- **Status:** Accepted (2026-12-04; ADR-090 to ADR-092 are taken by other open branches, the
+  integrator renumbers if needed). Replaces docs/IOS_PLAN.md (frozen) Part A.3's "Before M11:
+  Change the shared App Store subtitle" owner step and the rule of Part I trap 33 ("the owner
+  changes the shared subtitle before the first iOS submission"). The plan's other store rules
+  stay.
+- **Context:** The Mac and the iPhone and iPad apps share one App Store record (bundle ID
+  `com.simplecapture.desktop`), so they share its name, subtitle, privacy policy URL, categories
+  and age rating, and `appstore/` sets them on every Mac release. The plan assumed the phone app
+  would only edit, so "Screen Recorder & Editor" would be untrue of it. Since the iOS repo's
+  ADR-058 (2026-12-03) the phone app records the screen (a broadcast upload extension: the
+  entire screen or a selection, with the microphone and the apps' sound) and edits it.
+- **Evidence:** simple-capture-ios `docs/DECISIONS.md` ADR-058 and its `docs/MANUAL_TEST.md`
+  "Screen recording"; `appstore/metadata/en-US/subtitle.txt` is "Screen Recorder & Editor" (24
+  of 30 characters). The other shared fields were checked against both apps on 2026-12-04:
+  categories Photo & Video and Productivity fit both; every age-rating answer is still "none" or
+  "no" (the device link, AirDrop and Handoff only move the person's own recordings between their
+  own devices: no messaging, user-generated content, web access or location); the privacy URL is
+  `docs/PRIVACY.md`, which covers both apps.
+- **Decision:** Keep the subtitle as it is, in this folder and in App Store Connect. Store text
+  for either app may say it records the screen.
+- **Alternatives:** "Record and Edit Videos" or "Video Recorder & Editor" (the plan's examples):
+  vaguer for the Mac, where screen recording is the main use, and no longer needed.
+- **Consequences:** No subtitle change before the first iOS submission. The iOS repo's checker
+  (`appstore/ios/check.py --release`, its trap-33 subtitle rule and its rule against screen
+  recording claims) and its `docs/RELEASING.md` still say the subtitle must change; they need the
+  same update there.
