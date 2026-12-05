@@ -323,3 +323,66 @@ fn the_reveal_lands_the_last_word_when_it_is_said() {
     let one = words_anim(500_000_000, 0, 1);
     assert!((one.in_.expect("in").duration_s - 0.1).abs() < 1e-9);
 }
+
+/// The G.7 marker as the first readers parse it, with nothing else allowed.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct G7Marker {
+    v: u32,
+    track: String,
+    locale: String,
+    words: Vec<(i64, i64, String)>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct G7Output {
+    v: u32,
+    track: String,
+    locale: String,
+    fingerprint: String,
+}
+
+#[test]
+fn a_captioned_project_saves_in_the_version_1_shape_older_apps_read() {
+    let tmp = Temp::new("compat");
+    let dir = tmp.0.join("Captioned.sc");
+    std::fs::create_dir_all(&dir).expect("project dir");
+    let mut p = project(true);
+    let mut h = History::new(crate::takes::timeline_doc(&p));
+    apply_transcript(&mut h, &LIM, TrackKind::Mic, &transcript()).expect("apply");
+    h.doc().apply_to(&mut p);
+    p.save(&dir).expect("save");
+
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(ProjectV1::FILE_NAME)).expect("read"))
+            .expect("json");
+    assert_eq!(raw["schema_version"], 1);
+    let items = raw["text"].as_array().expect("text");
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let m: G7Marker =
+            serde_json::from_value(item["caption"].clone()).expect("the G.7 caption marker");
+        assert_eq!((m.v, m.track.as_str()), (1, "mic"));
+    }
+    let o: G7Output =
+        serde_json::from_value(raw["output"]["captions"].clone()).expect("the G.7 output marker");
+    assert_eq!(o.locale, "en-US");
+    let back = ProjectV1::load(&dir).expect("loads");
+    let marks = |d: &Doc| -> Vec<(String, String, Value)> {
+        d.text
+            .iter()
+            .map(|t| (t.id.clone(), t.content.clone(), json!(t.extra)))
+            .collect()
+    };
+    let loaded = crate::edit::Doc::of(&back);
+    assert_eq!(
+        marks(&loaded),
+        marks(h.doc()),
+        "the caption items come back"
+    );
+    assert_eq!(loaded.output.extra, h.doc().output.extra);
+    assert_eq!(status(&dir, &back, &loaded)["regenerate"], false);
+}

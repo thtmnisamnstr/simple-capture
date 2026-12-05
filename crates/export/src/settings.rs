@@ -135,6 +135,9 @@ pub struct ExportSettings {
     pub name: String,
     /// Overrides the quality tier's audio bitrate (lossy codecs).
     pub audio_kbps: Option<u32>,
+    /// Fields from another version, kept so saving these settings again does not drop them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for ExportSettings {
@@ -178,6 +181,7 @@ impl ExportSettings {
             out_dir: None,
             name: "{title}".into(),
             audio_kbps: None,
+            extra: serde_json::Map::new(),
         }
     }
 

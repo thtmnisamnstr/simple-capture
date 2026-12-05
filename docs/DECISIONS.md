@@ -3994,7 +3994,8 @@ they are not a substitute for an M1 run.
 
 ## ADR-090: One copy of the logic the Mac and the phone share
 
-- **Status:** Accepted (2026-12-04). Follows ADR-084's pattern (`sc_core::landing`). Replaces,
+- **Status:** Accepted (2026-12-04). Follows ADR-084's pattern (`sc_core::landing`) and the
+  owner's rule of 2026-12-04: every Mac and phone version keeps working with every other one. Replaces,
   once the phone moves its engine pin, the phone's ports listed in its `docs/PORTED_FROM.md` for
   `app/src/captions.rs` (all but recognition), `app/src/library.rs`, `app/src/exports.rs`,
   `app/src/dto.rs` (`export_state`, `export_progress`, `recovery`), `app/src/stage.rs` (`fit`)
@@ -4017,7 +4018,13 @@ they are not a substitute for an M1 run.
   refused); `cargo test --locked -p simple-capture-export --test export_store --test
   export_poster` and `--lib` (`dto::tests`, `encode::tests::the_bitrate_target_follows_the_tier_and_hevc_needs_less`);
   `cargo test --locked -p simple-capture-record --lib recovery::json`;
-  `cargo test --locked -p simple-capture-geometry --test geometry_fit`; the Mac's own
+  `cargo test --locked -p simple-capture-geometry --test geometry_fit`; the compatibility checks
+  `captions::editor::tests::a_captioned_project_saves_in_the_version_1_shape_older_apps_read`
+  (schema 1, the G.7 caption and output markers parse with no other keys, and the items load
+  back) and `export_store::an_older_app_reads_the_store_and_a_newer_ones_keys_are_kept` (the
+  store parses with the pre-ADR-090 shape, every settings key present; unknown keys at the top,
+  in a format's settings and in a preset survive `remember` and `save_preset`); no golden
+  fixture changed; the Mac's own
   `cargo test --locked -p simple-capture-app` (captions with the fake recognizer, dto, import,
   link and document tests that list the Library) unchanged and passing; `scripts/ci/ios-check.sh`.
 - **Decision:**
@@ -4054,6 +4061,12 @@ they are not a substitute for an M1 run.
     `HEVC_GAIN` (0.7). The Mac's software H.264 encoder uses `target_kbps`; its result for H.264
     is the old `software_kbps` exactly. `sink::show` is not shared: the Mac's sink publishes
     through its live hub and the phone's is one `Compositor::present` call.
+  - **Every version reads every other's files.** The project format, caption items and markers,
+    `export.json` and every JSON shape that reaches the pages or Swift are unchanged or only
+    added to, and a version that does not know a key keeps it: `ExportStore`, `NamedSettings`
+    and `ExportSettings` gain a flattened `extra` map, so a newer version's keys (and the Mac's
+    `folder_bookmarks` on a platform without that field) are written back as they were read.
+    `ProjectSummary::extra` and an empty `extra` add nothing to the JSON.
   - The Mac's modules keep their names as thin re-exports (`library`, `stage::fit`,
     `dto::recovery`), so callers are unchanged.
 - **Alternatives:** Generating the phone's copies from the Mac's files (still two compiled
@@ -4066,4 +4079,8 @@ they are not a substitute for an M1 run.
   is version-checked before it is applied (the Mac's rule); its bitrate is
   `target_kbps(...) * 1000`, rounded to the whole kbps instead of the whole bit per second (under
   0.5 kbps different); `status` and the WAV are the Mac's byte for byte (they already matched).
-  Nothing changes on the Mac, Windows or Linux.
+  On the Mac, Windows and Linux the only change is that unknown `export.json` keys are kept
+  instead of dropped. A future export setting must be a new optional key: a value an older
+  version cannot parse (a new `Format` or codec in `per_format` or a preset) still makes that
+  version read the whole store as empty, as before this ADR, so such a value is written only
+  once both sides understand it.

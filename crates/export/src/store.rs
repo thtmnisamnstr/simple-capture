@@ -25,12 +25,17 @@ pub struct ExportStore {
     #[cfg(target_os = "macos")]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_bookmarks: BTreeMap<String, String>,
+    /// Keys from another version, kept when the store is saved again.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NamedSettings {
     pub name: String,
     pub settings: ExportSettings,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 /// A device's own limit on what it exports: `Err` is the sentence
@@ -91,7 +96,11 @@ pub fn save_preset(
 ) -> Result<ExportStore, String> {
     let mut store = load(data);
     store.presets.retain(|p| p.name != name);
-    store.presets.push(NamedSettings { name, settings });
+    store.presets.push(NamedSettings {
+        name,
+        settings,
+        extra: serde_json::Map::new(),
+    });
     save(data, &store)?;
     Ok(store)
 }

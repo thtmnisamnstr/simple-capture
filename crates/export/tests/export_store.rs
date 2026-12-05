@@ -7,6 +7,7 @@ use sc_export::store::{
     ExportStore, NamedSettings, availability, delete_preset, estimate, format_key, load,
     named_encoder_ok, options, remember, save, save_preset, store_path,
 };
+use serde::Deserialize;
 use serde_json::json;
 
 #[test]
@@ -43,7 +44,8 @@ fn the_store_remembers_the_last_settings_per_format_and_named_presets() {
         after.presets,
         [NamedSettings {
             name: "Small".into(),
-            settings: gif.clone()
+            settings: gif.clone(),
+            extra: serde_json::Map::new(),
         }],
         "a preset of the same name is replaced"
     );
@@ -164,4 +166,88 @@ fn options_and_the_estimate_for_a_project() {
         ),
         Err("MP4 only".into())
     );
+}
+
+/// `export.json` as versions before ADR-090 read it: every settings key required, unknown keys
+/// ignored.
+#[derive(Deserialize)]
+struct OldStore {
+    last_format: Option<Format>,
+    per_format: std::collections::BTreeMap<String, OldSettings>,
+    presets: Vec<OldNamed>,
+}
+
+#[derive(Deserialize)]
+struct OldNamed {
+    name: String,
+    settings: OldSettings,
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct OldSettings {
+    format: Format,
+    video: VideoCodec,
+    audio: AudioCodec,
+    encoder: Encoder,
+    quality: sc_export::settings::Quality,
+    fps: u32,
+    size: sc_export::settings::SizeChoice,
+    upscale: bool,
+    gif: sc_export::settings::GifSettings,
+    out_dir: Option<std::path::PathBuf>,
+    name: String,
+    audio_kbps: Option<u32>,
+}
+
+#[test]
+fn an_older_app_reads_the_store_and_a_newer_ones_keys_are_kept() {
+    let tmp = TempDir::new("store-compat");
+    let data = tmp.path();
+    let mut mp4 = serde_json::to_value(ExportSettings::for_format(Format::Mp4)).expect("json");
+    mp4["hdr"] = json!({ "pq": true });
+    let mut preset = json!({ "name": "Wide", "settings": mp4.clone() });
+    preset["pinned"] = json!(true);
+    let newer = json!({
+        "last_format": "mp4",
+        "per_format": { "mp4": mp4 },
+        "presets": [preset],
+        "folder_bookmarks": { "/out": "00ff" },
+        "cloud": { "v": 2 },
+    });
+    std::fs::write(store_path(data), serde_json::to_vec(&newer).expect("json")).expect("write");
+
+    remember(data, &ExportSettings::for_format(Format::Gif)).expect("remember");
+    save_preset(
+        data,
+        "Small".into(),
+        ExportSettings::for_format(Format::Gif),
+    )
+    .expect("preset");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store_path(data)).expect("read")).expect("json");
+    assert_eq!(
+        saved["cloud"],
+        json!({ "v": 2 }),
+        "an unknown top-level key stays"
+    );
+    assert_eq!(saved["folder_bookmarks"], json!({ "/out": "00ff" }));
+    assert_eq!(saved["per_format"]["mp4"]["hdr"], json!({ "pq": true }));
+    assert_eq!(saved["presets"][0]["pinned"], true);
+    assert_eq!(
+        saved["presets"][0]["settings"]["hdr"],
+        json!({ "pq": true })
+    );
+    assert_eq!(saved["last_format"], "gif");
+
+    let old: OldStore = serde_json::from_value(saved).expect("the old shape reads it");
+    assert_eq!(old.last_format, Some(Format::Gif));
+    assert_eq!(old.per_format.len(), 2);
+    assert_eq!(
+        old.per_format["gif"].fps,
+        ExportSettings::for_format(Format::Gif).fps
+    );
+    let names: Vec<&str> = old.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Wide", "Small"]);
+    assert_eq!(old.presets[1].settings.format, Format::Gif);
 }
