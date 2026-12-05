@@ -449,6 +449,54 @@ final class ServeAndEnterTests: XCTestCase {
         await c.shutdown()
     }
 
+    /// A paired device that connects to this Mac under a new name is listed under it; a pair-key
+    /// device's name changes only through a connection that proved its key.
+    func testADeviceConnectingUnderANewNameIsKeptUnderIt() async throws {
+        let library = dir.appendingPathComponent("Library")
+        _ = try macProject(in: library)
+        let store = PeerStore(directory: stateDir)
+        try store.save(Peer(deviceID: Self.phone.deviceID, deviceName: "iPhone", model: "iPhone15,2", key: Self.phoneKey, role: "phone"))
+        let ipadID = "fedcba9800000000000000000000cafe"
+        try store.save(
+            Peer(deviceID: ipadID, deviceName: "iPad", model: "iPad16,3", key: Data(repeating: 5, count: 32), role: "phone", keyID: "0011223344556677"))
+        let c = await companion()
+        await send(c, [
+            "cmd": "serve_start", "library_root": .string(library.path), "exports_dir": .string(library.path),
+            "staging_dir": .string(library.appendingPathComponent(".sc-incoming/link-staging").path), "device_name": "Ada’s Mac",
+        ])
+        let serving = try await out.wait("serving", timeout: .seconds(10))
+        let port = UInt16(try XCTUnwrap(serving["port"]?.int))
+        let macKey = try Data(contentsOf: stateDir.appendingPathComponent("link_key"))
+        let options = LinkClient.Options(app: "simple-capture 0.2.0", connectTimeout: .seconds(5), identity: Self.phone, busyRetries: [])
+        let client = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: options)
+        _ = try await out.wait("devices", timeout: .seconds(10))
+        let names = try store.load().map(\.deviceName)
+        XCTAssertEqual(names, ["Ada’s iPhone", "iPad"])
+        XCTAssertEqual(try store.load().first?.model, "iPhone18,1")
+        await client.close()
+
+        // The old-way phone claims to be the iPad: the iPad keeps its name.
+        var posing = options
+        posing.identity = DeviceInfo(deviceID: ipadID, deviceName: "Not an iPad", model: "iPad16,3", app: "x")
+        let liar = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: posing)
+        _ = try await out.wait("peer", count: 3, timeout: .seconds(10))
+        XCTAssertEqual(try store.load().last?.deviceName, "iPad")
+        await liar.close()
+
+        // The iPad itself, proving its key, renames it.
+        let macID = try String(contentsOf: stateDir.appendingPathComponent("device_id"), encoding: .utf8)
+        var asIPad = options
+        asIPad.identity = DeviceInfo(deviceID: ipadID, deviceName: "Ada’s iPad", model: "iPad16,3", app: "x")
+        let ipad = try await LinkClient.connect(
+            to: .hostPort("127.0.0.1", port),
+            credential: .pairKey(LinkPairKey(id: "0011223344556677", secret: Data(repeating: 5, count: 32), deviceID: macID)), options: asIPad)
+        _ = try await out.wait("devices", count: 2, timeout: .seconds(10))
+        XCTAssertEqual(try store.load().last?.deviceName, "Ada’s iPad")
+        await ipad.close()
+        await send(c, ["cmd": "serve_stop"])
+        await c.shutdown()
+    }
+
     func testEnteringABadCodeOrCancellingSaysSo() async throws {
         let c = await companion()
         await send(c, ["cmd": "pair_enter", "code": "not a code"])

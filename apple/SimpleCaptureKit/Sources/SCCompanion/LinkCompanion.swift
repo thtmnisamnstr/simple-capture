@@ -325,6 +325,25 @@ public actor LinkCompanion {
     /// Mac, and a connection it has open is closed. A device paired before pair keys holds this
     /// Mac's link key; once no paired device uses that key any more it is no longer accepted and
     /// is replaced.
+    /// Connects to a paired device and keeps the name and model it gives in `hello_ok`, so a
+    /// device renamed since pairing shows its new name (in `devices`, and so in Your Devices,
+    /// the recorder's menus and Handoff's messages).
+    private func connect(_ device: String, _ endpoint: LinkEndpoint, _ credential: LinkCredential) async throws -> any LinkConnection {
+        let c = try await transport.connect(to: endpoint, credential: credential)
+        let hello = await c.peer
+        if hello.deviceID == device { learn(deviceID: device, name: hello.deviceName, model: hello.model) }
+        return c
+    }
+
+    /// A paired device's current name and model; a change is saved and listed at once.
+    private func learn(deviceID: String, name: String?, model: String?) {
+        do {
+            if try peers.update(deviceID: deviceID, name: name, model: model) { emitDevices() }
+        } catch {
+            log("cannot update peers.json")
+        }
+    }
+
     private func forget(device: String) async {
         let had = (try? peers.serverKeys().acceptsLinkKey) ?? false
         do {
@@ -388,7 +407,7 @@ public actor LinkCompanion {
 
     private func captureConnect(_ device: String) async throws -> any LinkConnection {
         switch route(device) {
-        case .found(let endpoint, let credential): return try await transport.connect(to: endpoint, credential: credential)
+        case .found(let endpoint, let credential): return try await connect(device, endpoint, credential)
         case .failed(let code, let message):
             throw code == "offline" ? LinkClientError.transport(.connectFailed(message)) : LinkClientError.remote(.notFound, message)
         }
@@ -436,7 +455,7 @@ public actor LinkCompanion {
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, credential: credential) } catch {
+        do { connection = try await connect(device, endpoint, credential) } catch {
             let f = Self.failure(error)
             return failed(f.code, f.message)
         }
@@ -488,7 +507,7 @@ public actor LinkCompanion {
     private func connectForTransfer(device: String, endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection {
         await waitTurn(device)
         defer { endTurn(device) }
-        return try await transport.connect(to: endpoint, credential: credential)
+        return try await connect(device, endpoint, credential)
     }
 
     // MARK: - Pull
@@ -569,7 +588,7 @@ public actor LinkCompanion {
             return
         }
         let connection: any LinkConnection
-        do { connection = try await transport.connect(to: endpoint, credential: credential) } catch {
+        do { connection = try await connect(device, endpoint, credential) } catch {
             let f = Self.failure(error)
             return failed(f.code, f.message)
         }
@@ -950,6 +969,12 @@ public actor LinkCompanion {
         case .connected:
             if servingAwake == nil { servingAwake = config.keepAwake("Another device is copying with this Mac") }
         case .identified(let p):
+            if let id = p.deviceID, let stored = storedPeers().first(where: { $0.deviceID == id }),
+                stored.keyID == nil || stored.keyID == p.pairKeyID
+            {
+                // A device paired with a pair key is renamed only by a connection that proved it.
+                learn(deviceID: id, name: p.deviceName, model: p.model)
+            }
             var v: JSONValue = ["ev": "peer", "state": "connected", "role": .string(p.role)]
             if let id = p.deviceID, Self.safeName(id) != nil { v["device"] = .string(id) }
             if let n = p.deviceName { v["name"] = .string(n) }
