@@ -108,8 +108,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 
 # Rendering and text
-wgpu = "30.0.2"
-wgpu-hal = "30.0.2"
+wgpu = "31.0.1"
+wgpu-hal = "31.0.1"
 skia-safe = { version = "=0.157.0", features = ["textlayout", "embed-freetype"] }
 fontdb = "0.24.0"
 pollster = "1.0.3"
