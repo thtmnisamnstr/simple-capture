@@ -135,7 +135,7 @@
 
     <h2>Windows</h2>
     {#if perms && perms.screen !== 'granted'}
-      <p class="caption pad">Allow Screen Recording to list windows, or use the System Picker.</p>
+      <p class="caption pad">Listing windows needs Screen Recording permission. The System Picker works without it.</p>
     {:else}
       <ul>
         {#each windows as w (w.id)}

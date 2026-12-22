@@ -41,8 +41,8 @@ never sent anywhere by the app.
 
 ## Permissions and why they are used
 
-macOS asks for each permission only when you press Allow in simple-capture, and only for what
-you use:
+macOS asks for each permission only when you press Continue in simple-capture's
+Permissions window, and only for what you use:
 
 - **Screen Recording**: to list your windows and apps, and to record the screen and system
   audio while you are recording.

@@ -137,8 +137,8 @@ fail (note the frame time and which window).
   bundle. Do not change grants to test it.
 - Expect (whenever it shows): three rows, Screen Recording, Camera, Microphone, each with a status
   badge (Granted / Denied / Not asked yet / Restricted / Unknown) read **without prompting**;
-  Allow… only on "Not asked yet"; Open Settings… on anything not granted; the "Why macOS may ask
-  again" disclosure explains the ad-hoc re-prompt and the macOS 15 reminder / private-picker bypass
+  Continue only on "Not asked yet"; Open Settings… on anything not granted; the "Why macOS may ask
+  again" disclosure explains builds from source and the macOS 15 reminder / private-picker bypass
   alert, and points to the System Picker.
 - Look: the onboarding window; §12 for any prompt.
 
@@ -596,8 +596,8 @@ bar.
 - Do: `open "$APP"`. Tray → Open Recorder (on a first launch the recorder opens by itself).
   Click the Windows and Apps tabs. Click "Permissions needed".
 - Expect: no prompt appears from opening the app, the panel, the tabs or the onboarding window
-  (status is read without asking). Windows/Apps say "Allow Screen Recording to list windows and
-  apps." with Allow… and Use the System Picker…. Onboarding shows "Not asked yet" (or the real state) for
+  (status is read without asking). Windows/Apps say "Listing windows and apps needs
+  Screen Recording permission." with Permissions… and Use the System Picker…. Onboarding shows "Not asked yet" (or the real state) for
   all three.
 - Look: screen, §12.
 
@@ -617,7 +617,8 @@ bar.
 - Look: §12.
 
 **B4. Grant Screen Recording; whole-app exclusion re-test**
-- Do: onboarding → Screen Recording → Allow… (write down the prompt), grant it in System
+- Do: onboarding → Screen Recording → Continue (write down the prompt; only macOS's prompt shows,
+  and System Settings opens only from its button or from Open Settings…), grant it in System
   Settings as macOS asks, and relaunch as macOS suggests. Quit the app, then:
   ```bash
   open -n --env SC_EXCLUSION=app "$APP"
@@ -630,7 +631,7 @@ bar.
 - Look: QuickTime frame by frame.
 
 **B5. Camera and microphone prompts**
-- Do: onboarding → Camera → Allow…; Microphone → Allow…. Then record with a camera and mic.
+- Do: onboarding → Camera → Continue; Microphone → Continue. Then record with a camera and mic.
 - Expect: each prompt shows our usage string: "simple-capture records your camera when you turn
   the camera on for a recording." / "simple-capture records your microphone when you choose a
   microphone for a recording."; after granting, the recording has `camera.mov` and `mic.mov`.
@@ -838,7 +839,7 @@ In the editor with any recording, press ⌘E:
 | R35 | Connect AirPods (or another Bluetooth headset) as the microphone; record 10 s while talking | The editor shows the mic waveform and the export has your voice (headset mics run at 16–24 kHz) |
 | R36 | While recording a display, click the menu bar icon, then click it again; reopen it and choose Pause, then Stop | A menu opens under the icon and closes on the second click; Pause and Stop work; the menu never appears in the recording; when not recording the icon shows the normal menu |
 | R37 | Source → System Picker…, cancel it; then pick a window with it, record 5 s, stop; quit the app | After the cancel, and again after the recording ends, the app is no longer listed in the menu bar's Sharing (screen sharing) menu; nothing is listed after quitting |
-| R38 | With Screen Recording off for simple-capture (never granted, or denied once), launch it, open the panel with a display source and leave it 30 s; then choose Deny or Open System Settings on the one prompt Allow raises | macOS asks only when you press Allow in Permissions; no prompt comes back on its own, however long the panel stays open |
+| R38 | With Screen Recording off for simple-capture (never granted, or denied once), launch it, open the panel with a display source and leave it 30 s; then choose Deny or Open System Settings on the one prompt Continue raises | macOS asks only when you press Continue in Permissions; Deny leaves System Settings closed; no prompt comes back on its own, however long the panel stays open |
 | R39 | Choose an iPhone plugged in by cable as the source, with Show preview on; switch the shape through Original, 16:9 and 9:16 | The Frame thumbnail shows the phone screen within a second or two and takes each shape; the Preview window reshapes to each shape (tall for Original and 9:16), keeping its bottom-right corner |
 | R40 | Choose a Bluetooth headset as the microphone, quit, turn the headset off, reopen and record 5 s | The Microphone menu shows Not connected with a note naming the mic recordings will use; the recording starts and has that mic's sound. If a start ever fails after the countdown, the panel comes back with the error |
 | R41 | Record a display with the camera bubble and Show preview on; switch to a window; then drag the bubble in the Preview window | The Preview keeps showing the window, as the recording does; it never goes back to the display |
@@ -897,7 +898,7 @@ just run
 | AS0 | Dev host (`just run`): record a display with TextEdit frontmost; click the floating bar's pause and resume, then type in TextEdit | TextEdit stays frontmost and takes the typing after each click |
 | AS1 | Install (drag from the DMG, or from TestFlight) and open it from Launchpad (first launch) | The recorder panel opens by itself; the menu-bar icon appears; no prompt yet |
 | AS2 | Close the panel; open simple-capture again from Finder (Applications) or Launchpad | The recorder panel comes back |
-| AS3 | "Permissions needed" → Allow… for Screen Recording; follow macOS (System Settings, Quit & Reopen); then Allow… for Camera and for Microphone | Each prompt names simple-capture (Camera and Microphone with our usage strings); afterwards the Permissions window says Granted for all three and the banner is gone |
+| AS3 | "Permissions needed" → Continue for Screen Recording; follow macOS (System Settings, Quit & Reopen); then Continue for Camera and for Microphone | Each prompt names simple-capture (Camera and Microphone with our usage strings); afterwards the Permissions window says Granted for all three and the banner is gone |
 | AS4 | Record a display 20 s with a camera, the mic and system audio (music playing) | The editor opens; screen, camera, voice and music play in step; the recording is in ~/Movies/simple-capture |
 | AS5 | Record a window 15 s, resizing it once | Only that window is recorded, letterboxed after the resize; none of our windows in it |
 | AS6 | Plug in an iPhone or iPad (unlocked, trusted) → the recorder's iPhone tab → record 15 s with sound playing on it | It is listed and its screen and sound are recorded. If it is missing or black, report it: the build may need the `device.usb` entitlement |

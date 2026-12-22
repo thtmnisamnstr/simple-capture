@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 (2026-12-22)
+
+### Changed
+- The Permissions window explains each permission and says Continue instead of Allow. macOS asks
+  after that, and every permission stays optional.
+- Pressing Continue for Screen Recording shows only the macOS prompt. System Settings no longer
+  opens on top of it; Open Settings… is there when you want it.
+- Screens that need a permission say which one, with a button to the Permissions window.
+
+### Security
+- Updated the JSON library for three published advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659).
+
 ## 0.1.0 (2026-11-27)
 
 The first release of simple-capture: a screen recorder and editor for macOS, Windows and Linux

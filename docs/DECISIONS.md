@@ -2008,3 +2008,21 @@ they are not a substitute for an M1 run.
   either resets permission grants.
 - **Consequences:** v0.1.0 was re-cut under the new name before anyone else installed it.
   Recordings made earlier stay in `Movies/Simple Capture`; move them by hand.
+
+## ADR-095: Permission screens say Continue, never Allow
+
+- **Status:** Accepted (2026-12-22).
+- **Context:** App Review rejected 0.1.0 (4) under guideline 5.1.1(iv): a custom message before a
+  permission request had an "Allow…" button. Apple asks for a neutral word such as Continue or Next,
+  and for an app that explains a permission without pushing people to give it.
+- **Decision:**
+  - The button that leads to a macOS permission request says **Continue**. Other screens state what
+    a feature needs ("Listing windows and apps needs Screen Recording permission.") and never tell
+    people to allow, grant or enable it.
+  - Asking for a permission never opens System Settings by itself. macOS's own prompt offers it, and
+    **Open Settings…** in the Permissions window is there for later.
+  - `ui/tests/permission-wording.test.ts` checks the wording on every platform's screens.
+- **Alternatives:** no window before the request (the explanation helps people decide, and Apple
+  allows it).
+- **Consequences:** the iPhone and iPad app follows the same rule. ADR-060 to ADR-094 are on the 0.2.0
+  line; this one was written for 0.1.1 and carried into it.
