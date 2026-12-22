@@ -12,8 +12,7 @@ const ASKS = [
 
 const asks = (text: string) => ASKS.some((re) => re.test(text));
 
-// App Review guideline 5.1.1(iv), ADR-095.
-test('no screen tells people to allow a permission', () => {
+test('no screen tells people to allow a permission (App Review 5.1.1(iv), ADR-095)', () => {
   const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(svelte|ts)$/.test(f));
   assert.ok(files.length > 20);
   const found = files.flatMap((f) =>
