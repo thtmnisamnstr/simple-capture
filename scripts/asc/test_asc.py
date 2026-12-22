@@ -933,8 +933,29 @@ class Submit(Stateful):
             "appStoreVersion": {"data": {"type": "appStoreVersions", "id": "V1"}}}}
         fake = self.fake([submission("S1", "UNRESOLVED_ISSUES", "V1")], [item])
         self.assertEqual(self.run_main(fake, ["submit", "--version", "0.1.0"])[0], 0)
+        self.assertEqual(fake.writes(), [("PATCH", "/v1/reviewSubmissionItems/IT1"),
+                                         ("PATCH", "/v1/reviewSubmissions/S1")])
+        self.assertEqual([b["data"]["attributes"] for b in fake.sent("PATCH")],
+                         [{"resolved": True}, {"submitted": True}])
+
+    def test_submits_even_when_the_item_cannot_be_marked_resolved(self):
+        item = {"id": "IT1", "attributes": {"state": "REJECTED"}, "relationships": {
+            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": "V1"}}}}
+        fake = self.fake([submission("S1", "UNRESOLVED_ISSUES", "V1")], [item])
+
+        def refuse(params, body, key):
+            raise asc.ApiError("PATCH", "/v1/reviewSubmissionItems/IT1", 409, b"{}")
+
+        fake.routes[("PATCH", "/v1/reviewSubmissionItems/IT1")] = refuse
+        self.assertEqual(self.run_main(fake, ["submit", "--version", "0.1.0"])[0], 0)
+        self.assertEqual(fake.writes()[-1], ("PATCH", "/v1/reviewSubmissions/S1"))
+
+    def test_leaves_an_item_that_is_ready_alone(self):
+        item = {"id": "IT1", "attributes": {"state": "READY_FOR_REVIEW"}, "relationships": {
+            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": "V1"}}}}
+        fake = self.fake([submission("S1", "UNRESOLVED_ISSUES", "V1")], [item])
+        self.assertEqual(self.run_main(fake, ["submit", "--version", "0.1.0"])[0], 0)
         self.assertEqual(fake.writes(), [("PATCH", "/v1/reviewSubmissions/S1")])
-        self.assertEqual(fake.sent("PATCH")[0]["data"]["attributes"], {"submitted": True})
 
     def test_fills_a_draft_submission(self):
         fake = self.fake([submission("S1", "READY_FOR_REVIEW")])

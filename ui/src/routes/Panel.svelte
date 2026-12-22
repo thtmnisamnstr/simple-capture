@@ -141,7 +141,7 @@
   );
   const noCamera = $derived(
     perms && perms.camera !== 'granted'
-      ? 'Allow the camera first'
+      ? 'Needs Camera permission'
       : loaded && !devices.cameras.length
         ? 'No camera is connected'
         : null,
@@ -606,9 +606,9 @@
           </div>
         {:else if !screenGranted}
           <div class="empty">
-            <p class="muted">Allow Screen Recording to list windows and apps.</p>
+            <p class="muted">Listing windows and apps needs Screen Recording permission.</p>
             <div class="row">
-              <button onclick={() => showWindow('onboarding')}>Allow…</button>
+              <button onclick={() => showWindow('onboarding')}>Permissions…</button>
               {#if caps?.system_picker}<button onclick={() => run(() => systemPicker('start'))}>Use the System Picker…</button>{/if}
             </div>
           </div>
