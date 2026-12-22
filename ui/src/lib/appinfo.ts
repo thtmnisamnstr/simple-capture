@@ -387,11 +387,11 @@ export const PHONE_ENTER_CODE = 'Settings › Your Devices › Enter a Code';
 /** Where videos from other devices land: the Library folder, which this Mac also shares. */
 export const VIDEO_PLACE = 'the simple-capture folder';
 export const SEND_VIDEO = 'Send a video…';
-export const LOCAL_NETWORK_DENIED = 'Allow simple-capture under Privacy & Security > Local Network in System Settings, then open this sheet again.';
+export const LOCAL_NETWORK_DENIED = 'To look for them, simple-capture needs Local Network, which you can change in System Settings under Privacy & Security > Local Network. Then open this sheet again.';
 export const SHARING_NOTE =
-  'Your Devices is on: your iPhone, iPad and other Macs on the same Wi-Fi can copy recordings with this Mac while simple-capture is open. macOS asks once to allow Local Network access for this; if you don’t allow it, nothing else changes. To stop sharing, turn off “Let Other Devices Copy with This Mac” in Library › Your Devices.';
+  'Your Devices is on: your iPhone, iPad and other Macs on the same Wi-Fi can copy recordings with this Mac while simple-capture is open. macOS asks once about Local Network for this; if you say no, nothing else changes. To stop sharing, turn off “Let Other Devices Copy with This Mac” in Library › Your Devices.';
 export const LOCAL_NETWORK_WHY =
-  'Local Network: macOS also asks once when simple-capture starts, because your iPhone, iPad and other Macs can copy recordings with this Mac while it is open. It is used only between your own devices. Allow or not; the rest of the app works either way, and Library › Your Devices turns sharing off.';
+  'Local Network: macOS also asks once when simple-capture starts, because your iPhone, iPad and other Macs can copy recordings with this Mac while it is open. It is used only between your own devices. The rest of the app works whatever you answer, and Library › Your Devices turns sharing off.';
 const SHARING_NOTE_KEY = 'sc.sharing-note-seen';
 type NoteStore = Pick<Storage, 'getItem' | 'setItem'>;
 
