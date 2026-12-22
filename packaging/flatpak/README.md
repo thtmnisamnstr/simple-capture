@@ -7,7 +7,7 @@ pinned sources only, on the GNOME 50 runtime.
 | --- | --- |
 | `shared/libayatana-appindicator` | the tray library (copied from [flathub/shared-modules](https://github.com/flathub/shared-modules) at the commit in `shared/SHARED_MODULES_COMMIT`) |
 | `nasm` | the assembler the x264 and SVT-AV1 builds need; build-only |
-| `helpers` | Rust 1.100.0 (`rust-toolchain.toml`'s pin, which Flathub's rust-stable extension trails), unpacked in the build folder; then `sc-ffmpeg`, `sc-ffprobe` and `sc-gifski` with `third_party/ffmpeg/build-linux.sh` and `third_party/gifski/build.sh`, from the tarballs in `third_party/versions.toml` |
+| `helpers` | Rust 1.100.1 (`rust-toolchain.toml`'s pin, which Flathub's rust-stable extension trails), unpacked in the build folder; then `sc-ffmpeg`, `sc-ffprobe` and `sc-gifski` with `third_party/ffmpeg/build-linux.sh` and `third_party/gifski/build.sh`, from the tarballs in `third_party/versions.toml` |
 | `simple-capture` | gn, then the UI (pnpm, offline), Skia from source (`SKIA_SOURCE_DIR`), the app, and the Rust notices (cargo-about) |
 
 The install layout matches the .deb: the app and helpers in `/app/bin`, fonts and licenses in
