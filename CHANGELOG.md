@@ -12,6 +12,9 @@
 ### Security
 - Updated the JSON library for three published advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650
   and RUSTSEC-2026-0659).
+- Updated every other library and build tool to its newest compatible version, including Tauri
+  2.13, the web view and tray libraries it uses, Rust 1.100.1 and, on Linux and Windows, x265 4.4,
+  which fixes overflows in its ARM code.
 
 ## 0.1.0 (2026-11-27)
 
