@@ -35,6 +35,32 @@ directly on your local network, encrypted, and only after you pair them.
 - Damaged or newer projects stay in the Library instead of disappearing, and "Add from folder…"
   adds `.sc` projects from anywhere.
 
+### Changed
+- Stop is offered only once a recording has started. Until then the menu says Starting… and the
+  record shortcut does nothing.
+
+### Linux
+- The last screen or window you shared is remembered: Record, the tray and the record shortcut
+  start on it without the share dialog, even after a relaunch.
+- Global shortcuts work on Wayland, on desktops that offer them to apps: GNOME 48 and newer, and KDE
+  Plasma.
+- Recordings start right away. On some desktops they could take 25 seconds or longer.
+- Screens are recorded at their real resolution instead of a scaled-down one, and a window recorded
+  on GNOME fills the picture instead of sitting in the corner of a black one. Without a hardware
+  encoder, recordings are scaled to fit 1920×1200.
+- Fixed a crash when recording on Sway and similar desktops.
+- The recorder shows a preview of the screen or window you picked. The floating Preview window now
+  starts off, because Linux can't keep it out of recordings.
+- The microphone list shows only real microphones, names the default one and says when one is muted.
+- The tray icon is visible on dark panels, and its menu stays available while you record.
+- Copying an exported file no longer needs `wl-copy` or `xclip`.
+- The app uses much less memory: its windows share one web process instead of running 13.
+- An `.rpm` joins the `.deb` and `.AppImage`, and all three now come for arm64 as well as x86_64.
+- On Linux and Windows, the floating bar has a solid background, and the editor's shortcut hints
+  say Ctrl instead of ⌘.
+- The Linux build is still experimental: it has been tried on a real GNOME desktop, but on KDE
+  Plasma only in an automated session.
+
 ## 0.1.1 (2026-12-22)
 
 ### Changed
