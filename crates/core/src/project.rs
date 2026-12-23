@@ -89,26 +89,6 @@ pub struct Recording {
     pub system_audio: SystemAudioMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_host: Option<String>,
-    /// Moments flagged while recording (the Mark hotkey or a paired phone), in recording order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<Marker>,
-    /// Phones recording sound or picture for this recording (ADR-086), written at its start.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remote_captures: Vec<crate::remote_capture::RemoteCapture>,
-    #[serde(flatten)]
-    pub extra: Extra,
-}
-
-/// A moment flagged while recording. A marker placed while paused sits at the pause's start.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Marker {
-    pub id: String,
-    pub t_rec_ns: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// The paired device that placed it; `None` for the Mac itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_device_id: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -325,11 +305,6 @@ pub struct Track {
     pub device: Option<DeviceInfo>,
     pub health: TrackHealth,
     pub fragment_interval_s: f64,
-    /// Set on the tracks of a camera take recorded after the recording (ADR-079): the take's
-    /// camera track id, on that camera track and on the microphone recorded with it. Their
-    /// times are the take's own clock, not the recording's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub take: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -534,10 +509,6 @@ pub struct Clip {
     /// A gap on its track: it keeps its length but shows and plays nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
-    /// On the camera lane, the camera take this clip plays (its camera track id), with
-    /// `src_*_rec_ns` in that take's clock; `None` plays the recording's own camera (ADR-079).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -802,8 +773,6 @@ impl ProjectV1 {
                 tracks: Vec::new(),
                 system_audio: SystemAudioMode::Off,
                 permission_host: None,
-                markers: Vec::new(),
-                remote_captures: Vec::new(),
                 extra: Extra::new(),
             },
             camera_layout: CameraLayout {
@@ -874,16 +843,6 @@ impl ProjectV1 {
             )));
         }
         Ok(project)
-    }
-
-    /// The `file` of every track whose path inside `dir` does not exist.
-    pub fn missing_files(&self, dir: &Path) -> Vec<String> {
-        self.recording
-            .tracks
-            .iter()
-            .filter(|t| !t.path_in(dir).is_ok_and(|p| p.exists()))
-            .map(|t| t.file.clone())
-            .collect()
     }
 
     /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder).
@@ -1100,29 +1059,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_files_names_each_absent_track() {
-        let dir = with_track_file("tracks/screen-001.mov");
-        let p = ProjectV1::load(&dir.0).expect("load");
-        assert_eq!(p.missing_files(&dir.0).len(), p.recording.tracks.len());
-        std::fs::create_dir_all(dir.0.join("tracks")).expect("tracks dir");
-        for t in &p.recording.tracks {
-            if t.id != "camera" && t.id != "mic" {
-                std::fs::write(dir.0.join(&t.file), b"x").expect("track file");
-            }
-        }
-        assert_eq!(
-            p.missing_files(&dir.0),
-            vec![
-                "tracks/camera.mov".to_string(),
-                "tracks/mic.mov".to_string()
-            ]
-        );
-        std::fs::write(dir.0.join("tracks/camera.mov"), b"x").expect("camera");
-        std::fs::write(dir.0.join("tracks/mic.mov"), b"x").expect("mic");
-        assert!(p.missing_files(&dir.0).is_empty());
-    }
-
-    #[test]
     fn load_keeps_tracks_inside_the_folder() {
         let dir = with_track_file("tracks/screen-001.mov");
         let p = ProjectV1::load(&dir.0).expect("load");
@@ -1131,40 +1067,5 @@ mod tests {
             t.path_in(&dir.0).expect("inside"),
             dir.0.join("tracks/screen-001.mov")
         );
-    }
-
-    #[test]
-    fn markers_are_left_out_when_empty_and_round_trip() {
-        let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
-        assert!(p.recording.markers.is_empty());
-        let v = serde_json::to_value(&p).expect("ser");
-        assert!(v["recording"].get("markers").is_none(), "no empty list");
-        p.recording.markers = vec![
-            Marker {
-                id: "m1".into(),
-                t_rec_ns: 1_500_000_000,
-                label: None,
-                source_device_id: None,
-                extra: Extra::new(),
-            },
-            Marker {
-                id: "m2".into(),
-                t_rec_ns: 2_000_000_000,
-                label: Some("Intro done".into()),
-                source_device_id: Some("phone-1".into()),
-                extra: Extra::new(),
-            },
-        ];
-        let v = serde_json::to_value(&p).expect("ser");
-        assert_eq!(
-            v["recording"]["markers"],
-            serde_json::json!([
-                {"id": "m1", "t_rec_ns": 1_500_000_000_i64},
-                {"id": "m2", "t_rec_ns": 2_000_000_000_i64, "label": "Intro done",
-                 "source_device_id": "phone-1"}
-            ])
-        );
-        let back: ProjectV1 = serde_json::from_value(v).expect("de");
-        assert_eq!(back.recording.markers, p.recording.markers);
     }
 }

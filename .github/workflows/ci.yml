@@ -10,7 +10,6 @@ name: ci
 #             network check, cargo-about notices
 #   ui        svelte-check, build, node tests; App Store Connect tooling tests, the store listing
 #             check, the macOS entitlement files and shellcheck of the macOS packaging scripts
-#   swift     apple/SimpleCaptureKit (docs/IOS_PLAN.md D4): swift build and swift test on macOS
 # Runner switches: macOS sets SC_ALLOW_NO_HW_ENCODER=1 (visible warning) and SC_REQUIRE_HELPERS=1
 # with the cached LGPL FFmpeg helper that every macOS build ships; Ubuntu sets SC_REQUIRE_GPU=1 (lavapipe). Windows and macOS
 # runners have no wgpu adapter we rely on, so GPU tests may print SKIPPED: there.
@@ -34,10 +33,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   NODE_VERSION: "26"
-  PNPM_VERSION: "12.23.0"
+  PNPM_VERSION: "12.30.1"
   FAST_PACKAGES: >-
     -p simple-capture-geometry -p simple-capture-core -p simple-capture-platform
-    -p simple-capture-capture-macos -p simple-capture-av-apple -p simple-capture-capture-windows -p simple-capture-capture-linux
+    -p simple-capture-capture-macos -p simple-capture-capture-windows -p simple-capture-capture-linux
     -p simple-capture-record -p simple-capture-decode -p simple-capture-render
     -p simple-capture-helpers -p simple-capture-tracks -p simple-capture-capture-common -p sc-devtools
   # Plan §6.2: the record Session tests run a few real seconds with one-frame tolerances, so CI
@@ -69,12 +68,6 @@ jobs:
           # shellcheck disable=SC2086 # FAST_PACKAGES is a list of -p flags
           cargo clippy --locked $FAST_PACKAGES --all-targets -- -D warnings
           cargo clippy --locked -p simple-capture-cli --no-default-features --all-targets -- -D warnings
-      - name: iOS build check (docs/IOS_PLAN.md D1.3)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-          scripts/ci/ios-check.sh
       - name: test
         shell: bash
         run: |
@@ -99,7 +92,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           full: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: UI build (Tauri embeds ui/dist)
@@ -162,9 +155,9 @@ jobs:
       - name: Install cargo-deny 0.22.1 and cargo-about 0.9.3
         if: steps.tools.outputs.cache-hit != 'true'
         run: |
-          cargo install --locked cargo-deny@0.22.1
+          cargo install --locked cargo-deny@0.22.3
           cargo install --locked cargo-about@0.9.3 --features cli
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm install -g "pnpm@$PNPM_VERSION"
@@ -185,7 +178,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm install -g "pnpm@$PNPM_VERSION"
@@ -212,19 +205,3 @@ jobs:
           shellcheck -S warning scripts/mas-build.sh scripts/mas-check.sh scripts/appstore-setup.sh \
             scripts/macos-sign.sh scripts/local-bundle.sh scripts/stage-helpers.sh scripts/make-dmg.sh \
             scripts/ci/notices.sh
-
-  swift:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: toolchain
-        run: |
-          xcode-select -p
-          swift --version
-      - name: swift build
-        run: swift build --package-path apple/SimpleCaptureKit
-      - name: swift test
-        run: swift test --package-path apple/SimpleCaptureKit

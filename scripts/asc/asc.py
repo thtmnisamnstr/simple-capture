@@ -1446,6 +1446,14 @@ def ensure_item(api, submission_id, version_id):
                              {"include": "appStoreVersion", "limit": 200}):
         if rel_id(item, "appStoreVersion") == version_id and \
                 attrs(item).get("state") != "REMOVED":
+            if attrs(item).get("state") == "REJECTED":
+                log("marking the rejected item %s as resolved" % item["id"])
+                try:
+                    api.patch("/v1/reviewSubmissionItems/%s" % item["id"], {"data": {
+                        "type": "reviewSubmissionItems", "id": item["id"],
+                        "attributes": {"resolved": True}}})
+                except ApiError as e:
+                    log("App Store Connect did not take that (%s); submitting anyway" % e)
             return
     api.post("/v1/reviewSubmissionItems", {"data": {
         "type": "reviewSubmissionItems",

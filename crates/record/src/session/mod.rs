@@ -48,11 +48,6 @@ pub struct RecordRequest {
     pub duration_ns: Option<i64>,
     /// The camera placement at the start; later changes come through `Session::camera_key`.
     pub camera_key: Option<sc_core::project::CameraKey>,
-    /// Record camera placements (from `camera_key` on) although the recording has no camera,
-    /// for a phone's camera merged later (ADR-086).
-    pub keys_without_camera: bool,
-    /// Phones recording for this recording, written to `recording.remote_captures` at its start.
-    pub remote: Vec<sc_core::remote_capture::RemoteCapture>,
     pub tuning: Tuning,
 }
 
@@ -174,7 +169,6 @@ pub struct Session {
     sh: Arc<Shared>,
     ctl: Sender<Ctl>,
     thread: Option<JoinHandle<()>>,
-    marks: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for Session {
@@ -201,7 +195,6 @@ impl Session {
             ctl: started.sh.ctl.clone(),
             sh: started.sh,
             thread: Some(started.thread),
-            marks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -230,9 +223,8 @@ impl Session {
     }
 
     /// Stops taking frames and sound until [`Session::resume`]; the paused time is cut out of
-    /// the finished recording's timeline. Returns the host time the pause started; pausing
-    /// twice is a no-op that returns the same time.
-    pub fn pause(&self) -> Result<i64> {
+    /// the finished recording's timeline. Pausing twice is a no-op.
+    pub fn pause(&self) -> Result<()> {
         self.check_live()?;
         let (tx, rx) = mpsc::channel();
         self.ctl
@@ -241,47 +233,13 @@ impl Session {
         rx.recv().map_err(|_| Error::State(ENDED.into()))?
     }
 
-    /// Returns the host time the pause ended; resuming when not paused is a no-op that returns
-    /// the end of the last pause (the current host time when there was none).
-    pub fn resume(&self) -> Result<i64> {
+    pub fn resume(&self) -> Result<()> {
         self.check_live()?;
         let (tx, rx) = mpsc::channel();
         self.ctl
             .send(Ctl::Resume(tx))
             .map_err(|_| Error::State(ENDED.into()))?;
         rx.recv().map_err(|_| Error::State(ENDED.into()))?
-    }
-
-    /// Flags this moment of the recording (the start of the pause while paused) with an
-    /// optional label and the paired device that asked for it. Returns the marker as placed.
-    pub fn mark(
-        &self,
-        label: Option<String>,
-        source: Option<String>,
-    ) -> Result<sc_core::project::Marker> {
-        self.check_live()?;
-        let (tx, rx) = mpsc::channel();
-        self.ctl
-            .send(Ctl::Mark {
-                label,
-                source,
-                sent: self.sh.now(),
-                reply: tx,
-            })
-            .map_err(|_| Error::State(ENDED.into()))?;
-        let m = rx.recv().map_err(|_| Error::State(ENDED.into()))??;
-        self.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(m)
-    }
-
-    /// How many markers this recording has so far.
-    pub fn markers(&self) -> usize {
-        self.marks.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Host time of recording time 0; `None` before the recording started.
-    pub fn start_host_ns(&self) -> Option<i64> {
-        Some(self.sh.start_host()).filter(|s| *s != shared::NOT_STARTED)
     }
 
     pub fn paused(&self) -> bool {
@@ -347,29 +305,24 @@ impl Drop for Session {
     }
 }
 
-/// The camera overlay of `p`'s camera track, with `keys` sorted by time. Without a camera
-/// track, the overlay of the phone camera merged later (track `camera`) when a remote capture
-/// is the camera; otherwise no overlay.
+/// The camera overlay of `p`'s camera track, with `keys` sorted by time; no camera track, no
+/// overlay.
 pub(crate) fn set_camera_layout(
     p: &mut sc_core::project::ProjectV1,
     mut keys: Vec<sc_core::project::CameraKey>,
 ) {
-    let track_id = match p
+    let Some(track) = p
         .recording
         .tracks
         .iter()
         .find(|t| t.kind == sc_core::project::TrackKind::Camera)
-    {
-        Some(t) => t.id.clone(),
-        None if p.recording.remote_captures.iter().any(|r| r.camera) => {
-            sc_core::remote_capture::CAMERA_TRACK.to_string()
-        }
-        None => return,
+    else {
+        return;
     };
     keys.sort_by_key(|k| k.t_rec_ns);
     p.camera_layout.overlays = vec![sc_core::project::CameraOverlay {
         id: "cam0".into(),
-        track_id,
+        track_id: track.id.clone(),
         keyframes: keys,
         extra: Default::default(),
     }];

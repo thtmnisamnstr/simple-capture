@@ -19,7 +19,6 @@ fn clip(a_ms: i64, b_ms: i64) -> Clip {
         speed: Speed::ONE,
         muted: false,
         hidden: false,
-        source: None,
         extra: Extra::new(),
     }
 }

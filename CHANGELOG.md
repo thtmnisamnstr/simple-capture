@@ -1,39 +1,20 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.1.1 (2026-12-22)
 
-simple-capture now works with the simple-capture app for iPhone and iPad, and with your other
-Macs. It still has no account and never connects to the internet: devices talk to each other
-directly on your local network, encrypted, and only after you pair them.
+### Changed
+- The Permissions window explains each permission and says Continue instead of Allow. macOS asks
+  after that, and every permission stays optional.
+- Pressing Continue for Screen Recording shows only the macOS prompt. System Settings no longer
+  opens on top of it; Open Settings… is there when you want it.
+- Screens that need a permission say which one, with a button to the Permissions window.
 
-### Your devices (Mac)
-- Pair an iPhone, iPad or another Mac by typing a short code (or sending it with AirDrop), then
-  copy projects and exported videos either way from Library › Your Devices. Copies resume after a
-  dropped connection and never overwrite anything.
-- While simple-capture is open, paired devices can copy with this Mac; turn off "Let Other
-  Devices Copy with This Mac" to stop that. macOS asks once for Local Network access.
-- Handoff: a project open in the editor on one device can be continued on the other.
-- Share… sends a project or an export with AirDrop, Messages or Mail, and a `.sc` project
-  received with AirDrop opens in the Library.
-
-### Record (Mac)
-- Your iPhone as a remote: start, pause and stop the recording, switch the source, and add
-  markers from the phone. A new shortcut adds a marker from the Mac.
-- Your iPhone or iPad as a camera or microphone for a Mac recording, kept in sync, with a live
-  low-rate picture of its camera in the preview bubble. Its recording is added to the project
-  after you stop.
-
-### Edit
-- Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
-  restyle, and follows your cuts.
-- Record more camera takes in the editor, each cut and placed like the first.
-- Markers show as flags on the ruler; `;` and `'` jump between them.
-- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Camera, Frame and
-  Audio, and the same names in the menus.
-
-### Library
-- Damaged or newer projects stay in the Library instead of disappearing, and "Add from folder…"
-  adds `.sc` projects from anywhere.
+### Security
+- Updated the JSON library for three published advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659).
+- Updated every other library and build tool to its newest compatible version, including Tauri
+  2.13, the web view and tray libraries it uses, Rust 1.100.1 and, on Linux and Windows, x265 4.4,
+  which fixes overflows in its ARM code.
 
 ## 0.1.0 (2026-11-27)
 

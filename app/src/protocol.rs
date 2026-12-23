@@ -1,5 +1,5 @@
-//! `sc://` scheme: compositor stills (`sc://still/<id>.png`, ARCHITECTURE §9), live frames
-//! (`sc://live/<name>?after=<id>`, see `live.rs`) and phone posters (`sc://linkposter/…`, `link.rs`).
+//! `sc://` scheme: compositor stills (`sc://still/<id>.png`, ARCHITECTURE §9) and live frames
+//! (`sc://live/<name>?after=<id>`, see `live.rs`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -43,8 +43,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `sc://thumb/<step_ms>/<index>.png` (`cthumb` for the camera, `kthumb/<take>/…` for a camera
-/// take) and `sc://peaks/v1` of the project open in the editor.
+/// `sc://thumb/<step_ms>/<index>.png` (`cthumb` for the camera) and `sc://peaks/v1` of the project open in the editor.
 fn editor_file(
     core: &Core,
     host: Option<&str>,
@@ -109,25 +108,6 @@ fn editor_file(
             },
         );
     }
-    if host == "linkposter" {
-        let rest = percent_decode(path.trim_start_matches('/'));
-        let (device, file) = rest.split_once('/')?;
-        let file = crate::link::poster_file(&core.data_dir, device, file.strip_suffix(".jpg")?)?;
-        return Some(match std::fs::read(&file) {
-            Ok(bytes) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "image/jpeg")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Cow::Owned(bytes))
-                .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..]))),
-            Err(_) => respond(
-                StatusCode::NOT_FOUND,
-                "text/plain",
-                Cow::Borrowed(&b"not found"[..]),
-            ),
-        });
-    }
     let dir = core.editor_dir()?;
     let (file, ctype) = match host.as_str() {
         "thumb" | "cthumb" => {
@@ -141,21 +121,6 @@ fn editor_file(
             let index: i64 = parts.next()?.strip_suffix(".png")?.parse().ok()?;
             (
                 crate::editor_media::lane_thumb_path(&dir, lane, step, index),
-                "image/png",
-            )
-        }
-        "kthumb" => {
-            let mut parts = path.trim_start_matches('/').split('/');
-            let take = parts.next().filter(|t| crate::editor_media::plain_id(t))?;
-            let step: i64 = parts.next()?.parse().ok()?;
-            let index: i64 = parts.next()?.strip_suffix(".png")?.parse().ok()?;
-            (
-                crate::editor_media::lane_thumb_path(
-                    &dir,
-                    crate::editor_media::Lane::Take(take),
-                    step,
-                    index,
-                ),
                 "image/png",
             )
         }

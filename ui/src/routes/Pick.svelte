@@ -137,7 +137,7 @@
 
   <div class="card" role="status">
     <strong>{purpose === 'switch' ? 'Switch to…' : 'Record…'}</strong>
-    <span>{canList ? 'Click a window' : 'Grant Screen Recording to pick windows'}</span>
+    <span>{canList ? 'Click a window' : 'Picking windows needs Screen Recording permission'}</span>
     <span><kbd>D</kbd> whole display</span>
     <span>Drag for a region</span>
     <span><kbd>P</kbd> system picker</span>

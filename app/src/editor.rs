@@ -8,9 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use sc_core::edit::{
-    Clipboard, Doc, EditOp, History, Limits, copy_clips, copy_range, markers_on_timeline,
-};
+use sc_core::edit::{Clipboard, EditOp, History, Limits, copy_clips, copy_range};
 use sc_core::project::MAX_BACKGROUND_BYTES;
 use sc_core::project::{ProjectState, ProjectV1, TrackKind};
 use serde::Deserialize;
@@ -73,7 +71,6 @@ pub struct EditorHost {
     #[cfg(target_os = "macos")]
     pub view: Mutex<Option<usize>>,
     pub frames: AtomicU64,
-    pub take: Mutex<Option<crate::editor_take::TakeRec>>,
     next_id: AtomicU64,
     scan: Mutex<()>,
 }
@@ -93,19 +90,6 @@ struct Range {
 
 use crate::commands::{arg, opt_arg as opt};
 
-/// The editor refuses a project whose track files are not all there.
-fn missing_files_error(p: &ProjectV1, dir: &Path) -> Result<(), String> {
-    let missing = p.missing_files(dir);
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "This recording is missing files: {}",
-            missing.join(", ")
-        ))
-    }
-}
-
 fn track_json(p: &ProjectV1) -> Value {
     let kind = |k: TrackKind| match k {
         TrackKind::Screen => "screen",
@@ -118,7 +102,7 @@ fn track_json(p: &ProjectV1) -> Value {
         p.recording
             .tracks
             .iter()
-            .map(|t| json!({ "id": t.id, "kind": kind(t.kind), "take": t.take }))
+            .map(|t| json!({ "id": t.id, "kind": kind(t.kind) }))
             .collect(),
     )
 }
@@ -166,17 +150,7 @@ impl Core {
     }
 
     pub fn editor(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
-        if self.take_active()
-            && matches!(
-                action,
-                "edit" | "undo" | "redo" | "cut" | "paste" | "seek" | "play" | "silences"
-            )
-        {
-            return Err("Stop recording the camera first.".into());
-        }
         match action {
-            "pause" if self.take_active() => self.editor_take("take_stop", args),
-            a if a.starts_with("take_") => self.editor_take(a, args),
             "open" => self.editor_open(Path::new(&arg::<String>(args, "project_dir")?)),
             "state" => self.editor_state(),
             "edit" => self.editor_edit(
@@ -202,8 +176,8 @@ impl Core {
             "close" => self.editor_close(),
             "silences" => self.editor_silences(
                 opt(args, "threshold_db")?,
-                opt(args, "min_ms")?.unwrap_or(sc_core::silence::DEFAULT_MIN_MS),
-                opt(args, "pad_ms")?.unwrap_or(sc_core::silence::DEFAULT_PAD_MS),
+                opt(args, "min_ms")?.unwrap_or(750),
+                opt(args, "pad_ms")?.unwrap_or(150),
             ),
             "rename" => {
                 let dir = self
@@ -214,7 +188,6 @@ impl Core {
             }
             "background_image" => self.editor_background_image(&arg::<String>(args, "path")?),
             "fonts" => Ok(editor_fonts()),
-            a if a.starts_with("captions_") => self.editor_captions(a, args),
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -225,7 +198,7 @@ impl Core {
         }
     }
 
-    pub(crate) fn with_session<T>(
+    fn with_session<T>(
         &self,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -235,15 +208,22 @@ impl Core {
     }
 
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
-        self.take_cancel();
         let project = ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
         if project.state == ProjectState::Recording {
             return Err("this recording is still in progress".into());
         }
-        missing_files_error(&project, dir)?;
         self.editor_save_now();
         let doc = sc_player::timeline_doc(&project);
-        let limits = Limits::for_project(&project, &doc);
+        let rec_len = project.duration_ns().unwrap_or_else(|| doc.duration()).max(
+            doc.edl
+                .clips
+                .iter()
+                .chain(doc.camera_clips().clips.iter())
+                .filter(|c| !c.hidden)
+                .map(|c| c.src_out_rec_ns)
+                .max()
+                .unwrap_or(0),
+        );
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
         let project = Arc::new(project);
         if let Some(p) = lock(&self.editor.playback).take() {
@@ -270,7 +250,9 @@ impl Core {
             dir: dir.to_path_buf(),
             project: project.clone(),
             history: History::new(doc),
-            limits,
+            limits: Limits {
+                rec_len_ns: rec_len,
+            },
             clipboard: Clipboard::default(),
             playhead: 0,
             playing: false,
@@ -285,7 +267,6 @@ impl Core {
         });
         self.editor.poke();
         self.emit("editor-open", json!({ "project_dir": dir }));
-        self.handoff_advertise(dir, &project);
         crate::editor_media::spawn(self, id, dir.to_path_buf(), project);
         self.show_editor_window();
         self.editor_state()
@@ -309,7 +290,6 @@ impl Core {
                     "id": g.id, "start_rec_ns": g.start_rec_ns, "end_rec_ns": g.end_rec_ns,
                 })).collect::<Vec<_>>(),
                 "doc": s.history.doc(),
-                "markers": timeline_markers(&s.project, s.history.doc()),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -322,7 +302,7 @@ impl Core {
         })
     }
 
-    pub(crate) fn doc_changed(&self, s: &mut Session) -> Value {
+    fn doc_changed(&self, s: &mut Session) -> Value {
         s.changed_at = Some(Instant::now());
         let dur = s.duration();
         if s.playhead > dur {
@@ -333,7 +313,6 @@ impl Core {
         }
         let v = json!({
             "doc": s.history.doc(),
-            "markers": timeline_markers(&s.project, s.history.doc()),
             "revision": s.history.revision(),
             "can_undo": s.history.can_undo(),
             "can_redo": s.history.can_redo(),
@@ -348,7 +327,7 @@ impl Core {
         self.with_session(|s| {
             let changed = s
                 .history
-                .apply(op, &s.limits, coalesce)
+                .apply(op, s.limits, coalesce)
                 .map_err(|e| e.to_string())?;
             Ok(if changed {
                 self.doc_changed(s)
@@ -390,7 +369,7 @@ impl Core {
             if cut {
                 s.history.seal();
                 s.history
-                    .apply(&del, &s.limits, None)
+                    .apply(&del, s.limits, None)
                     .map_err(|e| e.to_string())?;
                 let mut v = self.doc_changed(s);
                 v["clipboard_ns"] = json!(len);
@@ -411,13 +390,13 @@ impl Core {
             };
             s.history.seal();
             s.history
-                .apply(&op, &s.limits, None)
+                .apply(&op, s.limits, None)
                 .map_err(|e| e.to_string())?;
             Ok(self.doc_changed(s))
         })
     }
 
-    pub(crate) fn editor_play(&self, from: Option<i64>) -> Reply {
+    fn editor_play(&self, from: Option<i64>) -> Reply {
         let start = self.with_session(|s| {
             let dur = s.duration();
             let mut at = from.unwrap_or(s.playhead).clamp(0, dur);
@@ -562,14 +541,12 @@ impl Core {
     /// `settle`: move a renamed project's folder to its title; skipped when the folder is about
     /// to go to the Trash.
     pub fn editor_close_then(&self, settle: bool) -> Reply {
-        self.take_cancel();
         let _ = self.editor_pause();
         self.editor_save_now();
         if let Some(p) = lock(&self.editor.playback).take() {
             p.pause();
         }
         let closed = lock(&self.editor.session).take();
-        self.handoff_stop();
         self.editor.poke();
         if let Some(s) = closed.filter(|_| settle) {
             self.settle_folder(s);
@@ -722,83 +699,5 @@ impl Core {
         *lock(&self.editor.view) = Some(view);
         *lock(&self.editor.page) = Some(page);
         std::ptr::NonNull::new(layer as *mut std::ffi::c_void).ok_or_else(|| "null layer".into())
-    }
-}
-
-/// The recording's markers where they show on `doc`'s timeline: `[{id, tl_ns, label?}]`.
-fn timeline_markers(p: &ProjectV1, doc: &Doc) -> Value {
-    json!(markers_on_timeline(&doc.edl, &p.recording.markers))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_silences_default_is_where_the_panel_starts() {
-        let panel = include_str!("../../ui/src/components/editor/SilencePanel.svelte");
-        let start = format!("let minMs = $state({});", sc_core::silence::DEFAULT_MIN_MS);
-        assert!(panel.contains(&start), "the panel starts at {start}");
-        assert!(
-            !panel.contains("pad_ms"),
-            "the panel sends no padding, so it gets DEFAULT_PAD_MS"
-        );
-    }
-
-    #[test]
-    fn editor_markers_follow_the_edited_timeline() {
-        let mut p = ProjectV1::new_recording(
-            "id".into(),
-            "T".into(),
-            "2026-12-04T10:00:00+00:00".into(),
-            "0.1.0".into(),
-            sc_core::time::ClockKind::MachHost,
-        );
-        p.edl =
-            sc_core::edit::edl_between_pauses(10_000_000_000, &[(2_000_000_000, 5_000_000_000)]);
-        p.recording.markers = serde_json::from_value(json!([
-            {"id": "m1", "t_rec_ns": 1_000_000_000_i64},
-            {"id": "m2", "t_rec_ns": 3_000_000_000_i64, "label": "paused"},
-            {"id": "m3", "t_rec_ns": 6_000_000_000_i64, "label": "Intro done"},
-        ]))
-        .expect("markers");
-        assert_eq!(
-            timeline_markers(&p, &Doc::of(&p)),
-            json!([
-                {"id": "m1", "tl_ns": 1_000_000_000_i64},
-                {"id": "m3", "tl_ns": 3_000_000_000_i64, "label": "Intro done"},
-            ])
-        );
-    }
-
-    #[test]
-    fn a_project_with_missing_track_files_does_not_open() {
-        let dir =
-            std::env::temp_dir().join(format!("sc-editor-missing-{}", sc_core::ids::new_id()));
-        std::fs::create_dir_all(dir.join("tracks")).expect("dir");
-        let mut p = ProjectV1::new_recording(
-            "id".into(),
-            "T".into(),
-            "2026-12-02T10:00:00+00:00".into(),
-            "0.1.0".into(),
-            sc_core::time::ClockKind::MachHost,
-        );
-        for (id, kind) in [("screen-000", TrackKind::Screen), ("mic", TrackKind::Mic)] {
-            p.recording.tracks.push(
-                serde_json::from_value(json!({
-                    "id": id, "kind": kind, "file": format!("tracks/{id}.mov"),
-                    "container": "mov_fragmented", "codec": "hevc", "first_sample_offset_ns": 0,
-                    "duration_ns": null, "fragment_interval_s": 1.0,
-                    "health": { "frames": 0, "dropped": 0, "writer_not_ready": 0, "gaps": [] }
-                }))
-                .expect("track"),
-            );
-        }
-        std::fs::write(dir.join("tracks/screen-000.mov"), b"x").expect("screen");
-        let err = missing_files_error(&p, &dir).expect_err("mic is missing");
-        assert_eq!(err, "This recording is missing files: tracks/mic.mov");
-        std::fs::write(dir.join("tracks/mic.mov"), b"x").expect("mic");
-        assert!(missing_files_error(&p, &dir).is_ok());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -254,11 +254,7 @@ impl WriterFactory for MfWriters {
         frames: u32,
         codec: VideoCodec,
     ) -> Result<f64> {
-        let dir = std::env::temp_dir().join(format!(
-            "sc-mf-bench-{}-{}",
-            std::process::id(),
-            sc_core::ids::new_id()
-        ));
+        let dir = std::env::temp_dir().join(format!("sc-mf-bench-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("bench-{}.mp4", sc_core::ids::new_id()));
         let spec = VideoWriterSpec {
@@ -1481,20 +1477,14 @@ mod tests {
             w.append_video(&frame(size, 100), i * 1_000_000_000 / 30)
                 .expect("append");
         }
-        let decoder = MfDecoder::new(Arc::new(sc_platform::unsupported::Nothing::new("helper")));
-        let copy = dir.join("copy.mp4");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let (len, p) = loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            std::fs::copy(&path, &copy).expect("copy");
-            let p = probe_mp4(&copy);
-            let done = p.as_ref().is_ok_and(|p| p.readable && p.samples >= 30);
-            if done || std::time::Instant::now() >= deadline {
-                break (len, decoder.probe(&copy).expect("probe"));
-            }
-        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         std::mem::forget(w);
+        let copy = dir.join("copy.mp4");
+        std::fs::copy(&path, &copy).expect("copy");
+        let p = MfDecoder::new(Arc::new(sc_platform::unsupported::Nothing::new("helper")))
+            .probe(&copy)
+            .expect("probe");
         assert!(
             p.readable && p.samples >= 30,
             "an unfinished track keeps its completed fragments: {len} bytes, {p:?}"

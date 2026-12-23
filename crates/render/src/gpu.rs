@@ -294,9 +294,9 @@ struct Tex {
 }
 
 pub(crate) struct Gpu {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     instance: wgpu::Instance,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -331,7 +331,7 @@ pub(crate) struct Gpu {
     last_screen: Option<(sc_platform::FrameBuffer, bool)>,
     cam_imported: Option<(Tex, Tex)>,
     pub(crate) camera_in_place: u64,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     cv_cache: Option<crate::iosurface::TextureCache>,
     out_y: Option<Tex>,
     out_u: Option<Tex>,
@@ -341,12 +341,12 @@ pub(crate) struct Gpu {
 
 /// Render threads are plain threads with no autorelease pool, so the Metal and CoreVideo objects
 /// a frame autoreleases would otherwise live as long as the thread.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| f())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(target_os = "macos"))]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -624,7 +624,7 @@ fn pass<'e>(
 
 impl Gpu {
     fn new(instance: &wgpu::Instance, adapter: &wgpu::Adapter) -> Result<Gpu> {
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(target_os = "macos"))]
         let _ = instance;
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -731,14 +731,14 @@ impl Gpu {
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(other("pipeline setup", e));
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         let cv_cache = crate::iosurface::TextureCache::new(&device);
         Ok(Gpu {
             summary: summarize(&adapter.get_info()),
             max_dim: limits.max_texture_dimension_2d,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "macos")]
             instance: instance.clone(),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "macos")]
             adapter: adapter.clone(),
             device,
             queue,
@@ -771,7 +771,7 @@ impl Gpu {
             last_screen: None,
             cam_imported: None,
             camera_in_place: 0,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "macos")]
             cv_cache,
             out_y: None,
             out_u: None,
@@ -853,7 +853,7 @@ impl Gpu {
 
     /// # Safety
     /// `layer` points to a live `CAMetalLayer`.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     pub(crate) unsafe fn metal_layer_surface(
         &self,
         layer: std::ptr::NonNull<std::ffi::c_void>,
@@ -947,7 +947,7 @@ impl Gpu {
 
     fn release_camera(&mut self) {
         if self.cam_imported.take().is_some() {
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "macos")]
             if let Some(cache) = &self.cv_cache {
                 cache.flush();
             }
@@ -1338,7 +1338,7 @@ impl Gpu {
         canvas: SizePx,
         layer: &crate::CameraLayer<'_>,
     ) -> Result<Option<CameraPlan>> {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         if let Some(planned) = self.import_camera(canvas, layer)? {
             return Ok(planned);
         }
@@ -1350,7 +1350,7 @@ impl Gpu {
     }
 
     /// `None` when the frame has no IOSurface to read in place; it is uploaded instead.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     fn import_camera(
         &mut self,
         canvas: SizePx,

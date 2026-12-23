@@ -31,10 +31,6 @@ pub(crate) enum RouterIn {
 
 pub(crate) enum RouterCmd {
     Prepare(Box<Prepared>),
-    /// The recording start, known before `Begin` (sent as soon as it is taken).
-    StartAt {
-        start_host: i64,
-    },
     Begin {
         start_host: i64,
     },
@@ -132,13 +128,8 @@ struct Router {
     spec: VideoWriterSpec,
     frame_ns: i64,
     start_host: Option<i64>,
-    /// The start from `StartAt`, until `Begin`.
-    start_at: Option<i64>,
-    /// Frames of s0's stream that arrived before `Begin` (newest last, bounded), all at or past
-    /// `start_at` once it is known.
+    /// Frames of s0's stream that arrived before `Begin` (newest last, bounded).
     prestart: VecDeque<VideoFrame>,
-    /// The newest frame of s0's stream from before `start_at`.
-    before_start: Option<VideoFrame>,
     pending: Option<Prepared>,
     active: Option<Seg>,
     closing: Vec<Closing>,
@@ -164,9 +155,7 @@ pub(crate) fn spawn(
         spec,
         frame_ns,
         start_host: None,
-        start_at: None,
         prestart: VecDeque::new(),
-        before_start: None,
         pending: None,
         active: None,
         closing: Vec::new(),
@@ -249,10 +238,6 @@ impl Router {
         let for_pending = self.pending.as_ref().is_some_and(|p| p.tag == f.stream);
         let Some(start) = self.start_host else {
             if for_pending {
-                if self.start_at.is_some_and(|at| f.pts.0 < at) {
-                    self.before_start = Some(f);
-                    return;
-                }
                 if self.prestart.len() >= PRESTART_FRAMES {
                     self.prestart.pop_front();
                 }
@@ -488,20 +473,12 @@ impl Router {
                     self.drop_prepared(old);
                 }
             }
-            RouterCmd::StartAt { start_host } => {
-                self.start_at = Some(start_host);
-                let early = std::mem::take(&mut self.prestart);
-                for f in early {
-                    self.frame(f);
-                }
-            }
             RouterCmd::Begin { start_host } => {
                 self.start_host = Some(start_host);
                 let early = std::mem::take(&mut self.prestart);
                 let (before, after): (Vec<_>, Vec<_>) =
                     early.into_iter().partition(|f| f.pts.0 < start_host);
-                let newest_before = before.into_iter().last().or(self.before_start.take());
-                if let Some(f) = newest_before
+                if let Some(f) = before.into_iter().last()
                     && let Some(p) = self.pending.take()
                 {
                     self.open(p, f, start_host);

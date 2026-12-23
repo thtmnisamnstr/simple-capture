@@ -4,32 +4,22 @@
 mod about;
 #[cfg(target_os = "macos")]
 mod appmenu;
-mod captions;
-#[cfg(target_os = "macos")]
-mod capture;
 mod commands;
 mod core;
-mod document;
 #[cfg(debug_assertions)]
 mod driver;
 mod dto;
 mod editor;
 mod editor_media;
 mod editor_render;
-mod editor_take;
 mod exports;
-mod handoff;
-mod import;
 mod library;
-mod link;
 mod live;
 mod meter;
 #[cfg(target_os = "macos")]
 mod objc;
-mod phone_cam;
 mod preview;
 mod protocol;
-mod remote;
 #[cfg(target_os = "macos")]
 mod sandbox;
 mod settings;
@@ -40,8 +30,6 @@ mod stage;
 mod state;
 mod still;
 mod tray;
-#[cfg(target_os = "macos")]
-mod video_import;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -180,8 +168,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     core.configure_windows()?;
-    #[cfg(target_os = "macos")]
-    appmenu::editor_keys_display_only();
     stage::spawn(&core);
     editor_render::spawn(&core);
     let tray = tray::Tray::build(app.handle(), core.clone())?;
@@ -221,16 +207,8 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
     match ev {
         RunEvent::Ready => {
             eprintln!("SC_READY");
-            document::flush(app);
-            handoff::install(app);
             if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
                 show_recorder(app);
-            }
-            #[cfg(target_os = "macos")]
-            if !driver_active()
-                && let Some(core) = app.try_state::<Arc<Core>>()
-            {
-                core.link_autostart();
             }
             #[cfg(debug_assertions)]
             if let Some(core) = app.try_state::<Arc<Core>>() {
@@ -305,35 +283,7 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
             }
         }
         #[cfg(target_os = "macos")]
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::Focused(focused),
-            ..
-        } if label == "editor" => appmenu::editor_focused(app, focused),
-        #[cfg(target_os = "macos")]
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }),
-            ..
-        } if label == "library" => {
-            if let Some(core) = app.try_state::<Arc<Core>>() {
-                let core = core.inner().clone();
-                std::thread::spawn(move || {
-                    let found = document::packages(paths.iter().cloned());
-                    if !found.is_empty() {
-                        core.open_packages(&found);
-                    }
-                    core.import_videos(paths);
-                });
-            }
-        }
-        #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if !driver_active() => show_recorder(app),
-        #[cfg(target_os = "macos")]
-        RunEvent::Opened { urls } => document::opened(
-            app,
-            urls.iter().filter_map(|u| u.to_file_path().ok()).collect(),
-        ),
         RunEvent::ExitRequested { api, code, .. } => {
             let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
                 return;

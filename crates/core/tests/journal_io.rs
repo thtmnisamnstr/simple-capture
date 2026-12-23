@@ -5,7 +5,7 @@ use sc_core::journal::{JournalEvent, JournalWriter, StopReason, parse_journal, r
 
 const JOURNAL: &str = include_str!("data/journal_every_event.jsonl");
 
-const EV_NAMES: [&str; 16] = [
+const EV_NAMES: [&str; 15] = [
     "start",
     "segment_prepare",
     "segment_open",
@@ -20,7 +20,6 @@ const EV_NAMES: [&str; 16] = [
     "device",
     "track_finished",
     "health",
-    "mark",
     "stop",
 ];
 

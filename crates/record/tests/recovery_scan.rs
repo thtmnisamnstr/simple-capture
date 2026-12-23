@@ -176,7 +176,6 @@ fn mic_track() -> Track {
             extra: Extra::new(),
         },
         fragment_interval_s: 1.0,
-        take: None,
         extra: Extra::new(),
     }
 }
