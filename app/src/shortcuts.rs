@@ -302,8 +302,11 @@ impl Core {
             let Some((id, _, _)) = ACTIONS.iter().find(|(a, _, _)| *a == pressed) else {
                 return;
             };
+            let Some(action) = Action::of_shortcut(id) else {
+                return;
+            };
             std::thread::spawn(move || {
-                if let Err(e) = run(&c, id) {
+                if let Err(e) = dispatch(&c, &action, None) {
                     tracing::warn!("shortcut {id}: {e}");
                 }
             });
