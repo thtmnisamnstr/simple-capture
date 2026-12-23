@@ -82,6 +82,7 @@ final class LinkCompanionTests: XCTestCase {
         await send(c, ["cmd": "browse_start"])
         transport.send(.state(.ready))
         announce(phone, port: 10)
+        try await out.wait("devices", count: 2)
         await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
         _ = try await out.wait("projects")
         XCTAssertEqual(try store.load().map(\.deviceName), ["Test iPhone"])
