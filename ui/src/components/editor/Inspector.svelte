@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, sameSpeed, speedLabel, trackName, tlLen, type Doc, type EditOp, type EditorTrack, type ProjectCanvas } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -7,7 +7,6 @@
   import { api, errorText } from '../../lib/api.ts';
   import { editor } from '../../lib/editor.ts';
   import TextInspector from './TextInspector.svelte';
-  import BlurInspector from './BlurInspector.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
 
@@ -17,7 +16,6 @@
     selected,
     recNs,
     canvasPx,
-    cameraOverlay = undefined,
     segmentId = null,
     segmentCount = 1,
     tab = $bindable('clip'),
@@ -36,27 +34,15 @@
     ontextorder,
     ontextdelete,
     onpick,
-    onseal,
-    clips = [],
-    blur = null,
-    drawingBlur = false,
-    canDrawBlur = false,
-    onaddblur = () => {},
-    ondrawblur = () => {},
-    onselectblur = () => {},
-    onblurstyle = () => {},
-    ondeleteblur = () => {},
   }: {
     doc: Doc;
     tracks: EditorTrack[];
     selected: string[];
     recNs: number;
     canvasPx: { w: number; h: number };
-    /** The overlay of the camera at the playhead (a take's own); the first overlay by default. */
-    cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
-    tab?: 'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame';
+    tab?: 'clip' | 'text' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
     onsplit: () => void;
     onduplicate: () => void;
@@ -72,19 +58,6 @@
     ontextorder?: (dir: 1 | -1) => void;
     ontextdelete: () => void;
     onpick: () => Promise<Rgba | null>;
-    /** Ends the undo step: a slider or colour drag is released, or a picker closes. */
-    onseal?: () => void;
-    /** The timeline's clips, for where each blur box shows. */
-    clips?: Clip[];
-    /** The selected blur box. */
-    blur?: Redaction | null;
-    drawingBlur?: boolean;
-    canDrawBlur?: boolean;
-    onaddblur?: () => void;
-    ondrawblur?: (on: boolean) => void;
-    onselectblur?: (id: string | null) => void;
-    onblurstyle?: (box: Redaction, style: RedactStyle) => void;
-    ondeleteblur?: () => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -93,8 +66,7 @@
   const picked = $derived([...doc.edl.clips, ...(doc.camera_edl?.clips ?? [])].filter((c) => selected.includes(c.id)));
   const chosen = $derived(picked.filter((c) => !c.hidden));
   const gaps = $derived(picked.length - chosen.length);
-  const overlay = $derived(cameraOverlay === undefined ? (doc.camera_layout.overlays[0] ?? null) : cameraOverlay);
-  const overlayTake = $derived(overlay && tracks.some((t) => t.id === overlay.track_id && t.take === t.id) ? takeLabel(tracks, overlay.track_id) : null);
+  const overlay = $derived(doc.camera_layout.overlays[0] ?? null);
   const key = $derived(overlay ? keyAt(overlay.keyframes, recNs) : null);
   const keyHere = $derived(!!overlay && overlay.keyframes.some((k) => Math.abs(k.t_rec_ns - recNs) < 1_000_000));
   const audio = $derived(tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'));
@@ -102,7 +74,7 @@
 
   function setKey(patch: Partial<CameraKey>, coalesce?: string) {
     if (!overlay || !key) return;
-    onedit({ op: 'set_camera_key', overlay_id: overlay.id, key: { ...key, ...patch } }, coalesce && stepKey(coalesce, overlay.id));
+    onedit({ op: 'set_camera_key', overlay_id: overlay.id, key: { ...key, ...patch } }, coalesce);
   }
 
   function addKey() {
@@ -121,7 +93,7 @@
     if (!segmentId) return;
     onedit(
       { op: 'set_segment_framing', segment_id: segmentId, framing: fit === 'default' ? null : { fit, focus_norm: focus } },
-      coalesce && stepKey(coalesce, segmentId),
+      coalesce,
     );
   }
 
@@ -143,9 +115,9 @@
   const mix = (id: string) => doc.audio_mix[id] ?? { gain_db: 0, muted: false };
 </script>
 
-<div class="inspector" onchange={() => onseal?.()}>
+<div class="inspector">
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['blur', 'Blur'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['camera', 'Camera'], ['audio', 'Audio'], ['frame', 'Frame']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>
@@ -224,24 +196,10 @@
           </div>
         {/if}
       {/if}
-    {:else if tab === 'blur'}
-      <BlurInspector
-        boxes={doc.redactions ?? []}
-        {clips}
-        selected={blur}
-        drawing={drawingBlur}
-        canDraw={canDrawBlur}
-        onadd={onaddblur}
-        ondraw={ondrawblur}
-        onselect={onselectblur}
-        onstyle={onblurstyle}
-        ondelete={ondeleteblur}
-      />
     {:else if tab === 'camera'}
       {#if !overlay || !key}
-        <p class="empty">{doc.camera_layout.overlays.length ? 'No camera shows at the playhead.' : 'This recording has no camera.'}</p>
+        <p class="empty">This recording has no camera.</p>
       {:else}
-        {#if overlayTake}<p class="caption muted take">{overlayTake}: placement of this take</p>{/if}
         <div class="group">
           <div class="grow">
             <span class="glabel">Show camera</span>
@@ -346,12 +304,12 @@
             {@const m = mix(tr.id)}
             <div class="grow stack">
               <span class="row">
-                <span class="glabel">{trackLabel(tr, tracks)}</span>
+                <span class="glabel">{trackName(tr.kind)}</span>
                 <span class="muted tnum">{m.muted ? 'Muted' : `${m.gain_db > 0 ? '+' : ''}${m.gain_db.toFixed(0)} dB`}</span>
                 <input
                   type="checkbox"
                   class="switch"
-                  aria-label="{trackLabel(tr, tracks)} on"
+                  aria-label="{trackName(tr.kind)} on"
                   checked={!m.muted}
                   onchange={(e) => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: m.gain_db, muted: !e.currentTarget.checked })}
                 />
@@ -363,7 +321,7 @@
                 step="1"
                 value={m.gain_db}
                 disabled={m.muted}
-                aria-label="{trackLabel(tr, tracks)} volume"
+                aria-label="{trackName(tr.kind)} volume"
                 oninput={(e) => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: Number(e.currentTarget.value), muted: false }, `gain-${tr.id}`)}
                 ondblclick={() => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: 0, muted: false })}
               />
@@ -486,9 +444,6 @@
   }
   h2 {
     margin: 6px 0 -4px 10px;
-  }
-  .take {
-    margin: 0 0 8px;
   }
   .empty {
     color: var(--label-2);

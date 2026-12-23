@@ -1,25 +1,19 @@
 <script lang="ts">
-  import { hostOs, revealLabel, scUrl } from '../lib/format.ts';
+  import { revealLabel, scUrl } from '../lib/format.ts';
   import { api, errorText } from '../lib/api.ts';
   import { onEvent } from '../lib/events.ts';
   import { isExportProgress, isExportState, isObject } from '../lib/guards.ts';
   import {
     NS,
     dragRect,
-    drawnRect,
     editor,
     formatTime,
     keyAt,
     locate,
     newRedaction,
     onTimeline,
-    overlayAt,
-    takeIds,
     recSpan,
     starts,
-    undoSteps,
-    markerJump,
-    type TimelineMarker,
     type Redaction,
     type Doc,
     type DocUpdate,
@@ -31,19 +25,13 @@
   import { shapeAspect } from '../lib/camera.ts';
   import { LiveView } from '../lib/live.ts';
   import { hashParams } from '../lib/router.ts';
-  import { keyCommand, menuCommand, type EditorCommand } from '../lib/editorkeys.ts';
   import type { CameraKey, ExportProgressDto, ExportStateDto } from '../lib/types.ts';
   import Icon from '../components/Icon.svelte';
   import Timeline, { type Thumbs } from '../components/editor/Timeline.svelte';
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
-  import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
-  import { CAPTIONS_BUTTON } from '../lib/captions.ts';
-  import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
-  import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
-  import { SHARE, appApi, folderName, linkApi, shareAt, type LinkCaptures } from '../lib/appinfo.ts';
-  import { bannerFor, waitingFor } from '../lib/capture.ts';
+  import { appApi, folderName } from '../lib/appinfo.ts';
   import {
     fontFaceCss,
     newTextItem,
@@ -59,7 +47,6 @@
 
   let st = $state<EditorState | null>(null);
   let doc = $state<Doc | null>(null);
-  let markers = $state<TimelineMarker[]>([]);
   let revision = $state(0);
   let canUndo = $state(false);
   let canRedo = $state(false);
@@ -78,7 +65,7 @@
   let pxPerSec = $state(40);
   let fitted = false;
   const initial = hashParams(window.location.hash);
-  let tab = $state<'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
+  let tab = $state<'clip' | 'text' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
   let selectedText = $state<string | null>(initial.get('text'));
   let fonts = $state<FontInfo[]>([]);
   let systemFonts = $state<string[]>([]);
@@ -87,34 +74,9 @@
   let guides = $state<{ x: number | null; y: number | null }>({ x: null, y: null });
   let editingText = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let capture = $state<LinkCaptures | null>(null);
-  const captureBanner = $derived(bannerFor(waitingFor(capture, st?.project_dir)));
-  let reloading = $state(false);
-
-  /** "<iPhone>'s recording is ready — Reload": saves, adds it, reopens (ADR-086). */
-  async function reloadCapture() {
-    if (!st || reloading) return;
-    reloading = true;
-    try {
-      await linkApi.captureReload(st.project_dir);
-    } catch (e) {
-      error = errorText(e);
-    } finally {
-      reloading = false;
-    }
-  }
   let titleDraft = $state<string | null>(null);
   let silencePanel = $state(false);
-  let captionsPanel = $state(false);
-  const mac = hostOs() === 'macos';
-  let takePanel = $state(false);
-  let takeBusy = $state(false);
-  let takeThumbs = $state<Record<string, Thumbs>>({});
-  let takePeaks = $state<Record<string, Uint8Array>>({});
   let selectedBlur = $state<string | null>(null);
-  /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
-  let drawingBlur = $state(false);
-  let drawDrag = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   let silenceMarks = $state<[number, number][]>([]);
 
   function focusSelect(el: HTMLInputElement) {
@@ -150,9 +112,7 @@
   const st0 = $derived(starts(clips));
   const duration = $derived(st0[st0.length - 1] ?? 0);
   const fps = $derived(st?.fps ?? 30);
-  const takes = $derived(st ? takeIds(st.tracks) : []);
-  const overlay = $derived(doc && st ? overlayAt(doc, st.tracks, Math.min(playhead, duration - 1), frame?.camera_overlay) : null);
-  const hasCamera = $derived(!!doc?.camera_layout.overlays.length);
+  const overlay = $derived(doc?.camera_layout.overlays[0] ?? null);
   const linked = $derived(!doc?.camera_edl);
   const camClips = $derived(doc?.camera_edl?.clips ?? clips);
   const recNs = $derived(frame?.rec_ns ?? locate(clips, st0, Math.min(playhead, duration - 1))?.rec_ns ?? 0);
@@ -168,7 +128,6 @@
 
   function absorb(u: DocUpdate) {
     if (u.doc) doc = u.doc;
-    if (u.markers) markers = u.markers;
     if (u.revision !== undefined) revision = Math.max(revision, u.revision);
     if (u.can_undo !== undefined) canUndo = u.can_undo;
     if (u.can_redo !== undefined) canRedo = u.can_redo;
@@ -187,32 +146,17 @@
     }
   }
 
-  const steps = undoSteps(editor.seal);
-
   async function edit(op: EditOp, coalesce?: string) {
-    const u = await run(steps.track(editor.edit(op, coalesce)));
+    const u = await run(editor.edit(op, coalesce));
     if (u) absorb(u);
   }
-
-  const selectionKey = $derived(`${selected.join(',')}|${selectedText ?? ''}|${selectedBlur ?? ''}`);
-  $effect(() => {
-    void selectionKey;
-    void steps.seal();
-  });
 
   async function load() {
     const s = await run(editor.state());
     if (!s) return;
     const sameProject = st?.project_dir === s.project_dir;
     st = s;
-    if (hostOs() === 'macos') {
-      linkApi
-        .captures()
-        .then((c) => (capture = c))
-        .catch(() => undefined);
-    }
     doc = s.doc;
-    markers = s.markers ?? [];
     revision = s.revision;
     canUndo = s.can_undo;
     canRedo = s.can_redo;
@@ -228,8 +172,6 @@
     range = null;
     thumbs = null;
     cameraThumbs = null;
-    takeThumbs = {};
-    takePeaks = {};
     peaks = null;
     micPeaks = null;
     systemPeaks = null;
@@ -264,10 +206,6 @@
       }
     };
     [peaks, micPeaks, systemPeaks] = await Promise.all([get('v1'), get('mic'), get('system')]);
-    const got = await Promise.all(takes.map(async (t) => [t, await get(`take-${encodeURIComponent(t)}`)] as const));
-    const next: Record<string, Uint8Array> = {};
-    for (const [t, p] of got) if (p) next[t] = p;
-    takePeaks = next;
   }
 
   $effect(() => {
@@ -281,7 +219,7 @@
       onEvent('editor-frame', isObject, (f) => (frame = f as unknown as EditorFrame)),
       onEvent('editor-media', isObject, (m) => {
         type Ready = { step_ms: number; count: number; w: number; h: number; ready: number[] };
-        const v = m as { peaks?: boolean; thumbs?: Ready; camera_thumbs?: Ready; take_thumbs?: Ready & { take: string } };
+        const v = m as { peaks?: boolean; thumbs?: Ready; camera_thumbs?: Ready };
         if (v.peaks) void loadPeaks();
         const merge = (had: Thumbs | null, t: Ready): Thumbs => {
           const ready = had && had.step_ms === t.step_ms ? new Set(had.ready) : new Set<number>();
@@ -290,18 +228,12 @@
         };
         if (v.thumbs) thumbs = merge(thumbs, v.thumbs);
         if (v.camera_thumbs) cameraThumbs = merge(cameraThumbs, v.camera_thumbs);
-        if (v.take_thumbs) takeThumbs = { ...takeThumbs, [v.take_thumbs.take]: merge(takeThumbs[v.take_thumbs.take] ?? null, v.take_thumbs) };
       }),
       onEvent('editor-open', isObject, () => void load()),
-      onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
       onEvent('project-renamed', isObject, (r) => {
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
       onEvent('editor-export-sheet', isObject, () => (exportSheet = true)),
-      onEvent('editor-command', isObject, (p) => {
-        const cmd = menuCommand(p);
-        if (cmd) commands[cmd]();
-      }),
       onEvent('export-progress', isExportProgress, (p) => {
         if (p.id === exportJob) exportProgress = p;
       }),
@@ -440,11 +372,6 @@
     const eps = NS / fps / 2;
     const next = dir > 0 ? cuts.find((c) => c > playhead + eps) : [...cuts].reverse().find((c) => c < playhead - eps);
     if (next !== undefined) seek(next, true);
-  }
-
-  function jumpMarker(dir: 1 | -1) {
-    const next = markerJump(markers, playhead, dir, NS / fps / 2);
-    if (next !== null) seek(next, true);
   }
 
   const selection = () =>
@@ -674,51 +601,103 @@
     if (mod && k === 'v') return handled(), void paste();
     if (mod && k === 'd') return handled(), duplicate();
     if (mod && k === 'a') return handled(), (selected = clips.map((c) => c.id));
-    const cmd = keyCommand(e);
-    if (!cmd) return;
-    if (cmd !== 'clear') handled();
-    commands[cmd]();
+    if (mod && k === 'e') return handled(), (exportSheet = true);
+    if (mod && (k === '=' || k === '+')) return handled(), (pxPerSec = Math.min(pxPerSec * 1.4, 600));
+    if (mod && k === '-') return handled(), (pxPerSec = Math.max(pxPerSec / 1.4, 2));
+    if (mod) return;
+    switch (e.key) {
+      case ' ':
+        handled();
+        void togglePlay();
+        break;
+      case 'n':
+      case 'N':
+        if (e.metaKey || e.ctrlKey) return;
+        handled();
+        toggleSnapping();
+        break;
+      case 'k':
+      case 'K':
+        handled();
+        void shuttle(0);
+        break;
+      case 'l':
+      case 'L':
+        handled();
+        void shuttle(1);
+        break;
+      case 'j':
+      case 'J':
+        handled();
+        void shuttle(-1);
+        break;
+      case 'ArrowLeft':
+        handled();
+        if (e.shiftKey) seek(playhead - NS, true);
+        else stepFrames(-1);
+        break;
+      case 'ArrowRight':
+        handled();
+        if (e.shiftKey) seek(playhead + NS, true);
+        else stepFrames(1);
+        break;
+      case 'ArrowUp':
+        handled();
+        jumpCut(-1);
+        break;
+      case 'ArrowDown':
+        handled();
+        jumpCut(1);
+        break;
+      case 's':
+      case 'S':
+        handled();
+        split();
+        break;
+      case 'i':
+      case 'I':
+        handled();
+        range = [playhead, range ? Math.max(range[1], playhead) : duration];
+        break;
+      case 'o':
+      case 'O':
+        handled();
+        range = [range ? Math.min(range[0], playhead) : 0, playhead];
+        break;
+      case 'Delete':
+      case 'Backspace':
+        handled();
+        if (selectedBlur && !selected.length && !range) deleteBlur();
+        else if (selectedText && !selected.length && !range) deleteText();
+        else void deleteSelection();
+        break;
+      case 't':
+      case 'T':
+        handled();
+        addText();
+        break;
+      case 'b':
+      case 'B':
+        handled();
+        addBlur();
+        break;
+      case 'Escape':
+        selected = [];
+        range = null;
+        selectedText = null;
+        selectedBlur = null;
+        editingText = null;
+        break;
+      case 'Home':
+        handled();
+        seek(0, true);
+        break;
+      case 'End':
+        handled();
+        seek(duration, true);
+        break;
+    }
   }
-
-  /** What each editor command does, from its key or from the Playback and Timeline menus. */
-  const commands: Record<EditorCommand, () => void> = {
-    play_pause: () => void togglePlay(),
-    shuttle_back: () => void shuttle(-1),
-    shuttle_stop: () => void shuttle(0),
-    shuttle_forward: () => void shuttle(1),
-    frame_back: () => stepFrames(-1),
-    frame_forward: () => stepFrames(1),
-    second_back: () => seek(playhead - NS, true),
-    second_forward: () => seek(playhead + NS, true),
-    previous_cut: () => jumpCut(-1),
-    next_cut: () => jumpCut(1),
-    previous_marker: () => jumpMarker(-1),
-    next_marker: () => jumpMarker(1),
-    start: () => seek(0, true),
-    end: () => seek(duration, true),
-    split: () => split(),
-    delete: () => {
-      if (selectedBlur && !selected.length && !range) deleteBlur();
-      else if (selectedText && !selected.length && !range) deleteText();
-      else void deleteSelection();
-    },
-    mark_in: () => (range = [playhead, range ? Math.max(range[1], playhead) : duration]),
-    mark_out: () => (range = [range ? Math.min(range[0], playhead) : 0, playhead]),
-    clear: () => {
-      selected = [];
-      range = null;
-      selectedText = null;
-      selectedBlur = null;
-      editingText = null;
-      armDraw(false);
-    },
-    add_text: () => addText(),
-    add_blur: () => addBlur(),
-    zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
-    zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
-    snapping: () => toggleSnapping(),
-    export: () => (exportSheet = true),
-  };
 
   type CamDrag = { corner: [number, number] | null; x: number; y: number; start: CameraKey };
   let camDrag: CamDrag | null = null;
@@ -785,13 +764,8 @@
   const shownBlurs = $derived(blurs.filter((b) => b.start_rec_ns <= recNs && recNs < b.end_rec_ns));
   const blurSel = $derived(blurs.find((b) => b.id === selectedBlur) ?? null);
 
-  function selectBlur(id: string | null) {
-    if (id === null) {
-      selectedBlur = null;
-      return;
-    }
+  function selectBlur(id: string) {
     selectedBlur = id;
-    tab = 'blur';
     selectedText = null;
     editingText = null;
     selected = [];
@@ -800,49 +774,14 @@
     if (b && first && (recNs < b.start_rec_ns || recNs >= b.end_rec_ns)) seek(first[0] + Math.min(500_000_000, (first[1] - first[0]) / 2), true);
   }
 
-  function addBlur(rect?: Redaction['rect_norm']) {
+  function addBlur() {
     if (!doc) return;
     if (playing) void editor.pause();
     const at = locate(clips, st0, Math.min(Math.max(0, playhead), duration - 1));
     if (!at) return;
-    const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns, rect);
+    const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns);
     void edit({ op: 'upsert_redaction', item: b });
     selectBlur(b.id);
-  }
-
-  function armDraw(on: boolean) {
-    drawingBlur = on;
-    drawDrag = null;
-    if (on && playing) void editor.pause();
-  }
-
-  function drawDown(e: PointerEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    const r = (e.currentTarget as Element).getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    drawDrag = { x0: x, y0: y, x1: x, y1: y };
-  }
-
-  function drawMove(e: PointerEvent) {
-    if (!drawDrag) return;
-    const r = (e.currentTarget as Element).getBoundingClientRect();
-    drawDrag = { ...drawDrag, x1: e.clientX - r.left, y1: e.clientY - r.top };
-  }
-
-  function drawUp(e: PointerEvent) {
-    const d = drawDrag;
-    drawDrag = null;
-    if (!d) return;
-    const r = (e.currentTarget as Element).getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
-    const rect = drawnRect({ x: d.x0 / r.width, y: d.y0 / r.height }, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
-    if (!rect) return;
-    drawingBlur = false;
-    addBlur(rect);
   }
 
   function deleteBlur() {
@@ -1078,45 +1017,6 @@
             </div>
           {/each}
         {/if}
-        {#if drawingBlur && frame?.screen && !playing && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
-          {@const sc = frame.screen}
-          <div
-            class="drawarea"
-            style:left="{frame.rect.x - origin.left + sc.x}px"
-            style:top="{frame.rect.y - origin.top + sc.y}px"
-            style:width="{sc.w}px"
-            style:height="{sc.h}px"
-            role="application"
-            aria-label="Drawing area: drag across what to hide"
-            onpointerdown={drawDown}
-            onpointermove={drawMove}
-            onpointerup={drawUp}
-            onpointercancel={() => (drawDrag = null)}
-          >
-            {#if drawDrag}
-              <span
-                class="drawn"
-                style:left="{Math.min(drawDrag.x0, drawDrag.x1)}px"
-                style:top="{Math.min(drawDrag.y0, drawDrag.y1)}px"
-                style:width="{Math.abs(drawDrag.x1 - drawDrag.x0)}px"
-                style:height="{Math.abs(drawDrag.y1 - drawDrag.y0)}px"
-              ></span>
-            {/if}
-          </div>
-        {/if}
-        {#if camRect && frame?.phone && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
-          <div
-            class="stand-in"
-            style:left="{frame.rect.x - origin.left + camRect.x}px"
-            style:top="{frame.rect.y - origin.top + camRect.y}px"
-            style:width="{camRect.w}px"
-            style:height="{camRect.h}px"
-          >
-            <PhoneBubbleLabel phone={frame.phone} />
-          </div>
-        {/if}
         {#if camRect && camKey?.visible && !playing && previewEl}
           {@const origin = previewEl.getBoundingClientRect()}
           <div
@@ -1150,7 +1050,6 @@
           tracks={st.tracks}
           {selected}
           recNs={camRecNs}
-          cameraOverlay={overlay}
           segmentId={frame?.segment ?? null}
           segmentCount={st.segments.length}
           canvasPx={frame?.canvas_px ?? { w: 1920, h: 1080 }}
@@ -1166,16 +1065,6 @@
           ontextorder={orderText}
           ontextdelete={deleteText}
           onpick={pickColor}
-          onseal={() => void steps.seal()}
-          {clips}
-          blur={blurSel}
-          {drawingBlur}
-          canDrawBlur={!!frame?.screen}
-          onaddblur={() => addBlur()}
-          ondrawblur={armDraw}
-          onselectblur={selectBlur}
-          onblurstyle={(b, style) => void edit({ op: 'upsert_redaction', item: { ...b, style } })}
-          ondeleteblur={deleteBlur}
           onedit={(op, c) => void edit(op, c)}
           onsplit={split}
           onduplicate={duplicate}
@@ -1186,14 +1075,6 @@
   </main>
 
   <section class="bottom">
-    {#if takePanel}
-      <CameraTakePanel
-        {playhead}
-        onbusy={(b) => (takeBusy = b)}
-        onadded={() => void load()}
-        onclose={() => (takePanel = false)}
-      />
-    {/if}
     {#if silencePanel}
       <SilencePanel
         {revision}
@@ -1209,25 +1090,15 @@
         }}
       />
     {/if}
-    {#if captionsPanel}
-      <CaptionsPanel {revision} onupdate={absorb} onclose={() => (captionsPanel = false)} />
-    {/if}
     <div class="tlbar">
       <button class="plain" onclick={split} title="Split at playhead (S)"><Icon name="scissors" size={14} /> Split</button>
       <button class="plain" onclick={() => void deleteSelection()} disabled={!selected.length && !range} title="Delete selection (⌫)"><Icon name="trash" size={14} /> Delete</button>
       <button class="plain" onclick={() => void copy(true)} disabled={!selected.length && !range} title="Cut (⌘X)">Cut</button>
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title="Copy (⌘C)">Copy</button>
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title="Paste at playhead (⌘V)">Paste</button>
-      <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
-      <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
-      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
-      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
-      <button
-        class="plain"
-        onclick={() => ((takePanel = !takePanel), (silencePanel = false), (captionsPanel = false))}
-        aria-expanded={takePanel}
-        disabled={!doc || takeBusy}
-        title="Record yourself with the camera from the playhead while the video plays"><Icon name="camera" size={14} /> Record Camera…</button>
+      <button class="plain" onclick={addText} title="Add text at the playhead (T)"><span class="tglyph">T</span> Text</button>
+      <button class="plain" onclick={addBlur} disabled={!doc} title="Hide part of the screen from the playhead (B)"><span class="tglyph">▦</span> Blur</button>
+      <button class="plain" onclick={() => (silencePanel = !silencePanel)} aria-expanded={silencePanel} disabled={!doc} title="Find the pauses and cut them out">Remove Silences…</button>
       <span class="spacer"></span>
       {#if range}<span class="badge">Range {formatTime(Math.abs(range[1] - range[0]))}</span>{/if}
       {#if selected.length}<span class="badge">{selected.length} selected</span>{/if}
@@ -1248,14 +1119,9 @@
           {clips}
           text={doc.text}
           keys={overlay?.keyframes ?? []}
-          keysSource={overlay && takes.includes(overlay.track_id) ? overlay.track_id : null}
-          {takes}
-          {takeThumbs}
-          {takePeaks}
           {playhead}
           {selected}
           {range}
-          {markers}
           marks={silencePanel ? silenceMarks : []}
           {blurs}
           {selectedBlur}
@@ -1268,8 +1134,8 @@
           {thumbs}
           {cameraThumbs}
           {snapping}
-          peaks={hasCamera ? systemPeaks : peaks}
-          cameraClips={hasCamera ? camClips : null}
+          peaks={overlay ? systemPeaks : peaks}
+          cameraClips={overlay ? camClips : null}
           cameraPeaks={micPeaks}
           {linked}
           onlink={(l) => void setLinked(l)}
@@ -1293,12 +1159,6 @@
         />
       {/if}
     </div>
-    {#if captureBanner}
-      <div class="status" role="status">
-        <span>{captureBanner.text}{captureBanner.reload ? ' —' : ''}</span>
-        {#if captureBanner.reload}<button class="link" disabled={reloading} onclick={reloadCapture}>Reload</button>{/if}
-      </div>
-    {/if}
     {#if error || toast}
       <div class="status" role="status">
         {#if error}<span class="err"><Icon name="warning" size={13} /> {error}</span>{/if}
@@ -1306,7 +1166,6 @@
           {#if toast.startsWith('/') || /^[A-Z]:\\/.test(toast)}
             <span>Exported {toast.split('/').pop()}.</span>
             <button class="link" onclick={() => api.reveal(toast!)}>{revealLabel()}</button>
-            {#if hostOs() === 'macos'}<button class="link" onclick={(e) => appApi.shareFile(toast!, 'editor', shareAt(e)).catch((x) => (error = errorText(x)))}>{SHARE}</button>{/if}
             <button class="link" onclick={() => editor.copyFile(toast!)}>Copy</button>
             <button class="link" onclick={() => editor.openFile(toast!)}>Open</button>
           {:else}
@@ -1431,18 +1290,6 @@
     width: 1px;
     height: 1px;
   }
-  .drawarea {
-    position: absolute;
-    cursor: crosshair;
-    background: rgba(0, 0, 0, 0.15);
-    touch-action: none;
-  }
-  .drawn {
-    position: absolute;
-    border: 2px dashed var(--accent);
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    pointer-events: none;
-  }
   .blurbox {
     position: absolute;
     cursor: grab;
@@ -1474,10 +1321,6 @@
   }
   .cam.round {
     border-radius: 50%;
-  }
-  .stand-in {
-    position: absolute;
-    pointer-events: none;
   }
   .handle {
     position: absolute;
@@ -1540,6 +1383,10 @@
   }
   .guide.h {
     height: 1px;
+  }
+  .tglyph {
+    font-family: Georgia, serif;
+    font-weight: 700;
   }
   .side {
     background: var(--window);

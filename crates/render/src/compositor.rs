@@ -96,7 +96,7 @@ impl Compositor {
     ///
     /// # Safety
     /// `layer` points to a live `CAMetalLayer`.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     pub unsafe fn metal_layer_surface(
         &self,
         layer: std::ptr::NonNull<std::ffi::c_void>,

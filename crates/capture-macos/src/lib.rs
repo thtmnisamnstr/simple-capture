@@ -3,10 +3,9 @@
 
 mod platform_impl;
 mod tcc;
-pub(crate) use sc_av_apple::util;
+mod util;
 
 pub mod av;
-pub use sc_av_apple::import;
 pub mod mainloop;
 pub mod material;
 pub mod preview;
@@ -24,10 +23,10 @@ pub fn platform() -> Arc<dyn Platform> {
 
 /// AVAssetWriter-backed track writers; no TCC.
 pub fn writers() -> Arc<dyn WriterFactory> {
-    sc_av_apple::writers()
+    Arc::new(av::MacWriterFactory::new())
 }
 
 /// AVAssetReader-backed decoder; no TCC.
 pub fn decoder() -> Arc<dyn Decoder> {
-    sc_av_apple::decoder()
+    Arc::new(av::MacDecoder::new())
 }

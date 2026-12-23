@@ -11,7 +11,6 @@
     VIDEO_LABELS,
     destinationOf,
     forFormat,
-    sizeOptions,
     type Destination,
     type FrameShape,
     type ExportEstimate,
@@ -178,7 +177,13 @@
     return `${Math.round(s / 60)} min`;
   }
 
-  const sizes = $derived(sizeOptions(isAnim, opts?.reference ?? null, st.size));
+  const sizes = $derived.by(() => {
+    const list: [string, string][] = [['original', opts ? `Original (${opts.reference.w} × ${opts.reference.h})` : 'Original']];
+    if (isAnim) list.push(['long:960', 'Long side 960 (default)']);
+    for (const c of isAnim ? [1080, 720, 480, 360, 240] : [2160, 1440, 1080, 720, 480]) list.push([`class:${c}`, `${c}p`]);
+    list.push(['custom', 'Custom…']);
+    return list;
+  });
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {

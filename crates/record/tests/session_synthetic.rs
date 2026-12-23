@@ -114,8 +114,6 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
-        keys_without_camera: false,
-        remote: Vec::new(),
         tuning: Tuning::default(),
     }
 }
@@ -138,21 +136,6 @@ fn mic() -> AudioScript {
 
 fn sleep_host(p: &dyn Platform, ns: i64) {
     std::thread::sleep(p.host_duration(ns));
-}
-
-fn switch_and_settle(s: &Session, pdir: &Path, spec: SourceSpec, sections: usize) {
-    s.switch_source(spec, Via::OwnChooser).expect("switch");
-    assert!(
-        wait_for(Duration::from_secs(10), || s.state()
-            == SessionState::Recording
-            && ProjectV1::load(pdir).is_ok_and(|p| p
-                .recording
-                .screen
-                .segments
-                .len()
-                == sections)),
-        "the switch to section {sections} never cut over"
-    );
 }
 
 fn journal(dir: &Path) -> Vec<JournalEvent> {
@@ -693,7 +676,7 @@ fn retry_failing_restores_the_old_source() {
     sleep_host(&*p, 400 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(10), || obs
+    assert!(wait_for(Duration::from_secs(3), || obs
         .notices()
         .iter()
         .any(|n| matches!(
@@ -773,7 +756,7 @@ fn restored_application_segment_records_the_current_crop() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(10), || obs
+    assert!(wait_for(Duration::from_secs(3), || obs
         .notices()
         .iter()
         .any(|n| matches!(
@@ -1515,93 +1498,6 @@ fn ci_slack_ns() -> i64 {
     }
 }
 
-fn phone(camera: bool) -> sc_core::remote_capture::RemoteCapture {
-    sc_core::remote_capture::RemoteCapture {
-        device_id: "phone-1".into(),
-        device_name: "iPhone".into(),
-        model: "iPhone16,1".into(),
-        session: "s1".into(),
-        mic: false,
-        camera,
-        lens: None,
-        state: sc_core::remote_capture::RemoteCaptureState::Pending,
-        tracks: Vec::new(),
-        ended: None,
-        sync: None,
-        extra: sc_core::project::Extra::new(),
-    }
-}
-
-/// ADR-086: a phone camera merged after the recording keeps the placements made while recording.
-#[test]
-fn keys_without_a_camera_place_the_phone_camera_and_are_recovered() {
-    let dir = tmp("keys_without_camera");
-    let p = platform(Scenario::new().time_scale(2.0));
-    let mut req = request(&dir, display_spec("main", None));
-    let first = sc_core::project::CameraKey::default_placement();
-    req.camera_key = Some(first.clone());
-    req.keys_without_camera = true;
-    req.remote = vec![phone(true)];
-    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
-    let pdir = s.project_dir().to_path_buf();
-    let live = ProjectV1::load(&pdir).expect("project.json while recording");
-    assert_eq!(live.recording.remote_captures, vec![phone(true)]);
-    assert_eq!(s.start_host_ns(), Some(live.recording.start_host_ns));
-    sleep_host(&*p, 300 * MS);
-    let mut moved = first.clone();
-    moved.center_norm.x = 0.2;
-    s.camera_key(moved).expect("key");
-    sleep_host(&*p, 300 * MS);
-    s.stop(StopReason::User).expect("stop");
-
-    let proj = ProjectV1::load(&pdir).expect("load");
-    assert!(
-        !proj
-            .recording
-            .tracks
-            .iter()
-            .any(|t| t.kind == sc_core::project::TrackKind::Camera)
-    );
-    let o = &proj.camera_layout.overlays;
-    assert_eq!(o.len(), 1, "{o:?}");
-    assert_eq!(
-        (o[0].id.as_str(), o[0].track_id.as_str()),
-        ("cam0", "camera")
-    );
-    let keys = o[0].keyframes.clone();
-    assert_eq!(keys.len(), 2);
-    assert_eq!(keys[0].t_rec_ns, 0);
-    assert_eq!(keys[1].center_norm.x, 0.2);
-
-    let mut crashed = proj.clone();
-    crashed.state = ProjectState::Recording;
-    crashed.camera_layout.overlays.clear();
-    crashed.save(&pdir).expect("save");
-    let r = recover_project(&pdir, &*p.decoder()).expect("recover");
-    assert_eq!(r.outcome, Outcome::Recovered, "{r:?}");
-    let back = ProjectV1::load(&pdir).expect("load");
-    assert_eq!(back.camera_layout.overlays[0].track_id, "camera");
-    assert_eq!(back.camera_layout.overlays[0].keyframes, keys);
-    assert_eq!(back.recording.remote_captures, vec![phone(true)]);
-}
-
-/// Without a phone camera, placements are ignored as before, even when asked for.
-#[test]
-fn keys_without_a_camera_need_a_phone_camera() {
-    let dir = tmp("keys_no_phone_camera");
-    let p = platform(Scenario::new().time_scale(2.0));
-    let mut req = request(&dir, display_spec("main", None));
-    req.camera_key = Some(sc_core::project::CameraKey::default_placement());
-    req.remote = vec![phone(false)];
-    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
-    let pdir = s.project_dir().to_path_buf();
-    sleep_host(&*p, 300 * MS);
-    s.stop(StopReason::User).expect("stop");
-    let proj = ProjectV1::load(&pdir).expect("load");
-    assert!(proj.camera_layout.overlays.is_empty());
-    assert_eq!(proj.recording.remote_captures, vec![phone(false)]);
-}
-
 #[test]
 fn camera_keys_are_recorded_journaled_and_recovered() {
     let dir = tmp("camera_keys");
@@ -1691,71 +1587,6 @@ fn camera_keys_are_recorded_journaled_and_recovered() {
 }
 
 #[test]
-fn markers_survive_finalize_and_crash_recovery() {
-    let dir = tmp("markers");
-    let p = platform(Scenario::new().screen(
-        "main",
-        ScreenScript {
-            size: size(320, 180),
-            ..Default::default()
-        },
-    ));
-    let s = Session::start(
-        as_dyn(&p),
-        request(&dir, display_spec("main", None)),
-        Arc::new(Obs::default()),
-    )
-    .expect("start");
-    let pdir = s.project_dir().to_path_buf();
-    sleep_host(&*p, 300 * MS);
-    let m1 = s.mark(None, None).expect("mark");
-    assert_eq!(m1.id, "m1");
-    assert!(m1.t_rec_ns >= 300 * MS, "{m1:?}");
-    sleep_host(&*p, 200 * MS);
-    s.pause().expect("pause");
-    sleep_host(&*p, 300 * MS);
-    let m2 = s
-        .mark(Some("Intro done".into()), Some("phone-1".into()))
-        .expect("mark while paused");
-    s.resume().expect("resume");
-    sleep_host(&*p, 200 * MS);
-    let m3 = s.mark(Some("  ".into()), None).expect("mark");
-    assert_eq!(s.markers(), 3);
-    s.stop(StopReason::User).expect("stop");
-
-    let proj = ProjectV1::load(&pdir).expect("load");
-    let pause = &proj.recording.pauses[0];
-    let start = proj.recording.start_host_ns;
-    assert_eq!(
-        m2.t_rec_ns,
-        pause.start_host_ns - start,
-        "a marker placed while paused sits at the pause's start"
-    );
-    assert_eq!(m2.label.as_deref(), Some("Intro done"));
-    assert_eq!(m2.source_device_id.as_deref(), Some("phone-1"));
-    assert_eq!(m3.label, None, "a blank label is no label");
-    assert!(m3.t_rec_ns > pause.end_host_ns - start, "{m3:?}");
-    assert_eq!(proj.recording.markers, vec![m1, m2, m3]);
-    let journaled = journal(&pdir)
-        .iter()
-        .filter(|e| matches!(e, JournalEvent::Mark { .. }))
-        .count();
-    assert_eq!(journaled, 3, "every marker reaches the journal");
-
-    let mut crashed = proj.clone();
-    crashed.state = ProjectState::Recording;
-    crashed.recording.markers.clear();
-    crashed.save(&pdir).expect("save");
-    let r = recover_project(&pdir, &*p.decoder()).expect("recover");
-    assert_eq!(r.outcome, Outcome::Recovered, "{r:?}");
-    let back = ProjectV1::load(&pdir).expect("load");
-    assert_eq!(
-        back.recording.markers, proj.recording.markers,
-        "rebuilt from the journal"
-    );
-}
-
-#[test]
 fn pause_cuts_the_paused_time_out_of_the_timeline() {
     let dir = tmp("pause");
     let p = platform(
@@ -1776,29 +1607,19 @@ fn pause_cuts_the_paused_time_out_of_the_timeline() {
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 800 * MS);
     let before_pause = p.host_now().0;
-    let paused_at = s.pause().expect("pause");
+    s.pause().expect("pause");
     assert!(s.paused());
-    assert_eq!(
-        s.pause().expect("pausing twice is a no-op"),
-        paused_at,
-        "a second pause reports the first"
-    );
+    s.pause().expect("pausing twice is a no-op");
     sleep_host(&*p, 1000 * MS);
-    let resumed_at = s.resume().expect("resume");
+    s.resume().expect("resume");
     let after_resume = p.host_now().0;
     assert!(!s.paused());
-    assert_eq!(s.resume().expect("resuming twice is a no-op"), resumed_at);
     sleep_host(&*p, 800 * MS);
     let sum = s.stop(StopReason::User).expect("stop");
 
     let proj = ProjectV1::load(&pdir).expect("load");
     assert_eq!(proj.recording.pauses.len(), 1);
     let pause = &proj.recording.pauses[0];
-    assert_eq!(
-        (pause.start_host_ns, pause.end_host_ns),
-        (paused_at, resumed_at),
-        "pause and resume return the saved times"
-    );
     let paused = pause.end_host_ns - pause.start_host_ns;
     assert!(
         paused >= 1000 * MS - 5 * MS && paused <= after_resume - before_pause,
@@ -1923,16 +1744,16 @@ fn switching_between_the_screen_and_the_camera_keeps_one_recording() {
     let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 700 * MS);
-    switch_and_settle(
-        &s,
-        &pdir,
+    s.switch_source(
         SourceSpec::Camera {
             device: sc_platform::synthetic::CAMERA_DEVICE_ID.into(),
         },
-        2,
-    );
+        Via::OwnChooser,
+    )
+    .expect("to camera");
     sleep_host(&*p, 900 * MS);
-    switch_and_settle(&s, &pdir, display_spec("main", None), 3);
+    s.switch_source(display_spec("main", None), Via::OwnChooser)
+        .expect("back to the screen");
     sleep_host(&*p, 700 * MS);
     s.stop(StopReason::User).expect("stop");
     let proj = ProjectV1::load(&pdir).expect("load");
@@ -1974,14 +1795,13 @@ fn the_corner_camera_can_also_become_the_main_picture() {
     let s = Session::start(shared.clone(), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 700 * MS);
-    switch_and_settle(
-        &s,
-        &pdir,
+    s.switch_source(
         SourceSpec::Camera {
             device: sc_platform::synthetic::CAMERA_DEVICE_ID.into(),
         },
-        2,
-    );
+        Via::OwnChooser,
+    )
+    .expect("to camera");
     sleep_host(&*p, 900 * MS);
     s.stop(StopReason::User).expect("stop");
     let failed: Vec<_> = obs
@@ -2011,7 +1831,11 @@ fn the_corner_camera_can_also_become_the_main_picture() {
 #[test]
 fn a_resized_source_gets_a_new_section_once_it_settles() {
     let dir = tmp("resized");
-    let p = platform(Scenario::new().screen("win", ScreenScript::default()));
+    let p = platform(
+        Scenario::new()
+            .screen("win", ScreenScript::default())
+            .at(300 * MS, ScriptedEvent::Resize(size(200, 300))),
+    );
     let s = Session::start(
         as_dyn(&p),
         request(&dir, display_spec("win", Some(size(320, 180)))),
@@ -2019,15 +1843,9 @@ fn a_resized_source_gets_a_new_section_once_it_settles() {
     )
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
-    let sections = || ProjectV1::load(&pdir).map_or(0, |p| p.recording.screen.segments.len());
     assert!(
-        wait_for(Duration::from_secs(5), || sections() == 1),
-        "the first section is open"
-    );
-    let resized_host = p.host_now().0;
-    assert!(p.emit(ScriptedEvent::Resize(size(200, 300))), "a watcher");
-    assert!(
-        wait_for(Duration::from_secs(5), || sections() == 2),
+        wait_for(Duration::from_secs(5), || ProjectV1::load(&pdir)
+            .is_ok_and(|p| p.recording.screen.segments.len() == 2)),
         "a second section after the resize settles"
     );
     sleep_host(&*p, 300 * MS);
@@ -2036,11 +1854,9 @@ fn a_resized_source_gets_a_new_section_once_it_settles() {
     let segs = &proj.recording.screen.segments;
     assert_eq!(segs[0].end_reason, Some(EndReason::SourceResized));
     assert_eq!(segs[1].start_reason, StartReason::SourceResized);
-    let resized_rec = resized_host - proj.recording.start_host_ns;
     assert!(
-        segs[1].start_rec_ns >= resized_rec + 600 * MS,
-        "not before the 0.6 s settle: resized at {resized_rec}, new section at {}",
-        segs[1].start_rec_ns
+        segs[1].start_rec_ns >= 800 * MS,
+        "not before the 0.6 s settle"
     );
     check_segments(&proj, &pdir, &*p.decoder());
 }

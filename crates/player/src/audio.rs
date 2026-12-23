@@ -14,21 +14,14 @@ use signalsmith_stretch::Stretch;
 pub const CHANNELS: u16 = 2;
 pub const CUT_FADE_NS: i64 = 5_000_000;
 
-/// The recording's own audio tracks (not the microphones of camera takes, which play only where
-/// their take's clips are on the camera lane, ADR-080).
 pub fn audio_track_ids(project: &ProjectV1) -> Vec<String> {
     project
         .recording
         .tracks
         .iter()
-        .filter(|t| t.kind.is_audio() && t.take.is_none())
+        .filter(|t| t.kind.is_audio())
         .map(|t| t.id.clone())
         .collect()
-}
-
-/// Whether any audio at all can play: the recording's own or a camera take's microphone.
-pub fn has_audio(project: &ProjectV1) -> bool {
-    project.recording.tracks.iter().any(|t| t.kind.is_audio())
 }
 
 fn db_to_gain(db: f64) -> f32 {
@@ -38,8 +31,7 @@ fn db_to_gain(db: f64) -> f32 {
 struct ClipAudio {
     index: usize,
     end_frame: u64,
-    /// Each track the clip plays, with its gain.
-    readers: Vec<(TrackAudio, f32)>,
+    readers: Vec<TrackAudio>,
     stretch: Option<Stretched>,
 }
 
@@ -52,7 +44,7 @@ struct Stretched {
 
 /// Which audio a lane plays and through which clips: everything through the screen's clips
 /// while the camera is linked; otherwise system and device audio with the screen and the microphone with the
-/// camera. A camera take's microphone plays only through the camera clips of that take.
+/// camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaneKind {
     All,
@@ -116,8 +108,7 @@ impl TimelineAudio {
             .recording
             .tracks
             .iter()
-            .any(|t| LaneKind::Camera.plays(&t.kind) && t.take.is_none())
-            || doc.camera_clips().clips.iter().any(|c| c.source.is_some());
+            .any(|t| LaneKind::Camera.plays(&t.kind));
         let mut v = vec![LaneKind::Screen];
         if mic {
             v.push(LaneKind::Camera);
@@ -201,8 +192,7 @@ struct Lane {
     dir: PathBuf,
     decoder: Arc<dyn Decoder>,
     doc: Doc,
-    /// The lane's tracks: id, gain, and the camera take they belong to.
-    tracks: Vec<(String, f32, Option<String>)>,
+    tracks: Vec<(String, f32)>,
     rate: u32,
     starts_frames: Vec<u64>,
     cuts: Vec<u64>,
@@ -259,14 +249,15 @@ impl Lane {
             .recording
             .tracks
             .iter()
-            .filter(|t| kind.plays(&t.kind) && (kind == LaneKind::Camera || t.take.is_none()))
-            .map(|t| {
-                let gain = match doc.audio_mix.get(&t.id) {
+            .filter(|t| kind.plays(&t.kind))
+            .map(|t| t.id.clone())
+            .map(|id| {
+                let gain = match doc.audio_mix.get(&id) {
                     Some(m) if m.muted => 0.0,
                     Some(m) => db_to_gain(m.gain_db),
                     None => 1.0,
                 };
-                (t.id.clone(), gain, t.take.clone())
+                (id, gain)
             })
             .collect();
         let edl = kind.edl(&doc);
@@ -340,7 +331,7 @@ impl Lane {
         });
         let readers = match keep {
             Some(c) => c.readers,
-            None => self.open_readers(rec, &clip)?,
+            None => self.open_readers(rec)?,
         };
         let mut cur = ClipAudio {
             index,
@@ -365,16 +356,11 @@ impl Lane {
         Ok(())
     }
 
-    /// Readers for the tracks `clip` plays: the recording's own, or its take's microphone.
-    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(TrackAudio, f32)>> {
-        if clip.hidden {
-            return Ok(Vec::new());
-        }
+    fn open_readers(&self, rec: i64) -> Result<Vec<TrackAudio>> {
         self.tracks
             .iter()
-            .filter(|(_, _, take)| *take == clip.source)
-            .map(|(id, gain, _)| {
-                let r = TrackAudio::open_at(
+            .map(|(id, _)| {
+                TrackAudio::open_at(
                     &self.project,
                     &self.dir,
                     id,
@@ -382,8 +368,7 @@ impl Lane {
                     self.rate,
                     CHANNELS,
                     rec,
-                )?;
-                Ok((r, *gain))
+                )
             })
             .collect()
     }
@@ -396,10 +381,9 @@ impl Lane {
             let c = &self.edl().clips[cur.index];
             c.muted || c.hidden
         };
-        for (r, gain) in cur.readers.iter_mut() {
-            let gain = *gain;
+        for (r, (_, gain)) in cur.readers.iter_mut().zip(&self.tracks) {
             r.read(&mut self.scratch[..out.len()])?;
-            if muted || gain == 0.0 {
+            if muted || *gain == 0.0 {
                 continue;
             }
             for (o, s) in out.iter_mut().zip(&self.scratch) {
@@ -498,9 +482,5 @@ impl Lane {
 
 /// `b` picks up exactly where `a` stops, at normal speed: there is no cut to hear.
 fn continues(a: &Clip, b: &Clip) -> bool {
-    a.src_out_rec_ns == b.src_in_rec_ns
-        && a.speed == b.speed
-        && a.speed.is_one()
-        && a.source == b.source
-        && a.hidden == b.hidden
+    a.src_out_rec_ns == b.src_in_rec_ns && a.speed == b.speed && a.speed.is_one()
 }

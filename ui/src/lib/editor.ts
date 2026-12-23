@@ -4,7 +4,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri, viaMock } from './api.ts';
 import type { Background, CameraKey, PointF } from './types.ts';
-import type { StagePhone } from './capture.ts';
 
 export const NS = 1_000_000_000;
 
@@ -16,9 +15,6 @@ export interface Clip {
   speed: Speed;
   muted: boolean;
   hidden?: boolean;
-  /** On the camera lane, the camera take this clip plays (its camera track id); absent for the
-   *  recording's own camera (ADR-080). */
-  source?: string | null;
 }
 export interface CameraOverlay { id: string; track_id: string; keyframes: CameraKey[] }
 export interface AudioMixEntry { gain_db: number; muted: boolean }
@@ -47,18 +43,7 @@ export interface Doc {
   audio_mix: Record<string, AudioMixEntry>;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
-export interface EditorTrack {
-  id: string;
-  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio';
-  /** The camera take this track belongs to (its camera track id). */
-  take?: string | null;
-}
-/** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
-export interface TimelineMarker {
-  id: string;
-  tl_ns: number;
-  label?: string | null;
-}
+export interface EditorTrack { id: string; kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio' }
 export interface EditorState {
   project_dir: string;
   title: string;
@@ -67,8 +52,6 @@ export interface EditorState {
   tracks: EditorTrack[];
   segments: { id: string; start_rec_ns: number; end_rec_ns: number | null }[];
   doc: Doc;
-  /** The recording's markers on the current timeline, sorted by time. */
-  markers?: TimelineMarker[];
   revision: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -78,7 +61,6 @@ export interface EditorState {
 }
 export interface DocUpdate {
   doc?: Doc;
-  markers?: TimelineMarker[];
   revision: number;
   can_undo?: boolean;
   can_redo?: boolean;
@@ -94,9 +76,7 @@ export interface EditorFrame {
   screen?: { x: number; y: number; w: number; h: number } | null;
   rec_ns: number;
   camera_rec_ns?: number | null;
-  camera_overlay?: string | null;
   segment?: string | null;
-  phone?: StagePhone | null;
 }
 
 export interface SegmentFraming { fit: 'contain' | 'cover'; focus_norm: PointF }
@@ -122,8 +102,7 @@ export type EditOp =
   | { op: 'upsert_text'; item: TextItem }
   | { op: 'delete_text'; ids: string[] }
   | { op: 'upsert_redaction'; item: Redaction }
-  | { op: 'delete_redactions'; ids: string[] }
-  | { op: 'add_camera_take'; track_id: string; at_tl_ns: number; src_in_rec_ns: number; src_out_rec_ns: number; key?: CameraKey | null };
+  | { op: 'delete_redactions'; ids: string[] };
 
 export type RedactStyle = 'pixelate' | 'black';
 export interface Redaction {
@@ -134,47 +113,17 @@ export interface Redaction {
   style: RedactStyle;
 }
 
-export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0.3, h: 0.2 };
-
-export const BLUR_MIN_SIDE = 0.02;
-
 /** A new blur box over the recording at `rec`, three seconds long or to the end of the clip
- *  `clipEnd`, covering `rect` (the middle of the picture by default). */
-export function newRedaction(id: string, rec: number, clipEnd: number, rect: Redaction['rect_norm'] = BLUR_DEFAULT_RECT): Redaction {
+ *  `clipEnd`, in the middle of the picture. */
+export function newRedaction(id: string, rec: number, clipEnd: number): Redaction {
   const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
   return {
     id,
     start_rec_ns: start,
     end_rec_ns: Math.round(Math.min(clipEnd, start + 3_000_000_000)),
-    rect_norm: { ...rect },
+    rect_norm: { x: 0.35, y: 0.4, w: 0.3, h: 0.2 },
     style: 'pixelate',
   };
-}
-
-/** The box dragged out from `a` to `b` (normalized, any direction), clamped to the picture;
- *  `null` when either side is under `BLUR_MIN_SIDE` (the phone's `BlurEdits.drawnRect`). */
-export function drawnRect(a: { x: number; y: number }, b: { x: number; y: number }): Redaction['rect_norm'] | null {
-  const c = (v: number) => Math.min(Math.max(v, 0), 1);
-  const x0 = c(Math.min(a.x, b.x));
-  const y0 = c(Math.min(a.y, b.y));
-  const x1 = c(Math.max(a.x, b.x));
-  const y1 = c(Math.max(a.y, b.y));
-  if (x1 - x0 < BLUR_MIN_SIDE || y1 - y0 < BLUR_MIN_SIDE) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-export function blurLabel(style: RedactStyle): string {
-  return style === 'black' ? 'Black box' : 'Blur box';
-}
-
-export function firstSpan(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'end_rec_ns'>): [number, number] | null {
-  return onTimeline(clips, b)[0] ?? null;
-}
-
-export function blurRows(clips: Clip[], boxes: Redaction[]): { box: Redaction; label: string; at: number | null }[] {
-  return [...boxes]
-    .sort((a, b) => a.start_rec_ns - b.start_rec_ns)
-    .map((box) => ({ box, label: blurLabel(box.style), at: firstSpan(clips, box)?.[0] ?? null }));
 }
 
 /** Where a blur box's recording span shows on the timeline: once per clip that plays it. */
@@ -209,7 +158,7 @@ export function dragRect(
   dx: number,
   dy: number,
   corner: [number, number] | null,
-  min = BLUR_MIN_SIDE,
+  min = 0.02,
 ): Redaction['rect_norm'] {
   if (!corner) {
     return { ...r, x: Math.min(Math.max(r.x + dx, 0), 1 - r.w), y: Math.min(Math.max(r.y + dy, 0), 1 - r.h) };
@@ -237,28 +186,6 @@ export function wholeNs<T>(v: T): T {
     return out as T;
   }
   return v;
-}
-
-/** The undo-step key for one control on one item. Edits with the same key merge into one undo
- *  step until the step is sealed, so keys never match across items. */
-export const stepKey = (control: string, itemId: string): string => `${control}-${itemId}`;
-
-/** Ends undo steps in order: `seal` waits for the last edit `track` saw, so a drag's final edit
- *  lands before the step ends instead of merging into the next drag. */
-export function undoSteps(seal: () => Promise<unknown>) {
-  let last: Promise<unknown> = Promise.resolve();
-  return {
-    track<T>(p: Promise<T>): Promise<T> {
-      last = p.catch(() => {});
-      return p;
-    },
-    seal(): Promise<void> {
-      return last.then(seal).then(
-        () => {},
-        () => {},
-      );
-    },
-  };
 }
 
 export const editor = {
@@ -289,52 +216,7 @@ export const editor = {
   rename: (title: string) => call<string>('rename', { title }),
   silences: (thresholdDb: number | null, minMs: number) =>
     call<Silences>('silences', { threshold_db: thresholdDb, min_ms: minMs }),
-  /** Starts the camera and microphone for a take at the playhead; resolves once they record. */
-  takeStart: (camera: string | null, mic: string | null) => call<{ at_tl_ns: number }>('take_start', { camera, mic }),
-  /** Plays the timeline from the take's start; `sound` plays it aloud (headphones). */
-  takeRoll: (sound: boolean) => call<void>('take_roll', { sound }),
-  takeStop: () => call<EditorState>('take_stop'),
-  takeCancel: () => call<void>('take_cancel'),
 };
-
-/** The camera tracks of the takes recorded in the editor, in the order they were added. */
-export function takeIds(tracks: EditorTrack[]): string[] {
-  return tracks.filter((t) => t.kind === 'camera' && t.take === t.id).map((t) => t.id);
-}
-
-/** "Take 1", "Take 2", … by the order the takes were added. */
-export function takeLabel(tracks: EditorTrack[], take: string): string {
-  const i = takeIds(tracks).indexOf(take);
-  return i < 0 ? 'Take' : `Take ${i + 1}`;
-}
-
-/** A track's name in the Audio list: a take's microphone says which take. */
-export function trackLabel(t: EditorTrack, tracks: EditorTrack[]): string {
-  return t.take ? `${takeLabel(tracks, t.take)} ${trackName(t.kind).toLowerCase()}` : trackName(t.kind);
-}
-
-/** The overlay of the recording's own camera: the first that is not a take's. */
-export function mainOverlay(doc: Doc, tracks: EditorTrack[]): CameraOverlay | null {
-  const takes = new Set(takeIds(tracks));
-  return doc.camera_layout.overlays.find((o) => !takes.has(o.track_id)) ?? null;
-}
-
-/** The overlay placing the camera shown at `tl`: the renderer's word for it when known, else
- *  the overlay of the camera clip there, else the recording's own camera's. */
-export function overlayAt(doc: Doc, tracks: EditorTrack[], tl: number, shown?: string | null): CameraOverlay | null {
-  const overlays = doc.camera_layout.overlays;
-  if (shown) {
-    const o = overlays.find((x) => x.id === shown);
-    if (o) return o;
-  }
-  const cam = doc.camera_edl?.clips;
-  if (cam) {
-    const at = locate(cam, starts(cam), tl);
-    const src = at && !cam[at.index].hidden ? cam[at.index].source : null;
-    if (src) return overlays.find((o) => o.track_id === src) ?? null;
-  }
-  return mainOverlay(doc, tracks);
-}
 
 export interface Silences {
   ranges: [number, number][];
@@ -396,13 +278,6 @@ export function recToTl(clips: Clip[], st: number[], rec: number): number[] {
     }
   });
   return out;
-}
-
-/** The marker time before (`dir` −1) or after (+1) `t`, more than `eps` away; null when none. */
-export function markerJump(markers: TimelineMarker[], t: number, dir: 1 | -1, eps: number): number | null {
-  const times = markers.map((m) => m.tl_ns);
-  const next = dir > 0 ? times.find((m) => m > t + eps) : [...times].reverse().find((m) => m < t - eps);
-  return next ?? null;
 }
 
 export function keyAt(keys: CameraKey[], rec: number): CameraKey | null {

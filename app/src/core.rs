@@ -76,7 +76,7 @@ pub struct Core {
     settings: SettingsStore,
     settings_write: Mutex<()>,
     phase: Mutex<Phase>,
-    pub(crate) session: Mutex<Option<Session>>,
+    session: Mutex<Option<Session>>,
     rec_started: Mutex<Option<Instant>>,
     paused_total: Mutex<std::time::Duration>,
     paused_since: Mutex<Option<Instant>>,
@@ -112,9 +112,6 @@ pub struct Core {
     pub exit_done: AtomicBool,
     pub no_key_windows: bool,
     pub tray: OnceLock<crate::tray::Tray>,
-    #[cfg(target_os = "macos")]
-    pub(crate) link: OnceLock<Arc<crate::link::Link>>,
-    pub(crate) remote: crate::remote::RemoteNotes,
 }
 
 impl Core {
@@ -175,9 +172,6 @@ impl Core {
             exit_done: AtomicBool::new(false),
             no_key_windows,
             tray: OnceLock::new(),
-            #[cfg(target_os = "macos")]
-            link: OnceLock::new(),
-            remote: crate::remote::RemoteNotes::default(),
         }
     }
 
@@ -206,22 +200,9 @@ impl Core {
                 json!({"event": event, "rec_ns": self.rec_ns_now(), "payload": payload})
             );
         }
-        self.remote_note(event, &payload);
         if let Err(e) = self.app.emit(event, payload) {
             tracing::warn!(event, "emit failed: {e}");
         }
-    }
-
-    /// The source of the recording started last.
-    pub(crate) fn last_request_source(&self) -> Option<SourceSpecDto> {
-        lock(&self.last_request).as_ref().map(|r| r.source.clone())
-    }
-
-    /// The camera of the recording started last.
-    pub(crate) fn last_request_camera(&self) -> Option<String> {
-        lock(&self.last_request)
-            .as_ref()
-            .and_then(|r| r.settings.camera.clone())
     }
 
     /// Recording time now, extrapolated from the last 1 Hz health snapshot.
@@ -278,13 +259,9 @@ impl Core {
     pub fn pause_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        let at = s.pause().map_err(|e| e.to_string())?;
+        s.pause().map_err(|e| e.to_string())?;
         lock(&self.paused_since).get_or_insert_with(Instant::now);
         drop(guard);
-        #[cfg(target_os = "macos")]
-        self.capture_event(crate::link::CaptureEvent::Pause(at));
-        #[cfg(not(target_os = "macos"))]
-        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": true, "elapsed_ns": self.elapsed_ns() }),
@@ -296,15 +273,11 @@ impl Core {
     pub fn resume_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        let at = s.resume().map_err(|e| e.to_string())?;
+        s.resume().map_err(|e| e.to_string())?;
         if let Some(p) = lock(&self.paused_since).take() {
             *lock(&self.paused_total) += p.elapsed();
         }
         drop(guard);
-        #[cfg(target_os = "macos")]
-        self.capture_event(crate::link::CaptureEvent::Resume(at));
-        #[cfg(not(target_os = "macos"))]
-        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": false, "elapsed_ns": self.elapsed_ns() }),
@@ -318,35 +291,6 @@ impl Core {
             self.resume_recording()
         } else {
             self.pause_recording()
-        }
-    }
-
-    /// Flags this moment of the recording (the Mark hotkey, or `source`, a paired device).
-    pub fn mark(&self, label: Option<String>, source: Option<String>) -> Reply {
-        let guard = lock(&self.session);
-        let s = guard.as_ref().ok_or("not recording")?;
-        let m = s.mark(label, source).map_err(|e| e.to_string())?;
-        let count = s.markers();
-        drop(guard);
-        let out = json!({
-            "id": m.id,
-            "t_rec_ns": m.t_rec_ns,
-            "label": m.label,
-            "markers": count,
-        });
-        self.emit("recording-marked", out.clone());
-        Ok(out)
-    }
-
-    /// The recorder's phase as a paired device sees it: `idle`, `countdown`, `recording`,
-    /// `paused` or `stopping`.
-    pub fn recorder_phase(&self) -> &'static str {
-        match self.phase() {
-            Phase::Stopping => "stopping",
-            Phase::Recording | Phase::Switching if self.is_paused() => "paused",
-            Phase::Recording | Phase::Switching => "recording",
-            _ if self.starting() => "countdown",
-            _ => "idle",
         }
     }
 
@@ -703,8 +647,6 @@ impl Core {
             self.settings.save(&s)?;
             let v = serde_json::to_value(&s).map_err(|e| e.to_string())?;
             self.emit("settings-changed", v.clone());
-            #[cfg(target_os = "macos")]
-            self.capture_follow_settings(&current, &s);
             (current.camera_key, v)
         };
         if s.camera_key != before {
@@ -1148,17 +1090,6 @@ impl Core {
     pub fn start_recording(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
         self.phase().next(Input::Start)?;
         let claim = self.claim_start()?;
-        let take = req.settings.phone_camera.clone().filter(|d| !d.is_empty());
-        lock(&self.preview).take_phone = Some(take.clone());
-        if take != self.settings.load().phone_camera
-            && let Err(e) = self.refresh_camera()
-        {
-            tracing::debug!("camera at Record: {e}");
-        }
-        #[cfg(target_os = "macos")]
-        let remote = self.capture_prepare(&req.settings)?;
-        #[cfg(not(target_os = "macos"))]
-        let remote = Vec::new();
         let n = if self.no_key_windows {
             0
         } else {
@@ -1179,43 +1110,16 @@ impl Core {
                 if self.countdown_cancel.load(Ordering::SeqCst) == claim.id {
                     self.emit("countdown", json!({ "left": 0, "cancelled": true }));
                     self.hide_window("bar");
-                    #[cfg(target_os = "macos")]
-                    self.capture_event(crate::link::CaptureEvent::Cancel);
                     return Ok(json!({ "cancelled": true }));
                 }
             }
             self.emit("countdown", json!({ "left": 0 }));
         }
-        self.start_recording_with(req, Some(remote))
+        self.start_recording_now(req)
     }
 
-    fn start_recording_now(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
-        self.start_recording_with(req, None)
-    }
-
-    /// Starts now. `remote` is the phones armed during the countdown (ADR-086); without it the
-    /// chosen phones are prepared here.
-    fn start_recording_with(
-        self: &Arc<Self>,
-        mut req: RecordRequestDto,
-        remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
-    ) -> Reply {
+    fn start_recording_now(self: &Arc<Self>, mut req: RecordRequestDto) -> Reply {
         self.phase().next(Input::Start)?;
-        #[cfg(target_os = "macos")]
-        let remote = match remote {
-            Some(r) => r,
-            None => self.capture_prepare(&req.settings)?,
-        };
-        #[cfg(not(target_os = "macos"))]
-        let remote = remote.unwrap_or_default();
-        #[cfg(target_os = "macos")]
-        self.capture_wait_armed(&remote)?;
-        if remote.iter().any(|r| r.camera) {
-            req.settings.camera = None;
-        }
-        if remote.iter().any(|r| r.mic) {
-            req.settings.mic = None;
-        }
         if let Some(id) = req.settings.mic.clone() {
             let mics = self.platform.mic().devices().unwrap_or_default();
             if let Some(to) = stand_in(&mics, &id) {
@@ -1263,13 +1167,6 @@ impl Core {
                 default_canvas,
             },
         )?;
-        lock(&self.preview).take_phone = Some(
-            remote
-                .iter()
-                .find(|r| r.camera)
-                .map(|r| r.device_id.clone()),
-        );
-        let request = dto::with_remote(request, remote);
         self.advance(Input::Start)?;
         self.emit(
             "recording-state",
@@ -1292,17 +1189,11 @@ impl Core {
             Ok(s) => {
                 *lock(&self.rec_started) = Some(Instant::now());
                 tracing::info!(project = %s.project_dir().display(), "recording started");
-                #[cfg(target_os = "macos")]
-                let dir = s.project_dir().to_path_buf();
                 *lock(&self.session) = Some(s);
-                #[cfg(target_os = "macos")]
-                self.capture_started(dir);
                 self.refresh_tray();
                 Ok(Value::Null)
             }
             Err(e) => {
-                #[cfg(target_os = "macos")]
-                self.capture_event(crate::link::CaptureEvent::Cancel);
                 let error = format!("start recording: {e}");
                 self.on_failed(&error);
                 Err(error)
@@ -1323,12 +1214,7 @@ impl Core {
             "recording-state",
             dto::recording_state(&SessionState::Stopping, 0),
         );
-        #[cfg(target_os = "macos")]
-        let at = self.platform.host_now().0;
-        let stopped = session.stop(reason);
-        #[cfg(target_os = "macos")]
-        self.capture_event(crate::link::CaptureEvent::Stop(at));
-        match stopped {
+        match session.stop(reason) {
             Ok(summary) => {
                 tracing::info!(
                     project = %summary.project_dir.display(),
@@ -1353,8 +1239,6 @@ impl Core {
             return Err("not recording".into());
         };
         let r = session.discard().map_err(|e| format!("discard: {e}"));
-        #[cfg(target_os = "macos")]
-        self.capture_event(crate::link::CaptureEvent::Cancel);
         let _ = self.advance(Input::Failed);
         *lock(&self.rec_started) = None;
         self.hide_window("bar");
@@ -1414,8 +1298,6 @@ impl Core {
                 if let Ok(mut s) = self.session.try_lock() {
                     s.take();
                 }
-                #[cfg(target_os = "macos")]
-                self.capture_event(crate::link::CaptureEvent::Stop(self.platform.host_now().0));
                 self.on_failed(error);
                 self.release_picker();
                 return;
@@ -1495,21 +1377,7 @@ impl Core {
             crate::settings::AfterRecording::Editor => {}
         }
         std::thread::spawn(move || {
-            #[cfg(target_os = "macos")]
-            let waited = !core.captures_waiting(&project_dir).is_empty();
-            #[cfg(target_os = "macos")]
-            if waited {
-                if let Err(e) = core.show_window("saved", false) {
-                    tracing::warn!("{e}");
-                }
-                core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
-            }
-            let opened = core.editor_open(&project_dir);
-            #[cfg(target_os = "macos")]
-            if waited && opened.is_ok() {
-                core.hide_window("saved");
-            }
-            if let Err(e) = opened {
+            if let Err(e) = core.editor_open(&project_dir) {
                 tracing::warn!("editor after recording: {e}");
                 if let Err(e) = core.show_window("saved", false) {
                     tracing::warn!("{e}");
@@ -1765,8 +1633,6 @@ impl Core {
                 }
             }
             tracing::info!(swept, "stale .part sweep");
-            let incoming = crate::import::sweep(&self.projects_dir);
-            tracing::info!(incoming, "stale .sc-incoming sweep");
         }
         match self.platform.screen().displays() {
             Ok(displays) => {
@@ -2143,22 +2009,7 @@ impl Drop for StartClaim<'_> {
                 .start_claim
                 .compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         self.core.refresh_tray();
-        if self.core.phase().is_recording() {
-            return;
-        }
-        let took = lock(&self.core.preview).take_phone.take();
-        if took.is_some()
-            && let Err(e) = self.core.refresh_camera()
-        {
-            tracing::debug!("camera after a start that did not record: {e}");
-        }
     }
-}
-
-/// `stage-take` (ADR-089): the phone camera of the recording being started or made, `null`
-/// outside one.
-fn take_json(take: Option<&Option<String>>) -> Value {
-    take.map_or(Value::Null, |t| json!({ "phone_camera": t }))
 }
 
 fn is_recording(p: &Phase) -> bool {
@@ -2250,24 +2101,12 @@ impl Core {
             tracing::warn!("device screen preview: {e}");
         }
         let show = active && s.preview_shown && source.is_some();
-        let camera_source = matches!(source, Some(crate::dto::SourceSpecDto::Camera { .. }));
-        let take = (recording || self.starting())
-            .then(|| lock(&self.preview).take_phone.clone())
-            .flatten();
-        self.emit("stage-take", take_json(take.as_ref()));
-        let phone_camera = crate::preview::bubble_phone(
-            s.phone_camera.as_deref(),
-            take.as_ref().map(Option::as_deref),
-        )
-        .filter(|_| show && !camera_source && cfg!(target_os = "macos"));
         let place = {
             let mut p = lock(&self.preview);
-            p.phone = phone_camera;
             p.key = Some(s.camera_key.clone());
             p.stage = source.filter(|_| show).map(|src| (src, s.canvas.clone()));
             show && !std::mem::replace(&mut p.placed, true)
         };
-        self.phone_preview_follow();
         if show {
             if place {
                 self.place_preview(&s);
@@ -2414,10 +2253,10 @@ impl Core {
 
     /// What the stage renderer draws, or `None` while the stage is hidden.
     pub fn stage_inputs(&self) -> Option<crate::stage::StageInputs> {
-        let (src, canvas, key, phone) = {
+        let (src, canvas, key) = {
             let b = lock(&self.preview);
             let (src, canvas) = b.stage.clone()?;
-            (src, canvas, b.key.clone(), b.phone.clone())
+            (src, canvas, b.key.clone())
         };
         let (background, background_dir) = still::canvas_background(&canvas);
         Some(crate::stage::StageInputs {
@@ -2427,43 +2266,7 @@ impl Core {
             background,
             background_dir,
             key: key.filter(|k| k.visible),
-            phone,
         })
-    }
-
-    /// The phone chosen as the camera, as the Preview window shows it (ADR-088).
-    pub fn phone_view(&self, device: &str) -> crate::phone_cam::PhoneView {
-        #[cfg(target_os = "macos")]
-        if let Some(link) = self.link.get() {
-            return link.phone_view(device);
-        }
-        let _ = device;
-        crate::phone_cam::PhoneView {
-            name: "iPhone".into(),
-            ..Default::default()
-        }
-    }
-
-    /// Tells the link which phone's camera the Preview window shows, so it asks only that one
-    /// for pictures and stops while the window is hidden (ADR-088). Waits for the link to exist.
-    pub(crate) fn phone_preview_follow(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            let Some(link) = self.link.get() else {
-                return;
-            };
-            let (want, told) = {
-                let mut p = lock(&self.preview);
-                let want = p.phone.clone();
-                (want.clone(), std::mem::replace(&mut p.phone_told, want))
-            };
-            if let Some(old) = told.filter(|t| Some(t) != want.as_ref()) {
-                link.capture_preview(&old, false);
-            }
-            if let Some(device) = want {
-                link.capture_preview(&device, true);
-            }
-        }
     }
 
     /// Kept current by [`Core::stage_window_changed`]; measured once when unknown.
@@ -2618,7 +2421,6 @@ impl Core {
     }
 
     pub fn preview_state(&self) -> Reply {
-        let in_take = self.phase().is_recording() || self.starting();
         let p = lock(&self.preview);
         Ok(json!({
             "shown": p.stage.is_some(),
@@ -2630,7 +2432,6 @@ impl Core {
             "canvas": p.last.map(|f| f.canvas),
             "camera_px": p.last.and_then(|f| f.camera).map(|r| json!([r.x, r.y, r.w, r.h])),
             "camera_open": self.camera.open_device(),
-            "take": take_json(p.take_phone.as_ref().filter(|_| in_take)),
         }))
     }
 }

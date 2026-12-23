@@ -155,7 +155,6 @@ pub fn write_segments(dir: &Path, p: &mut ProjectV1, specs: &[SegSpec]) {
             device: None,
             health: health(),
             fragment_interval_s: 1.0,
-            take: None,
             extra: Default::default(),
         });
         if s.listed {
@@ -241,7 +240,6 @@ pub fn write_audio(
         device: None,
         health: health(),
         fragment_interval_s: 1.0,
-        take: None,
         extra: Default::default(),
     });
 }

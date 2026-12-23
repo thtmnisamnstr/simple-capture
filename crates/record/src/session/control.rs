@@ -13,7 +13,7 @@ use sc_core::journal::{
     DeviceChange, DeviceKindJ, JournalEvent, JournalWriter, StopReason, SwitchNext,
 };
 use sc_core::project::{
-    AudioInfo, AudioMixEntry, CameraKey, ColorInfo, DeviceInfo, Easing, EndReason, Extra, Marker,
+    AudioInfo, AudioMixEntry, CameraKey, ColorInfo, DeviceInfo, Easing, EndReason, Extra,
     PauseRecord, ProjectState, ProjectV1, ScreenSegment, StartReason, Track, TrackHealth,
     TrackKind, Via, VideoInfo, copy_background_asset,
 };
@@ -118,7 +118,6 @@ struct Control {
     finished: Option<std::result::Result<StopSummary, String>>,
     camera_keys: Vec<CameraKey>,
     pauses: Vec<(i64, Option<i64>)>,
-    markers: Vec<Marker>,
     pending_keys: Vec<CameraKey>,
     pending_since: Option<Instant>,
 }
@@ -321,7 +320,6 @@ pub(crate) fn start(
         r.screen.click_highlight = req.click_highlight;
         r.system_audio = req.system_audio;
         r.permission_host = p.permission_host();
-        r.remote_captures = req.remote.clone();
     }
     project.output.canvas = req.canvas.clone();
     if let Some(img) = &req.background_image {
@@ -396,7 +394,6 @@ pub(crate) fn start(
         finished: None,
         camera_keys: Vec::new(),
         pauses: Vec::new(),
-        markers: Vec::new(),
         pending_keys: Vec::new(),
         pending_since: None,
     };
@@ -648,16 +645,6 @@ impl Control {
                 ..c
             });
         }
-        if self.req.keys_without_camera
-            && self.camera_keys.is_empty()
-            && let Some(mut k) = self.req.camera_key.clone()
-        {
-            k.t_rec_ns = 0;
-            self.camera_keys.push(k.clone());
-            self.sh
-                .rec
-                .journal(&JournalEvent::CameraKeys { keys: vec![k] });
-        }
         if want_sys {
             let file = format!("tracks/system_audio.{}", self.ext);
             let (rate, ch) = firsts.sys.unwrap_or((48_000, 2));
@@ -704,7 +691,6 @@ impl Control {
         }
 
         let start_host = platform.host_now().0;
-        self.router(RouterCmd::StartAt { start_host });
         self.sh.start_host.store(start_host, Ordering::Release);
         if let Some(d) = self.req.duration_ns {
             self.sh
@@ -773,7 +759,6 @@ impl Control {
             device: None,
             health: empty_health(),
             fragment_interval_s: self.req.tuning.fragment_interval_s,
-            take: None,
             extra: Extra::new(),
         }
     }
@@ -909,8 +894,8 @@ impl Control {
             Ctl::Pause(reply) => {
                 let r = if !self.live() {
                     Err(Error::State("the recording has ended".into()))
-                } else if let Some((at, None)) = self.pauses.last() {
-                    Ok(*at)
+                } else if self.pauses.last().is_some_and(|p| p.1.is_none()) {
+                    Ok(())
                 } else {
                     let now = self.sh.now();
                     self.sh
@@ -919,7 +904,7 @@ impl Control {
                     self.journal(JournalEvent::Pause { host_ns: now });
                     self.pauses.push((now, None));
                     self.sh.obs.on_notice(&Notice::Paused { paused: true });
-                    Ok(now)
+                    Ok(())
                 };
                 let _ = reply.send(r);
             }
@@ -938,10 +923,9 @@ impl Control {
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                         self.sink.resume_held(now);
                         self.sh.obs.on_notice(&Notice::Paused { paused: false });
-                        Ok(now)
+                        Ok(())
                     }
-                    Some((_, Some(end))) => Ok(*end),
-                    _ => Ok(now),
+                    _ => Ok(()),
                 };
                 let _ = reply.send(r);
             }
@@ -949,19 +933,6 @@ impl Control {
                 if self.live() {
                     self.on_camera_key(k, sent);
                 }
-            }
-            Ctl::Mark {
-                label,
-                source,
-                sent,
-                reply,
-            } => {
-                let r = if self.live() {
-                    Ok(self.on_mark(label, source, sent))
-                } else {
-                    Err(Error::State("the recording has ended".into()))
-                };
-                let _ = reply.send(r);
             }
             Ctl::DiskStop(free) => {
                 if self.live() {
@@ -974,31 +945,6 @@ impl Control {
             }
         }
         false
-    }
-
-    /// Places a marker at the recording time it was sent at, or at the start of the pause it
-    /// was sent in, and journals it.
-    fn on_mark(&mut self, label: Option<String>, source: Option<String>, sent_host: i64) -> Marker {
-        let at = match self.pauses.last() {
-            Some((a, None)) => (*a).min(sent_host),
-            _ => sent_host,
-        };
-        let m = Marker {
-            id: format!("m{}", self.markers.len() + 1),
-            t_rec_ns: (at - self.sh.start_host()).max(0),
-            label: label.filter(|l| !l.trim().is_empty()),
-            source_device_id: source,
-            extra: Extra::new(),
-        };
-        self.journal(JournalEvent::Mark {
-            host_ns: sent_host,
-            id: m.id.clone(),
-            t_rec_ns: m.t_rec_ns,
-            label: m.label.clone(),
-            source: m.source_device_id.clone(),
-        });
-        self.markers.push(m.clone());
-        m
     }
 
     fn on_camera_key(&mut self, mut k: CameraKey, sent_host: i64) {
@@ -1160,20 +1106,18 @@ impl Control {
         self.save();
         self.follow_app();
         if settling {
-            self.settle_with(restored_from.map(|error| Notice::SwitchFailed {
-                error,
-                restored: true,
-            }));
+            if let Some(error) = restored_from {
+                self.sh.notice(Notice::SwitchFailed {
+                    error,
+                    restored: true,
+                });
+            }
+            self.settled();
         }
     }
 
-    /// Back to recording, then `notice`, then any queued switch: an observer that hears how a
-    /// switch ended already sees the session recording again.
-    fn settle_with(&mut self, notice: Option<Notice>) {
+    fn settled(&mut self) {
         self.sh.set_state(SessionState::Recording);
-        if let Some(n) = notice {
-            self.sh.notice(n);
-        }
         if let Some((spec, via)) = self.queued.take() {
             self.request_switch(spec, via);
         }
@@ -1252,8 +1196,11 @@ impl Control {
                 error: error.clone(),
                 next: SwitchNext::KeepOld,
             });
-            let restored = self.screen.is_some();
-            self.settle_with(Some(Notice::SwitchFailed { error, restored }));
+            self.sh.notice(Notice::SwitchFailed {
+                error,
+                restored: self.screen.is_some(),
+            });
+            self.settled();
             return;
         }
         self.switch = Some(sw);
@@ -1390,10 +1337,11 @@ impl Control {
                     error: error.clone(),
                     next: SwitchNext::KeepOld,
                 });
-                self.settle_with(Some(Notice::SwitchFailed {
+                self.sh.notice(Notice::SwitchFailed {
                     error,
                     restored: true,
-                }));
+                });
+                self.settled();
             }
             Stage::First | Stage::Retry => self.restore(sw, error),
             Stage::Restore => self.lose(sw, error),
@@ -1451,10 +1399,11 @@ impl Control {
             self.stop_screen(old.stream, "old");
         }
         self.lose_active(&error);
-        self.settle_with(Some(Notice::SwitchFailed {
+        self.sh.notice(Notice::SwitchFailed {
             error,
             restored: false,
-        }));
+        });
+        self.settled();
     }
 
     fn lose_active(&mut self, reason: &str) {
@@ -1739,11 +1688,6 @@ impl Control {
         let pauses_rec: Vec<(i64, i64)> =
             pauses.iter().map(|(a, b)| (a - start, b - start)).collect();
         p.edl = sc_core::edit::edl_between_pauses(duration, &pauses_rec);
-        p.recording.markers = std::mem::take(&mut self.markers);
-        for m in &mut p.recording.markers {
-            m.t_rec_ns = m.t_rec_ns.min(duration);
-        }
-        p.recording.markers.sort_by_key(|m| m.t_rec_ns);
         let saved = self.project.save(&self.sh.dir);
         self.lock.take();
         let result = match saved {

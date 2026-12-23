@@ -79,8 +79,7 @@ impl Tray {
         let menu = Menu::with_items(app, &refs).map_err(e)?;
         let image = tray_image(include_bytes!("../icons/tray-template@2x.png"))?;
         let icon = TrayIconBuilder::with_id("main")
-            .icon(image)
-            .icon_as_template(true)
+            .icon_templated(image)
             .tooltip("simple-capture")
             .menu(&menu)
             .show_menu_on_left_click(true)
@@ -152,8 +151,11 @@ impl Tray {
             };
             match tray_image(bytes) {
                 Ok(image) => {
-                    let _ = self.icon.set_icon(Some(image));
-                    let _ = self.icon.set_icon_as_template(template);
+                    let _ = if template {
+                        self.icon.set_icon_templated(Some(image))
+                    } else {
+                        self.icon.set_icon(Some(image))
+                    };
                 }
                 Err(e) => tracing::debug!("{e}"),
             }

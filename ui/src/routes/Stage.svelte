@@ -14,40 +14,13 @@
   } from '../lib/geometry.ts';
   import { shapeAspect } from '../lib/camera.ts';
   import { LiveView } from '../lib/live.ts';
-  import { isStagePhone, isStageTake, stageHasBubble, stageSettings, type StagePhone, type StageTake } from '../lib/capture.ts';
-  import { linkApi } from '../lib/appinfo.ts';
-  import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let frame = $state({ w: 0, h: 0 });
   let native = $state(false);
   let key = $state<CameraKey | null>(null);
   let cornerCamera = $state(false);
-  let phone = $state<StagePhone | null>(null);
-  let saved: RecorderSettings | null = null;
-  /** The recording's own phone camera while one starts or records (ADR-089). */
-  let take: StageTake | null = null;
-  const shown = () => (saved ? stageSettings(saved, take) : null);
-
-  /** The bubble follows what is recorded; a phone camera (ADR-088) shows its name until the renderer says more. */
-  function follow() {
-    const st = shown();
-    if (!st) return;
-    cornerCamera = stageHasBubble(st);
-    if (!st.phone_camera || !cornerCamera) {
-      phone = null;
-      return;
-    }
-    if (phone) return;
-    const id = st.phone_camera;
-    linkApi
-      .captures()
-      .then((c) => {
-        const name = (c.devices ?? []).find((d) => d.id === id)?.name;
-        if (!phone && shown()?.phone_camera === id) phone = { name: name ?? 'iPhone', picture: false, lost: false };
-      })
-      .catch(() => undefined);
-  }
+  const corner = (st: RecorderSettings) => !!st.camera && st.source?.kind !== 'camera';
   let error = $state<string | null>(null);
   let drag: { corner: [number, number] | null; x: number; y: number; start: CameraKey } | null = null;
   let queued = false;
@@ -68,11 +41,9 @@
 
   async function load() {
     try {
-      const [st, ps] = await Promise.all([api.getSettings(), api.previewState().catch(() => null)]);
+      const st = await api.getSettings();
       key = st.camera_key;
-      saved = st;
-      take = isStageTake(ps?.take ?? null) ? (ps?.take ?? null) : null;
-      follow();
+      cornerCamera = corner(st);
     } catch (e) {
       error = errorText(e);
     }
@@ -87,22 +58,14 @@
     load();
     const off = onEvent('settings-changed', isObject, (s) => {
       const st = s as unknown as RecorderSettings;
-      saved = st;
-      follow();
+      cornerCamera = corner(st);
       if (!drag) key = st.camera_key;
-    });
-    const offPhone = onEvent('stage-phone', isStagePhone, (p) => (phone = p));
-    const offTake = onEvent('stage-take', isStageTake, (t) => {
-      take = t;
-      follow();
     });
     const onResize = () => (view = { w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => {
       stream.stop();
       off();
-      offPhone();
-      offTake();
       window.removeEventListener('resize', onResize);
     };
   });
@@ -203,7 +166,6 @@
         onpointerdown={(e) => down(e, null)}
         {onwheel}
       >
-        <PhoneBubbleLabel {phone} />
         {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
           <span
             class="handle"

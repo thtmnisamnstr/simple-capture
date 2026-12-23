@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Checks a macOS build: signatures with the hardened runtime, the exact entitlements of every
-# executable, Info.plist, LGPL-only FFmpeg helpers, an sc-companion without URL loading, the
-# license set, and for the Mac App Store edition the embedded provisioning profile and the
-# installer package. Never runs anything from the bundle. The DMG and the Mac App Store edition
-# are the same app; only the signature, the app's entitlements file and the profile differ.
+# executable, Info.plist, LGPL-only helpers, the license set, and for the Mac App Store edition
+# the embedded provisioning profile and the installer package. Never runs anything from the
+# bundle. The DMG and the Mac App Store edition are the same app; only the signature, the app's
+# entitlements file and the profile differ.
 #   scripts/mas-check.sh [--dmg] [--adhoc] PATH.app [PATH.pkg]
 #     --dmg     the Developer ID (DMG) edition: app/macos/entitlements.plist, a Developer ID
 #               signature with secure timestamps, no provisioning profile and no .pkg
@@ -16,9 +16,7 @@
 #     printed
 #   scripts/mas-check.sh --entitlements
 #     only the entitlement files (any OS): entitlements.appstore.plist is entitlements.plist plus
-#     exactly the application and team identifiers; the app has network.client and network.server
-#     (ADR-076); helpers get exactly app-sandbox + inherit; app/macos/Info.bundle.plist exports
-#     com.simplecapture.project (.sc, a package) and owns it as an Editor (ADR-077)
+#     exactly the application and team identifiers; helpers get exactly app-sandbox + inherit
 set -euo pipefail
 adhoc=0
 dmg=0
@@ -71,40 +69,6 @@ mode, *args = sys.argv[1:]
 load = lambda p: plistlib.load(open(p, "rb"))
 problems = []
 
-
-def doc_type_problems(info, what):
-    """ADR-077: a .sc folder is one document package that simple-capture owns."""
-    out = []
-    uti = "com.simplecapture.project"
-    types = [t for t in info.get("UTExportedTypeDeclarations", []) if t.get("UTTypeIdentifier") == uti]
-    if len(types) != 1:
-        return [f"{what} does not export {uti}"]
-    t = types[0]
-    if set(t.get("UTTypeConformsTo", [])) != {"com.apple.package", "public.composite-content"}:
-        out.append(f"{what} {uti} conforms to {t.get('UTTypeConformsTo')!r}, expected com.apple.package and public.composite-content")
-    if t.get("UTTypeTagSpecification", {}).get("public.filename-extension") != ["sc"]:
-        out.append(f"{what} {uti} is not the .sc extension")
-    if t.get("UTTypeDescription") != "simple-capture project":
-        out.append(f"{what} {uti} description is {t.get('UTTypeDescription')!r}")
-    docs = [d for d in info.get("CFBundleDocumentTypes", []) if uti in d.get("LSItemContentTypes", [])]
-    if len(docs) != 1:
-        out.append(f"{what} has no CFBundleDocumentTypes entry for {uti}")
-    else:
-        d = docs[0]
-        if d.get("CFBundleTypeRole") != "Editor" or d.get("LSHandlerRank") != "Owner" or d.get("LSTypeIsPackage") is not True:
-            out.append(f"{what} {uti} document type is {d!r}, expected role Editor, rank Owner, a package")
-    # ADR-078: a pairing code as a tiny file, AirDropped between your own devices.
-    pair = "com.simplecapture.pairing"
-    types = [t for t in info.get("UTExportedTypeDeclarations", []) if t.get("UTTypeIdentifier") == pair]
-    if len(types) != 1 or types[0].get("UTTypeConformsTo") != ["public.data"] or \
-            types[0].get("UTTypeTagSpecification", {}).get("public.filename-extension") != ["scpair"]:
-        out.append(f"{what} does not export {pair} (public.data, .scpair)")
-    docs = [d for d in info.get("CFBundleDocumentTypes", []) if pair in d.get("LSItemContentTypes", [])]
-    if len(docs) != 1 or docs[0].get("CFBundleTypeRole") != "Viewer" or docs[0].get("LSHandlerRank") != "Owner":
-        out.append(f"{what} has no Viewer/Owner document type for {pair}")
-    return out
-
-
 if mode == "same":
     want, got, what = load(args[0]), load(args[1]), args[2]
     for k in sorted(set(want) | set(got)):
@@ -118,11 +82,6 @@ elif mode == "entitlements":
     }
     if base.get("com.apple.security.app-sandbox") is not True:
         problems.append(f"{args[0]} does not turn on the App Sandbox")
-    # network.client: WKWebView's processes (ADR-057). network.server: the device link's listener
-    # while "Let other devices copy with this Mac" is on (ADR-076, owner-approved 2026-12-03).
-    for k in ("com.apple.security.network.client", "com.apple.security.network.server"):
-        if base.get(k) is not True:
-            problems.append(f"{args[0]} lacks {k}")
     for k, v in ids.items():
         if k in base:
             problems.append(f"{args[0]} has {k}: a Developer ID app without a profile will not launch")
@@ -150,14 +109,9 @@ elif mode == "info":
         if not version.match(str(info.get(k, ""))):
             problems.append(f"Info.plist {k} {info.get(k)!r} is not 1-3 dot-separated integers")
     for k in ("LSApplicationCategoryType", "LSMinimumSystemVersion", "NSCameraUsageDescription",
-              "NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription"):
+              "NSMicrophoneUsageDescription"):
         if not info.get(k):
             problems.append(f"Info.plist has no {k}")
-    if info.get("NSBonjourServices") != ["_simplecapture._tcp"]:
-        problems.append(f"Info.plist NSBonjourServices is {info.get('NSBonjourServices')!r}, expected ['_simplecapture._tcp']")
-    problems += doc_type_problems(info, "Info.plist")
-elif mode == "doctypes":
-    problems += doc_type_problems(load(args[0]), args[0])
 elif mode == "profile":
     prof, team, app_id, ent_path = load(args[0]), args[1], args[2], args[3]
     signers = [s.lower() for s in args[4:]]
@@ -196,9 +150,8 @@ PY
 
 plist_check entitlements "$APP_ENTS" "$STORE_ENTS" "$HELPER_ENTS" "$TEAM" "$BUNDLE_ID" || fail=1
 if [ $ents_only = 1 ]; then
-  plist_check doctypes app/macos/Info.bundle.plist || fail=1
   [ $fail = 0 ] || { echo "mas-check: FAILED" >&2; exit 1; }
-  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree; app/macos/Info.bundle.plist declares the .sc package and .scpair code"
+  echo "mas-check: $APP_ENTS, $STORE_ENTS and $HELPER_ENTS agree"
   exit 0
 fi
 
@@ -274,18 +227,14 @@ while IFS= read -r -d '' f; do
   strings -a "$f" >"$tmp/strings"
   if [ "$want_ents" = "$main_ents" ]; then
     ! grep -q '_setPreventsActivation' "$tmp/strings" || bad "$rel uses the private _setPreventsActivation:"
-  elif [ "$name" = sc-companion ]; then
-    urls=$(nm -u "$f" | grep -E 'NSURLSession|CFNetwork' | head -6 || true)
-    [ -z "$urls" ] || bad "$rel uses URL loading: $(echo "$urls" | tr '\n' ' ')"
   else
     grep -qF 'LGPL version 2.1 or later' "$tmp/strings" || bad "$rel does not report LGPL 2.1"
     hits=$(grep -oE '(^|[^L])GPL version [0-9.]+|LGPL version 3|--enable-(gpl|version3|nonfree|libx264|libx265)|x264_encoder|x264_param|x265_api|[Mm]ulticoreware|imagequant|gifski' "$tmp/strings" | sort -u | head -6 || true)
     [ -z "$hits" ] || bad "$rel has GPL, x264, x265 or gifski code: $(echo "$hits" | tr '\n' ' ')"
   fi
 done < <(find "$APP" -type f -print0)
-[ $n -ge 4 ] || bad "found $n signed executables; expected the app, sc-ffmpeg, sc-ffprobe and sc-companion"
+[ $n -ge 3 ] || bad "found $n signed executables; expected the app, sc-ffmpeg and sc-ffprobe"
 [ -f "$APP/Contents/MacOS/sc-ffmpeg" ] && [ -f "$APP/Contents/MacOS/sc-ffprobe" ] || bad "sc-ffmpeg or sc-ffprobe is missing"
-[ -f "$APP/Contents/MacOS/sc-companion" ] || bad "sc-companion is missing"
 
 copyleft=$(find "$APP" \( -iname '*gifski*' -o -iname '*x264*' -o -iname '*x265*' -o -iname '*imagequant*' \) -print)
 [ -z "$copyleft" ] || bad "GPL/AGPL components in the bundle: $copyleft"

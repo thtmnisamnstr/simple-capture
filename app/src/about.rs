@@ -83,7 +83,7 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
     let mut out = vec![Entry {
         title: "simple-capture",
         license: "MIT",
-        note: "This app. It never connects to the internet: what you record leaves this computer only when you copy or share it.",
+        note: "This app. It has no networking code: nothing you record leaves this computer.",
         files: [app_license].into_iter().filter(|p| p.is_file()).collect(),
         source: false,
     }];
@@ -258,27 +258,6 @@ impl Core {
                 let to = self.rename_recording(&dir, title)?;
                 Ok(json!({ "dir": to }))
             }
-            "library_import" => self.library_import(),
-            #[cfg(target_os = "macos")]
-            "library_import_video" => self.import_video_choose(),
-            #[cfg(target_os = "macos")]
-            "library_import_video_cancel" => self.import_video_cancel(),
-            "library_share" => {
-                let dir = self.library_dir(args)?;
-                self.share_path(&dir, args)
-            }
-            "share_file" => {
-                let path = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or("missing argument \"path\"")?;
-                let path = std::path::Path::new(path);
-                if !path.is_file() {
-                    return Err(format!("{} is not a file", path.display()));
-                }
-                self.share_path(path, args)
-            }
-            a if crate::link::ACTIONS.contains(&a) => self.link_action(a, args),
             "library_export" => {
                 let dir = self.library_dir(args)?;
                 self.editor_open(&dir)?;
@@ -289,40 +268,19 @@ impl Core {
         }
     }
 
-    pub(crate) fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
+    fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
         let name = args
             .get("name")
             .and_then(Value::as_str)
             .ok_or("missing argument \"name\"")?;
         let dir = crate::library::project_in(&self.projects_dir(), name)
             .ok_or("no such recording in the library")?;
-        // A folder whose project does not load is still listed (unreadable) and can be trashed.
-        let recording = sc_core::project::ProjectV1::load(&dir)
-            .is_ok_and(|p| p.state == sc_core::project::ProjectState::Recording);
-        if recording && self.phase().is_recording() {
+        let project = sc_core::project::ProjectV1::load(&dir).map_err(|e| e.to_string())?;
+        if project.state == sc_core::project::ProjectState::Recording && self.phase().is_recording()
+        {
             return Err("This recording is still in progress.".into());
         }
         Ok(dir)
-    }
-
-    /// "Add from folder…": the person picks a `.sc` folder, which is copied into the Library
-    /// through `.sc-incoming` and landed (`import::import_folder`). `null` when they cancel.
-    fn library_import(&self) -> Reply {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.platform.desktop().choose_folder(Box::new(move |p| {
-            let _ = tx.send(p);
-        }));
-        let Some(src) = rx
-            .recv()
-            .map_err(|_| "the folder chooser went away".to_string())?
-        else {
-            return Ok(Value::Null);
-        };
-        let root = self.projects_dir();
-        let free = self.platform.free_disk_bytes(&root).ok();
-        let dir = crate::document::import_package(&src, &root, free)?;
-        self.emit("library-changed", json!({}));
-        Ok(json!({ "dir": dir }))
     }
 
     fn diagnostics_run(self: &Arc<Self>) -> Reply {

@@ -2,8 +2,6 @@
   import { api, errorText } from '../lib/api.ts';
   import type { PermissionKind, PermissionStatus, PermissionsDto } from '../lib/types.ts';
   import Icon, { type IconName } from '../components/Icon.svelte';
-  import { hostOs } from '../lib/format.ts';
-  import { LOCAL_NETWORK_WHY } from '../lib/appinfo.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let busy = $state<PermissionKind | null>(null);
@@ -88,7 +86,6 @@
         } catch {
           /* only a convenience */
         }
-        await api.openPermissionSettings('screen');
       }
     } catch (e) {
       error = errorText(e);
@@ -113,7 +110,7 @@
     <span class="app-tile"><Icon name="lock" size={22} /></span>
     <div>
       <h1>Permissions</h1>
-      <p class="caption">macOS asks once for each. simple-capture checks without asking, and only asks when you press Allow.</p>
+      <p class="caption">Each one is optional. macOS asks for it when you press Continue, and you can change your answer later in System Settings.</p>
     </div>
   </header>
 
@@ -130,15 +127,15 @@
           <p class="caption">{row.why}</p>
           {#if row.kind === 'screen' && screenAsked && status !== 'granted'}
             <p class="caption next">
-              In System Settings → Screen Recording, switch on <strong>simple-capture</strong>. macOS then asks to quit and reopen it;
-              choose Quit &amp; Reopen.
+              To use it, switch on <strong>simple-capture</strong> in System Settings → Privacy &amp; Security → Screen &amp; System Audio
+              Recording. macOS then asks to quit and reopen the app.
             </p>
           {/if}
         </div>
         <div class="gcontrol actions">
           {#if status === 'not_determined' && !(row.kind === 'screen' && screenAsked)}
             <button class="primary" onclick={() => request(row.kind)} disabled={busy !== null}>
-              {busy === row.kind ? 'Waiting…' : 'Allow…'}
+              {busy === row.kind ? 'Waiting…' : 'Continue'}
             </button>
           {:else if status !== 'granted'}
             <button class:primary={row.kind === 'screen'} onclick={() => openSettings(row.kind)}>Open Settings…</button>
@@ -148,19 +145,14 @@
     {/each}
   </ul>
 
-  {#if hostOs() === 'macos'}
-    <p class="caption">{LOCAL_NETWORK_WHY}</p>
-  {/if}
-
   {#if error}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>{/if}
 
   <details>
     <summary>Why macOS may ask again</summary>
     <div class="more caption">
       <p>
-        This build of simple-capture is signed ad hoc, so macOS treats every update as a new app and asks for Screen Recording,
-        Camera and Microphone again. If a permission looks stuck, remove simple-capture from the list in System Settings and allow it
-        again.
+        macOS keeps your answers when simple-capture updates. A copy you build from source counts as a new app after every build, so
+        macOS asks for each permission again.
       </p>
       <p>
         On macOS 15 and later, macOS may also remind you from time to time that simple-capture can see your screen, or ask to let it

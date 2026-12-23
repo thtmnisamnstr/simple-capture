@@ -6,7 +6,6 @@ members = [
     "crates/core",
     "crates/platform",
     "crates/capture-macos",
-    "crates/av-apple",
     "crates/capture-windows",
     "crates/capture-linux",
     "crates/capture-common",
@@ -25,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -38,7 +37,6 @@ simple-capture-geometry = { path = "crates/geometry" }
 simple-capture-core = { path = "crates/core" }
 simple-capture-platform = { path = "crates/platform" }
 simple-capture-capture-macos = { path = "crates/capture-macos" }
-simple-capture-av-apple = { path = "crates/av-apple" }
 simple-capture-capture-windows = { path = "crates/capture-windows" }
 simple-capture-capture-linux = { path = "crates/capture-linux" }
 simple-capture-capture-common = { path = "crates/capture-common" }
@@ -53,8 +51,8 @@ simple-capture-export = { path = "crates/export" }
 simple-capture-player = { path = "crates/player", default-features = false }
 
 # App shell
-tauri = { version = "2.12.7", features = ["tray-icon"] }
-tauri-build = { version = "2.7.6", features = [] }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-build = { version = "2.8.1", features = [] }
 tauri-plugin-global-shortcut = "2.4.1"
 
 # macOS bindings (ADR-006)

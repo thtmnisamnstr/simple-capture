@@ -26,8 +26,7 @@ FORBIDDEN = re.compile(
 )
 PLATFORMS = re.compile(r"\b(Windows|Linux|Android|iOS)\b")
 MARKDOWN = re.compile(r"(^#|\*\*|__|^\s*[-*] |\[[^\]]+\]\()", re.MULTILINE)
-NETWORK_CLAIM = re.compile(r"\bno network(?:ing)?\b", re.IGNORECASE)
-INTERNET_PROMISE = "never connects to the internet"
+NETWORK_CLAIM = re.compile(r"\bno network(?! connections)", re.IGNORECASE)
 
 AGE_ENUMS = {"NONE", "INFREQUENT_OR_MILD", "FREQUENT_OR_INTENSE", "INFREQUENT", "FREQUENT"}
 AGE_OVERRIDES = {
@@ -64,7 +63,7 @@ def check_locale(loc: Path, problems: list[str], counts: dict[str, int]) -> None
         if MARKDOWN.search(t):
             problems.append(f"{p}: looks like Markdown")
         if NETWORK_CLAIM.search(t):
-            problems.append(f"{p}: say the app never connects to the internet")
+            problems.append(f"{p}: say the app makes no network connections")
         if file == "name.txt":
             name_words = {w.lower() for w in t.split()}
     kw = loc / "keywords.txt"
@@ -117,9 +116,7 @@ def check_json(problems: list[str], counts: dict[str, int]) -> None:
     if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", notes):
         problems.append("review.json: notes contain an email address")
     if NETWORK_CLAIM.search(notes):
-        problems.append("review.json: notes should say the app never connects to the internet, not \"no network\"")
-    if INTERNET_PROMISE not in notes:
-        problems.append(f"review.json: notes must say the app {INTERNET_PROMISE}")
+        problems.append("review.json: notes should say the app makes no network connections")
 
 
 def workspace_version() -> str:

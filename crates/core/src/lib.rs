@@ -1,8 +1,6 @@
 //! Project model, journal, session log and atomic file helpers (M1 plan §4.2).
 
 pub mod camera;
-pub mod captions;
-pub mod clocksync;
 pub mod edit;
 pub mod error;
 pub mod folder;
@@ -10,14 +8,10 @@ pub mod fsio;
 pub mod ids;
 pub mod image;
 pub mod journal;
-pub mod landing;
-pub mod library;
 pub mod project;
-pub mod remote_capture;
 pub mod sessionlog;
 pub mod sha;
 pub mod silence;
-pub mod takes;
 pub mod text;
 pub mod time;
 

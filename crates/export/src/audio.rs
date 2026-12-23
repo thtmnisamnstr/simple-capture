@@ -8,7 +8,7 @@ use sc_core::project::ProjectV1;
 use sc_helpers::wav::{WavFormat, WavWriter};
 use sc_platform::{Decoder, Error, Result};
 
-use sc_player::audio::{TimelineAudio, has_audio};
+use sc_player::audio::{TimelineAudio, audio_track_ids};
 
 use crate::recipe::{MIX_CHANNELS, MIX_RATE};
 
@@ -53,7 +53,7 @@ pub(crate) fn mix_to_wav_cancelable(
     wav: &Path,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    if !has_audio(project) {
+    if audio_track_ids(project).is_empty() {
         return Ok(false);
     }
     let mut tl = TimelineAudio::new(
