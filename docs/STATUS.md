@@ -283,7 +283,8 @@ docs/KDE_TESTING.md and docs/LINUX_DISTRIBUTION.md.
 
 **Not verified:** any physical Windows computer (a hosted one passed on 2026-12-24, see
 docs/TESTING_ON_WINDOWS_LINUX.md §8); on Linux, KDE on a real desktop (only a headless
-KWin session so far) and the Snap and Flatpak builds; the mic level meter and the countdown by
+KWin session so far), and the Snap and Flatpak on a real desktop (both passed in a headless session
+on 2026-12-24, §9 there); the mic level meter and the countdown by
 eye (driver mode turns both off); installing and running the built installers; NVENC and VA-API
 on real GPUs.
 

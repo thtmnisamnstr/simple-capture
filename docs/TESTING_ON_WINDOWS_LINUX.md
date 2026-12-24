@@ -217,3 +217,38 @@ temporary workflow (run 51632295105, code of `release/0.2` at 5efc893 plus one t
 
 Not covered: a physical computer, a GPU (NVENC and other hardware encoders), a camera, a microphone
 or system audio, more than one display, and SmartScreen's warning on the unsigned installer.
+
+## 9. Findings on a hosted Linux machine (Ubuntu 24.04, x86_64), 2026-12-24
+
+GitHub `ubuntu-24.04` runners, with a headless Sway session, PipeWire, a virtual microphone and a
+virtual speaker, but no GPU, camera or real sound device (temporary workflow, runs 51632295105 to
+51648259182).
+
+- The `.deb`, the AppImage, the Flatpak and the Snap from the `package` and `flatpak` runs each
+  open their window.
+- The debug app built from `release/0.2` at a91abd0 ran the flow of
+  `tools/linux-dev/flows/editor.txt` **inside the Flatpak's and the Snap's sandboxes**: pick the
+  screen through the portal, record 10 s with microphone and system audio, split, delete, speed,
+  mute, copy, paste, undo, text, then export MP4, GIF and WebM. Every step passed except the second
+  `stop_recording`, which is expected to say "not recording". A 1000 Hz tone fed to the microphone
+  and a 440 Hz tone played on the speaker each reached their own track, and both are in the MP4 and
+  the WebM. An earlier build passed the same flow outside a sandbox.
+
+Fixed on the way:
+- The Flatpak could not record on Ubuntu 24.04 (ADR-102). `flatpak.yml` now starts every bundle and
+  fails if it can't reach the desktop portal (`tools/linux-dev/flatpak-starts.sh`).
+- The Snap saved recordings in a Videos folder that belongs to one revision of the snap. They go to
+  the person's own Videos folder.
+- Settings changed while the recorder window was still loading were overwritten (all systems).
+
+Known limit, **AppImage:** its launcher points GStreamer at a plugin folder that does not exist, so
+the app finds no GStreamer plugins, whatever the computer has installed. The screen is recorded
+through the bundled FFmpeg helper instead, without VA-API. A camera that sends only MJPEG does not
+work there, and installing `gstreamer1.0-plugins-good`, as the message suggests, does not help. The
+other packages are not affected.
+
+The runner's `xdg-desktop-portal-wlr` 0.7.1 refuses a screen without dmabuf, so the runs used a
+patched copy. That is a limit of the runner, not of the app.
+
+Not covered: a physical computer, GNOME and KDE, a GPU encoder, a camera, global shortcuts (the Sway
+portal offers none), the tray by eye, and arm64 beyond starting the Flatpak.

@@ -25,10 +25,14 @@ Decisions taken (they were §7's questions):
 - **Not pursued:** Copr and openSUSE OBS (they refuse x264/x265), official Debian/Fedora packages
   (they would require unbundling every crate and the FFmpeg build), and a Launchpad PPA (only if
   someone asks for it).
+- **GStreamer in the AppImage:** not bundled, so the AppImage records through the FFmpeg helper and
+  can't use MJPEG-only cameras (docs/TESTING_ON_WINDOWS_LINUX.md §9). The other packages use the
+  distribution's GStreamer, or their runtime's.
 
-Not verified yet: the Snap and Flatpak on a real desktop. The PipeWire mic and system-audio
-path, the tray and the camera inside the sandboxes have only been built, not run. Run each once
-on GNOME and KDE before promoting.
+The Snap and the Flatpak recorded the screen, the microphone and system audio, and edited and
+exported, in a headless session on 2026-12-24 (docs/TESTING_ON_WINDOWS_LINUX.md §9). Not verified
+yet: a real desktop, and the tray and the camera inside the sandboxes. Run each once on GNOME and
+KDE before promoting.
 
 ## 1. Things that affect every channel
 
