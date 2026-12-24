@@ -32,6 +32,11 @@ dies is started again (five times at most); a pushed project can't name a captur
 itself or crash the helper with impossible times or sizes; a replaced link key reaches the running
 server; a recording in progress is listed without hashing it.
 
+The live e2e run found one more: quick export wrote 30 fps from a 60 fps recording (since the M5
+export, so in 0.1.1 too); it follows the recording again. Its step 3 predated ADR-039 and expected
+an app recording to be the whole display; it now checks the crop, and that a second window opened
+inside it is picked up.
+
 Known and left for later, none of them new data loss in an existing project:
 
 - A camera take whose finishing fails is deleted with its `.takes` folder instead of being kept.

@@ -85,7 +85,8 @@ impl std::fmt::Debug for ExportJob {
 }
 
 impl ExportJob {
-    /// The quick export (MP4, H.264, Balanced) at `req.size`.
+    /// The quick export (MP4, H.264, Balanced) at `req.size`, at the recording's frame rate unless
+    /// `req.fps` says otherwise.
     pub fn start(
         platform: Arc<dyn Platform>,
         req: QuickExportRequest,
@@ -98,9 +99,10 @@ impl ExportJob {
             ))
         })?;
         let mut settings = ExportSettings::for_format(Format::Mp4);
-        if let Some(f) = req.fps {
-            settings.fps = f;
-        }
+        // The plan caps this at the recording's rate.
+        settings.fps = req
+            .fps
+            .unwrap_or_else(|| settings.fps_choices().iter().copied().max().unwrap_or(60));
         let out_path = match req.out_path {
             Some(p) => p,
             None => crate::recipe::default_out_path(&req.project_dir)?,

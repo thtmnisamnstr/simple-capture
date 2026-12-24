@@ -42,6 +42,7 @@ directly on your local network, encrypted, and only after you pair them.
 ### Changed
 - Stop is offered only once a recording has started. Until then the menu says Starting… and the
   record shortcut does nothing.
+- Quick export keeps the recording's frame rate: a 60 fps recording no longer exports at 30.
 
 ### Linux
 - The last screen or window you shared is remembered: Record, the tray and the record shortcut

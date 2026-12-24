@@ -462,10 +462,14 @@ def step3(st):
     _, _, late = frames_rgb(path, 320, start=6.0, dur=0.1)
     if not st.check(early and late, "no decoded frames"):
         return
-    sec = pt_rect_in_frame(green["second_rect_pt"], DISP_PT, w, h)
-    redr = pt_rect_in_frame(RED_RECT, DISP_PT, w, h)
+    crop = rec.project["recording"]["screen"]["segments"][0]["source"]["crop_pt"]
+    x, y, sw, sh = green["second_rect_pt"]
+    sec = pt_rect_in_frame((x - crop["x"], y - crop["y"], sw, sh), (crop["w"], crop["h"]), w, h)
+    st.num("crop_pt", crop)
+    st.check([crop[k] for k in "xywh"] == green["rect_pt"],
+             f"the crop {crop} is not the app's window {green['rect_pt']}")
     m0, m1 = frac(early[0], w, h, sec, magenta), frac(late[0], w, h, sec, magenta)
-    r1 = frac(late[0], w, h, redr, red)
+    r1 = frac(late[0], w, h, (0, 0, w, h), red)
     st.num("second_window_magenta_before_after", [round(m0, 3), round(m1, 3)])
     st.num("other_app_red_fraction", round(r1, 3))
     st.check(m1 > 0.8, f"second window not in the recording after USR2 ({m1:.2f})")
