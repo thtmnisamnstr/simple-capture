@@ -34,6 +34,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Zoom in on part of the screen for a while: add a zoom at the playhead (Z), drag the picture to
   choose what it shows, or press Zoom to Clicks to follow the clicks in the recording. "Zoom to the
   clicks" in the recorder does that for every new recording (macOS and Windows).
+- Point things out with arrows, boxes and highlights: press D and drag on the preview. They stay on
+  what they mark through cuts and zooms.
 - Space, round corners and a shadow around the screen, over the background you chose. Set them for
   one recording under Frame, or for new ones in the recorder.
 - Markers show as flags on the ruler; `;` and `'` jump between them.

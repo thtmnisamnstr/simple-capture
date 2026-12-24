@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri, viaMock } from './api.ts';
-import type { Background, CameraKey, FrameStyle, PointF } from './types.ts';
+import type { Background, CameraKey, FrameStyle, PointF, Rgba } from './types.ts';
 import type { StagePhone } from './capture.ts';
 
 export const NS = 1_000_000_000;
@@ -45,6 +45,7 @@ export interface Doc {
   text: TextItem[];
   redactions?: Redaction[];
   zooms?: Zoom[];
+  annotations?: Annotation[];
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
@@ -134,6 +135,8 @@ export type EditOp =
   | { op: 'delete_redactions'; ids: string[] }
   | { op: 'upsert_zoom'; item: Zoom }
   | { op: 'delete_zooms'; ids: string[] }
+  | { op: 'upsert_annotation'; item: Annotation }
+  | { op: 'delete_annotations'; ids: string[] }
   | { op: 'add_camera_take'; track_id: string; at_tl_ns: number; src_in_rec_ns: number; src_out_rec_ns: number; key?: CameraKey | null };
 
 export type RedactStyle = 'pixelate' | 'black';
@@ -195,6 +198,72 @@ export function zoomRows(clips: Clip[], zooms: Zoom[]): { zoom: Zoom; label: str
   return zooms.map((zoom) => ({ zoom, label: zoomLabel(zoom), at: firstSpan(clips, zoom)?.[0] ?? null }));
 }
 
+export type DrawKind = 'arrow' | 'box' | 'highlight';
+export interface Annotation {
+  id: string;
+  start_rec_ns: number;
+  end_rec_ns: number;
+  kind: DrawKind | (string & {});
+  from_norm: PointF;
+  to_norm: PointF;
+  color: Rgba;
+  width_1080: number;
+}
+/** Which corners a drag moves: `from_to` takes x of `from_norm` and y of `to_norm`. */
+export type DrawPart = 'all' | 'from' | 'to' | 'from_to' | 'to_from';
+
+export const DRAW_KINDS = [
+  { kind: 'arrow', label: 'Arrow', icon: 'arrow', title: 'Point at something' },
+  { kind: 'box', label: 'Box', icon: 'box', title: 'Draw a box around something' },
+  { kind: 'highlight', label: 'Highlight', icon: 'highlight', title: 'Tint something like a marker pen' },
+] as const;
+
+export const DRAW_COLORS = [
+  { name: 'Red', hex: '#ff3b30' },
+  { name: 'Orange', hex: '#ff9500' },
+  { name: 'Yellow', hex: '#ffd60a' },
+  { name: 'Green', hex: '#34c759' },
+  { name: 'Blue', hex: '#0a84ff' },
+  { name: 'White', hex: '#ffffff' },
+  { name: 'Black', hex: '#000000' },
+] as const;
+
+export const DRAW_WIDTH = 8;
+const DRAW_MIN = 0.01;
+const unit = (v: number) => Math.min(Math.max(v, 0), 1);
+
+export function drawnShape(kind: DrawKind, a: PointF, b: PointF): { from_norm: PointF; to_norm: PointF } | null {
+  const from = { x: unit(a.x), y: unit(a.y) };
+  const to = { x: unit(b.x), y: unit(b.y) };
+  const [w, h] = [Math.abs(from.x - to.x), Math.abs(from.y - to.y)];
+  const small = kind === 'arrow' ? Math.max(w, h) < DRAW_MIN * 2 : Math.min(w, h) < DRAW_MIN;
+  return small ? null : { from_norm: from, to_norm: to };
+}
+
+/** `a` moved by `dx, dy` (fractions of the picture) or, with a part, reshaped from there. */
+export function reshape(a: Annotation, dx: number, dy: number, part: DrawPart): Annotation {
+  const [f, t] = [a.from_norm, a.to_norm];
+  if (part === 'all') {
+    const by = (p: number, q: number, d: number) => Math.min(Math.max(d, -Math.min(p, q)), 1 - Math.max(p, q));
+    const [mx, my] = [by(f.x, t.x, dx), by(f.y, t.y, dy)];
+    return { ...a, from_norm: { x: f.x + mx, y: f.y + my }, to_norm: { x: t.x + mx, y: t.y + my } };
+  }
+  const from = { ...f };
+  const to = { ...t };
+  (part === 'from' || part === 'from_to' ? from : to).x = unit((part === 'from' || part === 'from_to' ? f : t).x + dx);
+  (part === 'from' || part === 'to_from' ? from : to).y = unit((part === 'from' || part === 'to_from' ? f : t).y + dy);
+  const kind = a.kind as DrawKind;
+  return drawnShape(kind, from, to) ? { ...a, from_norm: from, to_norm: to } : a;
+}
+
+export const drawLabel = (kind: Annotation['kind']): string => DRAW_KINDS.find((k) => k.kind === kind)?.label ?? 'Drawing';
+
+export function drawRows(clips: Clip[], items: Annotation[]): { item: Annotation; label: string; at: number | null }[] {
+  return [...items]
+    .sort((a, b) => a.start_rec_ns - b.start_rec_ns)
+    .map((item) => ({ item, label: drawLabel(item.kind), at: firstSpan(clips, item)?.[0] ?? null }));
+}
+
 export const FRAME_MAX = { padding_1080: 270, radius_1080: 120, shadow: 1 } as const;
 
 export function frameWith(frame: FrameStyle | null | undefined, patch: Partial<FrameStyle>): FrameStyle | null {
@@ -206,14 +275,17 @@ export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0
 
 export const BLUR_MIN_SIDE = 0.02;
 
+export function newSpan(rec: number, clipEnd: number): { start_rec_ns: number; end_rec_ns: number } {
+  const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
+  return { start_rec_ns: start, end_rec_ns: Math.round(Math.min(clipEnd, start + 3 * NS)) };
+}
+
 /** A new blur box over the recording at `rec`, three seconds long or to the end of the clip
  *  `clipEnd`, covering `rect` (the middle of the picture by default). */
 export function newRedaction(id: string, rec: number, clipEnd: number, rect: Redaction['rect_norm'] = BLUR_DEFAULT_RECT): Redaction {
-  const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
   return {
     id,
-    start_rec_ns: start,
-    end_rec_ns: Math.round(Math.min(clipEnd, start + 3_000_000_000)),
+    ...newSpan(rec, clipEnd),
     rect_norm: { ...rect },
     style: 'pixelate',
   };

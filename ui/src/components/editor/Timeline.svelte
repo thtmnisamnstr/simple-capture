@@ -883,6 +883,9 @@
   .titem.item {
     background: color-mix(in srgb, var(--label-2) 55%, transparent);
   }
+  .titem.draw {
+    background: #b3541e;
+  }
   .titem.zoom {
     background: #8a4fb5;
   }

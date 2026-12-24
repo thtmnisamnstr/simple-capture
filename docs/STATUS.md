@@ -61,7 +61,7 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   AC1 to AC5.
 - [x] Zooms, by hand or from the recording's clicks, and space, round corners and a shadow around the
   screen (ADR-099). By hand: MANUAL_TEST ZF1 to ZF9.
-- [ ] Annotations: arrows, boxes and highlights.
+- [x] Arrows, boxes and highlights that stay on what they mark (ADR-100). By hand: MANUAL_TEST DR1 to DR7.
 - [ ] iCloud transfer, both ways, for the App Store and the direct-download Mac app (D9.1 as changed by
   the owner on 2026-12-23), built against a stand-in folder until 0.1.1 has shipped.
 

@@ -1100,6 +1100,13 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => z.id !== op.item!.id), op.item as Zoom].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
     }
     if (op.op === 'delete_zooms') zoomed.zooms = (zoomed.zooms ?? []).filter((z) => !op.ids?.includes(z.id));
+    const drawn = mockDoc as { annotations?: { id: string }[] };
+    if (op.op === 'upsert_annotation' && op.item) {
+      const i = (drawn.annotations ??= []).findIndex((x) => x.id === op.item!.id);
+      if (i >= 0) drawn.annotations[i] = op.item;
+      else drawn.annotations.push(op.item);
+    }
+    if (op.op === 'delete_annotations') drawn.annotations = (drawn.annotations ?? []).filter((x) => !op.ids?.includes(x.id));
     if (op.op === 'set_canvas') (mockDoc as { output: { canvas: unknown } }).output.canvas = (op as unknown as { canvas: unknown }).canvas;
     mockRevision += 1;
     return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };

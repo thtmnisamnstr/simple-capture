@@ -1,6 +1,7 @@
 use super::*;
-use crate::project::{CameraOverlay, Clip, Edl, ProjectV1};
+use crate::project::{CameraOverlay, Clip, Edl, ProjectV1, Rgba};
 use crate::time::ClockKind;
+use sc_geometry::PointF;
 
 const S: i64 = 1_000_000_000;
 
@@ -1140,4 +1141,42 @@ fn speed_is_applied_and_copies_show_each_marker() {
             ("m1".to_string(), 6 * S),
         ]
     );
+}
+
+#[test]
+fn annotations_are_checked_replaced_and_kept_through_cuts() {
+    let mark = |from: (f64, f64), to: (f64, f64), kind: AnnotationKind| Annotation {
+        id: "a".into(),
+        start_rec_ns: 6 * S,
+        end_rec_ns: 80 * S,
+        kind,
+        from_norm: PointF {
+            x: from.0,
+            y: from.1,
+        },
+        to_norm: PointF { x: to.0, y: to.1 },
+        color: Rgba([1.0, 0.0, 0.0, 1.0]),
+        width_1080: 900.0,
+        extra: Extra::new(),
+    };
+    let add = |d: &Doc, item| apply(d, &EditOp::UpsertAnnotation { item }, &LIM);
+    let d = doc(vec![clip(0, 10 * S)]);
+    let d = add(&d, mark((0.5, 0.5), (1.4, 0.5), AnnotationKind::Arrow)).expect("a flat arrow");
+    let a = &d.annotations[0];
+    assert_eq!((a.to_norm.x, a.width_1080), (1.0, 60.0));
+    assert_eq!(a.end_rec_ns, LIM.rec_len_ns);
+    assert!(add(&d, mark((0.5, 0.5), (0.9, 0.5), AnnotationKind::Box)).is_err());
+    assert!(add(&d, mark((0.5, 0.5), (0.5, 0.5), AnnotationKind::Arrow)).is_err());
+    assert!(add(&d, mark((f64::NAN, 0.5), (0.5, 0.5), AnnotationKind::Arrow)).is_err());
+    let d = add(&d, mark((0.9, 0.9), (0.1, 0.1), AnnotationKind::Box)).expect("replaces it");
+    assert_eq!(d.annotations.len(), 1);
+    let cut = EditOp::DeleteRange {
+        a_tl_ns: S,
+        b_tl_ns: 3 * S,
+    };
+    let e = apply(&d, &cut, &LIM).expect("cut");
+    assert_eq!(e.annotations, d.annotations);
+    let ids = vec!["a".into()];
+    let gone = apply(&e, &EditOp::DeleteAnnotations { ids }, &LIM).expect("delete");
+    assert!(gone.annotations.is_empty());
 }

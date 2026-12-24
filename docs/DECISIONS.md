@@ -4611,3 +4611,29 @@ they are not a substitute for an M1 run.
   for recordings made before).
 - **Consequences:** on Linux there is no pointer log, so zooms are placed by hand. Recordings made
   on an iPhone or iPad, and imported videos, have none either.
+
+## ADR-100: Arrows, boxes and highlights on the screen picture
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Takes "drawing/annotations" off the
+  SPEC's out-of-scope list. Extends ADR-092 (lanes in recording time) and ADR-099 (zooms).
+- **Context:** In a walkthrough people want to point at a button, box a field or mark a line of
+  text. Text overlays cannot do that, and they do not follow the screen through a zoom.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib annotations`; `cargo test --locked
+  -p simple-capture-text --lib shape`; `cargo test --locked -p simple-capture-export --test
+  export_zoom` (a box shows for its time, and moves and grows with a zoom); `ui/tests/editor.test.ts`.
+- **Decision:**
+  - `ProjectV1.annotations` holds shapes with two points in fractions of the screen picture, a color,
+    a line width in 1080ths of the output's short side, and a stretch of recording time. Cuts, moves
+    and speed changes carry them along, as they do blur boxes and zooms.
+  - They follow a zoom, and their lines grow with it. They are cut off at the edge of the screen
+    picture, and drawn under the text. Later ones are drawn on top.
+  - Skia draws each shape into an image the size of the shape, which the renderer places like text,
+    so the GPU and the CPU renderer give the same picture. A shape that has not moved is not drawn
+    again.
+  - A shape fades in and out over 0.15 s. There is no other animation.
+  - The field is additive and left out when unused. An older version keeps it when it saves, and
+    shows the recording without the shapes. A kind this version does not know is kept and not drawn.
+- **Alternatives:** shapes as text items (they are placed on the canvas in timeline time, so a cut or
+  a zoom would leave them behind); drawing in the shader (a second drawing path for the CPU renderer
+  and for every new shape); freehand drawing (hard to edit afterwards; can be added as a kind).
+- **Consequences:** shapes show only while the screen picture does, not over a full-frame camera.

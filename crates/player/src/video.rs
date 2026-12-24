@@ -2,6 +2,7 @@
 //! at any timeline time, ready for the compositor. The editor preview, thumbnails and every
 //! export use this, so they show the same thing.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use sc_core::camera::{CameraPlacement, camera_at};
 use sc_core::edit::{Doc, locate_in, starts};
 use sc_core::image::RgbaImage;
 use sc_core::pointer::{Press, fraction, presses, section_rect};
-use sc_core::project::{Fit, FrameStyle, ProjectV1};
+use sc_core::project::{Annotation, Fit, FrameStyle, ProjectV1};
 use sc_core::zoom::view_at;
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
 use sc_geometry::{
@@ -17,6 +18,7 @@ use sc_geometry::{
 };
 use sc_platform::{Decoder, Error, FrameBuffer, Result};
 use sc_render::{FrameJob, Redact, ScreenLayer, ScreenStyle, TextLayer};
+use sc_text::shape::{Shape, rasterize_shape};
 use sc_text::{BackgroundCache, TextEngine, TextFrame};
 
 pub struct TimelineVideo {
@@ -40,6 +42,8 @@ pub struct TimelineVideo {
     /// Drawn in place of the recording's own camera while its track is not in the project yet
     /// (a phone's camera before the merge, ADR-088). The editor sets it; exports never do.
     stand_in: Option<FrameBuffer>,
+    /// The last frame's annotations, so one that has not moved is not drawn again.
+    marks: std::collections::HashMap<u64, Arc<RgbaImage>>,
 }
 
 /// How long a click's ring shows after the press.
@@ -65,11 +69,21 @@ pub struct Composed {
     /// `camera` is the stand-in set with [`TimelineVideo::set_camera_stand_in`] (ADR-088).
     pub camera_stand_in: bool,
     pub text: Vec<TextFrame>,
+    pub marks: Vec<Mark>,
     pub redact: Vec<Redact>,
     /// Where `screen` is drawn; `None` when there is nothing to draw.
     pub placed: Option<Placed>,
     pub clicks: Vec<ClickMark>,
     canvas_short: u32,
+}
+
+/// An annotation drawn for one frame, at `at` on the canvas.
+#[derive(Debug, Clone)]
+pub struct Mark {
+    pub image: Arc<RgbaImage>,
+    pub key: u64,
+    pub at: (i32, i32),
+    pub opacity: f32,
 }
 
 impl TimelineVideo {
@@ -119,6 +133,7 @@ impl TimelineVideo {
                 .filter_map(|s| Some((s.id.clone(), section_rect(s)?)))
                 .collect(),
             stand_in: None,
+            marks: std::collections::HashMap::new(),
         })
     }
 
@@ -231,6 +246,7 @@ impl TimelineVideo {
             (Some(f), Some(p)) => self.click_marks(rec, &f.segment_id, p),
             _ => Vec::new(),
         };
+        let marks = on_screen.map_or_else(Vec::new, |p| self.marks_at(rec, &p, canvas));
         let redact = on_screen.map_or_else(Vec::new, |p| {
             recrop(&redactions_at(&self.doc, rec), p.content, p.src)
         });
@@ -242,6 +258,7 @@ impl TimelineVideo {
             camera,
             camera_stand_in,
             text,
+            marks,
             redact,
             placed,
             clicks,
@@ -282,6 +299,41 @@ impl TimelineVideo {
                 })
             })
             .collect()
+    }
+
+    fn marks_at(&mut self, rec: i64, placed: &Placed, canvas: SizePx) -> Vec<Mark> {
+        let mut drawn = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for a in &self.doc.annotations {
+            if rec < a.start_rec_ns || a.end_rec_ns <= rec {
+                continue;
+            }
+            let shape = placed.shape(a, canvas);
+            let Some(area) = shape.area(placed.dst) else {
+                continue;
+            };
+            let key = mark_key(&shape, area);
+            let image = match self.marks.get(&key) {
+                Some(i) => i.clone(),
+                None => match rasterize_shape(&shape, area) {
+                    Ok(i) => Arc::new(i),
+                    Err(e) => {
+                        tracing::warn!("sc_player: annotation: {e}");
+                        continue;
+                    }
+                },
+            };
+            drawn.insert(key, image.clone());
+            let edge = (rec - a.start_rec_ns).min(a.end_rec_ns - rec);
+            out.push(Mark {
+                image,
+                key,
+                at: (area.x, area.y),
+                opacity: ((edge + 1) as f32 / MARK_FADE_NS as f32).min(1.0),
+            });
+        }
+        self.marks = drawn;
+        out
     }
 
     fn text_at(&mut self, tl: i64, canvas: SizePx) -> Vec<TextFrame> {
@@ -334,6 +386,19 @@ pub fn main_camera_track(project: &ProjectV1, doc: &Doc) -> Option<String> {
         .iter()
         .find(|o| !is_take(&o.track_id))
         .map(|o| o.track_id.clone())
+}
+
+const MARK_FADE_NS: i64 = 150_000_000;
+
+fn mark_key(s: &Shape, area: RectPx) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.kind.hash(&mut h);
+    let place = [s.from.x, s.from.y, s.to.x, s.to.y, s.width];
+    for v in place.iter().chain(&s.color.0) {
+        v.to_bits().hash(&mut h);
+    }
+    (area.x, area.y, area.w, area.h).hash(&mut h);
+    h.finish()
 }
 
 const RING_PX: u32 = 128;
@@ -504,6 +569,24 @@ impl Placed {
         }
     }
 
+    /// Where `a` is on the canvas, its line growing with a zoom like the picture under it.
+    fn shape(&self, a: &Annotation, canvas: SizePx) -> Shape {
+        let r = self.whole();
+        let at = |p: PointF| PointF {
+            x: r.x + p.x * r.w,
+            y: r.y + p.y * r.h,
+        };
+        let short = f64::from(canvas.w.min(canvas.h));
+        let zoom = 1.0 / self.style.view.map_or(1.0, |v| v[2]);
+        Shape {
+            kind: a.kind.clone(),
+            from: at(a.from_norm),
+            to: at(a.to_norm),
+            width: a.width_1080 * short / 1080.0 * zoom,
+            color: a.color,
+        }
+    }
+
     /// `at` (fractions of the whole picture) on the canvas; `None` where it is not shown.
     pub fn point(&self, at: PointF) -> Option<PointF> {
         let r = self.whole();
@@ -578,19 +661,23 @@ pub fn redactions_at(doc: &Doc, rec: i64) -> Vec<Redact> {
 }
 
 impl Composed {
-    /// The text, then any click rings on top.
+    /// The annotations, then the text, then any click rings on top.
     pub fn text_layers(&self) -> Vec<TextLayer<'_>> {
-        let mut layers: Vec<TextLayer<'_>> = self
-            .text
-            .iter()
-            .map(|t| TextLayer {
-                image: &t.image,
-                key: t.key,
-                to_canvas: t.to_canvas,
-                opacity: t.opacity,
-                clip: None,
-            })
-            .collect();
+        let marks = self.marks.iter().map(|m| TextLayer {
+            image: &m.image,
+            key: m.key,
+            to_canvas: [1.0, 0.0, 0.0, 1.0, m.at.0 as f32, m.at.1 as f32],
+            opacity: m.opacity,
+            clip: None,
+        });
+        let text = self.text.iter().map(|t| TextLayer {
+            image: &t.image,
+            key: t.key,
+            to_canvas: t.to_canvas,
+            opacity: t.opacity,
+            clip: None,
+        });
+        let mut layers: Vec<TextLayer<'_>> = marks.chain(text).collect();
         if !self.clicks.is_empty() {
             let canvas = self.canvas_short;
             let ring = ring_image();
@@ -602,7 +689,7 @@ impl Composed {
                     key: RING_KEY,
                     to_canvas: [s, 0.0, 0.0, s, c.x - d / 2.0, c.y - d / 2.0],
                     opacity: (1.0 - c.age).clamp(0.0, 1.0),
-                    clip: None,
+                    clip: self.placed.map(|p| p.dst),
                 });
             }
         }

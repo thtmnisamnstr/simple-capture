@@ -7,12 +7,16 @@
     NS,
     blurLabel,
     dragRect,
+    drawLabel,
+    drawnShape,
+    DRAW_WIDTH,
     drawnRect,
     editor,
     formatTime,
     keyAt,
     locate,
     newRedaction,
+    newSpan,
     newZoom,
     panZoom,
     zoomAt,
@@ -27,6 +31,8 @@
     type TimelineMarker,
     type Redaction,
     type Zoom,
+    type Annotation,
+    type DrawKind,
     type Doc,
     type DocUpdate,
     type EditOp,
@@ -41,6 +47,7 @@
   import type { CameraKey, ExportProgressDto, ExportStateDto } from '../lib/types.ts';
   import Icon from '../components/Icon.svelte';
   import Timeline, { type ItemLane, type Thumbs } from '../components/editor/Timeline.svelte';
+  import DrawOverlay from '../components/editor/DrawOverlay.svelte';
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
@@ -62,7 +69,8 @@
     type TextItemFull,
     type TextStyle,
   } from '../lib/text.ts';
-  import type { Rgba } from '../lib/types.ts';
+  import { hexToRgba } from '../lib/backgrounds.ts';
+  import type { PointF, Rgba } from '../lib/types.ts';
 
   let st = $state<EditorState | null>(null);
   let doc = $state<Doc | null>(null);
@@ -85,7 +93,7 @@
   let pxPerSec = $state(40);
   let fitted = false;
   const initial = hashParams(window.location.hash);
-  let tab = $state<'clip' | 'text' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
+  let tab = $state<'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
   let selectedText = $state<string | null>(initial.get('text'));
   let fonts = $state<FontInfo[]>([]);
   let systemFonts = $state<string[]>([]);
@@ -119,8 +127,10 @@
   let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
-  let selectedItem = $state<{ kind: 'blur' | 'zoom'; id: string } | null>(null);
+  type ItemKind = 'blur' | 'zoom' | 'draw';
+  let selectedItem = $state<{ kind: ItemKind; id: string } | null>(null);
   const selectedBlur = $derived(selectedItem?.kind === 'blur' ? selectedItem.id : null);
+  const selectedDraw = $derived(selectedItem?.kind === 'draw' ? selectedItem.id : null);
   const selectedZoom = $derived(selectedItem?.kind === 'zoom' ? selectedItem.id : null);
   /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
   let drawingBlur = $state(false);
@@ -717,6 +727,7 @@
     delete: () => {
       if (selectedBlur && !selected.length && !range) deleteBlur();
       else if (selectedZoom && !selected.length && !range) deleteZoom();
+      else if (selectedDraw && !selected.length && !range) deleteDraw();
       else if (selectedText && !selected.length && !range) deleteText();
       else void deleteSelection();
     },
@@ -729,10 +740,12 @@
       selectedItem = null;
       editingText = null;
       armDraw(false);
+      armShape(null);
     },
     add_text: () => addText(),
     add_blur: () => addBlur(),
     add_zoom: () => addZoom(),
+    draw: () => armShape(drawing ? null : lastShape),
     zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
     zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
     snapping: () => toggleSnapping(),
@@ -806,7 +819,11 @@
 
   const zooms = $derived(doc?.zooms ?? []);
   const zoomSel = $derived(zooms.find((z) => z.id === selectedZoom) ?? null);
+  const drawings = $derived(doc?.annotations ?? []);
+  const drawSel = $derived(drawings.find((a) => a.id === selectedDraw) ?? null);
+  const shownDrawings = $derived(drawings.filter((a) => a.start_rec_ns <= recNs && recNs < a.end_rec_ns));
   const lanes = $derived<ItemLane[]>([
+    { kind: 'draw', name: 'Draw', items: drawings.map((a) => ({ ...a, label: drawLabel(a.kind) })) },
     { kind: 'zoom', name: 'Zoom', items: zooms.map((z) => ({ ...z, label: zoomLabel(z) })) },
     { kind: 'blur', name: 'Blur', items: blurs.map((b) => ({ ...b, label: blurLabel(b.style) })) },
   ]);
@@ -817,11 +834,13 @@
     const at = { start_rec_ns: span[0], end_rec_ns: span[1] };
     const b = blurs.find((x) => x.id === id);
     const z = zooms.find((x) => x.id === id);
+    const a = drawings.find((x) => x.id === id);
+    if (kind === 'draw' && a) void edit({ op: 'upsert_annotation', item: { ...a, ...at } });
     if (kind === 'blur' && b) void edit({ op: 'upsert_redaction', item: { ...b, ...at } });
     if (kind === 'zoom' && z) void edit({ op: 'upsert_zoom', item: { ...z, ...at, auto: false } });
   }
 
-  function selectItem(kind: 'blur' | 'zoom', id: string | null) {
+  function selectItem(kind: ItemKind, id: string | null) {
     if (id === null) {
       selectedItem = null;
       return;
@@ -831,7 +850,7 @@
     selectedText = null;
     editingText = null;
     selected = [];
-    const b = [...blurs, ...zooms].find((x) => x.id === id);
+    const b = [...blurs, ...zooms, ...drawings].find((x) => x.id === id);
     const first = b ? onTimeline(clips, b)[0] : undefined;
     if (b && first && (recNs < b.start_rec_ns || recNs >= b.end_rec_ns)) seek(first[0] + Math.min(500_000_000, (first[1] - first[0]) / 2), true);
   }
@@ -919,7 +938,48 @@
     void steps.seal();
   }
 
+  let drawing = $state<DrawKind | null>(null);
+  let lastShape: DrawKind = 'arrow';
+  const drawStyle: Record<DrawKind, { color: Rgba; width_1080: number }> = {
+    arrow: { color: hexToRgba('#ff3b30'), width_1080: DRAW_WIDTH },
+    box: { color: hexToRgba('#ff3b30'), width_1080: DRAW_WIDTH },
+    highlight: { color: hexToRgba('#ffd60a'), width_1080: DRAW_WIDTH },
+  };
+
+  function armShape(kind: DrawKind | null) {
+    drawing = kind;
+    if (!kind) return;
+    lastShape = kind;
+    armDraw(false);
+    selectedItem = null;
+    tab = 'draw';
+    if (playing) void editor.pause();
+  }
+
+  function addDrawing(kind: DrawKind, from: PointF, to: PointF) {
+    const shape = drawnShape(kind, from, to);
+    const at = locate(clips, st0, Math.min(Math.max(0, playhead), duration - 1));
+    if (!shape || !at) return;
+    drawing = null;
+    const id = crypto.randomUUID();
+    const item = { id, ...newSpan(at.rec_ns, clips[at.index].src_out_rec_ns), kind, ...shape, ...$state.snapshot(drawStyle[kind]) };
+    void edit({ op: 'upsert_annotation', item });
+    selectItem('draw', id);
+  }
+
+  function changeDrawing(item: Annotation, coalesce?: string) {
+    if (item.kind in drawStyle) drawStyle[item.kind as DrawKind] = { color: item.color, width_1080: item.width_1080 };
+    void edit({ op: 'upsert_annotation', item }, coalesce && `${coalesce}-${item.id}`);
+  }
+
+  function deleteDraw() {
+    if (!selectedDraw) return;
+    void edit({ op: 'delete_annotations', ids: [selectedDraw] });
+    selectedItem = null;
+  }
+
   function armDraw(on: boolean) {
+    if (on) drawing = null;
     drawingBlur = on;
     drawDrag = null;
     if (on && playing) void editor.pause();
@@ -1202,6 +1262,22 @@
             </div>
           {/each}
         {/if}
+        {#if frame?.screen && !playing && previewEl && (drawing || shownDrawings.length)}
+          {@const origin = previewEl.getBoundingClientRect()}
+          <div class="drawings" style:left="{frame.rect.x - origin.left + frame.screen.x}px" style:top="{frame.rect.y - origin.top + frame.screen.y}px">
+            <DrawOverlay
+              items={shownDrawings}
+              selected={selectedDraw}
+              {drawing}
+              w={frame.screen.w}
+              h={frame.screen.h}
+              onselect={(id) => selectItem('draw', id)}
+              onchange={changeDrawing}
+              onseal={() => void steps.seal()}
+              ondrawn={addDrawing}
+            />
+          </div>
+        {/if}
         {#if drawingBlur && frame?.screen && !playing && previewEl}
           {@const origin = previewEl.getBoundingClientRect()}
           {@const sc = frame.screen}
@@ -1309,6 +1385,12 @@
           onselectzoom={(id) => selectItem('zoom', id)}
           onzoom={changeZoom}
           ondeletezoom={deleteZoom}
+          annotation={drawSel}
+          {drawing}
+          ondraw={armShape}
+          onselectdraw={(id) => selectItem('draw', id)}
+          onannotation={changeDrawing}
+          ondeletedraw={deleteDraw}
           onedit={(op, c) => void edit(op, c)}
           onsplit={split}
           onduplicate={duplicate}
@@ -1353,6 +1435,7 @@
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title={`Copy (${kbd('⌘C')})`}>Copy</button>
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title={`Paste at playhead (${kbd('⌘V')})`}>Paste</button>
       <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
+      <button class="plain" aria-pressed={drawing !== null} class:on={drawing !== null} onclick={() => armShape(drawing ? null : lastShape)} disabled={!doc} title="Draw an arrow, a box or a highlight on the screen (D)"><Icon name="arrow" size={14} /> Draw</button>
       <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
       <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
@@ -1396,7 +1479,7 @@
           marks={silencePanel ? silenceMarks : []}
           {lanes}
           selectedItem={selectedItem?.id ?? null}
-          onselectitem={(kind, id) => selectItem(kind as 'blur' | 'zoom', id)}
+          onselectitem={(kind, id) => selectItem(kind as ItemKind, id)}
           onitemmove={moveItem}
           {thumbs}
           {cameraThumbs}
@@ -1544,7 +1627,7 @@
   }
   .middle {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) 340px;
     min-height: 0;
     min-width: 0;
   }
@@ -1578,6 +1661,9 @@
   }
   .pan:active {
     cursor: grabbing;
+  }
+  .drawings {
+    position: absolute;
   }
   .drawarea {
     position: absolute;

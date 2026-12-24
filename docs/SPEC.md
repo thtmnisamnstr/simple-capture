@@ -142,6 +142,7 @@ Opens automatically after recording. It must stay light and fast.
   - Per-clip speed (0.5×, 1×, 1.5×, 2×, 4×, pitch preserved) and mute.
   - Camera overlay adjustments (same controls as the bubble; edit or clear recorded keyframes) and per-track volume and mute.
   - Zooms (added 2026-12-23, ADR-099): a stretch of the timeline can show part of the screen larger, placed by hand or made from the recording's clicks, one recording at a time or for every new one.
+  - Arrows, boxes and highlights on the screen picture, each for a stretch of the timeline; they stay on what they mark through cuts and zooms (added 2026-12-23, ADR-100).
   - Space, rounded corners and a shadow around the screen picture, over the chosen background (added 2026-12-23, ADR-099).
   - Short automatic audio fades at every cut so there are no clicks (Cap does the same in crates/editor join_fade.rs).
 - Autosaves. Any recording can be reopened from the Library and edited further.
@@ -327,4 +328,4 @@ At each ★, stop, summarize, tell me what to test, and wait for my OK.
 - Ask before adding dependencies, changing the architecture or stack, or dropping a requirement. Log decisions in docs/DECISIONS.md and keep docs/STATUS.md current.
 - Have working software at every milestone, macOS first. Windows/Linux work must never block macOS milestones, but those platforms must keep compiling and passing tests.
 - Check assumptions with tiny spikes and update the spec rather than guessing.
-- Out of scope for v1: cloud or share links, AI beyond on-device captions, drawing/annotations, transitions or an effects library, layering anything beyond screen + camera + text, live streaming, captions on Windows and Linux. (App Store and notarized distribution were here until the owner decided on 2026-11-24 to ship both; see Platform notes and DECISIONS ADR-057.)
+- Out of scope for v1: cloud or share links, AI beyond on-device captions, freehand drawing, transitions or an effects library, layering anything beyond screen + camera + text, live streaming, captions on Windows and Linux. (App Store and notarized distribution were here until the owner decided on 2026-11-24 to ship both; see Platform notes and DECISIONS ADR-057.)

@@ -10,6 +10,7 @@ pub mod anim;
 pub mod engine;
 pub mod fonts;
 pub mod item;
+pub mod shape;
 
 pub use background::{BackgroundCache, rasterize_background};
 pub use build::{BuildInfo, build_info};

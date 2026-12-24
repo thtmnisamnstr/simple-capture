@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, NS, frameWith, newZoom, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -172,4 +172,18 @@ test('zooms: added between their neighbours, kept inside the picture and panned 
 test('a frame with nothing to show is no frame', () => {
   assert.deepEqual(frameWith(null, { padding_1080: 60 }), { padding_1080: 60, radius_1080: 0, shadow: 0 });
   assert.equal(frameWith({ padding_1080: 60, radius_1080: 0, shadow: 0 }, { padding_1080: 0 }), null);
+});
+
+test('drawings: a click draws nothing, and moving or reshaping stays on the picture', () => {
+  assert.equal(drawnShape('arrow', { x: 0.5, y: 0.5 }, { x: 0.505, y: 0.5 }), null);
+  assert.equal(drawnShape('box', { x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }), null, 'a flat box');
+  const flat = drawnShape('arrow', { x: 0.1, y: 0.5 }, { x: 1.9, y: 0.5 });
+  assert.deepEqual(flat, { from_norm: { x: 0.1, y: 0.5 }, to_norm: { x: 1, y: 0.5 } });
+
+  const a = { id: 'a', start_rec_ns: 0, end_rec_ns: NS, kind: 'box', from_norm: { x: 0.25, y: 0.25 }, to_norm: { x: 0.5, y: 0.75 }, color: [1, 0, 0, 1] as [number, number, number, number], width_1080: 8 };
+  const moved = reshape(a, 0.75, -0.5, 'all');
+  assert.deepEqual([moved.from_norm, moved.to_norm], [{ x: 0.75, y: 0 }, { x: 1, y: 0.5 }], 'keeps its size at the edges');
+  const corner = reshape(a, 0.125, 0.125, 'from_to');
+  assert.deepEqual([corner.from_norm, corner.to_norm], [{ x: 0.375, y: 0.25 }, { x: 0.5, y: 0.875 }]);
+  assert.equal(reshape(a, 0.25, 0, 'from'), a, 'never flattened to nothing');
 });

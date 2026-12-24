@@ -1136,7 +1136,7 @@ Text tab).
 | UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
 | UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
 | UX5 | Library with a damaged project (killtest) | Its badge is red "Damaged"; Recovered stays orange, Recording red, Can't Open grey |
-| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
+| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Draw on the Screen (D), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
 | UX7 | Choose a few items from the menus (Play or Pause, Split at Playhead, Add Text, Zoom In, Export…) | Each does what its key does |
 | UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, Z, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
 | UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
@@ -1180,6 +1180,18 @@ another corner, then stop.
 | ZF7 | Frame tab: choose a gradient, then Space around, Round corners and Shadow; export at 1080p and at 720p | The screen sits in the gradient with round corners and a soft shadow; both exports look like the preview |
 | ZF8 | Recorder panel: Background… set the same three; When Recording Stops: turn on Zoom to the clicks; record with clicks | The Preview window shows the frame before recording; the new recording opens with the frame and the zooms |
 | ZF9 | On Linux: record and open the editor | Zoom to Clicks is greyed out and says no clicks were kept; Add Zoom works. The recorder has no "Zoom to the clicks" switch |
+
+## 10n. Arrows, boxes and highlights (ADR-100)
+
+| # | Step | Expected |
+|---|---|---|
+| DR1 | In the editor press D, then drag on the preview | The Draw tab opens and the pointer becomes a cross; an arrow appears from where the drag began to where it ended, and is selected |
+| DR2 | Choose Box, then Highlight, and draw one of each | The box has round corners; the highlight tints what is under it and it stays readable |
+| DR3 | Drag a drawing, then one of its handles; ⌘Z twice | It follows the pointer and stays on the picture; each drag is one undo step |
+| DR4 | Change the color and the thickness, then draw another of the same kind | The preview follows at once; the new one has the same color and thickness |
+| DR5 | Drag its ends on the Draw lane; cut a piece out before it; play | It shows for that time, fades in and out, and stays on what it marks |
+| DR6 | Add a zoom over it; play and export | It moves and grows with the picture and never covers the space around the screen |
+| DR7 | Select it and press Delete; press D, then Escape | It is gone; drawing is switched off and nothing is added |
 
 ## 11. Results log
 

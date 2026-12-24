@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::project::{
-    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, FrameStyle, Marker, Output,
-    ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
+    Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
+    FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
 };
 use crate::{Error, Result};
 
@@ -35,6 +35,8 @@ pub struct Doc {
     pub redactions: Vec<Redaction>,
     #[serde(default)]
     pub zooms: Vec<Zoom>,
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -48,6 +50,7 @@ impl Doc {
             text: p.text.clone(),
             redactions: p.redactions.clone(),
             zooms: p.zooms.clone(),
+            annotations: p.annotations.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -60,6 +63,7 @@ impl Doc {
         p.text = self.text.clone();
         p.redactions = self.redactions.clone();
         p.zooms = self.zooms.clone();
+        p.annotations = self.annotations.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
@@ -360,6 +364,12 @@ pub enum EditOp {
     DeleteZooms {
         ids: Vec<String>,
     },
+    UpsertAnnotation {
+        item: Annotation,
+    },
+    DeleteAnnotations {
+        ids: Vec<String>,
+    },
     /// Swaps the zooms made from clicks for these.
     SetAutoZooms {
         items: Vec<Zoom>,
@@ -574,6 +584,8 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
         EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
+        EditOp::UpsertAnnotation { item } => upsert_annotation(&mut d, item, lim)?,
+        EditOp::DeleteAnnotations { ids } => d.annotations.retain(|a| !ids.contains(&a.id)),
         EditOp::DeleteZooms { ids } => d.zooms.retain(|z| !ids.contains(&z.id)),
         EditOp::SetAutoZooms { items } => crate::zoom::replace_auto(&mut d.zooms, items),
         EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked, lim)?,
@@ -746,6 +758,41 @@ fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: &Limits) -> Result<()> {
     match d.redactions.iter().position(|t| t.id == item.id) {
         Some(i) => d.redactions[i] = item,
         None => d.redactions.push(item),
+    }
+    Ok(())
+}
+
+const MIN_ANNOTATION: f64 = 0.005;
+
+fn upsert_annotation(d: &mut Doc, item: &Annotation, lim: &Limits) -> Result<()> {
+    let mut item = item.clone();
+    item.start_rec_ns = item.start_rec_ns.clamp(0, lim.rec_len_ns);
+    item.end_rec_ns = item.end_rec_ns.clamp(0, lim.rec_len_ns);
+    if item.end_rec_ns - item.start_rec_ns < MIN_TEXT_NS {
+        return Err(Error::Invalid("a drawing must last at least 0.1 s".into()));
+    }
+    let (a, b) = (&mut item.from_norm, &mut item.to_norm);
+    if ![a.x, a.y, b.x, b.y, item.width_1080]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(Error::Invalid("a drawing needs a place".into()));
+    }
+    for v in [&mut a.x, &mut a.y, &mut b.x, &mut b.y] {
+        *v = v.clamp(0.0, 1.0);
+    }
+    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+    let small = match item.kind {
+        AnnotationKind::Arrow => w.max(h) < MIN_ANNOTATION,
+        _ => w.min(h) < MIN_ANNOTATION,
+    };
+    if small {
+        return Err(Error::Invalid("a drawing needs a size".into()));
+    }
+    item.width_1080 = item.width_1080.clamp(1.0, 60.0);
+    match d.annotations.iter().position(|t| t.id == item.id) {
+        Some(i) => d.annotations[i] = item,
+        None => d.annotations.push(item),
     }
     Ok(())
 }

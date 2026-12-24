@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -9,6 +9,7 @@
   import TextInspector from './TextInspector.svelte';
   import BlurInspector from './BlurInspector.svelte';
   import ZoomInspector from './ZoomInspector.svelte';
+  import DrawInspector from './DrawInspector.svelte';
   import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
@@ -57,6 +58,12 @@
     onselectzoom = () => {},
     onzoom = () => {},
     ondeletezoom = () => {},
+    annotation = null,
+    drawing = null,
+    ondraw = () => {},
+    onselectdraw = () => {},
+    onannotation = () => {},
+    ondeletedraw = () => {},
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -67,7 +74,7 @@
     cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
-    tab?: 'clip' | 'text' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
+    tab?: 'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
     onsplit: () => void;
     onduplicate: () => void;
@@ -106,6 +113,13 @@
     onselectzoom?: (id: string | null) => void;
     onzoom?: (zoom: Zoom, coalesce?: string) => void;
     ondeletezoom?: () => void;
+    /** The selected drawing. */
+    annotation?: Annotation | null;
+    drawing?: DrawKind | null;
+    ondraw?: (kind: DrawKind | null) => void;
+    onselectdraw?: (id: string | null) => void;
+    onannotation?: (item: Annotation, coalesce?: string) => void;
+    ondeletedraw?: () => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -166,7 +180,7 @@
 
 <div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['blur', 'Blur'], ['zoom', 'Zoom'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['draw', 'Draw'], ['blur', 'Blur'], ['zoom', 'Zoom'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>
@@ -245,6 +259,18 @@
           </div>
         {/if}
       {/if}
+    {:else if tab === 'draw'}
+      <DrawInspector
+        items={doc.annotations ?? []}
+        {clips}
+        selected={annotation}
+        {drawing}
+        canDraw={canDrawBlur}
+        {ondraw}
+        onselect={onselectdraw}
+        onchange={onannotation}
+        ondelete={ondeletedraw}
+      />
     {:else if tab === 'blur'}
       <BlurInspector
         boxes={doc.redactions ?? []}

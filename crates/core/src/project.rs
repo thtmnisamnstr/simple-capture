@@ -34,6 +34,9 @@ pub struct ProjectV1 {
     /// In recording order, never overlapping (ADR-099).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zooms: Vec<Zoom>,
+    /// Arrows, boxes and highlights; later ones are drawn on top (ADR-100).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -79,6 +82,36 @@ pub struct RectNorm {
 pub enum RedactStyle {
     Pixelate,
     Black,
+}
+
+/// A mark over the screen picture, in recording time and fractions of the picture like a
+/// [`Redaction`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub start_rec_ns: i64,
+    pub end_rec_ns: i64,
+    pub kind: AnnotationKind,
+    /// An arrow's tail, or a corner.
+    pub from_norm: PointF,
+    /// An arrow's tip, or the opposite corner.
+    pub to_norm: PointF,
+    pub color: Rgba,
+    /// Line width in 1080ths of the output's short side, before any zoom.
+    pub width_1080: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    Arrow,
+    Box,
+    Highlight,
+    /// A later version's kind: kept, not drawn.
+    #[serde(untagged)]
+    Other(String),
 }
 
 /// A stretch of recording time in which the screen picture is shown larger around one place.
@@ -874,6 +907,7 @@ impl ProjectV1 {
             text: Vec::new(),
             redactions: Vec::new(),
             zooms: Vec::new(),
+            annotations: Vec::new(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -1194,7 +1228,8 @@ mod tests {
     fn zooms_and_the_frame_are_left_out_when_unused_and_round_trip() {
         let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
         let v = serde_json::to_value(&p).expect("ser");
-        assert!(v.get("zooms").is_none() && v["output"]["canvas"].get("frame").is_none());
+        assert!(v.get("zooms").is_none() && v.get("annotations").is_none());
+        assert!(v["output"]["canvas"].get("frame").is_none());
         let zoom = serde_json::json!({"id": "z1", "start_rec_ns": 1, "end_rec_ns": 2,
             "scale": 2.0, "focus_norm": {"x": 0.5, "y": 0.25}, "auto": true, "later": 7});
         let frame = serde_json::json!({"padding_1080": 60.0, "radius_1080": 24.0, "shadow": 0.5,
@@ -1205,6 +1240,24 @@ mod tests {
         assert_eq!(v["zooms"], serde_json::json!([zoom]));
         assert_eq!(v["output"]["canvas"]["frame"], frame);
         assert_eq!(serde_json::from_value::<ProjectV1>(v).expect("de"), p);
+        p.annotations = [
+            serde_json::json!({"id": "a1", "start_rec_ns": 1, "end_rec_ns": 2, "kind": "arrow",
+                "from_norm": {"x": 0.1, "y": 0.2}, "to_norm": {"x": 0.3, "y": 0.4},
+                "color": [1.0, 0.0, 0.0, 1.0], "width_1080": 8.0}),
+            serde_json::json!({"id": "a2", "start_rec_ns": 1, "end_rec_ns": 2, "kind": "spiral",
+                "from_norm": {"x": 0.1, "y": 0.2}, "to_norm": {"x": 0.3, "y": 0.4},
+                "color": [1.0, 0.0, 0.0, 1.0], "width_1080": 8.0, "turns": 3}),
+        ]
+        .map(|v| {
+            let a: Annotation = serde_json::from_value(v.clone()).expect("annotation");
+            assert_eq!(serde_json::to_value(&a).expect("ser"), v);
+            a
+        })
+        .to_vec();
+        assert_eq!(
+            p.annotations[1].kind,
+            AnnotationKind::Other("spiral".into())
+        );
         let none = FrameStyle {
             padding_1080: -5.0,
             radius_1080: f64::NAN,
