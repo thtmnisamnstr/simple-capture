@@ -506,6 +506,7 @@ mod mac {
         Box<dyn Fn(&Path, &Path, Option<&ClockFit>) -> Result<Value, String> + Send + Sync>;
     type Editing = Box<dyn Fn(&Path) -> bool + Send + Sync>;
     type Trash = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+    type Alone = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
     pub struct LinkConfig {
         pub library: PathBuf,
@@ -530,6 +531,8 @@ mod mac {
         pub in_use: Editing,
         /// Moves a project folder to the Trash.
         pub trash: Trash,
+        /// Runs its argument while no project can be opened or exported.
+        pub alone: Alone,
     }
 
     /// What the Mac's recorder did, for the phones recording with it (ADR-086), after the start
@@ -2591,6 +2594,7 @@ mod mac {
                 origin,
                 |d| (self.cfg.in_use)(d),
                 |d| (self.cfg.trash)(d),
+                |f| (self.cfg.alone)(f),
             ) {
                 Ok(SentBack::Replaced { dir, already, rev }) => {
                     (self.cfg.emit)("library-changed", json!({}));
@@ -2953,6 +2957,7 @@ mod mac {
                     std::fs::rename(d, bin.join(d.file_name().expect("name")))
                         .map_err(|e| e.to_string())
                 }),
+                alone: Box::new(|f| f()),
             });
             let (tx, rx) = mpsc::channel();
             {
@@ -3517,6 +3522,7 @@ mod mac {
                 editing: Box::new(|_| false),
                 in_use: Box::new(|_| false),
                 trash: Box::new(|_| Err("no Trash in this test".into())),
+                alone: Box::new(|f| f()),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -3629,6 +3635,7 @@ mod mac {
                 editing: Box::new(|_| false),
                 in_use: Box::new(|_| false),
                 trash: Box::new(|_| Err("no Trash in this test".into())),
+                alone: Box::new(|f| f()),
             });
             let (tx, _rx) = mpsc::channel();
             let mut st = lock(&link.state);
@@ -3680,6 +3687,7 @@ mod mac {
                 editing: Box::new(|_| false),
                 in_use: Box::new(|_| false),
                 trash: Box::new(|_| Err("no Trash in this test".into())),
+                alone: Box::new(|f| f()),
             });
             link.autostart().expect("autostart");
             let until = Instant::now() + Duration::from_secs(10);
@@ -3811,6 +3819,7 @@ mod mac {
                 editing: Box::new(|_| false),
                 in_use: Box::new(|_| false),
                 trash: Box::new(|_| Err("no Trash in this test".into())),
+                alone: Box::new(|f| f()),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -4031,6 +4040,14 @@ impl crate::core::Core {
                             .desktop()
                             .trash(dir)
                             .map_err(|e| e.to_string())
+                    })
+                },
+                alone: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |f| {
+                        let core = core.upgrade();
+                        let _alone = core.as_ref().map(|c| crate::core::lock(&c.opening));
+                        f();
                     })
                 },
             })
@@ -4597,6 +4614,7 @@ mod loopback {
             editing: Box::new(|_| false),
             in_use: Box::new(|_| false),
             trash: Box::new(|_| Err("no Trash in this test".into())),
+            alone: Box::new(|f| f()),
         });
 
         let status = link.status();
@@ -5071,6 +5089,7 @@ mod loopback {
             editing: Box::new(|_| false),
             in_use: Box::new(|_| false),
             trash: Box::new(|_| Err("no Trash in this test".into())),
+            alone: Box::new(|f| f()),
         });
 
         let ready = link

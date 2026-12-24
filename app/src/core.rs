@@ -103,6 +103,9 @@ pub struct Core {
     shortcuts_paused: AtomicBool,
     camera_hidden_for_switch: AtomicBool,
     folder_moves: Mutex<Vec<(PathBuf, String)>>,
+    /// Held while a project is being opened, an export starts, or a project another device sent
+    /// back takes its original's place, so none of them sees another half done.
+    pub(crate) opening: Mutex<()>,
     last_export: Mutex<Option<String>>,
     ui_log: Mutex<Vec<String>>,
     exiting: AtomicBool,
@@ -170,6 +173,7 @@ impl Core {
             shortcuts_paused: AtomicBool::new(false),
             camera_hidden_for_switch: AtomicBool::new(false),
             folder_moves: Mutex::new(Vec::new()),
+            opening: Mutex::new(()),
             last_export: Mutex::new(None),
             ui_log: Mutex::new(Vec::new()),
             exiting: AtomicBool::new(false),
@@ -880,6 +884,13 @@ impl Core {
         p.save(dir).map_err(|e| e.to_string())?;
         self.renamed(dir, dir, title);
         Ok(self.move_folder_to_title(dir, title))
+    }
+
+    /// [`sc_core::landing::separate_ids`], except for projects that are open or being exported.
+    pub(crate) fn separate_ids(&self, root: &Path) {
+        let _alone = lock(&self.opening);
+        let open = self.editor_dir();
+        sc_core::landing::separate_ids(root, |d| open.as_deref() == Some(d) || self.exporting(d));
     }
 
     pub(crate) fn exporting(&self, dir: &Path) -> bool {
@@ -1664,10 +1675,12 @@ impl Core {
     ) -> Reply {
         let job_id = sc_core::ids::new_id();
         let before = self.phase();
+        let opening = lock(&self.opening);
         self.advance(Input::ExportStart {
             project_dir: PathBuf::from(project_dir),
             job: job_id.clone(),
         })?;
+        drop(opening);
         let obs: Arc<dyn ExportObserver> = Arc::new(ExportObs {
             core: Arc::downgrade(self),
             id: job_id.clone(),
@@ -1730,10 +1743,12 @@ impl Core {
         let size = dto::export_size(size)?;
         let job_id = sc_core::ids::new_id();
         let before = self.phase();
+        let opening = lock(&self.opening);
         self.advance(Input::ExportStart {
             project_dir: PathBuf::from(project_dir),
             job: job_id.clone(),
         })?;
+        drop(opening);
         let obs = Arc::new(ExportObs {
             core: Arc::downgrade(self),
             id: job_id.clone(),

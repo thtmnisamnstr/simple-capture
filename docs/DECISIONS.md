@@ -4508,6 +4508,16 @@ they are not a substitute for an M1 run.
   - Files the original already has (same path, size and SHA-256) are cloned into staging instead of
     sent, so sending back an edit moves little more than `project.json`. Clones are hashed like any
     other staged file.
+  - Update (2026-12-23, after an adversarial review): the original is compared by a stamp (sizes,
+    modification times and the bytes of `project.json`) taken before its files are read and checked
+    again just before the swap. The last check and the swap run while no project can be opened or
+    exported (`AppCore::opening`; the phone's engine does one thing at a time). So an edit saved while
+    the files were being hashed lands the project as a copy, and the `rev` in an `already` answer
+    never covers an edit the sender does not have. The new `project.json` is written and hashed
+    before the original moves, so a full disk leaves the original where it was.
+  - A replaced original that is put back has the `id` its replacement kept. Listing the Library
+    (`landing::separate_ids`) gives every project but the one changed last a fresh `id`, so a
+    device that asks for a project gets the one it chose.
 - **Alternatives:** replacing without comparing `rev` (loses edits made on the Mac); merging the two
   edits (no sound rule for two timelines); asking on the Mac first (nobody may be at it; the Trash
   gives the same safety); closing the Mac's editor (takes the project away from someone using it).

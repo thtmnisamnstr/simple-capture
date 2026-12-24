@@ -350,6 +350,10 @@ fn sent_out_and_edited(mac: &Path, phone: &Path, title: &str) -> (PathBuf, PathB
     (original, copy)
 }
 
+fn now(f: &mut dyn FnMut()) {
+    f();
+}
+
 fn to_bin(bin: &Path) -> impl FnOnce(&Path) -> Result<(), String> + '_ {
     move |dir| {
         std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
@@ -366,14 +370,14 @@ fn sending_back_replaces_an_unchanged_original_and_keeps_it_in_the_bin() {
     let SentBack::Replaced {
         dir,
         already: false,
-        rev: now,
-    } = land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+        rev: new_rev,
+    } = land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now).expect("back")
     else {
         panic!("replaced")
     };
     assert_eq!(dir, original, "the same folder");
     assert_eq!(listed(&mac.0), vec![original.clone()]);
-    assert_eq!(now, rev(&dir).expect("rev"));
+    assert_eq!(new_rev, rev(&dir).expect("rev"));
     let p = ProjectV1::load(&dir).expect("load");
     assert_eq!(p.id, "p1");
     assert!(!p.extra.contains_key(IMPORTED_FROM), "still the original");
@@ -391,8 +395,9 @@ fn a_copy_can_be_sent_back_again_once_it_knows_the_new_rev() {
     let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
     let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "First edit");
     let part = copied(&copy, &mac.0, "back");
-    let SentBack::Replaced { dir, rev: now, .. } =
-        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+    let SentBack::Replaced {
+        dir, rev: new_rev, ..
+    } = land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now).expect("back")
     else {
         panic!("replaced")
     };
@@ -400,19 +405,26 @@ fn a_copy_can_be_sent_back_again_once_it_knows_the_new_rev() {
     assert_eq!(listed(&mac.0), vec![dir.clone()]);
 
     let mut c = ProjectV1::load(&copy).expect("load");
-    assert!(!based_on(&mut c, "someone-else", &now));
-    assert!(based_on(&mut c, "p1", &now));
+    assert!(!based_on(&mut c, "someone-else", &new_rev));
+    assert!(based_on(&mut c, "p1", &new_rev));
     c.save(&copy).expect("save");
     let again = copied(&copy, &mac.0, "same");
     assert!(matches!(
-        land_back(&again, &mac.0, &origin("x"), |_| true, |_| panic!("kept")),
+        land_back(
+            &again,
+            &mac.0,
+            &origin("x"),
+            |_| true,
+            |_| panic!("kept"),
+            now
+        ),
         Ok(SentBack::Replaced { already: true, .. })
     ));
     c.title = "Second edit".into();
     c.save(&copy).expect("save");
     let part = copied(&copy, &mac.0, "back2");
     let SentBack::Replaced { dir, .. } =
-        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now).expect("back")
     else {
         panic!("replaced")
     };
@@ -431,7 +443,14 @@ fn sending_back_never_replaces_an_original_that_changed_or_is_gone() {
     let Ok(SentBack::Copied {
         landed,
         why: Kept::Changed,
-    }) = land_back(&part, &mac.0, &origin("x"), |_| false, |_| panic!("kept"))
+    }) = land_back(
+        &part,
+        &mac.0,
+        &origin("x"),
+        |_| false,
+        |_| panic!("kept"),
+        now,
+    )
     else {
         panic!("a copy")
     };
@@ -443,7 +462,14 @@ fn sending_back_never_replaces_an_original_that_changed_or_is_gone() {
     std::fs::remove_dir_all(&landed.dir).expect("and the copy");
     let part = copied(&copy, &mac.0, "back");
     assert!(matches!(
-        land_back(&part, &mac.0, &origin("x"), |_| false, |_| panic!("none")),
+        land_back(
+            &part,
+            &mac.0,
+            &origin("x"),
+            |_| false,
+            |_| panic!("none"),
+            now
+        ),
         Ok(SentBack::Copied {
             why: Kept::Gone,
             ..
@@ -464,7 +490,8 @@ fn an_original_in_use_or_that_cannot_be_moved_stays_and_the_staged_copy_is_untou
             &mac.0,
             &origin("x"),
             |d| d == original,
-            |_| panic!("kept")
+            |_| panic!("kept"),
+            now
         ),
         Err(SendBackError::InUse)
     );
@@ -474,7 +501,8 @@ fn an_original_in_use_or_that_cannot_be_moved_stays_and_the_staged_copy_is_untou
             &mac.0,
             &origin("x"),
             |_| false,
-            |_| Err("no Trash".into())
+            |_| Err("no Trash".into()),
+            now
         ),
         Err(SendBackError::Failed("no Trash".into()))
     );
@@ -485,7 +513,137 @@ fn an_original_in_use_or_that_cannot_be_moved_stays_and_the_staged_copy_is_untou
     );
     assert_eq!(rev(&original).expect("rev"), was);
     assert!(matches!(
-        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)),
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now),
         Ok(SentBack::Replaced { already: false, .. })
     ));
+}
+
+fn edit(dir: &Path, key: &str) {
+    let mut p = ProjectV1::load(dir).expect("load");
+    p.extra.insert(key.into(), json!(true));
+    p.save(dir).expect("save");
+}
+
+#[test]
+fn an_edit_saved_while_the_original_was_being_read_is_never_replaced() {
+    let (mac, phone) = (Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let part = copied(&copy, &mac.0, "back");
+    let edited = std::cell::Cell::new(false);
+    // The editor saves and closes after the files were read, just before the swap.
+    let late = |f: &mut dyn FnMut()| {
+        if !edited.replace(true) {
+            edit(&original, "mac_edit");
+        }
+        f();
+    };
+    let Ok(SentBack::Copied {
+        landed,
+        why: Kept::Changed,
+    }) = land_back(
+        &part,
+        &mac.0,
+        &origin("x"),
+        |_| false,
+        |_| panic!("kept"),
+        late,
+    )
+    else {
+        panic!("a copy")
+    };
+    assert_ne!(landed.dir, original);
+    let p = ProjectV1::load(&original).expect("load");
+    assert!(p.extra.contains_key("mac_edit"));
+}
+
+#[test]
+fn a_project_opened_just_before_the_swap_stays_and_a_retry_sends_nothing() {
+    let (mac, phone) = (Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let part = copied(&copy, &mac.0, "back");
+    let arrived = rev(&part).expect("rev");
+    let open = std::cell::Cell::new(false);
+    let r = land_back(
+        &part,
+        &mac.0,
+        &origin("x"),
+        |_| open.get(),
+        |_| panic!("kept"),
+        |f| {
+            open.set(true);
+            f();
+        },
+    );
+    assert_eq!(r, Err(SendBackError::InUse));
+    assert_eq!(rev(&part).expect("rev"), arrived);
+    assert_eq!(listed(&mac.0), vec![original]);
+}
+
+#[test]
+fn the_rev_of_an_identical_project_never_covers_a_later_edit() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (_, copy) = sent_out_and_edited(&mac.0, &phone.0, "First edit");
+    let part = copied(&copy, &mac.0, "back");
+    let Ok(SentBack::Replaced { dir, .. }) =
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now)
+    else {
+        panic!("replaced")
+    };
+    let mut same = ProjectV1::load(&copied(&copy, &mac.0, "again")).expect("load");
+    same.id = "p1".into();
+    let again = mac.0.join(INCOMING).join("again");
+    let stale = ProjectV1::load(&dir).expect("load");
+    let Some(Original::Same { rev: told, .. }) = original(&again, &mac.0, &same, "x") else {
+        panic!("the same")
+    };
+    assert_eq!(told, rev(&dir).expect("rev"));
+    edit(&dir, "mac_edit");
+    assert_ne!(ProjectV1::load(&dir).expect("load"), stale);
+    assert!(matches!(
+        original(&again, &mac.0, &same, &told),
+        Some(Original::Changed)
+    ));
+}
+
+/// Nothing that needs disk space comes after the original left the Library.
+#[cfg(unix)]
+#[test]
+fn a_disk_error_before_the_swap_keeps_the_original() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mac, phone) = (Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let part = copied(&copy, &mac.0, "back");
+    let mode = |m| std::fs::set_permissions(&part, std::fs::Permissions::from_mode(m));
+    mode(0o555).expect("read only");
+    let r = land_back(
+        &part,
+        &mac.0,
+        &origin("x"),
+        |_| false,
+        |_| panic!("kept"),
+        now,
+    );
+    mode(0o755).expect("writable");
+    assert!(matches!(r, Err(SendBackError::Failed(_))), "{r:?}");
+    assert_eq!(listed(&mac.0), vec![original]);
+}
+
+#[test]
+fn a_replaced_original_put_back_gets_an_id_of_its_own() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "Edited");
+    let part = copied(&copy, &mac.0, "back");
+    let Ok(SentBack::Replaced { dir, .. }) =
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now)
+    else {
+        panic!("replaced")
+    };
+    std::fs::rename(bin.0.join(original.file_name().expect("name")), &original).expect("put back");
+    assert_eq!(separate_ids(&mac.0, |d| d == original), 0, "open: later");
+    assert_eq!(separate_ids(&mac.0, |_| false), 1);
+    assert_eq!(ProjectV1::load(&dir).expect("load").id, "p1");
+    let back = ProjectV1::load(&original).expect("load");
+    assert_ne!(back.id, "p1");
+    assert_eq!(back.title, "From the phone");
+    assert_eq!(separate_ids(&mac.0, |_| false), 0);
 }

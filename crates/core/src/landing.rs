@@ -353,6 +353,67 @@ impl From<String> for SendBackError {
     }
 }
 
+/// Path, size and modification time of every file, and the bytes of `project.json`: equal before
+/// and after reading a project means nothing changed it meanwhile.
+type Stamp = (Vec<(String, u64, Option<std::time::SystemTime>)>, Vec<u8>);
+
+fn stamp(dir: &Path) -> Result<Stamp, String> {
+    let mut files = Vec::new();
+    for (rel, path) in project_files(dir)? {
+        let meta = std::fs::metadata(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        files.push((rel, meta.len(), meta.modified().ok()));
+    }
+    let json = dir.join(ProjectV1::FILE_NAME);
+    let bytes = std::fs::read(&json).map_err(|e| format!("read {}: {e}", json.display()))?;
+    Ok((files, bytes))
+}
+
+/// What [`land_back`] found the original to be.
+enum Original {
+    Same { dir: PathBuf, rev: String },
+    Unchanged { found: Box<Candidate>, stamp: Stamp },
+    Changed,
+    Gone,
+}
+
+/// Reads the originals of `staged`; `None` when one changed while it was being read.
+fn original(staged: &Path, root: &Path, p: &ProjectV1, base: &str) -> Option<Original> {
+    let originals: Vec<Candidate> = candidates(root, &p.id)
+        .into_iter()
+        .filter(|c| c.project.id == p.id)
+        .collect();
+    if originals.is_empty() {
+        return Some(Original::Gone);
+    }
+    for found in originals {
+        let before = stamp(&found.dir).ok()?;
+        if serde_json::from_slice::<ProjectV1>(&before.1).ok()? != found.project {
+            return None;
+        }
+        let same = same_content(staged, p, &found.dir, &found.project);
+        let rev = rev(&found.dir).ok()?;
+        if stamp(&found.dir).ok()? != before {
+            return None;
+        }
+        if same {
+            return Some(Original::Same {
+                dir: found.dir,
+                rev,
+            });
+        }
+        if rev == base {
+            return Some(Original::Unchanged {
+                found: Box::new(found),
+                stamp: before,
+            });
+        }
+    }
+    Some(Original::Changed)
+}
+
+/// How often [`land_back`] reads an original again that changes while it is being read.
+const READS: usize = 3;
+
 /// Lands an edited copy in place of the project it was copied from (ADR-096). The original is the
 /// Library project whose `id` is the copy's `imported_from.project_id`. It is replaced only while
 /// its [`rev`] is still the copy's `imported_from.rev`; a changed or missing original leaves the
@@ -361,12 +422,17 @@ impl From<String> for SendBackError {
 /// `retire` moves the original out of the Library, somewhere the owner can get it back from (the
 /// Trash, or Recently Deleted). The replacement keeps the original's `id`, its own `imported_from`
 /// and, when the title is the same, its folder name.
+///
+/// `alone` runs its argument while no project can be opened or exported: the last look at the
+/// original and the swap happen inside it, so an edit saved while the files were being read is
+/// never replaced. Everything slow, and everything that needs disk space, comes before it.
 pub fn land_back(
     staged: &Path,
     root: &Path,
     from: &Origin,
     in_use: impl Fn(&Path) -> bool,
     retire: impl FnOnce(&Path) -> Result<(), String>,
+    alone: impl Fn(&mut dyn FnMut()),
 ) -> Result<SentBack, SendBackError> {
     let mut p =
         ProjectV1::load(staged).map_err(|e| format!("This recording can't be read: {e}"))?;
@@ -385,58 +451,131 @@ pub fn land_back(
     let (Some(key), Some(base)) = (origin("project_id"), origin("rev")) else {
         return copied(Kept::Gone);
     };
-    let originals: Vec<Candidate> = candidates(root, &key)
-        .into_iter()
-        .filter(|c| c.project.id == key)
-        .collect();
-    if originals.is_empty() {
-        return copied(Kept::Gone);
-    }
     p.id = key;
-    if let Some(same) = originals
-        .iter()
-        .find(|c| same_content(staged, &p, &c.dir, &c.project))
-    {
-        return Ok(SentBack::Replaced {
-            dir: same.dir.clone(),
-            already: true,
-            rev: rev(&same.dir)?,
-        });
+    let json = staged.join(ProjectV1::FILE_NAME);
+    let arrived = std::fs::read(&json).map_err(|e| format!("read {}: {e}", json.display()))?;
+    let mut retire = Some(retire);
+    for _ in 0..READS {
+        let (found, before) = match original(staged, root, &p, &base) {
+            None => continue,
+            Some(Original::Gone) => return copied(Kept::Gone),
+            Some(Original::Changed) => return copied(Kept::Changed),
+            Some(Original::Same { dir, rev }) => {
+                return Ok(SentBack::Replaced {
+                    dir,
+                    already: true,
+                    rev,
+                });
+            }
+            Some(Original::Unchanged { found, stamp }) => (found, stamp),
+        };
+        if found.project.state == ProjectState::Recording || in_use(&found.dir) {
+            return Err(SendBackError::InUse);
+        }
+        let mut new = p.clone();
+        match found.project.extra.get(IMPORTED_FROM) {
+            Some(v) => new.extra.insert(IMPORTED_FROM.into(), v.clone()),
+            None => new.extra.remove(IMPORTED_FROM),
+        };
+        new.save(staged).map_err(|e| e.to_string())?;
+        let mut out = None;
+        match rev(staged) {
+            Ok(rev) => alone(&mut || {
+                out = Some(if in_use(&found.dir) {
+                    Err(SendBackError::InUse)
+                } else if stamp(&found.dir).ok().as_ref() != Some(&before) {
+                    Ok(None)
+                } else {
+                    let retire = retire.take().expect("one swap");
+                    swap(staged, root, &found, &new, retire).map(|dir| {
+                        Some(SentBack::Replaced {
+                            dir,
+                            already: false,
+                            rev: rev.clone(),
+                        })
+                    })
+                });
+            }),
+            Err(e) => out = Some(Err(e.into())),
+        }
+        match out {
+            Some(Ok(Some(done))) => return Ok(done),
+            other => {
+                // As it arrived, so a retry sends nothing again.
+                if staged.is_dir() {
+                    crate::fsio::atomic_write(&json, &arrived).map_err(|e| e.to_string())?;
+                }
+                if let Some(Err(e)) = other {
+                    return Err(e);
+                }
+            }
+        }
     }
-    let Some(original) = originals
-        .iter()
-        .find(|c| rev(&c.dir).is_ok_and(|r| r == base))
-    else {
-        return copied(Kept::Changed);
-    };
-    if original.project.state == ProjectState::Recording || in_use(&original.dir) {
-        return Err(SendBackError::InUse);
-    }
-    match original.project.extra.get(IMPORTED_FROM) {
-        Some(v) => p.extra.insert(IMPORTED_FROM.into(), v.clone()),
-        None => p.extra.remove(IMPORTED_FROM),
-    };
+    Err(SendBackError::InUse)
+}
+
+fn swap(
+    staged: &Path,
+    root: &Path,
+    original: &Candidate,
+    new: &ProjectV1,
+    retire: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, SendBackError> {
     retire(&original.dir)?;
     if original.dir.exists() {
         return Err("The original could not be moved out of the Library."
             .to_string()
             .into());
     }
-    p.save(staged).map_err(|e| e.to_string())?;
-    let dir = if p.title == original.project.title {
-        std::fs::rename(staged, &original.dir)
-            .map_err(|e| format!("move into the Library: {e}"))?;
-        crate::fsio::fsync_dir(root).map_err(|e| e.to_string())?;
-        original.dir.clone()
-    } else {
-        place(staged, root, &p)?
-    };
-    let rev = rev(&dir)?;
-    Ok(SentBack::Replaced {
-        dir,
-        already: false,
-        rev,
+    if new.title == original.project.title && std::fs::rename(staged, &original.dir).is_ok() {
+        // The project is in place: a failed sync must not be answered with an error.
+        let _ = crate::fsio::fsync_dir(root);
+        return Ok(original.dir.clone());
+    }
+    place(staged, root, new).map_err(|e| {
+        SendBackError::Failed(format!(
+            "The new version could not be moved into the Library ({e}). The original is with your \
+             deleted projects; put it back from there."
+        ))
     })
+}
+
+/// Gives each Library project an `id` of its own again: putting a replaced original back from the
+/// Trash, or duplicating a folder in the file manager, leaves two with one `id`, and a device
+/// that asks for that `id` could get either. The one changed last keeps it. A project `in_use`
+/// is left for the next time.
+pub fn separate_ids(root: &Path, in_use: impl Fn(&Path) -> bool) -> usize {
+    let mut by_id: std::collections::BTreeMap<String, Vec<(PathBuf, ProjectV1)>> =
+        std::collections::BTreeMap::new();
+    for dir in std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
+        .filter(|p| crate::folder::is_project_dir(p))
+    {
+        if let Ok(p) = ProjectV1::load(&dir) {
+            by_id.entry(p.id.clone()).or_default().push((dir, p));
+        }
+    }
+    let mut changed = 0;
+    for mut same in by_id.into_values().filter(|v| v.len() > 1) {
+        same.sort_by_cached_key(|(dir, _)| {
+            let at = std::fs::metadata(dir.join(ProjectV1::FILE_NAME)).and_then(|m| m.modified());
+            (std::cmp::Reverse(at.ok()), dir.clone())
+        });
+        for (dir, mut p) in same.into_iter().skip(1) {
+            if p.state == ProjectState::Recording || in_use(&dir) {
+                continue;
+            }
+            p.id = crate::ids::new_id();
+            if p.save(&dir).is_ok() {
+                changed += 1;
+            }
+        }
+    }
+    changed
 }
 
 /// After [`land_back`] replaced the original, the copy in `dir` is based on the original's new

@@ -212,6 +212,7 @@ impl Core {
             })),
             "library" => {
                 let root = self.projects_dir();
+                self.separate_ids(&root);
                 let items = crate::library::list(&root);
                 Ok(json!({
                     "root": root,

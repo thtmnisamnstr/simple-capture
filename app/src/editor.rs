@@ -252,6 +252,7 @@ impl Core {
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
         self.take_cancel();
         self.editor_save_now();
+        let opening = lock(&self.opening);
         let mut project =
             ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
         if project.state == ProjectState::Recording {
@@ -300,6 +301,7 @@ impl Core {
             retitled,
             loudness: None,
         });
+        drop(opening);
         self.editor.poke();
         self.emit("editor-open", json!({ "project_dir": dir }));
         self.handoff_advertise(dir, &project);
