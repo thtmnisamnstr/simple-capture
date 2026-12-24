@@ -132,9 +132,11 @@ Captions are made on your Mac by macOS's own speech recognition: the app hands i
 one track of your recording, and the words come back to the project folder. Your audio is never
 sent anywhere. Recognition needs a speech model for the language you choose; when it is not on
 your Mac yet, macOS may download a speech model from Apple, and only after you press "Download
-from Apple" in the Captions panel. That download is made by macOS, under Apple's privacy policy,
+from Apple" in the Captions panel or choose a language marked "download from Apple". That download is made by macOS, under Apple's privacy policy,
 and carries no recording. A transcript of the speech is kept in the recording's `thumbs` folder
-so captions can be placed again after you edit; it is deleted with the recording.
+so captions can be placed again after you edit; it is deleted with the recording. If you choose a
+language under "Caption new recordings", which is off at first, each new recording is captioned this
+way when it is saved.
 
 ## iPhone and iPad
 

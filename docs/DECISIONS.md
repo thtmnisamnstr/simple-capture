@@ -4553,3 +4553,27 @@ they are not a substitute for an M1 run.
   renames and deletions).
 - **Consequences:** a kept take uses disk space until it is added or deleted. Copies to other devices
   leave it out, like every dot folder. Older versions ignore it and delete it at their next take.
+
+## ADR-098: New recordings can be captioned by themselves
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-079 (captions). The project format
+  is unchanged: the captions are the ones the panel makes.
+- **Context:** Captions took a visit to the editor and a few clicks for every recording.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib captions`; `cargo test --locked
+  -p simple-capture-app captions`; `ui/tests/captions.test.ts`.
+- **Decision:**
+  - A setting names the language (`auto_captions`, off at first). It is in the Panel's "When Recording
+    Stops" and in the Captions panel of the editor. macOS 26 or later, like captions themselves.
+  - Choosing a language whose speech model is not on the Mac downloads it from Apple then, as "Download
+    from Apple" does. Nothing is downloaded later on by itself: without the model, the recording stays
+    without captions and the app says why.
+  - After a recording is saved, and after a phone's sound for it has arrived, the sound is recognized
+    in the background. A project open in the editor gets the captions as one undo step; otherwise they
+    are written to its `project.json` (`sc_core::captions::caption_closed`). A project being exported
+    or recording a camera take is waited for.
+  - A recording is captioned once: not when it has captions or had them removed, and not at all when no
+    speech is found. "Export" after recording waits for the captions, so they are in the video.
+- **Alternatives:** on by default (it uses the processor for a while after every recording, and needs a
+  model); captioning every recording in the Library (much work nobody asked for).
+- **Consequences:** quitting during recognition leaves that recording without captions; the panel still
+  makes them.

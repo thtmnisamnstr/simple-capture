@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 
 use crate::editor_media::thumbs_dir;
 
+#[cfg(target_os = "macos")]
+mod auto;
+
 /// Test hook (G.7): a transcript file that stands in for the recognizer. Debug builds only.
 pub const FAKE_ENV: &str = "SC_CAPTIONS_FAKE";
 pub const UNSUPPORTED: &str = "Captions need macOS 26 or later.";
@@ -253,7 +256,19 @@ impl crate::core::Core {
             use crate::commands::{arg, opt_arg as opt};
             match action {
                 "captions_status" => self.captions_status(),
-                "captions_locales" => Recognizer::from_env()?.locales(),
+                "captions_locales" => {
+                    let mut v = Recognizer::from_env()?.locales()?;
+                    v["auto"] = json!(self.settings.load().auto_captions);
+                    Ok(v)
+                }
+                "captions_auto" => {
+                    let locale = opt::<String>(args, "locale")?;
+                    if let Some(l) = &locale {
+                        check_locale(l)?;
+                    }
+                    self.edit_settings_pub(|s| s.auto_captions = locale)?;
+                    Ok(Value::Null)
+                }
                 "captions_download" => self.captions_download(&arg::<String>(args, "locale")?),
                 "captions_generate" => self.captions_generate(
                     &arg::<String>(args, "locale")?,

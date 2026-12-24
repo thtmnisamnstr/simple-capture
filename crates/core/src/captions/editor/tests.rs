@@ -386,3 +386,48 @@ fn a_captioned_project_saves_in_the_version_1_shape_older_apps_read() {
     assert_eq!(loaded.output.extra, h.doc().output.extra);
     assert_eq!(status(&dir, &back, &loaded)["regenerate"], false);
 }
+
+fn said(words: &[(&str, i64, i64)]) -> Transcript {
+    Transcript {
+        v: 1,
+        locale: "en-US".into(),
+        words: words
+            .iter()
+            .map(|(t, a, b)| Word {
+                start_ns: a * MS,
+                end_ns: b * MS,
+                text: (*t).into(),
+            })
+            .collect(),
+        extra: Extra::new(),
+    }
+}
+
+#[test]
+fn a_new_recording_is_captioned_once_and_only_with_speech() {
+    let dir = Temp::new("new");
+    let mut p = project(true);
+    p.state = crate::project::ProjectState::Finalized;
+    p.save(&dir.0).expect("save");
+    let before = std::fs::read(dir.0.join(ProjectV1::FILE_NAME)).expect("read");
+    assert_eq!(uncaptioned_track(&p), Some(TrackKind::Mic));
+    assert_eq!(uncaptioned_track(&project(false)), None);
+
+    assert_eq!(caption_closed(&dir.0, TrackKind::Mic, &said(&[])), Ok(0));
+    assert_eq!(
+        std::fs::read(dir.0.join(ProjectV1::FILE_NAME)).expect("read"),
+        before,
+        "no speech changes nothing"
+    );
+    let t = said(&[("Hello", 100, 400), ("there.", 450, 900)]);
+    assert_eq!(caption_closed(&dir.0, TrackKind::Mic, &t), Ok(1));
+    let p = ProjectV1::load(&dir.0).expect("load");
+    assert_eq!(p.text.len(), 1);
+    assert_eq!(
+        p.edl.clips.len(),
+        1,
+        "the whole recording, as the editor opens it"
+    );
+    assert_eq!(uncaptioned_track(&p), None);
+    assert_eq!(caption_closed(&dir.0, TrackKind::Mic, &t), Ok(0), "once");
+}

@@ -1113,6 +1113,16 @@ and Activity Monitor open on the Network tab. Write any prompt in §12.
 | CP7 | Remove Captions; then ⌘Z. Then open a recording with no microphone or system sound → Captions… | "Removed N captions."; other text stays; ⌘Z brings the captions back. The silent recording says "This recording has no sound to caption." |
 | CP8 | Copy a project captioned on the iPhone or iPad to this Mac (DL4), open it → Captions…; cut a clip → Regenerate. Then on macOS 14 or 15 open any recording → Captions…; on Windows or Linux open the same phone project | The Mac shows the phone's captions ("N captions.", the phone's language) and regenerates them (recognizing again if no transcript came with the project). macOS 14/15: "Captions need macOS 26 or later." and no Generate. Windows/Linux: no Captions… button; the phone's captions still show, play and export as text |
 
+Captions for new recordings by themselves (ADR-098), on the same bundle and macOS 26 or later:
+
+| # | Step | Expected |
+|---|---|---|
+| AC1 | Panel → When Recording Stops → Caption new recordings: choose a language that is on this Mac. Record 30 s of speech with "Open Editor" | The editor opens at once with "Making captions…"; then "Made N captions." and the captions are on the timeline. One ⌘Z takes them all away |
+| AC2 | Choose a language marked "(download from Apple)" | The model downloads with a percentage and the menu is off meanwhile; it then stays on that language. With Wi-Fi off the line below says why it failed and the menu goes back |
+| AC3 | "Show Summary", record speech, rename the recording in the summary while it says "Making captions…" | "Made N captions."; opened from the Library under its new name, the recording has them |
+| AC4 | "Export", record speech; then record 10 s of silence | The first video has the captions in it. The silent recording gets none and says nothing about captions |
+| AC5 | Record with a phone as the microphone (CP6 of the phone section); then set the menu to Off and record again | The first is captioned from the phone's sound after it arrives; the second gets no captions |
+
 ## 10k. One look with the phone (ADR-087)
 
 The Mac follows the iPhone and iPad app's order and names (iOS ADR-072). Open a recording with

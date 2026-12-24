@@ -57,6 +57,8 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   By hand, in the iOS repo's MANUAL_TEST: SC1 to SC9.
 - [x] Camera takes are never thrown away by an error, a closed window or a crash (ADR-097), and an autosave
   can't drop one that arrives during its write. By hand: MANUAL_TEST CT14 to CT16.
+- [x] New recordings captioned by themselves in a chosen language (ADR-098, macOS 26). By hand: MANUAL_TEST
+  AC1 to AC5.
 
 Listed, not started:
 

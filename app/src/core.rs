@@ -73,7 +73,7 @@ pub struct Core {
     pub data_dir: PathBuf,
     pub diagnostics_busy: std::sync::atomic::AtomicBool,
     projects_dir: PathBuf,
-    settings: SettingsStore,
+    pub(crate) settings: SettingsStore,
     settings_write: Mutex<()>,
     phase: Mutex<Phase>,
     pub(crate) session: Mutex<Option<Session>>,
@@ -1551,6 +1551,11 @@ impl Core {
                 if let Err(e) = self.show_window("saved", false) {
                     tracing::warn!("{e}");
                 }
+                #[cfg(target_os = "macos")]
+                std::thread::spawn(move || {
+                    core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+                    core.auto_caption(&project_dir);
+                });
                 return;
             }
             crate::settings::AfterRecording::QuickExport => {
@@ -1558,6 +1563,8 @@ impl Core {
                     tracing::warn!("{e}");
                 }
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "macos")]
+                    core.auto_caption(&project_dir);
                     if let Err(e) = core.export_with_last_settings(&project_dir) {
                         tracing::warn!("export after recording: {e}");
                         core.emit("notice", json!({ "kind": "export_failed", "error": e }));
@@ -1588,6 +1595,8 @@ impl Core {
                     tracing::warn!("{e}");
                 }
             }
+            #[cfg(target_os = "macos")]
+            core.auto_caption(&project_dir);
         });
     }
 

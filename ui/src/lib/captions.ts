@@ -25,6 +25,23 @@ export interface CaptionsLocales {
   supported?: boolean;
   message?: string;
   locales?: CaptionsLocale[];
+  auto?: string | null;
+}
+
+export interface CaptionsAuto {
+  state: 'making' | 'done' | 'failed';
+  project_dir: string;
+  count?: number;
+  error?: string;
+}
+
+export const AUTO = 'Caption new recordings';
+export const AUTO_ABOUT = 'Each new recording with speech gets captions on this Mac, which you can edit or remove in the editor.';
+
+export function autoText(a: CaptionsAuto): string | null {
+  if (a.state === 'making') return 'Making captions…';
+  if (a.state === 'failed') return `Captions could not be made. ${a.error ?? ''}`.trim();
+  return a.count ? madeText(a.count) : null;
 }
 
 export interface CaptionsProgress { stage: 'reading' | 'recognizing' | 'downloading'; fraction?: number }
@@ -52,6 +69,7 @@ export const captionsApi = {
   generate: (locale: string) => call<CaptionsReady>('captions_generate', { locale }),
   apply: (locale: string, track?: string) => call<CaptionsApplied>('captions_apply', { locale, track: track ?? null }),
   remove: () => call<CaptionsRemoved>('captions_remove'),
+  auto: (locale: string | null) => call<void>('captions_auto', { locale }),
 };
 
 export const CAPTIONS = 'Captions';

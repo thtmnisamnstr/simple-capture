@@ -1,5 +1,6 @@
 <script lang="ts">
   import { hostOs, revealLabel } from '../lib/format.ts';
+  import AutoCaptions from '../components/AutoCaptions.svelte';
   import { keysFromEvent, keysLabel, shortcutsApi, type ShortcutRow } from '../lib/shortcuts.ts';
   import { editor } from '../lib/editor.ts';
   import { api, errorText } from '../lib/api.ts';
@@ -966,6 +967,9 @@
           </div>
         </div>
         <p class="caption note">The editor keeps its recording; only exports from the summary or right after recording move it.</p>
+        {#if hostOs() === 'macos'}
+          <AutoCaptions value={settings.auto_captions ?? null} onchange={(l) => (settings!.auto_captions = l)} />
+        {/if}
       </section>
 
       <section aria-labelledby="start-h">

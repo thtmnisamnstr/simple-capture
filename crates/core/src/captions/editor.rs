@@ -249,6 +249,46 @@ pub fn apply_cached(
     apply_transcript(h, lim, track, &t)
 }
 
+/// The track a new recording is captioned from by itself; None when it has no sound or was
+/// captioned before, also with captions a newer version made.
+pub fn uncaptioned_track(p: &ProjectV1) -> Option<TrackKind> {
+    let captioned = p.text.iter().any(super::is_caption) || p.output.extra.contains_key(OUTPUT_KEY);
+    if captioned { None } else { choose_track(p) }
+}
+
+/// [`apply_transcript`] for a new recording that was not captioned meanwhile. Without speech the
+/// document stays as it is.
+pub fn apply_to_new(
+    h: &mut History,
+    lim: &EditLimits,
+    track: TrackKind,
+    t: &Transcript,
+) -> Result<(usize, bool), String> {
+    let doc = h.doc();
+    if doc.output.extra.contains_key(OUTPUT_KEY)
+        || !caption_ids(doc).is_empty()
+        || caption_items(doc, &t.words, track, &t.locale).is_empty()
+    {
+        return Ok((0, false));
+    }
+    apply_transcript(h, lim, track, t)
+}
+
+/// [`apply_to_new`] for the project in `dir`, which no editor has open.
+pub fn caption_closed(dir: &Path, track: TrackKind, t: &Transcript) -> Result<usize, String> {
+    check_transcript(t)?;
+    let mut p = ProjectV1::load(dir).map_err(|e| e.to_string())?;
+    let doc = crate::takes::timeline_doc(&p);
+    let lim = EditLimits::for_project(&p, &doc);
+    let mut h = History::new(doc);
+    let (count, changed) = apply_to_new(&mut h, &lim, track, t)?;
+    if changed {
+        h.doc().apply_to(&mut p);
+        p.save(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(count)
+}
+
 /// Deletes every caption item in one undo step: how many there were and whether the document
 /// changed.
 pub fn remove_all(h: &mut History, lim: &EditLimits) -> Result<(usize, bool), String> {

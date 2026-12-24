@@ -5,6 +5,7 @@
   import type { DocUpdate } from '../../lib/editor.ts';
   import {
     ABOUT,
+    AUTO,
     CAPTIONS,
     CHANGED_CLIPS,
     DOWNLOAD,
@@ -44,6 +45,7 @@
   let supported = $state(true);
   let languages = $state<CaptionsLocale[]>([]);
   let locale = $state('');
+  let auto = $state<string | null>(null);
   let step = $state<string | null>('checking');
   let fraction = $state<number | null>(null);
   let error = $state<string | null>(null);
@@ -70,6 +72,7 @@
     const l = await captionsApi.locales();
     supported = l.available !== false && l.supported !== false;
     languages = l.locales ?? [];
+    auto = l.auto ?? null;
   }
 
   async function load() {
@@ -156,6 +159,17 @@
     });
   }
 
+  async function setAuto(on: boolean) {
+    const before = auto;
+    auto = on ? locale : null;
+    try {
+      await captionsApi.auto(auto);
+    } catch (e) {
+      auto = before;
+      error = captionsError(e, locale);
+    }
+  }
+
   function onkeydown(e: KeyboardEvent) {
     e.stopPropagation();
     if (e.key === 'Escape') onclose();
@@ -187,6 +201,12 @@
       <div class="actions start">
         <button onclick={download} disabled={busy}>{DOWNLOAD}</button>
       </div>
+    {/if}
+    {#if installed || auto === locale}
+      <label class="check">
+        <input type="checkbox" checked={auto === locale} onchange={(e) => void setAuto(e.currentTarget.checked)} />
+        {AUTO} in {languageName(locale)}
+      </label>
     {/if}
     {#if status?.regenerate}
       <p class="notice">{CHANGED_CLIPS}</p>
@@ -250,6 +270,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .row label {
     width: 84px;

@@ -126,6 +126,8 @@ pub struct RecorderSettings {
     pub phone_camera: Option<String>,
     /// The link device id of a phone chosen as the microphone instead of `mic` (ADR-086).
     pub phone_mic: Option<String>,
+    /// The language new recordings are captioned in by themselves (ADR-098).
+    pub auto_captions: Option<String>,
 }
 
 pub fn default_camera_key() -> CameraKey {
@@ -158,6 +160,7 @@ impl Default for RecorderSettings {
             shortcuts: crate::shortcuts::defaults(),
             phone_camera: None,
             phone_mic: None,
+            auto_captions: None,
         }
     }
 }
@@ -363,6 +366,7 @@ mod tests {
             shortcuts: [("record".to_string(), "Control+Alt+KeyR".to_string())].into(),
             phone_camera: Some("3c9e7b2a-1f4d-4a8e-b6c5-0d2e4f6a8b1c".into()),
             phone_mic: None,
+            auto_captions: Some("en-US".into()),
         };
         store.save(&s).expect("save");
         assert_eq!(store.load(), s);

@@ -18,6 +18,7 @@ import {
   stageText,
   summaryText,
   type CaptionsProgress,
+  autoText,
 } from '../src/lib/captions.ts';
 import { busListen } from '../src/lib/bus.ts';
 import { editor } from '../src/lib/editor.ts';
@@ -109,4 +110,19 @@ test('mock captions: download, generate, apply, edit keeps the key, regenerate, 
   assert.equal(captionItems(removed.doc as unknown as { text: Record<string, unknown>[] }).length, 0);
   assert.equal((await captionsApi.status()).count, 0);
   off();
+});
+
+test('captions for a new recording say what happens and stay quiet without speech', () => {
+  const project_dir = '/r.sc';
+  assert.equal(autoText({ state: 'making', project_dir }), 'Making captions…');
+  assert.equal(autoText({ state: 'done', project_dir, count: 12 }), 'Made 12 captions.');
+  assert.equal(autoText({ state: 'done', project_dir, count: 0 }), null);
+  assert.equal(autoText({ state: 'failed', project_dir, error: 'No model.' }), 'Captions could not be made. No model.');
+});
+
+test('the switch for new recordings remembers its language', async () => {
+  await captionsApi.auto('en-US');
+  assert.equal((await captionsApi.locales()).auto, 'en-US');
+  await captionsApi.auto(null);
+  assert.equal((await captionsApi.locales()).auto, null);
 });

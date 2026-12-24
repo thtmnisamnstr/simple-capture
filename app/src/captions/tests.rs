@@ -278,6 +278,27 @@ fn a_cut_offers_regenerate_and_the_cache_needs_no_recognizer() {
     assert_eq!(caps[0].start_tl_ns, 400 * MS);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_recording_is_recognized_unless_it_is_silent_or_captioned() {
+    let tmp = Temp::new("auto");
+    let dir = &tmp.0;
+    let rec = Recognizer::Fake(fake_transcript(dir));
+    let new = |dir: &Path| auto::recognize_new(Arc::new(SctrkDecoder), dir, "en-US", &rec);
+    let p = project(dir, true);
+    p.save(dir).expect("save");
+    let (track, t) = new(dir).expect("recognized").expect("speech");
+    assert_eq!(track, TrackKind::Mic);
+    assert_eq!(
+        sc_core::captions::caption_closed(dir, track, &t),
+        Ok(2),
+        "the same captions the panel makes"
+    );
+    assert_eq!(new(dir).expect("captioned").map(|t| t.0), None);
+    project(dir, false).save(dir).expect("save");
+    assert_eq!(new(dir).expect("silent").map(|t| t.0), None);
+}
+
 #[test]
 fn recognizer_failures() {
     let tmp = Temp::new("fail");

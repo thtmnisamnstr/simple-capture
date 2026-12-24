@@ -39,7 +39,7 @@
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
-  import { CAPTIONS_BUTTON } from '../lib/captions.ts';
+  import { autoText, CAPTIONS_BUTTON, type CaptionsAuto } from '../lib/captions.ts';
   import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
   import KeptTake from '../components/editor/KeptTake.svelte';
   import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
@@ -110,6 +110,7 @@
   const mac = hostOs() === 'macos';
   let takePanel = $state(false);
   let takeBusy = $state(false);
+  let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
   let selectedBlur = $state<string | null>(null);
@@ -295,6 +296,13 @@
       }),
       onEvent('editor-open', isObject, () => void load()),
       onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
+      onEvent('captions-auto', isObject, (c) => {
+        const a = c as unknown as CaptionsAuto;
+        if (a.project_dir !== st?.project_dir) return;
+        autoCaptions = a.state === 'making' ? autoText(a) : null;
+        if (a.state === 'done') toast = autoText(a);
+        if (a.state === 'failed') error = autoText(a);
+      }),
       onEvent('project-renamed', isObject, (r) => {
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
@@ -1297,6 +1305,9 @@
         />
       {/if}
     </div>
+    {#if autoCaptions}
+      <div class="status" role="status"><span>{autoCaptions}</span></div>
+    {/if}
     {#if captureBanner}
       <div class="status" role="status">
         <span>{captureBanner.text}{captureBanner.reload ? ' —' : ''}</span>

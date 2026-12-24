@@ -10,6 +10,7 @@
   import { editor } from '../lib/editor.ts';
   import { appApi, folderName, linkApi, type LinkCaptures } from '../lib/appinfo.ts';
   import { savedText, waitingFor } from '../lib/capture.ts';
+  import { autoText, type CaptionsAuto } from '../lib/captions.ts';
 
   let projectDir = $state<string | null>(null);
   let duration = $state(0);
@@ -28,6 +29,7 @@
   let title = $state('');
   let titleSaved = '';
   let capture = $state<LinkCaptures | null>(null);
+  let captions = $state<string | null>(null);
   const adding = $derived(savedText(waitingFor(capture, projectDir)));
 
   function loadTitle(dir: string) {
@@ -99,6 +101,7 @@
           exportState = null;
           error = null;
           title = titleSaved = '';
+          captions = null;
           loadTitle(s.project_dir);
           measure();
         }
@@ -121,6 +124,10 @@
         if (s.id === job) exportState = s;
       }),
       onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
+      onEvent('captions-auto', isObject, (c) => {
+        const a = c as unknown as CaptionsAuto;
+        if (a.project_dir === projectDir) captions = autoText(a);
+      }),
     ];
     if (hostOs() === 'macos') {
       linkApi
@@ -177,6 +184,9 @@
 
     {#if adding}
       <p class="caption note" role="status">{adding}</p>
+    {/if}
+    {#if captions}
+      <p class="caption note" role="status">{captions}</p>
     {/if}
 
     {#if stoppedFor}

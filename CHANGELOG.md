@@ -27,7 +27,8 @@ directly on your local network, encrypted, and only after you pair them.
 
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
-  restyle, and follows your cuts.
+  restyle, and follows your cuts. Choose a language under "Caption new recordings" and every new
+  recording gets them by itself.
 - Record more camera takes in the editor, each cut and placed like the first. A take is kept if the
   window closes, the disk fills up or the app quits while you record: the editor offers to add it.
 - Markers show as flags on the ruler; `;` and `'` jump between them.

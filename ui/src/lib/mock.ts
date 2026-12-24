@@ -846,7 +846,11 @@ async function mockCaptions(action: string, a: Record<string, unknown>): Promise
     }
     case 'captions_locales':
       if (q.get('captions') === 'old') return { supported: false, message: 'Captions need macOS 26 or later.' };
-      return { supported: true, locales: ['de-DE', 'en-GB', 'en-US', 'fr-FR'].map((id) => ({ id, installed: captionsMock.installed.has(id) })) };
+      return { supported: true, auto: settings.auto_captions ?? null, locales: ['de-DE', 'en-GB', 'en-US', 'fr-FR'].map((id) => ({ id, installed: captionsMock.installed.has(id) })) };
+    case 'captions_auto':
+      settings.auto_captions = (a.locale as string | null) ?? null;
+      busEmit('settings-changed', settings);
+      return null;
     case 'captions_download': {
       if (!['de-DE', 'en-GB', 'en-US', 'fr-FR'].includes(locale)) throw new Error(`Captions aren't available in ${locale}.`);
       captionsMock.busy = true;

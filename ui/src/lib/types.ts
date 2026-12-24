@@ -104,6 +104,7 @@ export interface RecorderSettings {
   debug_overlay?: boolean;
   phone_camera?: string | null;
   phone_mic?: string | null;
+  auto_captions?: string | null;
 }
 
 export type CameraShape = 'circle' | 'square' | 'rect_4_3' | 'rect_16_9' | 'rect_3_4' | 'rect_9_16' | 'rounded';
