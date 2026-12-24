@@ -305,13 +305,6 @@ impl Core {
             }
         }
     }
-
-    /// `LinkConfig::editing`.
-    pub(crate) fn editing(&self, project_dir: &Path) -> bool {
-        crate::core::lock(&self.editor.session)
-            .as_ref()
-            .is_some_and(|s| s.dir == project_dir)
-    }
 }
 
 #[cfg(test)]

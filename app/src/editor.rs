@@ -531,6 +531,12 @@ impl Core {
         );
     }
 
+    pub(crate) fn editing(&self, project_dir: &Path) -> bool {
+        lock(&self.editor.session)
+            .as_ref()
+            .is_some_and(|s| s.dir == project_dir)
+    }
+
     pub fn editor_save_now(&self) {
         self.editor_save(false);
     }
