@@ -200,6 +200,7 @@ impl Core {
                 &arg::<EditOp>(args, "op")?,
                 opt::<String>(args, "coalesce")?.as_deref(),
             ),
+            "zoom_to_clicks" => self.editor_zoom_to_clicks(),
             "undo" => self.editor_history(|h| h.undo()),
             "redo" => self.editor_history(|h| h.redo()),
             "seal" => self.editor_history(|h| {
@@ -340,6 +341,7 @@ impl Core {
                 "kept_take": kept.map(|k| json!({
                     "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
                 })),
+                "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -372,6 +374,19 @@ impl Core {
         self.emit("editor-doc", v.clone());
         self.editor.poke();
         v
+    }
+
+    fn editor_zoom_to_clicks(&self) -> Reply {
+        let (items, had) = self.with_session(|s| {
+            Ok((
+                sc_core::zoom::from_clicks(&s.project, &s.dir),
+                s.history.doc().zooms.iter().any(|z| z.auto),
+            ))
+        })?;
+        if items.is_empty() && !had {
+            return Err("No clicks were recorded to zoom to.".into());
+        }
+        self.editor_edit(&EditOp::SetAutoZooms { items }, None)
     }
 
     fn editor_edit(&self, op: &EditOp, coalesce: Option<&str>) -> Reply {

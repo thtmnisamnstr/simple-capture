@@ -54,6 +54,7 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         resolution: Resolution::Native,
         show_cursor: false,
         click_highlight: false,
+        log_pointer: false,
         camera: None,
         mic: Some(MIC_DEVICE_ID.into()),
         system_audio: SystemAudioMode::Off,

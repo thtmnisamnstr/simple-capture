@@ -106,13 +106,23 @@ fn draw_screen(
 ) -> Result<()> {
     maths::check_size("frame", view.size)?;
     check_view(view)?;
-    let Some(plan) = maths::plan_screen(canvas, view.size, view.full_range, layer.src, layer.dst)?
+    let Some(plan) = maths::plan_screen(
+        canvas,
+        view.size,
+        view.full_range,
+        layer.src,
+        layer.dst,
+        layer.style.view,
+    )?
     else {
         return Ok(());
     };
     let pre = prefilter(&plan, view);
     let pre = redact(&plan, pre, &maths::redact_rects(plan.p, layer.redact));
-    composite(rgba, canvas, &plan, &pre);
+    match maths::plan_framed(canvas, &plan, &layer.style) {
+        Some(framed) => composite_camera(rgba, canvas, &framed, &pre),
+        None => composite(rgba, canvas, &plan, &pre),
+    }
     Ok(())
 }
 
@@ -186,31 +196,17 @@ fn prefilter(plan: &ScreenPlan, view: &Nv12View<'_>) -> Vec<[u8; 3]> {
 }
 
 fn composite(rgba: &mut [u8], canvas: SizePx, plan: &ScreenPlan, pre: &[[u8; 3]]) {
-    let [_, _, sw, sh] = plan.src;
-    let [dx, dy, dw, dh] = plan.dst;
+    let [dx, dy, _, _] = plan.dst;
     let [cx0, cy0, cx1, cy1] = plan.clip;
-    let [kx, ky] = plan.k;
-    let [pw, ph] = plan.p;
-    let xs: Vec<(i32, i32, i32)> = (cx0..cx1)
-        .map(|x| maths::axis(x - dx, sw, dw, kx, pw))
-        .collect();
+    let xs: Vec<_> = (cx0..cx1).map(|x| plan.taps(0, x - dx)).collect();
     for y in cy0..cy1 {
-        let (y0, y1, wy) = maths::axis(y - dy, sh, dh, ky, ph);
-        let (r0, r1) = ((y0 * pw) as usize, (y1 * pw) as usize);
+        let ys = plan.taps(1, y - dy);
         let row = (y as usize * canvas.w as usize + cx0 as usize) * 4;
-        for (i, &(x0, x1, wx)) in xs.iter().enumerate() {
-            let (p00, p10) = (pre[r0 + x0 as usize], pre[r0 + x1 as usize]);
-            let (p01, p11) = (pre[r1 + x0 as usize], pre[r1 + x1 as usize]);
+        for (i, x) in xs.iter().enumerate() {
+            let v = plan.sample(pre, x, &ys);
             let o = row + i * 4;
             for ch in 0..3 {
-                rgba[o + ch] = maths::bilerp(
-                    i32::from(p00[ch]),
-                    i32::from(p10[ch]),
-                    i32::from(p01[ch]),
-                    i32::from(p11[ch]),
-                    wx,
-                    wy,
-                ) as u8;
+                rgba[o + ch] = v[ch] as u8;
             }
             rgba[o + 3] = 255;
         }
@@ -235,10 +231,7 @@ fn draw_camera(
 
 fn composite_camera(rgba: &mut [u8], canvas: SizePx, plan: &CameraPlan, pre: &[[u8; 3]]) {
     let s = &plan.sample;
-    let [_, _, sw, sh] = s.src;
     let [dx, dy, dw, dh] = s.dst;
-    let [kx, ky] = s.k;
-    let [pw, ph] = s.p;
     let [x0, y0, x1, y1] = plan.region;
     let (hw, hh) = (dw as f32 * 0.5, dh as f32 * 0.5);
     let (cx, cy) = (dx as f32 + hw, dy as f32 + hh);
@@ -269,21 +262,10 @@ fn composite_camera(rgba: &mut [u8], canvas: SizePx, plan: &CameraPlan, pre: &[[
                 } else {
                     x - dx
                 };
-                let (ax0, ax1, wx) = maths::axis(rx, sw, dw, kx, pw);
-                let (ay0, ay1, wy) = maths::axis(y - dy, sh, dh, ky, ph);
-                let (r0, r1) = ((ay0 * pw) as usize, (ay1 * pw) as usize);
-                let (p00, p10) = (pre[r0 + ax0 as usize], pre[r0 + ax1 as usize]);
-                let (p01, p11) = (pre[r1 + ax0 as usize], pre[r1 + ax1 as usize]);
+                let shown = s.sample(pre, &s.taps(0, rx), &s.taps(1, y - dy));
                 let inner = plan.border_rgb.map(|_| maths::coverage(d + plan.border_px));
                 for ch in 0..3 {
-                    let mut v = maths::bilerp(
-                        i32::from(p00[ch]),
-                        i32::from(p10[ch]),
-                        i32::from(p01[ch]),
-                        i32::from(p11[ch]),
-                        wx,
-                        wy,
-                    );
+                    let mut v = shown[ch];
                     if let (Some(b), Some(ci)) = (plan.border_rgb, inner) {
                         v = maths::mix256(v, b[ch], ci);
                     }

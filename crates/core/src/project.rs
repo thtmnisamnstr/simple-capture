@@ -31,6 +31,9 @@ pub struct ProjectV1 {
     pub text: Vec<TextItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redactions: Vec<Redaction>,
+    /// In recording order, never overlapping (ADR-099).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -76,6 +79,22 @@ pub struct RectNorm {
 pub enum RedactStyle {
     Pixelate,
     Black,
+}
+
+/// A stretch of recording time in which the screen picture is shown larger around one place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Zoom {
+    pub id: String,
+    pub start_rec_ns: i64,
+    pub end_rec_ns: i64,
+    pub scale: f64,
+    /// Fractions of the screen picture, like a blur box.
+    pub focus_norm: PointF,
+    /// Made from the recording's clicks and not changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -257,8 +276,44 @@ pub struct Canvas {
     pub ratio: Ratio,
     pub fit: Fit,
     pub background: Background,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<FrameStyle>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// The screen picture set into the background, in 1080ths of the output's short side (ADR-099).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameStyle {
+    pub padding_1080: f64,
+    pub radius_1080: f64,
+    /// 0 (none) to 1.
+    pub shadow: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl FrameStyle {
+    pub const MAX_PADDING: f64 = 270.0;
+    pub const MAX_RADIUS: f64 = 120.0;
+
+    /// Values a renderer can use; `None` when nothing would show.
+    pub fn checked(&self) -> Option<FrameStyle> {
+        let within = |v: f64, max: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            }
+        };
+        let f = FrameStyle {
+            padding_1080: within(self.padding_1080, Self::MAX_PADDING),
+            radius_1080: within(self.radius_1080, Self::MAX_RADIUS),
+            shadow: within(self.shadow, 1.0),
+            extra: self.extra.clone(),
+        };
+        (f.padding_1080 > 0.0 || f.radius_1080 > 0.0 || f.shadow > 0.0).then_some(f)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -818,6 +873,7 @@ impl ProjectV1 {
             audio_mix: BTreeMap::new(),
             text: Vec::new(),
             redactions: Vec::new(),
+            zooms: Vec::new(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -826,6 +882,7 @@ impl ProjectV1 {
                     background: Background::Solid {
                         color: Rgba([0.07, 0.07, 0.08, 1.0]),
                     },
+                    frame: None,
                     extra: Extra::new(),
                 },
                 segment_framing: None,
@@ -1131,6 +1188,30 @@ mod tests {
             t.path_in(&dir.0).expect("inside"),
             dir.0.join("tracks/screen-001.mov")
         );
+    }
+
+    #[test]
+    fn zooms_and_the_frame_are_left_out_when_unused_and_round_trip() {
+        let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
+        let v = serde_json::to_value(&p).expect("ser");
+        assert!(v.get("zooms").is_none() && v["output"]["canvas"].get("frame").is_none());
+        let zoom = serde_json::json!({"id": "z1", "start_rec_ns": 1, "end_rec_ns": 2,
+            "scale": 2.0, "focus_norm": {"x": 0.5, "y": 0.25}, "auto": true, "later": 7});
+        let frame = serde_json::json!({"padding_1080": 60.0, "radius_1080": 24.0, "shadow": 0.5,
+            "later": "kept"});
+        p.zooms = vec![serde_json::from_value(zoom.clone()).expect("zoom")];
+        p.output.canvas.frame = Some(serde_json::from_value(frame.clone()).expect("frame"));
+        let v = serde_json::to_value(&p).expect("ser");
+        assert_eq!(v["zooms"], serde_json::json!([zoom]));
+        assert_eq!(v["output"]["canvas"]["frame"], frame);
+        assert_eq!(serde_json::from_value::<ProjectV1>(v).expect("de"), p);
+        let none = FrameStyle {
+            padding_1080: -5.0,
+            radius_1080: f64::NAN,
+            shadow: 0.0,
+            extra: Extra::new(),
+        };
+        assert_eq!(none.checked(), None);
     }
 
     #[test]

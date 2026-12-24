@@ -202,6 +202,7 @@ fn run(a: Args) -> Result<(), String> {
         resolution: Resolution::Native,
         show_cursor: true,
         click_highlight: false,
+        log_pointer: false,
         camera: a.camera.then(|| CAMERA_DEVICE_ID.to_string()),
         mic: a.audio.then(|| MIC_DEVICE_ID.to_string()),
         system_audio: if a.audio {

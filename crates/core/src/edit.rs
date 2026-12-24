@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::project::{
-    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, Marker, Output, ProjectV1,
-    Redaction, SegmentFraming, Speed, TextItem,
+    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, FrameStyle, Marker, Output,
+    ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
 };
 use crate::{Error, Result};
 
@@ -33,6 +33,8 @@ pub struct Doc {
     pub text: Vec<TextItem>,
     #[serde(default)]
     pub redactions: Vec<Redaction>,
+    #[serde(default)]
+    pub zooms: Vec<Zoom>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -45,6 +47,7 @@ impl Doc {
             camera_edl: p.camera_edl.clone(),
             text: p.text.clone(),
             redactions: p.redactions.clone(),
+            zooms: p.zooms.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -56,6 +59,7 @@ impl Doc {
         p.camera_edl = self.camera_edl.clone();
         p.text = self.text.clone();
         p.redactions = self.redactions.clone();
+        p.zooms = self.zooms.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
@@ -350,6 +354,16 @@ pub enum EditOp {
     DeleteRedactions {
         ids: Vec<String>,
     },
+    UpsertZoom {
+        item: Zoom,
+    },
+    DeleteZooms {
+        ids: Vec<String>,
+    },
+    /// Swaps the zooms made from clicks for these.
+    SetAutoZooms {
+        items: Vec<Zoom>,
+    },
     /// Linking drops the camera's own clips and the gaps in the screen track; unlinking gives the
     /// camera a copy of the screen's clips to edit on its own.
     SetLinked {
@@ -539,7 +553,12 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                 },
             );
         }
-        EditOp::SetCanvas { canvas } => d.output.canvas = canvas.clone(),
+        EditOp::SetCanvas { canvas } => {
+            d.output.canvas = Canvas {
+                frame: canvas.frame.as_ref().and_then(FrameStyle::checked),
+                ..canvas.clone()
+            };
+        }
         EditOp::UpsertText { item } => {
             if item.end_tl_ns - item.start_tl_ns < MIN_TEXT_NS {
                 return Err(Error::Invalid(
@@ -554,6 +573,9 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::DeleteText { ids } => d.text.retain(|t| !ids.contains(&t.id)),
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
+        EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
+        EditOp::DeleteZooms { ids } => d.zooms.retain(|z| !ids.contains(&z.id)),
+        EditOp::SetAutoZooms { items } => crate::zoom::replace_auto(&mut d.zooms, items),
         EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked, lim)?,
         EditOp::SlideClip { id, by_tl_ns } => tracks::slide(&mut d, id, *by_tl_ns)?,
         EditOp::SetSegmentFraming {

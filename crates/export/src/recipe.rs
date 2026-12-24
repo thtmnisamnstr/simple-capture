@@ -163,7 +163,12 @@ impl FrameRenderer {
     pub fn render(&mut self, t_tl_ns: i64) -> Result<(RenderedFrame, Option<RectPx>)> {
         let bg = self.background()?;
         let c = self.video.compose(t_tl_ns, self.canvas)?;
-        let dst = c.screen_dst(self.canvas);
+        let dst = c.screen_dst().map(|r| RectPx {
+            x: r.x.round() as i32,
+            y: r.y.round() as i32,
+            w: r.w.round() as u32,
+            h: r.h.round() as u32,
+        });
         let layers = c.text_layers();
         let job = c.job(self.canvas, &bg, Some(Arc::as_ptr(&bg) as u64), &layers);
         Ok((self.compositor.render(&job, self.format)?, dst))

@@ -63,6 +63,7 @@ fn placed(
         key,
         to_canvas: [a, b, -b, a, cx - a * ax + b * ay, cy - b * ax - a * ay],
         opacity,
+        clip: None,
     }
 }
 
@@ -76,6 +77,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
         key: 1,
         to_canvas: [1.0, 0.0, 0.0, 1.0, 10.0, 12.0],
         opacity: 1.0,
+        clip: None,
     }];
     let job = FrameJob {
         text: &layers,
@@ -92,6 +94,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
     assert_eq!(px(18, 14), vec![10, 20, 30, 255]);
     let half = [TextLayer {
         opacity: 0.5,
+        clip: None,
         ..layers[0].clone()
     }];
     let job = FrameJob { text: &half, ..job };

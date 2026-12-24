@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_core::project::{Background, CameraKey, Fit, Rgba};
+use sc_core::project::{Background, CameraKey, Fit, FrameStyle, Rgba};
 use sc_geometry::Aspect;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,8 @@ pub struct CanvasDto {
     /// Fill crops the main picture to the frame's shape instead of fitting it inside.
     #[serde(default = "contain")]
     pub fit: Fit,
+    #[serde(default)]
+    pub frame: Option<FrameStyle>,
 }
 
 fn contain() -> Fit {
@@ -33,6 +35,7 @@ impl Default for CanvasDto {
             },
             background_image: None,
             fit: Fit::Contain,
+            frame: None,
         }
     }
 }
@@ -128,6 +131,8 @@ pub struct RecorderSettings {
     pub phone_mic: Option<String>,
     /// The language new recordings are captioned in by themselves (ADR-098).
     pub auto_captions: Option<String>,
+    /// New recordings get zooms that follow their clicks (ADR-099).
+    pub auto_zoom: bool,
 }
 
 pub fn default_camera_key() -> CameraKey {
@@ -161,6 +166,7 @@ impl Default for RecorderSettings {
             phone_camera: None,
             phone_mic: None,
             auto_captions: None,
+            auto_zoom: false,
         }
     }
 }
@@ -342,6 +348,12 @@ mod tests {
                 },
                 background_image: Some("/tmp/bg.png".into()),
                 fit: Fit::Cover,
+                frame: Some(FrameStyle {
+                    padding_1080: 60.0,
+                    radius_1080: 24.0,
+                    shadow: 0.5,
+                    extra: Default::default(),
+                }),
             },
             camera: Some("cam-1".into()),
             camera_quality: CameraQuality::P1080x60,
@@ -367,6 +379,7 @@ mod tests {
             phone_camera: Some("3c9e7b2a-1f4d-4a8e-b6c5-0d2e4f6a8b1c".into()),
             phone_mic: None,
             auto_captions: Some("en-US".into()),
+            auto_zoom: true,
         };
         store.save(&s).expect("save");
         assert_eq!(store.load(), s);

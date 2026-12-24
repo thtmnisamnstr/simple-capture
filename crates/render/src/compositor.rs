@@ -148,6 +148,8 @@ pub struct TextLayer<'a> {
     pub key: u64,
     pub to_canvas: [f32; 6],
     pub opacity: f32,
+    /// Canvas pixels it may draw on; `None`: all.
+    pub clip: Option<RectPx>,
 }
 
 /// BT.709 limited input.
@@ -158,6 +160,17 @@ pub struct ScreenLayer<'a> {
     pub dst: RectPx,
     /// Drawn as a mosaic or black, in order; at most [`MAX_REDACTIONS`].
     pub redact: &'a [Redact],
+    pub style: ScreenStyle,
+}
+
+/// How the screen fills its `dst`: zoomed in, with rounded corners and a soft shadow (0..=255).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScreenStyle {
+    /// The part of `src` shown, x, y, w, h as fractions of it. `Some` of all of it draws with a
+    /// zoom's filter, so a picture that zooms keeps one sharpness.
+    pub view: Option<[f64; 4]>,
+    pub radius_px: u32,
+    pub shadow: u8,
 }
 
 /// Redactions drawn at once; later ones are left out.

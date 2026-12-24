@@ -37,6 +37,7 @@ pub struct StageInputs {
     pub source: Option<sc_platform::SourceSpec>,
     pub aspect: sc_geometry::Aspect,
     pub fit: sc_core::project::Fit,
+    pub frame: Option<sc_core::project::FrameStyle>,
     pub background: Background,
     /// The folder `background`'s image is read from.
     pub background_dir: PathBuf,
@@ -243,6 +244,7 @@ pub fn render_loop(core: Weak<Core>) {
                 let (src, dst) = sc_player::video::place(
                     inputs.fit,
                     sc_geometry::PointF { x: 0.5, y: 0.5 },
+                    inputs.frame.as_ref(),
                     canvas,
                     RectPx {
                         x: 0,
@@ -256,6 +258,7 @@ pub fn render_loop(core: Weak<Core>) {
                     src,
                     dst,
                     redact: &[],
+                    style: sc_player::video::frame_look(inputs.frame.as_ref(), canvas),
                 }
             });
             let placement = inputs

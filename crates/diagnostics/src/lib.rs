@@ -303,6 +303,7 @@ fn record(
         resolution: Resolution::Native,
         show_cursor: true,
         click_highlight: false,
+        log_pointer: false,
         camera: None,
         mic: None,
         system_audio: SystemAudioMode::Off,

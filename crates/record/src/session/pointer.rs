@@ -1,5 +1,5 @@
-//! The pointer log behind our own click highlights (where the system cannot draw them):
-//! `cursor.jsonl`, one JSON line per change of position or buttons, at most every 16 ms, with the
+//! The pointer log behind zooms made from clicks and our own click highlights (where the system
+//! cannot draw them): `cursor.jsonl`, one JSON line per change of position or buttons, at most every 16 ms, with the
 //! recording time, the position in global points and the buttons down.
 
 use std::io::Write;
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::shared::Shared;
 
-pub const FILE_NAME: &str = "cursor.jsonl";
+use sc_core::pointer::FILE_NAME;
 const EVERY: Duration = Duration::from_millis(16);
 
 pub(crate) struct PointerLog {

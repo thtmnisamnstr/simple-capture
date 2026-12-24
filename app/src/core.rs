@@ -851,16 +851,12 @@ impl Core {
             .filter(|_| !camera_only)
             .zip(placement.as_ref())
             .map(|(f, p)| (p, &f.buffer));
-        let png = still::compose_png(&bg, size, &bg_dir, main, cam, canvas.fit).or_else(|e| {
+        let frame = canvas.frame.as_ref().and_then(|f| f.checked());
+        let draw =
+            |bg: &_| still::compose_png(bg, size, &bg_dir, main, cam, canvas.fit, frame.as_ref());
+        let png = draw(&bg).or_else(|e| {
             tracing::warn!("still: {e}; retrying with a plain background");
-            still::compose_png(
-                &still::plain_background(),
-                size,
-                &bg_dir,
-                main,
-                cam,
-                canvas.fit,
-            )
+            draw(&still::plain_background())
         })?;
         let id = sc_core::ids::new_id();
         lock(&self.stills).insert(id.clone(), png);
@@ -1516,6 +1512,11 @@ impl Core {
         *lock(&self.last_health) = None;
         *lock(&self.last_project) = Some(project_dir.clone());
         let project_dir_for_editor = project_dir.clone();
+        if self.settings.load().auto_zoom
+            && let Err(e) = sc_core::zoom::zoom_new(&project_dir)
+        {
+            tracing::warn!("zooms for a new recording: {e}");
+        }
         let project = sc_core::project::ProjectV1::load(&project_dir).ok();
         let duration = project.as_ref().and_then(|p| p.duration_ns());
         let mut kinds: Vec<&str> = Vec::new();
@@ -2521,6 +2522,7 @@ impl Core {
             source: src.to_spec(|id| self.picked(id)).ok(),
             aspect: canvas.aspect,
             fit: canvas.fit,
+            frame: canvas.frame.as_ref().and_then(|f| f.checked()),
             background,
             background_dir,
             key: key.filter(|k| k.visible),

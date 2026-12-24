@@ -36,6 +36,8 @@ pub struct RecordRequest {
     pub resolution: Resolution,
     pub show_cursor: bool,
     pub click_highlight: bool,
+    /// Keep where the pointer went and its clicks (`cursor.jsonl`), for zooms made from them.
+    pub log_pointer: bool,
     pub camera: Option<String>,
     pub mic: Option<String>,
     pub system_audio: SystemAudioMode,

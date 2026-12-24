@@ -168,6 +168,7 @@ fn gpu_matches_cpu_for_every_camera_option() {
                     src: rect(0, 0, 1920, 1080),
                     dst: rect(0, 0, 1280, 720),
                     redact: &[],
+                    style: Default::default(),
                 }),
                 camera: Some(cam_layer.clone()),
             };
@@ -314,6 +315,7 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
         src: rect(0, 0, 800, 450),
         dst,
         redact: &[],
+        style: Default::default(),
     };
     let steps: [(&RgbaImage, Option<u64>, &FrameBuffer, RectPx); 9] = [
         (&bg1, Some(1), &a, shown),

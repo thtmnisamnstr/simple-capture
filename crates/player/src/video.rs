@@ -8,14 +8,15 @@ use std::sync::Arc;
 use sc_core::camera::{CameraPlacement, camera_at};
 use sc_core::edit::{Doc, locate_in, starts};
 use sc_core::image::RgbaImage;
-use sc_core::project::Fit;
-use sc_core::project::ProjectV1;
+use sc_core::pointer::{Press, fraction, presses, section_rect};
+use sc_core::project::{Fit, FrameStyle, ProjectV1};
+use sc_core::zoom::view_at;
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
 use sc_geometry::{
     PointF, Ratio, RectF, RectPx, SizePx, camera_rects, contain_fit, cover_src_rect,
 };
 use sc_platform::{Decoder, Error, FrameBuffer, Result};
-use sc_render::{FrameJob, Redact, ScreenLayer, TextLayer};
+use sc_render::{FrameJob, Redact, ScreenLayer, ScreenStyle, TextLayer};
 use sc_text::{BackgroundCache, TextEngine, TextFrame};
 
 pub struct TimelineVideo {
@@ -34,19 +35,11 @@ pub struct TimelineVideo {
     segment_sizes: Vec<SizePx>,
     text: Option<TextEngine>,
     text_failed: bool,
-    clicks: Vec<Click>,
+    clicks: Vec<Press>,
     screen_rects: std::collections::HashMap<String, sc_geometry::RectPt>,
     /// Drawn in place of the recording's own camera while its track is not in the project yet
     /// (a phone's camera before the merge, ADR-088). The editor sets it; exports never do.
     stand_in: Option<FrameBuffer>,
-}
-
-/// A button press from the recording's pointer log, in global points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Click {
-    t_rec_ns: i64,
-    x: f64,
-    y: f64,
 }
 
 /// How long a click's ring shows after the press.
@@ -73,8 +66,8 @@ pub struct Composed {
     pub camera_stand_in: bool,
     pub text: Vec<TextFrame>,
     pub redact: Vec<Redact>,
-    pub fit: Fit,
-    pub focus: PointF,
+    /// Where `screen` is drawn; `None` when there is nothing to draw.
+    pub placed: Option<Placed>,
     pub clicks: Vec<ClickMark>,
     canvas_short: u32,
 }
@@ -123,10 +116,7 @@ impl TimelineVideo {
                 .screen
                 .segments
                 .iter()
-                .filter_map(|s| {
-                    let r = s.extra.get("screen_pt")?;
-                    Some((s.id.clone(), serde_json::from_value(r.clone()).ok()?))
-                })
+                .filter_map(|s| Some((s.id.clone(), section_rect(s)?)))
                 .collect(),
             stand_in: None,
         })
@@ -226,21 +216,24 @@ impl TimelineVideo {
             }
         }
         let text = self.text_at(tl_ns.clamp(0, end), canvas);
-        let (fit, focus) = framing(&self.doc, screen.as_ref().map(|f| f.segment_id.as_str()));
-        let clicks = match screen.as_ref() {
-            Some(f) if screen_shown && !self.clicks.is_empty() => {
-                self.click_marks(rec, f, fit, focus, canvas)
-            }
+        let placed = screen
+            .as_ref()
+            .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
+            .map(|f| {
+                let mut p = Placed::new(&self.doc, &f.segment_id, rec, canvas, f.content_px);
+                if !screen_shown {
+                    p.style.view = None;
+                }
+                p
+            });
+        let on_screen = placed.filter(|_| screen_shown);
+        let clicks = match (screen.as_ref(), &on_screen) {
+            (Some(f), Some(p)) => self.click_marks(rec, &f.segment_id, p),
             _ => Vec::new(),
         };
-        let redact = match screen.as_ref() {
-            Some(f) if screen_shown && f.content_px.w > 0 && f.content_px.h > 0 => recrop(
-                &redactions_at(&self.doc, rec),
-                f.content_px,
-                place(fit, focus, canvas, f.content_px).0,
-            ),
-            _ => Vec::new(),
-        };
+        let redact = on_screen.map_or_else(Vec::new, |p| {
+            recrop(&redactions_at(&self.doc, rec), p.content, p.src)
+        });
         Ok(Composed {
             rec_ns: rec,
             camera_rec_ns: camera_rec,
@@ -250,8 +243,7 @@ impl TimelineVideo {
             camera_stand_in,
             text,
             redact,
-            fit,
-            focus,
+            placed,
             clicks,
             canvas_short: canvas.w.min(canvas.h),
         })
@@ -271,21 +263,10 @@ impl TimelineVideo {
     }
 
     /// Rings for the presses of the last [`CLICK_SHOW_NS`] that fall inside this picture.
-    fn click_marks(
-        &self,
-        rec: i64,
-        f: &SegmentFrame,
-        fit: Fit,
-        focus: PointF,
-        canvas: SizePx,
-    ) -> Vec<ClickMark> {
-        let Some(on) = self.screen_rects.get(&f.segment_id) else {
+    fn click_marks(&self, rec: i64, segment: &str, placed: &Placed) -> Vec<ClickMark> {
+        let Some(on) = self.screen_rects.get(segment) else {
             return Vec::new();
         };
-        if on.w <= 0.0 || on.h <= 0.0 || f.content_px.w == 0 || f.content_px.h == 0 {
-            return Vec::new();
-        }
-        let (src, dst) = place(fit, focus, canvas, f.content_px);
         let from = self
             .clicks
             .partition_point(|c| c.t_rec_ns < rec - CLICK_SHOW_NS);
@@ -293,10 +274,10 @@ impl TimelineVideo {
             .iter()
             .take_while(|c| c.t_rec_ns <= rec)
             .filter_map(|c| {
-                let (x, y) = click_on_canvas((c.x, c.y), *on, f.content_px, src, dst)?;
+                let p = placed.point(fraction(c.at, *on)?)?;
                 Some(ClickMark {
-                    x,
-                    y,
+                    x: p.x as f32,
+                    y: p.y as f32,
                     age: ((rec - c.t_rec_ns) as f64 / CLICK_SHOW_NS as f64) as f32,
                 })
             })
@@ -355,32 +336,6 @@ pub fn main_camera_track(project: &ProjectV1, doc: &Doc) -> Option<String> {
         .map(|o| o.track_id.clone())
 }
 
-/// Where a click at global point `at` lands on the canvas: through the section's place on
-/// screen (`on`), its content in the frame, and the crop (`src`) drawn into `dst`. `None` when it
-/// falls outside the picture.
-fn click_on_canvas(
-    at: (f64, f64),
-    on: sc_geometry::RectPt,
-    content: RectPx,
-    src: RectPx,
-    dst: RectPx,
-) -> Option<(f32, f32)> {
-    let fx = (at.0 - on.x) / on.w;
-    let fy = (at.1 - on.y) / on.h;
-    if !(0.0..=1.0).contains(&fx) || !(0.0..=1.0).contains(&fy) || src.w == 0 || src.h == 0 {
-        return None;
-    }
-    let px = f64::from(content.x) + fx * f64::from(content.w);
-    let py = f64::from(content.y) + fy * f64::from(content.h);
-    let x = f64::from(dst.x) + (px - f64::from(src.x)) * f64::from(dst.w) / f64::from(src.w);
-    let y = f64::from(dst.y) + (py - f64::from(src.y)) * f64::from(dst.h) / f64::from(src.h);
-    let inside = x >= f64::from(dst.x)
-        && y >= f64::from(dst.y)
-        && x <= f64::from(dst.x) + f64::from(dst.w)
-        && y <= f64::from(dst.y) + f64::from(dst.h);
-    inside.then_some((x as f32, y as f32))
-}
-
 const RING_PX: u32 = 128;
 const RING_KEY: u64 = 0x5c_c11c_4116;
 
@@ -417,36 +372,15 @@ fn ring_image() -> &'static RgbaImage {
     })
 }
 
-/// Button presses from `cursor.jsonl`, when the recording logged them for our own highlights.
-fn load_clicks(project: &ProjectV1, dir: &Path) -> Vec<Click> {
-    let own = project.recording.screen.click_highlight
-        && project.recording.screen.extra.get("own_clicks") == Some(&serde_json::Value::Bool(true));
-    if !own {
-        return Vec::new();
+/// The recording's presses, when it asked for our own highlights.
+fn load_clicks(project: &ProjectV1, dir: &Path) -> Vec<Press> {
+    let screen = &project.recording.screen;
+    let own = screen.extra.get("own_clicks") == Some(&serde_json::Value::Bool(true));
+    if own && screen.click_highlight {
+        presses(dir)
+    } else {
+        Vec::new()
     }
-    let Ok(text) = std::fs::read_to_string(dir.join("cursor.jsonl")) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut held = 0u64;
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let (Some(t), Some(x), Some(y), Some(b)) = (
-            v["t"].as_i64(),
-            v["x"].as_f64(),
-            v["y"].as_f64(),
-            v["b"].as_u64(),
-        ) else {
-            continue;
-        };
-        if b & !held != 0 {
-            out.push(Click { t_rec_ns: t, x, y });
-        }
-        held = b;
-    }
-    out
 }
 
 /// The framing of the section `segment`: its own, or the canvas default with a centred crop.
@@ -458,30 +392,131 @@ pub fn framing(doc: &Doc, segment: Option<&str>) -> (Fit, PointF) {
 }
 
 /// Source crop and canvas destination of a main picture: all of it fitted inside, or cropped
-/// around `focus` (fractions of the picture) to fill the whole canvas.
-pub fn place(fit: Fit, focus: PointF, canvas: SizePx, content: RectPx) -> (RectPx, RectPx) {
+/// around `focus` (fractions of the picture) to fill the whole canvas, less the frame's padding.
+pub fn place(
+    fit: Fit,
+    focus: PointF,
+    frame: Option<&FrameStyle>,
+    canvas: SizePx,
+    content: RectPx,
+) -> (RectPx, RectPx) {
     let size = SizePx {
         w: content.w,
         h: content.h,
     };
+    let pad = frame.map_or(0, |f| in_px(f.padding_1080, canvas));
+    let inside = SizePx {
+        w: canvas.w.saturating_sub(2 * pad).max(2),
+        h: canvas.h.saturating_sub(2 * pad).max(2),
+    };
+    let set_in = |r: RectPx| RectPx {
+        x: r.x + pad as i32,
+        y: r.y + pad as i32,
+        ..r
+    };
     match fit {
-        Fit::Contain => (content, contain_fit(canvas, size)),
+        Fit::Contain => (content, set_in(contain_fit(inside, size))),
         Fit::Cover => {
-            let c = cover_src_rect(size, canvas, focus);
+            let c = cover_src_rect(size, inside, focus);
             let src = RectPx {
                 x: content.x + c.x.round() as i32,
                 y: content.y + c.y.round() as i32,
                 w: (c.w.round() as u32).clamp(1, content.w),
                 h: (c.h.round() as u32).clamp(1, content.h),
             };
-            let dst = RectPx {
+            let dst = set_in(RectPx {
                 x: 0,
                 y: 0,
-                w: canvas.w,
-                h: canvas.h,
-            };
+                w: inside.w,
+                h: inside.h,
+            });
             (src, dst)
         }
+    }
+}
+
+/// A length in 1080ths of the canvas's short side, in its pixels.
+fn in_px(v_1080: f64, canvas: SizePx) -> u32 {
+    (v_1080 * f64::from(canvas.w.min(canvas.h)) / 1080.0).round() as u32
+}
+
+/// Rounded corners and a shadow for a frame on `canvas`.
+pub fn frame_look(frame: Option<&FrameStyle>, canvas: SizePx) -> ScreenStyle {
+    frame.map_or_else(ScreenStyle::default, |f| ScreenStyle {
+        view: None,
+        radius_px: in_px(f.radius_1080, canvas),
+        shadow: (f.shadow.clamp(0.0, 1.0) * 255.0).round() as u8,
+    })
+}
+
+/// A main picture placed on the canvas: its crop, where that is drawn, and the part of the crop
+/// a zoom shows there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub content: RectPx,
+    pub src: RectPx,
+    pub dst: RectPx,
+    pub style: ScreenStyle,
+}
+
+impl Placed {
+    pub fn new(doc: &Doc, segment: &str, rec: i64, canvas: SizePx, content: RectPx) -> Placed {
+        let (fit, focus) = framing(doc, Some(segment));
+        let frame = doc
+            .output
+            .canvas
+            .frame
+            .as_ref()
+            .and_then(FrameStyle::checked);
+        let (src, dst) = place(fit, focus, frame.as_ref(), canvas, content);
+        let within = |at: f64, from: i32, len: u32, src0: i32, src_len: u32| {
+            (f64::from(from) + at * f64::from(len) - f64::from(src0)) / f64::from(src_len.max(1))
+        };
+        let view = view_at(&doc.zooms, rec, |p| PointF {
+            x: within(p.x, content.x, content.w, src.x, src.w),
+            y: within(p.y, content.y, content.h, src.y, src.h),
+        });
+        Placed {
+            content,
+            src,
+            dst,
+            style: ScreenStyle {
+                view,
+                ..frame_look(frame.as_ref(), canvas)
+            },
+        }
+    }
+
+    /// Where the whole picture would land on the canvas, past its edges when cropped or zoomed.
+    pub fn whole(&self) -> RectF {
+        let [vx, vy, vw, vh] = self.style.view.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let (kx, ky) = (
+            f64::from(self.dst.w) / (f64::from(self.src.w.max(1)) * vw),
+            f64::from(self.dst.h) / (f64::from(self.src.h.max(1)) * vh),
+        );
+        RectF {
+            x: f64::from(self.dst.x)
+                - (f64::from(self.src.x - self.content.x) + vx * f64::from(self.src.w)) * kx,
+            y: f64::from(self.dst.y)
+                - (f64::from(self.src.y - self.content.y) + vy * f64::from(self.src.h)) * ky,
+            w: f64::from(self.content.w) * kx,
+            h: f64::from(self.content.h) * ky,
+        }
+    }
+
+    /// `at` (fractions of the whole picture) on the canvas; `None` where it is not shown.
+    pub fn point(&self, at: PointF) -> Option<PointF> {
+        let r = self.whole();
+        let p = PointF {
+            x: r.x + at.x * r.w,
+            y: r.y + at.y * r.h,
+        };
+        let d = self.dst;
+        let inside = p.x >= f64::from(d.x)
+            && p.y >= f64::from(d.y)
+            && p.x <= f64::from(d.x) + f64::from(d.w)
+            && p.y <= f64::from(d.y) + f64::from(d.h);
+        inside.then_some(p)
     }
 }
 
@@ -553,6 +588,7 @@ impl Composed {
                 key: t.key,
                 to_canvas: t.to_canvas,
                 opacity: t.opacity,
+                clip: None,
             })
             .collect();
         if !self.clicks.is_empty() {
@@ -566,6 +602,7 @@ impl Composed {
                     key: RING_KEY,
                     to_canvas: [s, 0.0, 0.0, s, c.x - d / 2.0, c.y - d / 2.0],
                     opacity: (1.0 - c.age).clamp(0.0, 1.0),
+                    clip: None,
                 });
             }
         }
@@ -579,18 +616,17 @@ impl Composed {
         background_key: Option<u64>,
         text: &'a [TextLayer<'a>],
     ) -> FrameJob<'a> {
-        let screen = match self.screen.as_ref() {
-            Some(f) if f.content_px.w > 0 && f.content_px.h > 0 => {
-                let (src, dst) = place(self.fit, self.focus, canvas, f.content_px);
-                Some(ScreenLayer {
-                    frame: &f.frame,
-                    src,
-                    dst,
-                    redact: &self.redact,
-                })
-            }
-            _ => None,
-        };
+        let screen = self
+            .screen
+            .as_ref()
+            .zip(self.placed)
+            .map(|(f, p)| ScreenLayer {
+                frame: &f.frame,
+                src: p.src,
+                dst: p.dst,
+                redact: &self.redact,
+                style: p.style,
+            });
         let camera = self.camera.as_ref().map(|(f, p)| {
             let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
             sc_render::camera_layer(p, f, rects.dst)
@@ -605,21 +641,10 @@ impl Composed {
         }
     }
 
-    /// Where the whole screen picture lands on `canvas`; with Fill it reaches past the edges.
-    pub fn screen_dst(&self, canvas: SizePx) -> Option<RectPx> {
-        self.screen
-            .as_ref()
-            .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
-            .map(|f| {
-                let (src, dst) = place(self.fit, self.focus, canvas, f.content_px);
-                let k = f64::from(dst.w) / f64::from(src.w.max(1));
-                RectPx {
-                    x: dst.x - (f64::from(src.x - f.content_px.x) * k).round() as i32,
-                    y: dst.y - (f64::from(src.y - f.content_px.y) * k).round() as i32,
-                    w: (f64::from(f.content_px.w) * k).round() as u32,
-                    h: (f64::from(f.content_px.h) * k).round() as u32,
-                }
-            })
+    /// Where the whole screen picture lands on the canvas; with Fill or a zoom it reaches past
+    /// the edges.
+    pub fn screen_dst(&self) -> Option<RectF> {
+        self.placed.map(|p| p.whole())
     }
 
     pub fn camera_dst(&self, canvas: SizePx) -> Option<RectF> {
@@ -641,43 +666,68 @@ mod tests {
     fn fill_crops_the_middle_to_the_frame_shape() {
         let canvas = SizePx { w: 1080, h: 1920 };
         let mid = PointF { x: 0.5, y: 0.5 };
-        let (src, dst) = place(Fit::Cover, mid, canvas, rect(0, 0, 1920, 1080));
+        let (src, dst) = place(Fit::Cover, mid, None, canvas, rect(0, 0, 1920, 1080));
         assert_eq!(dst, rect(0, 0, 1080, 1920));
         assert_eq!(src, rect(656, 0, 608, 1080));
         let (left, _) = place(
             Fit::Cover,
             PointF { x: 0.0, y: 0.5 },
+            None,
             canvas,
             rect(0, 0, 1920, 1080),
         );
         assert_eq!(left.x, 0);
-        let (src, dst) = place(Fit::Contain, mid, canvas, rect(0, 0, 1920, 1080));
+        let (src, dst) = place(Fit::Contain, mid, None, canvas, rect(0, 0, 1920, 1080));
         assert_eq!(src, rect(0, 0, 1920, 1080));
         assert_eq!(dst.w, 1080);
     }
 
+    fn placed(canvas: SizePx, content: RectPx, fit: Fit, view: Option<[f64; 4]>) -> Placed {
+        let mid = PointF { x: 0.5, y: 0.5 };
+        let (src, dst) = place(fit, mid, None, canvas, content);
+        Placed {
+            content,
+            src,
+            dst,
+            style: ScreenStyle {
+                view,
+                ..Default::default()
+            },
+        }
+    }
+
     #[test]
     fn a_click_lands_where_it_was_in_the_picture() {
-        let on = sc_geometry::RectPt {
-            x: 100.0,
-            y: 50.0,
-            w: 400.0,
-            h: 300.0,
-        };
         let content = rect(0, 0, 800, 600);
+        let wide = SizePx { w: 1600, h: 900 };
+        let at = |p: &Placed, x, y| p.point(PointF { x, y }).map(|p| (p.x.round(), p.y.round()));
+        let p = placed(wide, content, Fit::Contain, None);
+        assert_eq!(at(&p, 0.5, 0.5), Some((800.0, 450.0)), "the centre");
+        let p = placed(SizePx { w: 900, h: 1600 }, content, Fit::Cover, None);
+        assert_eq!(at(&p, 0.02, 0.5), None, "cropped away by Fill");
+        let p = placed(wide, content, Fit::Contain, Some([0.5, 0.5, 0.5, 0.5]));
+        assert_eq!(at(&p, 0.75, 0.75), Some((800.0, 450.0)), "zoomed in on it");
+        assert_eq!(at(&p, 0.25, 0.75), None, "outside the zoom");
+    }
+
+    #[test]
+    fn padding_sets_the_picture_into_the_canvas() {
+        let frame = FrameStyle {
+            padding_1080: 108.0,
+            radius_1080: 24.0,
+            shadow: 0.5,
+            extra: Default::default(),
+        };
         let mid = PointF { x: 0.5, y: 0.5 };
-        let (src, dst) = place(Fit::Contain, mid, SizePx { w: 1600, h: 900 }, content);
-        let (x, y) = click_on_canvas((300.0, 200.0), on, content, src, dst).expect("inside");
-        assert!(
-            (x - 800.0).abs() < 1.0 && (y - 450.0).abs() < 1.0,
-            "the centre: {x},{y}"
-        );
-        assert!(click_on_canvas((90.0, 200.0), on, content, src, dst).is_none());
-        let (src, dst) = place(Fit::Cover, mid, SizePx { w: 900, h: 1600 }, content);
-        assert!(
-            click_on_canvas((110.0, 200.0), on, content, src, dst).is_none(),
-            "cropped away by Fill"
-        );
+        let canvas = SizePx { w: 960, h: 540 };
+        let content = rect(0, 0, 1920, 1080);
+        let (src, dst) = place(Fit::Cover, mid, Some(&frame), canvas, content);
+        assert_eq!(dst, rect(54, 54, 852, 432));
+        assert!(src.h < 1080 && src.w == 1920);
+        let (src, dst) = place(Fit::Contain, mid, Some(&frame), canvas, content);
+        assert_eq!((src, dst.y, dst.h), (content, 54, 432));
+        let look = frame_look(Some(&frame), canvas);
+        assert_eq!((look.radius_px, look.shadow), (12, 128));
     }
 
     #[test]
@@ -709,7 +759,7 @@ mod tests {
         let c = load_clicks(&p, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
-            c.iter().map(|c| (c.t_rec_ns, c.x)).collect::<Vec<_>>(),
+            c.iter().map(|c| (c.t_rec_ns, c.at.x)).collect::<Vec<_>>(),
             vec![(10, 2.0), (40, 5.0)]
         );
     }

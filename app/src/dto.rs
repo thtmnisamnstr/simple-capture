@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use sc_core::project::{SystemAudioMode, Via};
+use sc_core::project::{FrameStyle, SystemAudioMode, Via};
 use sc_export::ExportSize;
 use sc_geometry::{RectPt, SizeClass};
 use sc_platform::{
@@ -138,6 +138,7 @@ pub fn record_request(
     }
     canvas.background = s.canvas.background.clone();
     canvas.fit = s.canvas.fit;
+    canvas.frame = s.canvas.frame.as_ref().and_then(FrameStyle::checked);
     let title = dto
         .title
         .as_deref()
@@ -157,6 +158,7 @@ pub fn record_request(
         },
         show_cursor: s.cursor,
         click_highlight: s.click_highlight,
+        log_pointer: true,
         camera: s
             .camera
             .clone()

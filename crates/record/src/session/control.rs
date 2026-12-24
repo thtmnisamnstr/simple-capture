@@ -726,17 +726,21 @@ impl Control {
         let h = health::spawn(self.sh.clone(), hrx)
             .map_err(|e| Error::State(format!("spawn the health thread: {e}")))?;
         self.health = Some((htx, h));
-        if self.req.click_highlight && !platform.capabilities().show_clicks {
+        let own_clicks = self.req.click_highlight && !platform.capabilities().show_clicks;
+        if own_clicks || self.req.log_pointer {
             self.pointer = super::pointer::PointerLog::spawn(self.sh.clone());
             if self.pointer.is_some() {
-                self.project
-                    .recording
-                    .screen
-                    .extra
-                    .insert("own_clicks".into(), serde_json::Value::Bool(true));
+                if own_clicks {
+                    self.project
+                        .recording
+                        .screen
+                        .extra
+                        .insert("own_clicks".into(), serde_json::Value::Bool(true));
+                }
                 for seg in &mut self.project.recording.screen.segments {
                     if let Some(r) = screen_rect(&*self.sh.platform, &seg.source) {
-                        seg.extra.insert("screen_pt".into(), serde_json::json!(r));
+                        seg.extra
+                            .insert(sc_core::pointer::SECTION_KEY.into(), serde_json::json!(r));
                     }
                 }
                 self.save();
@@ -1154,7 +1158,8 @@ impl Control {
         if self.pointer.is_some()
             && let Some(r) = screen_rect(&*self.sh.platform, &seg.source)
         {
-            seg.extra.insert("screen_pt".into(), serde_json::json!(r));
+            seg.extra
+                .insert(sc_core::pointer::SECTION_KEY.into(), serde_json::json!(r));
         }
         self.project.recording.screen.segments.push(seg);
         self.save();

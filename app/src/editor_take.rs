@@ -169,6 +169,7 @@ impl Core {
             resolution: sc_platform::Resolution::Native,
             show_cursor: false,
             click_highlight: false,
+            log_pointer: false,
             camera: None,
             mic,
             system_audio: sc_core::project::SystemAudioMode::Off,

@@ -12,6 +12,7 @@ pub mod image;
 pub mod journal;
 pub mod landing;
 pub mod library;
+pub mod pointer;
 pub mod project;
 pub mod remote_capture;
 pub mod sessionlog;
@@ -20,6 +21,7 @@ pub mod silence;
 pub mod takes;
 pub mod text;
 pub mod time;
+pub mod zoom;
 
 pub use error::{Error, Result};
 pub use time::ClockKind;
