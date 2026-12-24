@@ -92,6 +92,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/fp-state
           key: flatpak-${{ matrix.arch }}-${{ github.run_id }}
+      - name: The Flatpak starts and reaches the desktop portal
+        run: |
+          sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal \
+            xdg-desktop-portal-wlr pipewire pipewire-bin wireplumber dbus-user-session fuse3
+          sudo loginctl enable-linger "$USER"
+          tools/linux-dev/flatpak-starts.sh "simple-capture-${{ matrix.arch }}.flatpak"
       - name: Flathub linter
         # Reports without failing: the screenshot URLs only resolve once this is on main, and
         # Flathub's own build mirrors them (packaging/flatpak/README.md).
