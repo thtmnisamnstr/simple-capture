@@ -18,6 +18,30 @@ merged to `main` (35b7d3e); M2 is on `m2` and also contained in `m3`.
 > VideoToolbox and GIFs use palette mode. Mac numbers below for x264, x265 and gifski were
 > measured with the earlier GPL helpers; they now describe Windows and Linux.
 
+## Release review of 0.2.0 (2026-12-23)
+
+Two read-only reviews of `v0.1.1..release/0.2` found nothing that blocks the release. Projects go
+0.2.0 → 0.1.1 (edit and save) → 0.2.0 without losing markers, takes, captions or phone captures.
+
+Fixed on `release/0.2`: a sound track that never got a sample no longer makes the editor refuse the
+recording; reopening the open project saves it first; "Add a marker" leaves its default keys alone
+when another action has them; Import Video… no longer offers GIFs; a start that fails lets armed
+phones go; the inspector's tabs and the timeline bar fit; opening Your Devices no longer restarts
+the server under a running copy; stopping it no longer waits for a stalled device; a helper that
+dies is started again (five times at most); a pushed project can't name a capture folder outside
+itself or crash the helper with impossible times or sizes; a replaced link key reaches the running
+server; a recording in progress is listed without hashing it.
+
+Known and left for later, none of them new data loss in an existing project:
+
+- A camera take whose finishing fails is deleted with its `.takes` folder instead of being kept.
+- An autosave that overlaps the end of a take by milliseconds could drop the take from the project.
+- Double-clicking a Library recording in Finder says "Already on this Mac" instead of opening it.
+- The first listing hashes the whole Library, so a very large one (about 24 GB at the measured
+  rate) can pass the 30 s request limit; a second try works.
+- Landing a large push holds up other link commands until it is done.
+- While an old-style device is still paired, a modified paired client can hide which key it used.
+
 ## iPhone and iPad companion
 
 The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one

@@ -462,6 +462,12 @@ pub fn capture_session_id() -> String {
     sc_core::ids::new_id().replace('-', "")[..16].to_owned()
 }
 
+/// Whether `s` may name a capture's folder: a project another device sent chooses it freely.
+#[cfg(target_os = "macos")]
+pub fn is_capture_session(s: &str) -> bool {
+    (8..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::collections::{BTreeMap, BTreeSet};
@@ -483,6 +489,10 @@ mod mac {
     /// A paused copy is tried again this long after it paused or was last tried, while its
     /// device is listed as online (ADR-082).
     const RETRY_AFTER: Duration = Duration::from_secs(3);
+    /// A helper that dies this many times in a row is not started again by itself.
+    const RESTARTS: u32 = 5;
+    /// Exits further apart than this are not in a row.
+    const RESTARTS_FORGOTTEN: Duration = Duration::from_secs(10 * 60);
     /// `list` fetches posters after its own 30 s request.
     const ANSWER_WITHIN: Duration = Duration::from_secs(120);
     const DOWNLOADS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -840,6 +850,9 @@ mod mac {
         /// What other devices copy with this Mac's server now (ADR-091), by the helper's id:
         /// `{id, dir, kind, title, device, from, done_bytes, total_bytes}`.
         served: BTreeMap<String, Value>,
+        /// How often the helper died in a row, and when it last did.
+        exits: u32,
+        last_exit: Option<Instant>,
     }
 
     pub struct Link {
@@ -1026,7 +1039,7 @@ mod mac {
                 }
             }
             self.ensure_helper(&mut st)?;
-            if st.share {
+            if st.share && st.serving.is_none() {
                 self.serve_start(&mut st)?;
             }
             Ok(Self::snapshot(&st))
@@ -1167,7 +1180,9 @@ mod mac {
             }
             if on {
                 self.ensure_helper(&mut st)?;
-                self.serve_start(&mut st)?;
+                if st.serving.is_none() {
+                    self.serve_start(&mut st)?;
+                }
             } else {
                 if st.helper.is_some() {
                     Self::send(&st, json!({ "cmd": "serve_stop" }))?;
@@ -2715,7 +2730,71 @@ mod mac {
                 clean_up(&t, true);
                 st.result = Some(t.failed("internal", &json!("the link helper stopped"), true));
             }
+            self.restart_later(&mut st);
             self.changed(&st);
+        }
+
+        /// The helper died while something needs it: starts it again after 1, 2, 4… seconds, and
+        /// gives up when it dies more than [`RESTARTS`] times in a row.
+        fn restart_later(&self, st: &mut State) {
+            if st
+                .last_exit
+                .is_none_or(|t| t.elapsed() >= RESTARTS_FORGOTTEN)
+            {
+                st.exits = 0;
+            }
+            st.last_exit = Some(Instant::now());
+            st.exits += 1;
+            for c in st.captures.iter_mut().filter(|c| c.stage.open()) {
+                c.lost |= !c.log.is_empty();
+            }
+            if st.exits > RESTARTS {
+                tracing::warn!("link helper: it keeps stopping; not started again");
+                return;
+            }
+            let wait = Duration::from_secs(1 << (st.exits - 1));
+            let (me, epoch) = (self.me.clone(), st.epoch);
+            let started = std::thread::Builder::new()
+                .name("link-restart".into())
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    if let Some(link) = me.upgrade() {
+                        link.restart(epoch);
+                    }
+                });
+            if let Err(e) = started {
+                tracing::warn!("link restart thread: {e}");
+            }
+        }
+
+        fn restart(&self, epoch: u64) {
+            let mut st = lock(&self.state);
+            let st = &mut *st;
+            let capturing: BTreeSet<String> = st
+                .captures
+                .iter()
+                .filter(|c| c.stage.open())
+                .map(|c| c.spec.device.clone())
+                .collect();
+            if st.helper.is_none() {
+                if st.epoch != epoch || !(st.share || st.open || !capturing.is_empty()) {
+                    return;
+                }
+                if let Err(e) = self.ensure_helper(st) {
+                    tracing::warn!("link helper: {e}");
+                    return;
+                }
+            }
+            if st.share
+                && st.serving.is_none()
+                && let Err(e) = self.serve_start(st)
+            {
+                tracing::warn!("link serving: {e}");
+            }
+            for device in capturing {
+                let _ = Self::send(st, json!({ "cmd": "cap_open", "device": device }));
+            }
+            self.changed(st);
         }
     }
 
@@ -3428,6 +3507,60 @@ mod mac {
             (link, seen, lib)
         }
 
+        /// Opening the sheet must not restart a server other devices are copying with.
+        #[test]
+        fn opening_the_sheet_leaves_a_running_server_alone() {
+            let (link, _, _lib) = link();
+            let (tx, rx) = mpsc::channel();
+            lock(&link.state).helper = Some(tx);
+            let starts = || {
+                rx.try_iter()
+                    .filter(|c| matches!(c, Cmd::Send(v) if v["cmd"] == "serve_start"))
+                    .count()
+            };
+            link.open().expect("open");
+            assert_eq!(starts(), 0);
+            link.on_event(0, json!({ "ev": "serving", "on": false }));
+            link.open().expect("open again");
+            assert_eq!(starts(), 1);
+        }
+
+        #[test]
+        fn a_helper_that_dies_is_started_again_a_few_times() {
+            let lib =
+                Lib(std::env::temp_dir().join(format!("sc-restart-{}", sc_core::ids::new_id())));
+            let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let counted = runs.clone();
+            let link = Link::new(LinkConfig {
+                library: lib.0.join("Library"),
+                state_dir: lib.0.join("state"),
+                cache_dir: lib.0.join("cache"),
+                helper: Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(Command::new("/usr/bin/true"))
+                }),
+                emit: Box::new(|_, _| {}),
+                free_bytes: Box::new(|_| None),
+                prefs: lib.0.join("prefs.json"),
+                remote: Box::new(|_| json!({ "ok": true, "pending": false })),
+                remote_state: Box::new(|| json!({ "phase": "idle" })),
+                merge: Box::new(|_, _, _| Err("no merge in this test".into())),
+                editing: Box::new(|_| false),
+            });
+            link.autostart().expect("autostart");
+            let until = Instant::now() + Duration::from_secs(10);
+            while runs.load(std::sync::atomic::Ordering::SeqCst) < 2 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+            let mut st = lock(&link.state);
+            st.exits = RESTARTS;
+            st.last_exit = Some(Instant::now());
+            let epoch = st.epoch;
+            link.restart_later(&mut st);
+            assert_eq!((st.exits, st.epoch), (RESTARTS + 1, epoch), "gave up");
+        }
+
         fn named(seen: &Seen, ev: &str) -> Vec<Value> {
             lock(seen)
                 .iter()
@@ -3807,9 +3940,12 @@ impl crate::core::Core {
                     Some(p) => p,
                     None => {
                         let (tx, rx) = std::sync::mpsc::channel();
-                        self.platform.desktop().choose_video(Box::new(move |p| {
-                            let _ = tx.send(p);
-                        }));
+                        self.platform.desktop().choose_video(
+                            &["mp4", "mov", "m4v", "gif"],
+                            Box::new(move |p| {
+                                let _ = tx.send(p);
+                            }),
+                        );
                         match rx
                             .recv()
                             .map_err(|_| "the file chooser went away".to_string())?

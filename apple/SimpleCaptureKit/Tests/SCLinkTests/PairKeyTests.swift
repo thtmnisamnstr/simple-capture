@@ -245,6 +245,41 @@ final class PairKeyTests: XCTestCase {
 
     // MARK: - Proof in hello
 
+    func testAReplacedLinkKeyReachesTheRunningServer() async throws {
+        let (server, port, _) = try await server(Self.phone)
+        let new = Data(repeating: 9, count: 32)
+        try await server.setKeys(pairKeys: [], acceptsLinkKey: false)
+        try await server.setKeys(pairKeys: [], acceptsLinkKey: true, linkKey: new)
+        let client = try await connect(port, .linkKey(new))
+        _ = try await client.list()
+        await client.close()
+        do {
+            _ = try await connect(port, .linkKey(Self.phoneKey))
+            XCTFail("the old link key still opens the server")
+        } catch {}
+        await server.stop()
+    }
+
+    func testStoppingDoesNotWaitForADeviceThatStoppedReading() async throws {
+        try Fixture.project(in: dir, folder: "Big.sc", id: "big", files: ["tracks/a.bin": Data(count: 64 << 20)])
+        let (server, port, _) = try await server(Self.phone)
+        let nw = NWConnection(
+            host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!,
+            using: LinkTLS.parameters(identity: LinkConstants.linkIdentity, key: Self.phoneKey))
+        let conn = FramedConnection(nw)
+        try await conn.start(timeout: .seconds(5))
+        try await conn.send(.hello(Hello(id: 1, app: Self.mac.app, deviceID: Self.mac.deviceID, deviceName: "Mac")))
+        _ = try await conn.receiveFrame(maxChunk: 1 << 20)
+        try await conn.send(.manifest(ManifestRequest(id: 2, project: "big")))
+        guard case .manifestOK(let m) = try await reply(conn) else { return XCTFail("no manifest") }
+        try await conn.send(.get(GetRequest(id: 3, project: "big", rev: m.rev, path: "tracks/a.bin", offset: 0)))
+        try await Task.sleep(for: .seconds(1))
+        let started = ContinuousClock.now
+        await server.stop()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        conn.cancel()
+    }
+
     func raw(_ port: UInt16, _ key: LinkPairKey) async throws -> FramedConnection {
         let nw = NWConnection(
             to: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),

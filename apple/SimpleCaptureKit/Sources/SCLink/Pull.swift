@@ -50,6 +50,13 @@ extension LinkClient {
                 throw LinkClientError.protocolViolation("bad manifest entry \(f.path)")
             }
         }
+        var sum: Int64 = 0
+        for f in m.files {
+            let (next, overflow) = sum.addingReportingOverflow(f.bytes)
+            guard !overflow else { throw LinkClientError.protocolViolation("the sizes in the manifest are out of range") }
+            sum = next
+        }
+        let total = sum
         guard Set(m.files.map(\.path)).count == m.files.count else { throw LinkClientError.protocolViolation("duplicate paths") }
         guard Rev.compute(m.files) == m.rev else { throw LinkClientError.protocolViolation("rev does not match the files") }
 
@@ -75,12 +82,12 @@ extension LinkClient {
         let partial = m.files.filter { !verified.contains($0.path) }.reduce(Int64(0)) {
             $0 + min(Self.size(partDir.appendingPathComponent($1.path)) ?? 0, $1.bytes)
         }
-        let needed = Int64(Double(m.totalBytes - done - partial) * 1.1)
+        let needed = Self.withMargin(total - done - partial)
         if let free = Self.freeSpace(partDir), free < needed {
             throw LinkClientError.insufficientSpace(needed: needed, available: free)
         }
 
-        progress?(PullProgress(doneBytes: done, totalBytes: m.totalBytes))
+        progress?(PullProgress(doneBytes: done, totalBytes: total))
         for f in m.files {
             let dest = partDir.appendingPathComponent(f.path)
             if st.verified.contains(f.path), Self.size(dest) == f.bytes { continue }
@@ -92,7 +99,7 @@ extension LinkClient {
             }
             if let have = Self.size(dest), have > f.bytes { try? fm.removeItem(at: dest) }
             let base = done
-            let report: @Sendable (Int64) -> Void = { n in progress?(PullProgress(doneBytes: base + n, totalBytes: m.totalBytes)) }
+            let report: @Sendable (Int64) -> Void = { n in progress?(PullProgress(doneBytes: base + n, totalBytes: total)) }
             do {
                 try await get(project: project, rev: m.rev, path: f.path, to: dest, expectedSHA256: f.sha256, progress: report)
             } catch LinkClientError.shaMismatch {

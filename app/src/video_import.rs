@@ -349,9 +349,12 @@ impl Core {
     /// `null` when the person cancels.
     pub fn import_video_choose(self: &Arc<Self>) -> Reply {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.platform.desktop().choose_video(Box::new(move |p| {
-            let _ = tx.send(p);
-        }));
+        self.platform.desktop().choose_video(
+            &EXTENSIONS,
+            Box::new(move |p| {
+                let _ = tx.send(p);
+            }),
+        );
         let Some(src) = rx
             .recv()
             .map_err(|_| "the file chooser went away".to_string())?

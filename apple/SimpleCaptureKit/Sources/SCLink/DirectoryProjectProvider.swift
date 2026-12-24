@@ -34,7 +34,7 @@ public actor DirectoryProjectProvider: ProjectProvider {
         for folder in projectFolders() {
             guard let meta = Self.readMeta(folder) else { continue }
             let state = Self.state(folder, meta)
-            let files = try scan(folder)
+            let files = try scan(folder, hashing: state == .ready)
             var poster: PosterInfo?
             if let data = posterData(folder) {
                 poster = PosterInfo(bytes: Int64(data.count), sha256: FileHash.sha256(of: data))
@@ -132,7 +132,8 @@ public actor DirectoryProjectProvider: ProjectProvider {
         else { return nil }
         var duration: Int64 = 0
         if let start = p.recording?.start_host_ns, let stop = p.recording?.stop_host_ns {
-            duration = max(0, stop - start)
+            let (length, overflow) = stop.subtractingReportingOverflow(start)
+            duration = overflow ? 0 : max(0, length)
         }
         return Meta(id: p.id, title: p.title ?? "", createdAt: p.created_at ?? "", state: p.state ?? "", durationNs: duration)
     }
@@ -158,8 +159,9 @@ public actor DirectoryProjectProvider: ProjectProvider {
     }
 
     /// Every file the link sends, with cached hashes. Symbolic links and paths that fail
-    /// `LinkPath.validate` are left out.
-    private func scan(_ folder: URL) throws -> [FileEntry] {
+    /// `LinkPath.validate` are left out. Without `hashing` the hashes are empty: a recording in
+    /// progress changes all the time, and only its size is listed.
+    private func scan(_ folder: URL, hashing: Bool = true) throws -> [FileEntry] {
         let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: base), includingPropertiesForKeys: keys)
@@ -175,7 +177,9 @@ public actor DirectoryProjectProvider: ProjectProvider {
             let size = Int64(values.fileSize ?? 0)
             let key = CacheKey(path: full, size: size, modified: values.contentModificationDate ?? .distantPast)
             let sha: String
-            if let cached = hashes[key] {
+            if !hashing {
+                sha = ""
+            } else if let cached = hashes[key] {
                 sha = cached
             } else {
                 do {

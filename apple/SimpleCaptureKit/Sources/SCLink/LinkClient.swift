@@ -345,7 +345,7 @@ public actor LinkClient {
         } catch {
             throw LinkClientError.io("cannot create \(folder.lastPathComponent)")
         }
-        let needed = Int64(Double(entry.bytes) * 1.1)
+        let needed = Self.withMargin(entry.bytes)
         if let free = Self.volumeFreeSpace(folder), free < needed { throw LinkClientError.insufficientSpace(needed: needed, available: free) }
 
         let partial = folder.appendingPathComponent(".\(id).sc-part")
@@ -787,6 +787,12 @@ public actor LinkClient {
         closed = true
         pingTask?.cancel()
         conn.cancel()
+    }
+
+    /// The free space a copy of `bytes` asks for: a tenth more than it needs.
+    static func withMargin(_ bytes: Int64) -> Int64 {
+        let needed = Double(max(0, bytes)) * 1.1
+        return needed < Double(Int64.max) ? Int64(needed) : .max
     }
 
     static func volumeFreeSpace(_ url: URL) -> Int64? {

@@ -153,13 +153,21 @@ pub(crate) fn dispatch(
 }
 
 /// The keys each action has after `want` is applied to `current`: unknown actions are dropped,
-/// missing ones get their default, and an empty string means none.
+/// missing ones get their default unless another action has those keys, and an empty string means
+/// none.
 pub fn merged(current: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     ACTIONS
         .iter()
         .map(|(id, _, keys)| {
-            let k = current.get(*id).map_or(*keys, String::as_str);
-            (id.to_string(), k.trim().to_string())
+            let k = current.get(*id).map(|k| k.trim()).unwrap_or_else(|| {
+                let want = check(keys).ok().map(|s| s.id());
+                let used = current
+                    .iter()
+                    .filter(|(other, _)| ACTIONS.iter().any(|a| a.0 == other.as_str()))
+                    .any(|(_, k)| check(k.trim()).ok().map(|s| s.id()) == want);
+                if used { "" } else { keys }
+            });
+            (id.to_string(), k.to_string())
         })
         .collect()
 }
@@ -448,6 +456,11 @@ mod tests {
         assert_eq!(out["switch"], "Alt+Shift+KeyS");
         assert!(!out.contains_key("old"));
         assert_eq!(out["mark"], "Alt+Shift+KeyM");
+
+        m.insert("open".to_string(), "Shift+Alt+KeyM".to_string());
+        let out = merged(&m);
+        assert_eq!(out["open"], "Shift+Alt+KeyM");
+        assert_eq!(out["mark"], "");
     }
 
     /// Logs every recorder call instead of making it.

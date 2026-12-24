@@ -1216,11 +1216,27 @@ impl Core {
             }
             self.emit("countdown", json!({ "left": 0 }));
         }
-        self.start_recording_with(req, Some(remote))
+        self.start_or_release_phones(req, Some(remote))
     }
 
     fn start_recording_now(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
-        self.start_recording_with(req, None)
+        self.start_or_release_phones(req, None)
+    }
+
+    /// A start that fails lets the armed phones go; a start refused because a recording is already
+    /// on must not touch that recording's phones.
+    fn start_or_release_phones(
+        self: &Arc<Self>,
+        req: RecordRequestDto,
+        remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
+    ) -> Reply {
+        self.phase().next(Input::Start)?;
+        let r = self.start_recording_with(req, remote);
+        #[cfg(target_os = "macos")]
+        if r.is_err() && !self.phase().is_recording() {
+            self.capture_event(crate::link::CaptureEvent::Cancel);
+        }
+        r
     }
 
     /// Starts now. `remote` is the phones armed during the countdown (ADR-086); without it the
@@ -1230,7 +1246,6 @@ impl Core {
         mut req: RecordRequestDto,
         remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
     ) -> Reply {
-        self.phase().next(Input::Start)?;
         #[cfg(target_os = "macos")]
         let remote = match remote {
             Some(r) => r,
@@ -1331,8 +1346,6 @@ impl Core {
                 Ok(Value::Null)
             }
             Err(e) => {
-                #[cfg(target_os = "macos")]
-                self.capture_event(crate::link::CaptureEvent::Cancel);
                 let error = format!("start recording: {e}");
                 self.on_failed(&error);
                 Err(error)

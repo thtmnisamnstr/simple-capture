@@ -366,7 +366,9 @@ public actor LinkCompanion {
         }
         guard let server else { return }
         do {
-            try await server.setKeys(pairKeys: keys.pairKeys, acceptsLinkKey: keys.acceptsLinkKey)
+            try await server.setKeys(
+                pairKeys: keys.pairKeys, acceptsLinkKey: keys.acceptsLinkKey,
+                linkKey: LocalDevice.linkKey(stateDir: config.stateDir))
         } catch {
             log("serving: cannot take the new keys")
         }

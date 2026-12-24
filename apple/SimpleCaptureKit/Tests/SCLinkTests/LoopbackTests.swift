@@ -27,6 +27,20 @@ final class LoopbackTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testARecordingWithImpossibleTimesIsListed() async throws {
+        let root = try Fixture.tempDir("times")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Odd.sc")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(
+            #"{"id":"odd","state":"finalized","recording":{"start_host_ns":-9000000000000000000,"stop_host_ns":9000000000000000000}}"#.utf8
+        ).write(to: folder.appendingPathComponent("project.json"))
+        let listed = try await DirectoryProjectProvider(root: root).projects()
+        XCTAssertEqual(listed.map(\.durationNs), [0])
+        XCTAssertEqual(LinkClient.withMargin(.max), .max)
+        XCTAssertEqual(LinkClient.withMargin(100), 110)
+    }
+
     func testListManifestGet() async throws {
         let provider = DirectoryProjectProvider(root: root)
         let (server, port, log) = try await Fixture.server(provider)

@@ -114,8 +114,12 @@ impl Desktop for MacDesktop {
         choose_file(&["png", "jpg", "jpeg"], done);
     }
 
-    fn choose_video(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        choose_file(&["mp4", "mov", "m4v", "gif"], done);
+    fn choose_video(
+        &self,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        choose_file(types, done);
     }
 
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {

@@ -93,6 +93,21 @@ struct Range {
 
 use crate::commands::{arg, opt_arg as opt};
 
+/// Leaves out sound tracks that never got a sample: their writer deletes the file, but recordings
+/// made before 0.2.0 still list them, and they would count as missing files.
+fn drop_empty_sound(p: &mut ProjectV1, dir: &Path) {
+    let empty: Vec<String> = p
+        .recording
+        .tracks
+        .iter()
+        .filter(|t| !matches!(t.kind, TrackKind::Screen | TrackKind::Camera))
+        .filter(|t| t.duration_ns.is_none() && t.path_in(dir).is_ok_and(|f| !f.exists()))
+        .map(|t| t.id.clone())
+        .collect();
+    p.recording.tracks.retain(|t| !empty.contains(&t.id));
+    p.audio_mix.retain(|id, _| !empty.contains(id));
+}
+
 /// The editor refuses a project whose track files are not all there.
 fn missing_files_error(p: &ProjectV1, dir: &Path) -> Result<(), String> {
     let missing = p.missing_files(dir);
@@ -236,12 +251,14 @@ impl Core {
 
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
         self.take_cancel();
-        let project = ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
+        self.editor_save_now();
+        let mut project =
+            ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
         if project.state == ProjectState::Recording {
             return Err("this recording is still in progress".into());
         }
+        drop_empty_sound(&mut project, dir);
         missing_files_error(&project, dir)?;
-        self.editor_save_now();
         let doc = sc_player::timeline_doc(&project);
         let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
@@ -797,8 +814,20 @@ mod tests {
         std::fs::write(dir.join("tracks/screen-000.mov"), b"x").expect("screen");
         let err = missing_files_error(&p, &dir).expect_err("mic is missing");
         assert_eq!(err, "This recording is missing files: tracks/mic.mov");
+
+        let mut recorded = p.clone();
+        recorded.recording.tracks[1].duration_ns = Some(5);
+        drop_empty_sound(&mut recorded, &dir);
+        assert!(missing_files_error(&recorded, &dir).is_err());
+        let mut empty = p.clone();
+        drop_empty_sound(&mut empty, &dir);
+        assert!(missing_files_error(&empty, &dir).is_ok());
+        assert_eq!(empty.recording.tracks.len(), 1);
+
         std::fs::write(dir.join("tracks/mic.mov"), b"x").expect("mic");
         assert!(missing_files_error(&p, &dir).is_ok());
+        drop_empty_sound(&mut p, &dir);
+        assert_eq!(p.recording.tracks.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

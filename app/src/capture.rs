@@ -90,7 +90,9 @@ pub(crate) fn pending_in(root: &Path, age: Duration) -> Vec<PendingCapture> {
             continue;
         }
         for r in &p.recording.remote_captures {
-            if r.state != RemoteCaptureState::Pending {
+            if r.state != RemoteCaptureState::Pending
+                || !crate::link::is_capture_session(&r.session)
+            {
                 continue;
             }
             out.push(PendingCapture {
@@ -440,7 +442,9 @@ mod tests {
         let mut merged = entry(&spec);
         merged.session = "0000000000000001".into();
         merged.state = RemoteCaptureState::Merged;
-        p.recording.remote_captures = vec![entry(&spec), merged];
+        let mut outside = entry(&spec);
+        outside.session = "/../../../../x".into();
+        p.recording.remote_captures = vec![entry(&spec), merged, outside];
         p.save(&dir).expect("save");
         let found = pending_in(&root, PENDING_FOR);
         assert_eq!(

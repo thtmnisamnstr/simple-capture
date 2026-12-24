@@ -159,7 +159,7 @@ public actor LinkServer {
     private let capture: (any CaptureProvider)?
     private let inbox: StagingInbox?
     private let device: DeviceInfo
-    private let config: Configuration
+    private var config: Configuration
     private var txt: [String: String]
     /// What `.normal` accepts now (ADR-091); `setKeys` changes it.
     private var pairKeys: [LinkPairKey]
@@ -265,8 +265,9 @@ public actor LinkServer {
     /// forgetting a device. The listener is replaced on the same port (Network.framework fixes a
     /// listener's keys when it is made); open connections stay, except those made with a key
     /// that is no longer accepted, which are closed at once: a forgotten device loses its
-    /// connection as well as the next one.
-    public func setKeys(pairKeys: [LinkPairKey], acceptsLinkKey: Bool) async throws {
+    /// connection as well as the next one. `linkKey` replaces this device's link key when given.
+    public func setKeys(pairKeys: [LinkPairKey], acceptsLinkKey: Bool, linkKey: Data? = nil) async throws {
+        if let linkKey { config.linkKey = linkKey }
         self.pairKeys = pairKeys
         self.acceptsLinkKey = acceptsLinkKey
         guard case .normal = config.mode else { return }
@@ -592,7 +593,14 @@ actor ServerSession {
     func close(reason: ByeReason) async {
         guard !closed else { return }
         closed = true
+        // A device that stopped reading never takes the bye: cancelling is what ends the send.
+        let conn = conn
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(1))
+            conn.cancel()
+        }
         try? await conn.send(.bye(Bye(reason: reason)))
+        deadline.cancel()
         conn.cancel()
     }
 

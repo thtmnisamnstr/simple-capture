@@ -209,8 +209,13 @@ pub trait Desktop: Send + Sync {
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
         done(None);
     }
-    /// MP4, MOV, M4V or GIF.
-    fn choose_video(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+    /// One file with one of the extensions `types`.
+    fn choose_video(
+        &self,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        let _ = types;
         done(None);
     }
     /// Puts the file on the clipboard, as a file (paste into Finder, Mail or a chat app).

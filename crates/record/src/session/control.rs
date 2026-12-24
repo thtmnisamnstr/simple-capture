@@ -1814,7 +1814,7 @@ impl Control {
             .recording
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::DeviceAudio)
+            .filter(|t| !matches!(t.kind, TrackKind::Screen | TrackKind::Camera))
             .filter(|t| {
                 self.results
                     .iter()
@@ -1825,7 +1825,7 @@ impl Control {
         for id in silent {
             self.log(
                 Level::Info,
-                "the device sent no sound; its audio track is left out",
+                &format!("{id} got no sound; its track is left out"),
             );
             if let Some(t) = self.project.recording.tracks.iter().find(|t| t.id == id) {
                 let _ = std::fs::remove_file(self.sh.dir.join(&t.file));
