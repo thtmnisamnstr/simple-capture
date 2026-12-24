@@ -4,6 +4,7 @@
 // camera chosen). Exports offer what the macOS helpers encode; `?helpers=full` offers the Windows
 // and Linux set (x264, x265, gifski).
 
+import type { KeptTake } from './editor.ts';
 import type {
   Background,
   GradientStop,
@@ -769,6 +770,12 @@ function setPlaying(on: boolean) {
 let mockRevision = 3;
 let mockTakes: string[] = [];
 let takeAt: number | null = null;
+let keptTake: KeptTake | null = null;
+/** The next take is kept instead of added, as when the disk is full. */
+export function mockKeepNextTake() {
+  keepNext = true;
+}
+let keepNext = false;
 
 /** A take recorded from `at` for 4 s: its clip over the camera lane there (ADR-080). */
 function mockAddTake(at: number) {
@@ -979,6 +986,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         { id: 'm1', tl_ns: 6 * S },
         { id: 'm2', tl_ns: 21 * S, label: 'Intro done' },
       ],
+      kept_take: keptTake,
       revision: mockRevision,
       can_undo: true,
       can_redo: false,
@@ -1008,9 +1016,28 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   if (action === 'take_stop') {
     if (takeAt === null) throw new Error('the camera is not recording');
     setPlaying(false);
+    if (keepNext) {
+      keepNext = false;
+      keptTake = { at_tl_ns: takeAt, duration_ns: 4 * S };
+      takeAt = null;
+      const error = 'The take could not be added. No space left on device.';
+      busEmit('editor-take', { state: 'failed', error, kept: true });
+      throw new Error(error);
+    }
     mockAddTake(takeAt);
     takeAt = null;
     busEmit('editor-take', { state: 'added' });
+    return mockEditor('state');
+  }
+  if (action === 'take_add') {
+    if (!keptTake) throw new Error('Nothing was recorded.');
+    mockAddTake(keptTake.at_tl_ns);
+    keptTake = null;
+    busEmit('editor-take', { state: 'added' });
+    return mockEditor('state');
+  }
+  if (action === 'take_delete') {
+    keptTake = null;
     return mockEditor('state');
   }
   if (action === 'play' || action === 'pause') {

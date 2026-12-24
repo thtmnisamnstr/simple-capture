@@ -647,3 +647,32 @@ fn a_replaced_original_put_back_gets_an_id_of_its_own() {
     assert_eq!(back.title, "From the phone");
     assert_eq!(separate_ids(&mac.0, |_| false), 0);
 }
+
+#[test]
+fn a_take_not_added_yet_stays_with_the_project() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let rel = Path::new(crate::takes::TAKES_DIR).join("Take.sc/tracks/screen-000.mov");
+    let take = original.join(&rel);
+    std::fs::create_dir_all(take.parent().expect("parent")).expect("dirs");
+    std::fs::write(&take, b"me").expect("take");
+    let part = copied(&copy, &mac.0, "back");
+    assert!(
+        land_back(
+            &part,
+            &mac.0,
+            &origin("x"),
+            |_| false,
+            |_| Err("no Trash".into()),
+            now
+        )
+        .is_err()
+    );
+    assert!(take.exists(), "the original stayed, and so did its take");
+    let Ok(SentBack::Replaced { dir, .. }) =
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0), now)
+    else {
+        panic!("replaced")
+    };
+    assert_eq!(std::fs::read(dir.join(&rel)).expect("take"), b"me");
+}

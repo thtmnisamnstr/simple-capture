@@ -39,8 +39,6 @@ inside it is picked up.
 
 Known and left for later, none of them new data loss in an existing project:
 
-- A camera take whose finishing fails is deleted with its `.takes` folder instead of being kept.
-- An autosave that overlaps the end of a take by milliseconds could drop the take from the project.
 - Double-clicking a Library recording in Finder says "Already on this Mac" instead of opening it.
 - The first listing hashes the whole Library, so a very large one (about 24 GB at the measured
   rate) can pass the 30 s request limit; a second try works.
@@ -56,7 +54,9 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   the iOS repo. By hand: MANUAL_TEST SB1 to SB5.
 - [x] Smoother phone copying: copies started on the phone go on after it locks, and new recordings can go
   to one chosen device by themselves (iOS repo ADR-090, ADR-091). Phone-side only; the Mac needs no change.
-  By hand, in the iOS repo's MANUAL_TEST: SC1 to SC7.
+  By hand, in the iOS repo's MANUAL_TEST: SC1 to SC9.
+- [x] Camera takes are never thrown away by an error, a closed window or a crash (ADR-097), and an autosave
+  can't drop one that arrives during its write. By hand: MANUAL_TEST CT14 to CT16.
 
 Listed, not started:
 

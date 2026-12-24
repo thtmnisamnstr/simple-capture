@@ -49,6 +49,8 @@ pub struct Session {
     pub opened_at: Instant,
     pub first_frame_ms: Option<u64>,
     pub retitled: bool,
+    /// `project` has something the file on disk does not: a take or a title.
+    pub unsaved: bool,
     pub loudness: Option<Arc<Loudness>>,
 }
 
@@ -250,7 +252,7 @@ impl Core {
     }
 
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
-        self.take_cancel();
+        self.take_keep();
         self.editor_save_now();
         let opening = lock(&self.opening);
         let mut project =
@@ -260,6 +262,9 @@ impl Core {
         }
         drop_empty_sound(&mut project, dir);
         missing_files_error(&project, dir)?;
+        if sc_core::takes::kept_take(dir).is_none() {
+            let _ = std::fs::remove_dir_all(crate::editor_take::takes_dir(dir));
+        }
         let doc = sc_player::timeline_doc(&project);
         let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
@@ -299,6 +304,7 @@ impl Core {
             opened_at: Instant::now(),
             first_frame_ms: None,
             retitled,
+            unsaved: false,
             loudness: None,
         });
         drop(opening);
@@ -317,7 +323,9 @@ impl Core {
     }
 
     pub fn editor_state(&self) -> Reply {
+        let recording = self.take_active();
         self.with_session(|s| {
+            let kept = sc_core::takes::kept_take(&s.dir).filter(|_| !recording);
             Ok(json!({
                 "project_dir": s.dir,
                 "title": s.project.title,
@@ -329,6 +337,9 @@ impl Core {
                 })).collect::<Vec<_>>(),
                 "doc": s.history.doc(),
                 "markers": timeline_markers(&s.project, s.history.doc()),
+                "kept_take": kept.map(|k| json!({
+                    "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
+                })),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -514,16 +525,16 @@ impl Core {
     fn editor_save(&self, force: bool) {
         static SAVING: Mutex<()> = Mutex::new(());
         let _one_at_a_time = lock(&SAVING);
-        let (dir, rev, p) = {
+        let (dir, rev, base, p) = {
             let guard = lock(&self.editor.session);
             let Some(s) = guard.as_ref() else { return };
             let rev = s.history.revision();
-            if !force && rev == s.saved_rev {
+            if !force && rev == s.saved_rev && !s.unsaved {
                 return;
             }
             let mut p = (*s.project).clone();
             s.history.doc().apply_to(&mut p);
-            (s.dir.clone(), rev, p)
+            (s.dir.clone(), rev, s.project.clone(), p)
         };
         if let Err(e) = p.save(&dir) {
             tracing::warn!(dir = %dir.display(), "autosave: {e}");
@@ -532,6 +543,12 @@ impl Core {
         let mut guard = lock(&self.editor.session);
         if let Some(s) = guard.as_mut().filter(|s| s.dir == dir) {
             s.saved_rev = rev;
+            // A take or title that arrived during the write is in `s.project`, not in `p`.
+            s.unsaved = !Arc::ptr_eq(&s.project, &base);
+            if s.unsaved {
+                s.changed_at = Some(Instant::now());
+                return;
+            }
             s.project = Arc::new(p);
             if s.history.revision() == rev {
                 s.changed_at = None;
@@ -581,7 +598,7 @@ impl Core {
     /// `settle`: move a renamed project's folder to its title; skipped when the folder is about
     /// to go to the Trash.
     pub fn editor_close_then(&self, settle: bool) -> Reply {
-        self.take_cancel();
+        self.take_keep();
         let _ = self.editor_pause();
         self.editor_save_now();
         if let Some(p) = lock(&self.editor.playback).take() {
@@ -656,6 +673,7 @@ impl Core {
             let mut p = (*s.project).clone();
             p.title = title.to_string();
             s.project = Arc::new(p);
+            s.unsaved = true;
             s.retitled = true;
             Ok(())
         })?;

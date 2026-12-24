@@ -774,7 +774,9 @@ camera and mic, and one with screen only. Headphones help for CT5.
 | CT11 | Export MP4 | The export matches the preview: each take's picture and voice where its clips are |
 | CT12 | Recording with screen + camera: Record Camera… at 0:10 for 5 s | Take 1 replaces the recorded camera from 0:10 to 0:15 only; the recorded camera and mic continue after it |
 | CT13 | Record a take until the end of the video | It stops by itself at the end and is added |
-| CT14 | Start a take and press Cancel during the countdown; then start one and close the editor while recording | Nothing is added either time; no `.takes` folder is left in the project; reopening shows the project as before |
+| CT14 | Start a take and press Cancel during the countdown | Nothing is added; no `.takes` folder is left in the project |
+| CT15 | Start a take, talk for 8 s, close the editor window, open the project again | "A camera take recorded at 0:05.0 (0:08.0 long) is not on the timeline yet." Add Take puts it at 0:05 with lips matching; ⌘Z takes it off |
+| CT16 | As CT15, but quit simple-capture with `kill -9` in Terminal while recording; then again and choose Delete… | The first is offered and can be added (at most the last second is missing); the second is gone after Delete, and Record Camera… works again |
 
 ## 10d. Text (M4)
 

@@ -540,3 +540,25 @@ fn silence_and_captions_leave_take_clips_alone() {
         crate::captions::fingerprint(&other)
     );
 }
+
+#[test]
+fn a_take_that_was_not_added_is_found_again() {
+    let s = Scratch::new();
+    let rec = s.0.join(TAKES_DIR).join("Take.sc");
+    std::fs::create_dir_all(rec.join("tracks")).expect("dir");
+    assert_eq!(kept_take(&s.0), None, "no note");
+    let mut note = TakeNote {
+        at_tl_ns: 3 * S,
+        rolled: None,
+    };
+    note.save(&s.0).expect("note");
+    std::fs::write(rec.join("tracks/screen-000.mov"), b"video").expect("file");
+    assert_eq!(kept_take(&s.0), None, "it ended during the countdown");
+    note.rolled = Some((7, 3 * S));
+    note.save(&s.0).expect("note");
+    let kept = kept_take(&s.0).expect("kept");
+    assert_eq!((kept.note, kept.rec_dir), (note, rec.clone()));
+    assert_eq!(kept.duration_ns, None, "cut off, not repaired yet");
+    std::fs::write(rec.join("tracks/screen-000.mov"), b"").expect("file");
+    assert_eq!(kept_take(&s.0), None, "nothing was written");
+}

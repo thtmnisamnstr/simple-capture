@@ -41,6 +41,7 @@
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { CAPTIONS_BUTTON } from '../lib/captions.ts';
   import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
+  import KeptTake from '../components/editor/KeptTake.svelte';
   import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
   import { SHARE, appApi, folderName, linkApi, shareAt, type LinkCaptures } from '../lib/appinfo.ts';
   import { bannerFor, waitingFor } from '../lib/capture.ts';
@@ -1191,6 +1192,7 @@
         {playhead}
         onbusy={(b) => (takeBusy = b)}
         onadded={() => void load()}
+        onkept={() => void load()}
         onclose={() => (takePanel = false)}
       />
     {/if}
@@ -1300,6 +1302,9 @@
         <span>{captureBanner.text}{captureBanner.reload ? ' —' : ''}</span>
         {#if captureBanner.reload}<button class="link" disabled={reloading} onclick={reloadCapture}>Reload</button>{/if}
       </div>
+    {/if}
+    {#if st?.kept_take && !takeBusy}
+      <KeptTake take={st.kept_take} onchange={() => void load()} />
     {/if}
     {#if error || toast}
       <div class="status" role="status">

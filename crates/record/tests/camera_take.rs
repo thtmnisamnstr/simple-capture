@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use sc_core::journal::StopReason;
 use sc_core::project::{ProjectV1, TrackKind, Via};
-use sc_core::takes::{add_camera_take, from_camera_recording};
+use sc_core::takes::{TAKES_DIR, TakeNote, add_camera_take, from_camera_recording, kept_take};
 use sc_geometry::SizePx;
 use sc_platform::synthetic::{
     AudioScript, CAMERA_DEVICE_ID, MIC_DEVICE_ID, Scenario, ScreenScript, SyntheticPlatform,
     VideoScript, display_spec,
 };
 use sc_platform::{Platform, Resolution, SourceSpec, SystemAudioMode};
+use sc_record::recovery::recover_project;
 use sc_record::{HealthSnapshot, Notice, RecordRequest, Session, SessionObserver, SessionState};
 
 const MS: i64 = 1_000_000;
@@ -76,10 +77,8 @@ fn record(p: &Arc<SyntheticPlatform>, req: RecordRequest, ms: i64) -> PathBuf {
     dir
 }
 
-#[test]
-fn a_recorded_take_joins_a_project_without_a_camera() {
-    let root = tmp("no_camera");
-    let p = SyntheticPlatform::new(
+fn platform() -> Arc<SyntheticPlatform> {
+    SyntheticPlatform::new(
         Scenario::new()
             .screen(
                 "main",
@@ -101,7 +100,13 @@ fn a_recorded_take_joins_a_project_without_a_camera() {
                 overlaps: vec![],
                 clock_ppm: 0.0,
             })),
-    );
+    )
+}
+
+#[test]
+fn a_recorded_take_joins_a_project_without_a_camera() {
+    let root = tmp("no_camera");
+    let p = platform();
     let project = record(&p, request(&root, display_spec("main", None)), 1500);
     let before = ProjectV1::load(&project).expect("load");
     assert!(
@@ -155,4 +160,60 @@ fn a_recorded_take_joins_a_project_without_a_camera() {
     assert_eq!(after.camera_layout.overlays.len(), 1);
     assert_eq!(after.camera_layout.overlays[0].track_id, "camera-2");
     assert_eq!(after.edl, before.edl, "the screen's clips are as they were");
+}
+
+/// The app was killed while a take was recorded: what was written until then is offered when the
+/// project is opened, and can still be added.
+#[test]
+fn a_take_cut_off_by_a_crash_can_be_added_later() {
+    let root = tmp("crash");
+    let p = platform();
+    let project = record(&p, request(&root, display_spec("main", None)), 1500);
+    let takes = project.join(TAKES_DIR);
+    let running = root.join("running");
+    std::fs::create_dir_all(&running).expect("dir");
+    let camera = SourceSpec::Camera {
+        device: CAMERA_DEVICE_ID.into(),
+    };
+    let dynp: Arc<dyn Platform> = p.clone();
+    let mut req = request(&running, camera);
+    req.tuning.fragment_interval_s = 0.2;
+    let s = Session::start(dynp, req, Arc::new(Quiet)).expect("start");
+    std::thread::sleep(p.host_duration(1200 * MS));
+    let live = s.project_dir().to_path_buf();
+    let left = takes.join(live.file_name().expect("name"));
+    std::fs::create_dir_all(left.join("tracks")).expect("dir");
+    for rel in ["project.json", "journal.jsonl"] {
+        std::fs::copy(live.join(rel), left.join(rel)).expect("copy");
+    }
+    for f in std::fs::read_dir(live.join("tracks")).expect("tracks") {
+        let f = f.expect("entry");
+        std::fs::copy(f.path(), left.join("tracks").join(f.file_name())).expect("copy");
+    }
+    s.stop(StopReason::User).expect("stop");
+    let start = ProjectV1::load(&left)
+        .expect("load")
+        .recording
+        .start_host_ns;
+    TakeNote {
+        at_tl_ns: 300 * MS,
+        rolled: Some((start + 100 * MS, 300 * MS)),
+    }
+    .save(&project)
+    .expect("note");
+
+    let kept = kept_take(&project).expect("kept");
+    assert_eq!(kept.duration_ns, None);
+    recover_project(&kept.rec_dir, &*p.decoder()).expect("recover");
+    assert!(
+        kept_take(&project)
+            .and_then(|k| k.duration_ns)
+            .is_some_and(|d| d > 200 * MS)
+    );
+    let mut take = from_camera_recording(&kept.rec_dir).expect("take");
+    take.t0_rec_ns = 100 * MS;
+    add_camera_take(&project, &take, kept.note.at_tl_ns, None).expect("add");
+    let after = ProjectV1::load(&project).expect("load");
+    assert!(after.missing_files(&project).is_empty());
+    assert!(after.recording.tracks.iter().any(|t| t.id == "camera-2"));
 }

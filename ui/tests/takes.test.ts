@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
-import { mockInvoke } from '../src/lib/mock.ts';
+import { NS, keptTakeText, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
+import { mockInvoke, mockKeepNextTake } from '../src/lib/mock.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const key = { t_rec_ns: 0 } as CameraKey;
@@ -66,4 +66,29 @@ test('the mock records a take onto the camera lane', async () => {
   const at = s.doc.camera_edl!.clips.filter((c) => c.hidden).reduce((n, c) => n + c.src_out_rec_ns - c.src_in_rec_ns, 0);
   assert.equal(at, started.at_tl_ns);
   assert.ok(s.doc.camera_layout.overlays.some((o) => o.track_id === 'camera-2'));
+});
+
+test('a take that could not be added waits and can be added or deleted', async () => {
+  const state = () => mockInvoke<EditorState>('editor', { action: 'state' });
+  const record = async () => {
+    mockKeepNextTake();
+    await mockInvoke('editor', { action: 'take_start' });
+    await mockInvoke('editor', { action: 'take_roll' });
+    await assert.rejects(mockInvoke('editor', { action: 'take_stop' }), /could not be added/);
+  };
+  await record();
+  const kept = (await state()).kept_take!;
+  assert.equal(kept.duration_ns, 4 * NS);
+  const before = takeIds((await state()).tracks).length;
+  const added = await mockInvoke<EditorState>('editor', { action: 'take_add' });
+  assert.equal(takeIds(added.tracks).length, before + 1);
+  assert.equal(added.kept_take, null);
+  await record();
+  assert.equal((await mockInvoke<EditorState>('editor', { action: 'take_delete' })).kept_take, null);
+  assert.equal(takeIds((await state()).tracks).length, before + 1);
+});
+
+test('the kept take says where it was recorded, and how long it is once that is known', () => {
+  assert.match(keptTakeText({ at_tl_ns: 12 * NS, duration_ns: 65 * NS }), /at 0:12\.0 \(1:05\.0 long\)/);
+  assert.doesNotMatch(keptTakeText({ at_tl_ns: 0, duration_ns: null }), /long/);
 });

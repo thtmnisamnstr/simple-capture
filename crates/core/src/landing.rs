@@ -521,7 +521,17 @@ fn swap(
     new: &ProjectV1,
     retire: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, SendBackError> {
-    retire(&original.dir)?;
+    // A camera take not added yet belongs to the project, not to the version that goes away.
+    let (theirs, ours) = (
+        original.dir.join(crate::takes::TAKES_DIR),
+        staged.join(crate::takes::TAKES_DIR),
+    );
+    let carried = std::fs::rename(&theirs, &ours).is_ok();
+    let retired = retire(&original.dir);
+    if carried && original.dir.exists() {
+        let _ = std::fs::rename(&ours, &theirs);
+    }
+    retired?;
     if original.dir.exists() {
         return Err("The original could not be moved out of the Library."
             .to_string()

@@ -9,11 +9,13 @@
     playhead,
     onbusy,
     onadded,
+    onkept,
     onclose,
   }: {
     playhead: number;
     onbusy: (busy: boolean) => void;
     onadded: () => void;
+    onkept: () => void;
     onclose: () => void;
   } = $props();
 
@@ -54,10 +56,13 @@
         onclose();
       } else if (s === 'failed') {
         phase = 'setup';
-        void editor.takeCancel().catch(() => {});
         error = typeof v.error === 'string' ? v.error : 'The take could not be recorded.';
+        if (v.kept) onkept();
       } else if (s === 'cancelled') {
         phase = 'setup';
+      } else if (s === 'kept') {
+        phase = 'setup';
+        onkept();
       } else if (s === 'notice' && typeof v.text === 'string') {
         note = v.text;
       }

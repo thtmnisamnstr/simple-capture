@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::edit::{Doc, EditOp, Limits, apply};
 use crate::project::{
     CameraKey, Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
@@ -134,6 +136,88 @@ pub fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<Impo
     })
 }
 
+/// Moves an imported take's files back to where `take` says they came from. `p` is the project
+/// `import_take` added the take to.
+pub fn put_back(p: &ProjectV1, dir: &Path, imported: &ImportedTake, take: &NewTake) {
+    for t in p
+        .recording
+        .tracks
+        .iter()
+        .filter(|t| t.take.as_deref() == Some(imported.camera_track.as_str()))
+    {
+        let from = if t.kind == TrackKind::Camera {
+            &take.camera_from
+        } else {
+            match &take.mic {
+                Some((_, f)) => f,
+                None => continue,
+            }
+        };
+        let _ = move_file(&dir.join(&t.file), from);
+    }
+}
+
+/// Where a take is recorded, inside its project, until it is part of it.
+pub const TAKES_DIR: &str = ".takes";
+const NOTE_FILE: &str = "take.json";
+
+/// What it takes to add a recorded take later, written beside its recording: a take that could
+/// not be added, or was cut off by a crash, is offered again when the project is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeNote {
+    /// The playhead the take was recorded from.
+    pub at_tl_ns: i64,
+    /// Host time and the timeline time heard at that moment, once the timeline rolled.
+    #[serde(default)]
+    pub rolled: Option<(i64, i64)>,
+}
+
+impl TakeNote {
+    pub fn save(&self, project_dir: &Path) -> Result<()> {
+        let path = project_dir.join(TAKES_DIR).join(NOTE_FILE);
+        std::fs::write(&path, serde_json::to_vec(self)?)
+            .map_err(|e| Error::io_at(e, "write", &path))
+    }
+}
+
+/// A take in a project's `.takes/` that is not part of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptTake {
+    pub note: TakeNote,
+    pub rec_dir: PathBuf,
+    /// None when the recording was cut off and is not repaired yet.
+    pub duration_ns: Option<i64>,
+}
+
+/// The take waiting in `project_dir`; None for one that ended before the timeline rolled.
+pub fn kept_take(project_dir: &Path) -> Option<KeptTake> {
+    let takes = project_dir.join(TAKES_DIR);
+    let note: TakeNote =
+        serde_json::from_slice(&std::fs::read(takes.join(NOTE_FILE)).ok()?).ok()?;
+    note.rolled?;
+    let rec_dir = std::fs::read_dir(&takes)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|d| has_media(&d.join("tracks")))?;
+    let duration_ns = ProjectV1::load(&rec_dir)
+        .ok()
+        .filter(|p| p.state != ProjectState::Recording)
+        .and_then(|p| p.duration_ns());
+    Some(KeptTake {
+        note,
+        rec_dir,
+        duration_ns,
+    })
+}
+
+fn has_media(tracks: &Path) -> bool {
+    std::fs::read_dir(tracks).is_ok_and(|d| {
+        d.flatten()
+            .any(|e| e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+    })
+}
+
 /// The edit that puts an imported take on the camera lane at `at_tl_ns`.
 pub fn take_op(
     imported: &ImportedTake,
@@ -189,36 +273,18 @@ pub fn add_camera_take(
     }
     let before = p.clone();
     let imported = import_take(&mut p, dir, take)?;
-    let put_back = |p: &ProjectV1| {
-        for t in p
-            .recording
-            .tracks
-            .iter()
-            .filter(|t| t.take.as_deref() == Some(imported.camera_track.as_str()))
-        {
-            let from = if t.kind == TrackKind::Camera {
-                &take.camera_from
-            } else {
-                match &take.mic {
-                    Some((_, f)) => f,
-                    None => continue,
-                }
-            };
-            let _ = move_file(&dir.join(&t.file), from);
-        }
-    };
     let doc = timeline_doc(&p);
     let lim = Limits::for_project(&p, &doc);
     let next = match apply(&doc, &take_op(&imported, take, at_tl_ns, key), &lim) {
         Ok(d) => d,
         Err(e) => {
-            put_back(&p);
+            put_back(&p, dir, &imported, take);
             return Err(e);
         }
     };
     next.apply_to(&mut p);
     if let Err(e) = p.save(dir) {
-        put_back(&p);
+        put_back(&p, dir, &imported, take);
         let _ = before.save(dir);
         return Err(e);
     }

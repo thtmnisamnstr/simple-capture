@@ -59,6 +59,11 @@ export interface TimelineMarker {
   tl_ns: number;
   label?: string | null;
 }
+/** `duration_ns` is null while the take's recording still needs repair. */
+export interface KeptTake {
+  at_tl_ns: number;
+  duration_ns: number | null;
+}
 export interface EditorState {
   project_dir: string;
   title: string;
@@ -69,6 +74,7 @@ export interface EditorState {
   doc: Doc;
   /** The recording's markers on the current timeline, sorted by time. */
   markers?: TimelineMarker[];
+  kept_take?: KeptTake | null;
   revision: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -295,7 +301,14 @@ export const editor = {
   takeRoll: (sound: boolean) => call<void>('take_roll', { sound }),
   takeStop: () => call<EditorState>('take_stop'),
   takeCancel: () => call<void>('take_cancel'),
+  takeAdd: () => call<EditorState>('take_add'),
+  takeDelete: () => call<EditorState>('take_delete'),
 };
+
+export function keptTakeText(t: KeptTake): string {
+  const long = t.duration_ns ? ` (${formatTime(t.duration_ns)} long)` : '';
+  return `A camera take recorded at ${formatTime(t.at_tl_ns)}${long} is not on the timeline yet.`;
+}
 
 /** The camera tracks of the takes recorded in the editor, in the order they were added. */
 export function takeIds(tracks: EditorTrack[]): string[] {

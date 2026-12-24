@@ -28,7 +28,8 @@ directly on your local network, encrypted, and only after you pair them.
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
   restyle, and follows your cuts.
-- Record more camera takes in the editor, each cut and placed like the first.
+- Record more camera takes in the editor, each cut and placed like the first. A take is kept if the
+  window closes, the disk fills up or the app quits while you record: the editor offers to add it.
 - Markers show as flags on the ruler; `;` and `'` jump between them.
 - Blur boxes have their own tab: draw a box on the picture, choose Blur or Black, and find every
   box in one list.

@@ -4525,3 +4525,31 @@ they are not a substitute for an M1 run.
   reply is lost after replacing, an identical retry answers `already` with the `rev`; edits made
   before that retry land as a copy. A project recorded on the phone, copied to the Mac and edited again
   on the phone still lands as a copy: the phone's project is the original there.
+
+## ADR-097: A recorded camera take is never thrown away by an error
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-080. The project format is
+  unchanged.
+- **Context:** The Mac editor deleted a take's files whenever adding it failed (a full disk, a project
+  closed meanwhile), when the window was closed while recording, and at the next take after a crash. An
+  autosave that was writing while a take arrived could write the project back without it.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib takes::` and `landing::`; `cargo test
+  --locked -p simple-capture-record --test camera_take` (a take cut off mid-recording is repaired and
+  added); `cargo test --locked -p simple-capture-app editor_take`; `ui/tests/takes.test.ts`.
+- **Decision:**
+  - `.takes/take.json` (`sc_core::takes::TakeNote`) holds the playhead the take started from and when the
+    timeline was heard, so a take can be added at any later time. `.takes/` is removed only when the
+    take is in the project, when it is deleted by hand, or when it never got past the countdown.
+  - A take that is not in the project is listed as `kept_take` in the editor's state, and the editor
+    offers **Add Take** and **Delete…** above the status line. Recording another take waits for that.
+  - Stop, the timeline's end, a recorder that stops itself (disk, sleep, an error) and Add Take run the
+    same steps. A recording cut off by a crash is repaired first, as recordings are.
+  - If the take can't be placed, its files go back to `.takes/`. If the timeline is now shorter than where
+    it was recorded, it goes to the playhead.
+  - Autosave notices that the project changed during its write and saves again.
+  - A project replaced by a sent-back version (ADR-096) hands its `.takes/` on to it.
+- **Alternatives:** adding the take when the window closes (it would change a project nobody is
+  looking at, with nothing to undo it with); a folder outside the project (it would have to follow
+  renames and deletions).
+- **Consequences:** a kept take uses disk space until it is added or deleted. Copies to other devices
+  leave it out, like every dot folder. Older versions ignore it and delete it at their next take.
