@@ -205,8 +205,11 @@
 
   const portalOnly = $derived(!!caps?.system_picker && loaded && displays.length === 0);
 
+  let changedWhileLoading: RecorderSettings | null = null;
+
   async function load() {
     error = null;
+    changedWhileLoading = null;
     try {
       const [p, c, d, s, dev, rec] = await Promise.all([
         api.getPermissions(),
@@ -226,7 +229,8 @@
       shortcuts = await shortcutsApi.list().catch(() => []);
       recovery = rec.filter((r) => r.outcome === 'recovered' || r.outcome === 'damaged');
       const main = mainDisplay(d);
-      settings = { ...s, source: s.source ?? (main ? { kind: 'display', display_id: main.id } : null) };
+      const now = changedWhileLoading ?? s;
+      settings = { ...now, source: now.source ?? (main ? { kind: 'display', display_id: main.id } : null) };
       appDisplay = main?.id ?? null;
       await loadSources();
       loaded = true;
@@ -275,7 +279,9 @@
           .catch((e) => (error = errorText(e)));
       }),
       onEvent('settings-changed', isObject, (next) => {
-        if (settings && JSON.stringify(next) !== JSON.stringify($state.snapshot(settings))) {
+        if (!settings) {
+          changedWhileLoading = next as unknown as RecorderSettings;
+        } else if (JSON.stringify(next) !== JSON.stringify($state.snapshot(settings))) {
           settings = next as unknown as RecorderSettings;
         }
       }),
