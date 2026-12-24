@@ -87,7 +87,7 @@ These are the defaults. Validate them with the M0 spikes (small throwaway protot
   - Single window. Browser windows count; native apps can't capture an individual tab.
   - Application (all of one app's windows), where the OS supports it.
   - Region: drag on screen with resize handles, numeric W×H, and aspect presets (Free, 16:9, 9:16, 4:3, 1:1). Remembers the last region; Esc cancels.
-- Options: 30 fps (default) or 60; native/Retina resolution (default) or 1×; show cursor (on by default); optional click highlight.
+- Options: 30 fps (default) or 60; native/Retina resolution (default) or 1×; show cursor (on by default); optional click highlight. The pointer's path and clicks are kept with the recording where the system reports them, for zooms made from clicks (ADR-099).
 - Output aspect ratio (added 2026-11-19): Original (default), 16:9, 4:3, 1:1, or 9:16 (TikTok). Chosen in the recorder panel before recording and changeable later in the editor. The captured source (window, display, region, application, or anything else) is fit whole inside the chosen frame, and the letterboxed area is filled with a selectable background: a solid color, a gradient, or an image. The recorded files are never altered; the framing is applied by the compositor in the preview and in every export. An application source is captured as the area its windows cover, not the whole display: the union of the app's on-screen windows on that display when the segment starts (ADR-039). Windows moved or opened outside that area later are clipped; switching to the source again, or picking it again, re-crops; an app with no windows there records the whole display.
 - Switch source while recording (added 2026-11-19): during a recording, the user can pick a new window, the full screen, a region, or another source (floating bar button and a hotkey), and the recording continues from the new source without stopping. One recording can show several windows in turn. Audio and camera keep recording without a gap; each source span is fit into the same output frame.
 - simple-capture's own UI (camera bubble, control bar, countdown, region border) must never appear in recordings:
@@ -141,6 +141,8 @@ Opens automatically after recording. It must stay light and fast.
   - Timeline zoom, snapping (to the playhead, cuts, and text edges), Space play/pause, J/K/L shuttle, ←/→ frame step, ↑/↓ jump between cuts.
   - Per-clip speed (0.5×, 1×, 1.5×, 2×, 4×, pitch preserved) and mute.
   - Camera overlay adjustments (same controls as the bubble; edit or clear recorded keyframes) and per-track volume and mute.
+  - Zooms (added 2026-12-23, ADR-099): a stretch of the timeline can show part of the screen larger, placed by hand or made from the recording's clicks, one recording at a time or for every new one.
+  - Space, rounded corners and a shadow around the screen picture, over the chosen background (added 2026-12-23, ADR-099).
   - Short automatic audio fades at every cut so there are no clicks (Cap does the same in crates/editor join_fade.rs).
 - Autosaves. Any recording can be reopened from the Library and edited further.
 - Output aspect ratio and letterbox background (see Capture) can be changed for the whole project. Nice-to-have: a 4:5 preset, and fill/crop-and-pan of the screen layer instead of letterboxing.
@@ -325,4 +327,4 @@ At each ★, stop, summarize, tell me what to test, and wait for my OK.
 - Ask before adding dependencies, changing the architecture or stack, or dropping a requirement. Log decisions in docs/DECISIONS.md and keep docs/STATUS.md current.
 - Have working software at every milestone, macOS first. Windows/Linux work must never block macOS milestones, but those platforms must keep compiling and passing tests.
 - Check assumptions with tiny spikes and update the spec rather than guessing.
-- Out of scope for v1: cloud or share links, AI beyond on-device captions, drawing/annotations, auto-zoom, background beautification (padding, rounded corners, shadows around the screen; the letterbox background for the output aspect ratio is in scope), transitions or an effects library, layering anything beyond screen + camera + text, live streaming, captions on Windows and Linux. (App Store and notarized distribution were here until the owner decided on 2026-11-24 to ship both; see Platform notes and DECISIONS ADR-057.)
+- Out of scope for v1: cloud or share links, AI beyond on-device captions, drawing/annotations, transitions or an effects library, layering anything beyond screen + camera + text, live streaming, captions on Windows and Linux. (App Store and notarized distribution were here until the owner decided on 2026-11-24 to ship both; see Platform notes and DECISIONS ADR-057.)

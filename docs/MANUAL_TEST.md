@@ -1131,14 +1131,14 @@ Text tab).
 
 | # | Step | Expected |
 |---|---|---|
-| UX1 | Look at the inspector tabs | Clip, Text, Blur, Camera, Frame, Audio (Blur added by ADR-092) |
-| UX2 | Look at the timeline; add text (T) and a blur box (B) | Lanes top to bottom: Text, Blur, Screen, Camera; the chain button still sits between Screen and Camera; dragging and trimming text, blur and clips works in every lane |
+| UX1 | Look at the inspector tabs | Clip, Text, Blur, Zoom, Camera, Frame, Audio (Blur added by ADR-092, Zoom by ADR-099) |
+| UX2 | Look at the timeline; add text (T) and a blur box (B) | Lanes top to bottom: Text, Zoom (once there is one), Blur, Screen, Camera; the chain button still sits between Screen and Camera; dragging and trimming text, blur and clips works in every lane |
 | UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
 | UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
 | UX5 | Library with a damaged project (killtest) | Its badge is red "Damaged"; Recovered stays orange, Recording red, Can't Open grey |
-| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
+| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
 | UX7 | Choose a few items from the menus (Play or Pause, Split at Playhead, Add Text, Zoom In, Export…) | Each does what its key does |
-| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
+| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, Z, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
 | UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
 | UX10 | Bring the Library or the recorder panel to the front; open Playback | Its items are greyed out |
 
@@ -1163,6 +1163,23 @@ Have a few clips ready: a portrait iPhone video (Photos › Export Unmodified Or
 | BB5 | ‹ All Boxes, then click a row | Boxes listed by start time with their time on the timeline; clicking one selects it, opens it in the tab and moves the playhead into it |
 | BB6 | Select a box on the preview or the Blur lane, or press B | The inspector switches to the Blur tab with that box |
 | BB7 | Delete Box; then check the tab in light and dark mode and with the keyboard alone | The box is gone; every control is reachable and readable |
+
+## 10m. Zooms and the frame around the screen (ADR-099)
+
+Record the whole screen for a minute: click a few buttons close together, wait five seconds, click in
+another corner, then stop.
+
+| # | Step | Expected |
+|---|---|---|
+| ZF1 | Editor › Zoom tab, Zoom to Clicks; play | Zooms appear on the Zoom lane around the clicks. The picture glides in just before the first click, stays while you click near it and glides out; the click that stopped the recording has none. One ⌘Z takes them all away |
+| ZF2 | Put the playhead where there is no zoom and press Z; drag the picture in the preview | A zoom is selected; the picture follows the pointer like a map and stops at its edges |
+| ZF3 | Change Size, and drag the frame on the small picture under Shows | The preview follows at once; each drag is one undo step |
+| ZF4 | Drag the zoom's end onto the next zoom; play across | They touch and never overlap; the view moves straight from one place to the other |
+| ZF5 | Add a blur box on something the zoom shows; play | The box stays on it while the picture moves, in the preview and in an export |
+| ZF6 | Change one of the made zooms, then Redo Zoom to Clicks | The changed zoom stays; the others are made again |
+| ZF7 | Frame tab: choose a gradient, then Space around, Round corners and Shadow; export at 1080p and at 720p | The screen sits in the gradient with round corners and a soft shadow; both exports look like the preview |
+| ZF8 | Recorder panel: Background… set the same three; When Recording Stops: turn on Zoom to the clicks; record with clicks | The Preview window shows the frame before recording; the new recording opens with the frame and the zooms |
+| ZF9 | On Linux: record and open the editor | Zoom to Clicks is greyed out and says no clicks were kept; Add Zoom works. The recorder has no "Zoom to the clicks" switch |
 
 ## 11. Results log
 

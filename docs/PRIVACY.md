@@ -26,7 +26,9 @@ simple-capture saves these files on your computer, and only there:
 
 - **Recordings.** Each recording is a folder in `Movies/simple-capture` (`Videos/simple-capture`
   on Windows and Linux) with the recorded tracks, a project file, thumbnails and a log of that
-  recording. When an iPhone or iPad records the camera or microphone for a Mac recording, its
+  recording. While you record a screen, simple-capture also notes where the pointer is and when its
+  buttons are pressed (never what you type), in the same folder, so the editor can zoom to your
+  clicks. When an iPhone or iPad records the camera or microphone for a Mac recording, its
   files are copied into that recording's folder after you stop.
 - **Exports.** Saved next to the recordings, or in a folder you choose. Videos you copy to the
   Mac from your other devices are saved next to the recordings too.

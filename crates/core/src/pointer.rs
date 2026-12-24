@@ -19,10 +19,9 @@ pub struct Press {
     pub at: PointF,
 }
 
-/// A press inside the picture of section `segment`, as fractions of it.
+/// A press inside the recorded picture, as fractions of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PicturePress {
-    pub segment: usize,
     pub t_rec_ns: i64,
     pub at: PointF,
 }
@@ -92,7 +91,6 @@ pub fn in_picture(project: &ProjectV1, dir: &Path) -> Vec<PicturePress> {
                 s.start_rec_ns <= p.t_rec_ns && s.end_rec_ns.is_none_or(|e| p.t_rec_ns < e)
             })?;
             Some(PicturePress {
-                segment: i,
                 t_rec_ns: p.t_rec_ns,
                 at: fraction(p.at, on[i]?)?,
             })

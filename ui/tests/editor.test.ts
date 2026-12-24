@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, NS, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, NS, frameWith, newZoom, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -141,4 +141,35 @@ test('blur boxes: added, drawn and listed as on the phone', () => {
       ['late', 'Black box', 4.5 * NS],
     ],
   );
+});
+
+test('zooms: added between their neighbours, kept inside the picture and panned by dragging', () => {
+  const c = clip(0, 20);
+  const a = newZoom('a', 2 * NS, c, [])!;
+  assert.deepEqual([a.start_rec_ns, a.end_rec_ns, a.scale], [2 * NS, 5 * NS, 1.8]);
+  assert.equal(newZoom('b', 3 * NS, c, [a]), null, 'one is here already');
+  const before = newZoom('b', 1 * NS, c, [a])!;
+  assert.deepEqual([before.start_rec_ns, before.end_rec_ns], [NS, 2 * NS], 'up to the next one');
+  const last = newZoom('c', 19.95 * NS, c, [a])!;
+  assert.deepEqual([last.start_rec_ns, last.end_rec_ns], [19.7 * NS, 20 * NS]);
+  const tight = { ...a, id: 't', start_rec_ns: 5.2 * NS, end_rec_ns: 6 * NS };
+  assert.equal(newZoom('d', 5.1 * NS, c, [a, tight]), null, 'no room between two');
+
+  assert.deepEqual(zoomView({ scale: 2, focus_norm: { x: 0.5, y: 0 } }), { x: 0.25, y: 0, w: 0.5, h: 0.5 });
+  const z = { ...a, scale: 2, focus_norm: { x: 0, y: 0.5 } };
+  assert.deepEqual(panZoom(z, -0.1, 0).focus_norm, { x: 0.35, y: 0.5 }, 'moves at once from an edge');
+  assert.deepEqual(panZoom(z, 0.9, -0.9).focus_norm, { x: 0.25, y: 0.75 });
+
+  assert.deepEqual(
+    zoomRows([clip(0, 4), clip(10, 14)], [a, { ...a, id: 'gone', start_rec_ns: 6 * NS, end_rec_ns: 8 * NS }]).map((r) => [r.zoom.id, r.label, r.at]),
+    [
+      ['a', 'Zoom 1.8×', 2 * NS],
+      ['gone', 'Zoom 1.8×', null],
+    ],
+  );
+});
+
+test('a frame with nothing to show is no frame', () => {
+  assert.deepEqual(frameWith(null, { padding_1080: 60 }), { padding_1080: 60, radius_1080: 0, shadow: 0 });
+  assert.equal(frameWith({ padding_1080: 60, radius_1080: 0, shadow: 0 }, { padding_1080: 0 }), null);
 });

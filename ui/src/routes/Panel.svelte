@@ -967,6 +967,15 @@
           </div>
         </div>
         <p class="caption note">The editor keeps its recording; only exports from the summary or right after recording move it.</p>
+        {#if caps?.follows_clicks}
+          <div class="group">
+            <div class="grow">
+              <label class="glabel" for="auto-zoom">Zoom to the clicks</label>
+              <div class="gcontrol"><input id="auto-zoom" type="checkbox" class="switch" bind:checked={settings.auto_zoom} /></div>
+            </div>
+          </div>
+          <p class="caption note">New recordings zoom in around each click. Change or remove the zooms in the editor.</p>
+        {/if}
         {#if hostOs() === 'macos'}
           <AutoCaptions value={settings.auto_captions ?? null} onchange={(l) => (settings!.auto_captions = l)} />
         {/if}

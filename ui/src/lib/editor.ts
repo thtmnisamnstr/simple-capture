@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri, viaMock } from './api.ts';
-import type { Background, CameraKey, PointF } from './types.ts';
+import type { Background, CameraKey, FrameStyle, PointF } from './types.ts';
 import type { StagePhone } from './capture.ts';
 
 export const NS = 1_000_000_000;
@@ -27,6 +27,7 @@ export interface ProjectCanvas {
   ratio: { num: number; den: number };
   fit: 'contain' | 'cover';
   background: Background;
+  frame?: FrameStyle | null;
 }
 export interface TextItem {
   id: string;
@@ -43,6 +44,7 @@ export interface Doc {
   camera_edl?: { clips: Clip[] } | null;
   text: TextItem[];
   redactions?: Redaction[];
+  zooms?: Zoom[];
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
@@ -75,6 +77,7 @@ export interface EditorState {
   /** The recording's markers on the current timeline, sorted by time. */
   markers?: TimelineMarker[];
   kept_take?: KeptTake | null;
+  has_clicks?: boolean;
   revision: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -129,6 +132,8 @@ export type EditOp =
   | { op: 'delete_text'; ids: string[] }
   | { op: 'upsert_redaction'; item: Redaction }
   | { op: 'delete_redactions'; ids: string[] }
+  | { op: 'upsert_zoom'; item: Zoom }
+  | { op: 'delete_zooms'; ids: string[] }
   | { op: 'add_camera_take'; track_id: string; at_tl_ns: number; src_in_rec_ns: number; src_out_rec_ns: number; key?: CameraKey | null };
 
 export type RedactStyle = 'pixelate' | 'black';
@@ -138,6 +143,63 @@ export interface Redaction {
   end_rec_ns: number;
   rect_norm: { x: number; y: number; w: number; h: number };
   style: RedactStyle;
+}
+
+export interface Zoom {
+  id: string;
+  start_rec_ns: number;
+  end_rec_ns: number;
+  scale: number;
+  focus_norm: PointF;
+  auto?: boolean;
+}
+
+export const ZOOM_MIN = 1.1;
+export const ZOOM_MAX = 4;
+export const ZOOM_DEFAULT = 1.8;
+const ZOOM_MIN_NS = 300_000_000;
+
+/** A new zoom at `rec`, three seconds long or to the next zoom or the end of the clip; `null`
+ *  where one is already or there is no room. */
+export function newZoom(id: string, rec: number, clip: Pick<Clip, 'src_in_rec_ns' | 'src_out_rec_ns'>, zooms: Zoom[]): Zoom | null {
+  if (zoomAt(zooms, rec)) return null;
+  const before = Math.max(clip.src_in_rec_ns, ...zooms.filter((z) => z.end_rec_ns <= rec).map((z) => z.end_rec_ns));
+  const after = Math.min(clip.src_out_rec_ns, ...zooms.filter((z) => z.start_rec_ns > rec).map((z) => z.start_rec_ns));
+  const start = Math.round(Math.max(before, Math.min(rec, after - ZOOM_MIN_NS)));
+  const end = Math.round(Math.min(after, start + 3 * NS));
+  if (end - start < ZOOM_MIN_NS) return null;
+  return { id, start_rec_ns: start, end_rec_ns: end, scale: ZOOM_DEFAULT, focus_norm: { x: 0.5, y: 0.5 } };
+}
+
+export function zoomAt(zooms: Zoom[], rec: number): Zoom | null {
+  return zooms.find((z) => z.start_rec_ns <= rec && rec < z.end_rec_ns) ?? null;
+}
+
+/** The part of the picture a zoom shows, kept inside it (Rust `zoom::target`). */
+export function zoomView(z: Pick<Zoom, 'scale' | 'focus_norm'>): { x: number; y: number; w: number; h: number } {
+  const side = 1 / z.scale;
+  const edge = (v: number) => Math.min(Math.max(v - side / 2, 0), 1 - side);
+  return { x: edge(z.focus_norm.x), y: edge(z.focus_norm.y), w: side, h: side };
+}
+
+/** The zoom after its picture was dragged by `dx, dy` (fractions of the whole picture). */
+export function panZoom(z: Zoom, dx: number, dy: number): Zoom {
+  const v = zoomView(z);
+  const c = (at: number, side: number) => Math.min(Math.max(at, side / 2), 1 - side / 2);
+  return { ...z, focus_norm: { x: c(v.x + v.w / 2 - dx, v.w), y: c(v.y + v.h / 2 - dy, v.h) } };
+}
+
+export const zoomLabel = (z: Pick<Zoom, 'scale'>): string => `Zoom ${z.scale.toFixed(1)}×`;
+
+export function zoomRows(clips: Clip[], zooms: Zoom[]): { zoom: Zoom; label: string; at: number | null }[] {
+  return zooms.map((zoom) => ({ zoom, label: zoomLabel(zoom), at: firstSpan(clips, zoom)?.[0] ?? null }));
+}
+
+export const FRAME_MAX = { padding_1080: 270, radius_1080: 120, shadow: 1 } as const;
+
+export function frameWith(frame: FrameStyle | null | undefined, patch: Partial<FrameStyle>): FrameStyle | null {
+  const f = { padding_1080: 0, radius_1080: 0, shadow: 0, ...frame, ...patch };
+  return f.padding_1080 > 0 || f.radius_1080 > 0 || f.shadow > 0 ? f : null;
 }
 
 export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0.3, h: 0.2 };
@@ -273,6 +335,7 @@ export const editor = {
   edit: (op: EditOp, coalesce?: string) => call<DocUpdate>('edit', { op: wholeNs(op), coalesce: coalesce ?? null }),
   undo: () => call<DocUpdate>('undo'),
   redo: () => call<DocUpdate>('redo'),
+  zoomToClicks: () => call<DocUpdate>('zoom_to_clicks'),
   seal: () => call<DocUpdate>('seal'),
   copy: (range: Selection) => call<DocUpdate>('copy', { range }),
   cut: (range: Selection) => call<DocUpdate>('cut', { range }),

@@ -4577,3 +4577,37 @@ they are not a substitute for an M1 run.
   model); captioning every recording in the Library (much work nobody asked for).
 - **Consequences:** quitting during recognition leaves that recording without captions; the panel still
   makes them.
+
+## ADR-099: Zooms, and the screen set into the background
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Takes "auto-zoom" and "background
+  beautification" off the SPEC's out-of-scope list. Extends ADR-019 (rendering) and ADR-092 (lanes
+  in recording time).
+- **Context:** Text on a recorded screen is often too small to read in the finished video, and a
+  bare screen recording looks plain in a frame of another shape.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib zoom`; `cargo test --locked -p
+  simple-capture-render` (GPU and CPU agree on zoomed, rounded and shadowed screens; a slow zoom moves
+  by less than a pixel); `cargo test --locked -p simple-capture-export --test export_zoom`;
+  `ui/tests/editor.test.ts`.
+- **Decision:**
+  - `ProjectV1.zooms` holds zooms in recording time, like blur boxes, so cuts, moves and speed changes
+    carry them along. A zoom has a size (1.1 to 4 times) and a place in fractions of the screen
+    picture. Zooms never overlap: an edit gives way to its neighbours. The view takes 0.7 s to move
+    in and out, and moves straight across between zooms that touch.
+  - `Canvas.frame` holds the space around the picture, its corner radius and its shadow, in 1080ths
+    of the output's short side, so every export size looks the same.
+  - Only the screen picture zooms. The camera and text stay where they are; blur boxes and click rings
+    follow what they are on.
+  - "Zoom to Clicks" makes zooms from the button presses in `cursor.jsonl`. It replaces the zooms it
+    made before and keeps the ones the user added or changed. A setting (`auto_zoom`, off at first)
+    does it for every new recording.
+  - The pointer log is now kept for every recording where the system reports the pointer (macOS and
+    Windows), so the choice can be made later. Our own click rings still show only when asked for.
+  - Both fields are additive and left out when unused. An older version keeps them when it saves and
+    shows the recording without zooms and frame.
+- **Alternatives:** zooming the whole canvas (the camera would be cut off); following the pointer all
+  the time (restless, and unusable without a pointer log); keyframes (a stretch with two ends is what
+  the timeline already does); keeping the pointer log only when the setting is on (no Zoom to Clicks
+  for recordings made before).
+- **Consequences:** on Linux there is no pointer log, so zooms are placed by hand. Recordings made
+  on an iPhone or iPad, and imported videos, have none either.

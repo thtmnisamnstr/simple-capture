@@ -20,6 +20,7 @@ export const EDITOR_COMMANDS = [
   'clear',
   'add_text',
   'add_blur',
+  'add_zoom',
   'zoom_in',
   'zoom_out',
   'snapping',
@@ -49,6 +50,7 @@ const PLAIN: Record<string, EditorCommand> = {
   escape: 'clear',
   t: 'add_text',
   b: 'add_blur',
+  z: 'add_zoom',
   n: 'snapping',
 };
 

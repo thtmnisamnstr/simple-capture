@@ -11,13 +11,19 @@
     tickStep,
     type Clip,
     onTimeline,
-    type Redaction,
-    type TextItem,
+      type TextItem,
     type TimelineMarker,
   } from '../../lib/editor.ts';
   import { scUrl } from '../../lib/format.ts';
   import type { CameraKey } from '../../lib/types.ts';
   import Icon from '../Icon.svelte';
+
+  /** A lane of items in recording time above the clips: blur boxes, zooms. */
+  export interface ItemLane {
+    kind: string;
+    name: string;
+    items: { id: string; label: string; start_rec_ns: number; end_rec_ns: number }[];
+  }
 
   export interface Thumbs { step_ms: number; count: number; w: number; h: number; ready: Set<number> }
 
@@ -43,10 +49,10 @@
     selectedText = null,
     marks = [],
     markers = [],
-    blurs = [],
-    selectedBlur = null,
-    onselectblur,
-    onblurmove,
+    lanes = [],
+    selectedItem = null,
+    onselectitem,
+    onitemmove,
     cameraClips = null,
     cameraPeaks = null,
     linked = true,
@@ -79,10 +85,11 @@
     marks?: [number, number][];
     /** Recording markers on this timeline (flags on the ruler; ; and ' jump between them). */
     markers?: TimelineMarker[];
-    blurs?: Redaction[];
-    selectedBlur?: string | null;
-    onselectblur?: (id: string) => void;
-    onblurmove?: (id: string, start: number, end: number) => void;
+    lanes?: ItemLane[];
+    /** The selected lane item's id. */
+    selectedItem?: string | null;
+    onselectitem?: (kind: string, id: string) => void;
+    onitemmove?: (kind: string, id: string, start: number, end: number) => void;
     thumbs: Thumbs | null;
     cameraThumbs?: Thumbs | null;
     peaks: Uint8Array | null;
@@ -102,7 +109,7 @@
   const TRACK_H = 64;
   const CAM_H = TRACK_H;
   const TEXT_H = 26;
-  const BLUR_H = 20;
+  const ITEM_H = 20;
   const PAD = 16;
   const MIN_CLIP_NS = 10_000_000;
 
@@ -126,35 +133,40 @@
     | { kind: 'range'; from: number }
     | { kind: 'trim'; lane: Lane; id: string; edge: 'start' | 'end'; startX: number; index: number }
     | { kind: 'move'; lane: Lane; id: string; startX: number; index: number; moved: boolean }
-    | { kind: 'text'; lane: 'text' | 'blur'; id: string; part: 'body' | 'start' | 'end'; startX: number; s0: number; e0: number; moved: boolean };
+    | { kind: 'text'; lane: string; id: string; part: 'body' | 'start' | 'end'; startX: number; s0: number; e0: number; moved: boolean };
   let drag = $state<Drag | null>(null);
   let ghost = $state<{ lane: Lane; index: number; start: number; end: number } | null>(null);
   let slide = $state<{ id: string; by: number } | null>(null);
   let textGhost = $state<{ id: string; start: number; end: number } | null>(null);
   const MIN_TEXT_NS = 100_000_000;
 
-  type BlurItem = { id: string; blur: string; style: Redaction['style']; start_tl_ns: number; end_tl_ns: number };
-  const blurItems = $derived<BlurItem[]>(
-    blurs.flatMap((b) =>
-      onTimeline(clips, b).map(([s, e], k) => ({ id: `${b.id}#${k}`, blur: b.id, style: b.style, start_tl_ns: s, end_tl_ns: e })),
-    ),
+  type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number };
+  const itemLanes = $derived(
+    lanes
+      .map((l) => {
+        const items: LaneItem[] = l.items.flatMap((b) =>
+          onTimeline(clips, b).map(([s, e], k) => ({ id: `${b.id}#${k}`, item: b.id, label: b.label, start_tl_ns: s, end_tl_ns: e })),
+        );
+        const stack = stackRows(items);
+        return { kind: l.kind, name: l.name, items, stack, h: stack.rows * ITEM_H };
+      })
+      .filter((l) => l.items.length > 0),
   );
+  const itemLanesH = $derived(itemLanes.reduce((n, l) => n + 6 + l.h, 0));
 
   const textStack = $derived(stackRows(text));
-  const blurStack = $derived(stackRows(blurItems));
   const textLaneH = $derived(textStack.rows * TEXT_H);
-  const blurLaneH = $derived(blurStack.rows * BLUR_H);
   $effect(() => {
     height =
-      RULER_H + 6 + TRACK_H + (cameraClips ? 6 + CAM_H : 0) + 6 + textLaneH + (blurItems.length ? 6 + blurLaneH : 0) + 24;
+      RULER_H + 6 + TRACK_H + (cameraClips ? 6 + CAM_H : 0) + 6 + textLaneH + itemLanesH + 24;
   });
 
-  function onTextDown(e: PointerEvent, it: TextItem | BlurItem, part: 'body' | 'start' | 'end', lane: 'text' | 'blur' = 'text') {
+  function onTextDown(e: PointerEvent, it: TextItem | LaneItem, part: 'body' | 'start' | 'end', lane = 'text') {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    if (lane === 'blur') onselectblur?.((it as BlurItem).blur);
+    if ('item' in it) onselectitem?.(lane, it.item);
     else onselecttext?.(it.id);
     drag = { kind: 'text', lane, id: it.id, part, startX: e.clientX, s0: it.start_tl_ns, e0: it.end_tl_ns, moved: false };
   }
@@ -208,7 +220,7 @@
 
   function snapTargets(): number[] {
     const out = [...st, ...camSt, playhead];
-    for (const it of [...text, ...blurItems]) out.push(it.start_tl_ns, it.end_tl_ns);
+    for (const it of [...text, ...itemLanes.flatMap((l) => l.items)]) out.push(it.start_tl_ns, it.end_tl_ns);
     return out;
   }
 
@@ -354,7 +366,11 @@
     if (d.kind === 'text') {
       const g = textGhost;
       textGhost = null;
-      if (d.moved && g) (d.lane === 'blur' ? onblurmove : ontextmove)?.(g.id, Math.round(g.start), Math.round(g.end));
+      if (d.moved && g) {
+        const [s, en] = [Math.round(g.start), Math.round(g.end)];
+        if (d.lane === 'text') ontextmove?.(g.id, s, en);
+        else onitemmove?.(d.lane, g.id.split('#')[0], s, en);
+      }
       return;
     }
     if (d.kind === 'scrub') onseek(playhead, true);
@@ -543,9 +559,9 @@
   <div class="heads" aria-hidden={!cameraClips}>
     <div style:height="{RULER_H}px"></div>
     <div class="head" style:height="{textLaneH}px" style:margin-top="6px"><span>Text</span></div>
-    {#if blurItems.length}
-      <div class="head" style:height="{blurLaneH}px" style:margin-top="6px"><span>Blur</span></div>
-    {/if}
+    {#each itemLanes as l (l.kind)}
+      <div class="head" style:height="{l.h}px" style:margin-top="6px"><span>{l.name}</span></div>
+    {/each}
     <div class="head" style:height="{TRACK_H}px" style:margin-top="6px">
       <span>{cameraClips ? 'Screen' : 'Video'}</span>
       <span class="sub">{cameraClips ? 'System audio' : 'and sound'}</span>
@@ -554,7 +570,7 @@
       <button
         class="link"
         class:off={!linked}
-        style:top="{RULER_H + 6 + textLaneH + (blurItems.length ? 6 + blurLaneH : 0) + 6 + TRACK_H - 8}px"
+        style:top="{RULER_H + 6 + textLaneH + itemLanesH + 6 + TRACK_H - 8}px"
         aria-pressed={linked}
         aria-label={linked ? 'Screen and camera are linked' : 'Screen and camera are separate'}
         title={linked
@@ -606,29 +622,29 @@
         </div>
       {/each}
     </div>
-    {#if blurItems.length}
-      <div class="track text blurs" style:height="{blurLaneH}px" role="presentation" onpointerdown={onTrackDown}>
-        {#each blurItems as it (it.id)}
+    {#each itemLanes as l (l.kind)}
+      <div class="track text" style:height="{l.h}px" role="presentation" onpointerdown={onTrackDown}>
+        {#each l.items as it (it.id)}
           {@const g = textGhost && textGhost.id === it.id ? textGhost : null}
           <div
-            class="titem blur"
-            class:sel={selectedBlur === it.blur}
-            style:top="{(blurStack.row.get(it.id) ?? 0) * BLUR_H + 2}px"
-            style:height="{BLUR_H - 4}px"
+            class="titem item {l.kind}"
+            class:sel={selectedItem === it.item}
+            style:top="{(l.stack.row.get(it.id) ?? 0) * ITEM_H + 2}px"
+            style:height="{ITEM_H - 4}px"
             style:left="{x(g ? g.start : it.start_tl_ns)}px"
             style:width="{Math.max(6, x(g ? g.end : it.end_tl_ns) - x(g ? g.start : it.start_tl_ns))}px"
             role="button"
             tabindex="-1"
-            aria-label={it.style === 'black' ? 'Black box' : 'Blur box'}
-            onpointerdown={(e) => onTextDown(e, it, 'body', 'blur')}
+            aria-label={it.label}
+            onpointerdown={(e) => onTextDown(e, it, 'body', l.kind)}
           >
-            <span class="tlabel2">{it.style === 'black' ? 'Black' : 'Blur'}</span>
-            <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start', 'blur')}></span>
-            <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end', 'blur')}></span>
+            <span class="tlabel2">{it.label}</span>
+            <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start', l.kind)}></span>
+            <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end', l.kind)}></span>
           </div>
         {/each}
       </div>
-    {/if}
+    {/each}
     <div class="track main" style:height="{TRACK_H}px" role="presentation" onpointerdown={onTrackDown}>
       <canvas class="paint" bind:this={canvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{TRACK_H}px"></canvas>
       {@render boxes('screen', clips, st)}
@@ -864,8 +880,11 @@
     overflow: hidden;
     cursor: grab;
   }
-  .titem.blur {
+  .titem.item {
     background: color-mix(in srgb, var(--label-2) 55%, transparent);
+  }
+  .titem.zoom {
+    background: #8a4fb5;
   }
   .titem.sel {
     box-shadow: inset 0 0 0 2px var(--yellow);

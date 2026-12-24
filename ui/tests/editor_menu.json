@@ -27,6 +27,7 @@
     "-",
     ["add_text", "Add Text", "T"],
     ["add_blur", "Add Blur Box", "B"],
+    ["add_zoom", "Add Zoom", "Z"],
     "-",
     ["zoom_in", "Zoom In", "CmdOrCtrl+Equal"],
     ["zoom_out", "Zoom Out", "CmdOrCtrl+Minus"],

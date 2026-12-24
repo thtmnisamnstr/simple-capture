@@ -6,7 +6,7 @@ use sc_core::journal::{GapKind, JournalEvent, StopReason, SwitchNext, read_journ
 use sc_core::project::{
     EndReason, ProjectState, ProjectV1, SourceDescriptor, StartReason, TrackKind, Via,
 };
-use sc_geometry::{Aspect, Ratio, RectPt, SizePx};
+use sc_geometry::{Aspect, PointF, Ratio, RectPt, SizePx};
 use sc_platform::synthetic::{
     AudioScript, DiskScript, Scenario, ScreenScript, ScriptedEvent, StartFailure,
     SyntheticPlatform, VideoScript, display_spec, read_code, source_hash,
@@ -2107,4 +2107,65 @@ fn a_device_that_sends_no_sound_leaves_no_audio_track() {
 #[test]
 fn fragments_stay_at_most_one_second() {
     assert!(sc_record::Tuning::default().fragment_interval_s <= 1.0);
+}
+
+#[test]
+fn clicks_while_recording_make_zooms_but_not_the_ones_that_pause_or_stop() {
+    let dir = tmp("clicks");
+    let p = platform(Scenario::new().screen(
+        "main",
+        ScreenScript {
+            size: size(320, 180),
+            ..Default::default()
+        },
+    ));
+    let on = as_dyn(&p).screen().displays().expect("displays")[0].frame_pt;
+    let click = |x: f64, y: f64| {
+        let at = PointF {
+            x: on.x + x * on.w,
+            y: on.y + y * on.h,
+        };
+        p.set_pointer(at, 1);
+        sleep_host(&*p, 100 * MS);
+        p.set_pointer(at, 0);
+        sleep_host(&*p, 100 * MS);
+    };
+    p.set_pointer(PointF { x: on.x, y: on.y }, 0);
+    let mut req = request(&dir, display_spec("main", None));
+    req.log_pointer = true;
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 300 * MS);
+    click(0.25, 0.75);
+    sleep_host(&*p, 1_300 * MS);
+    click(0.9, 0.1);
+    s.pause().expect("pause");
+    click(0.5, 0.5);
+    s.resume().expect("resume");
+    sleep_host(&*p, 300 * MS);
+    click(0.9, 0.1);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert!(sc_core::pointer::has_log(&proj, &pdir));
+    assert_eq!(
+        proj.recording.screen.extra.get("own_clicks"),
+        None,
+        "no rings were asked for"
+    );
+    let shown = sc_core::pointer::in_picture(&proj, &pdir);
+    assert_eq!(shown.len(), 3, "nothing is noted while paused: {shown:?}");
+    assert_eq!(sc_core::zoom::zoom_new(&pdir).expect("zooms"), 1);
+    let z = &ProjectV1::load(&pdir).expect("load").zooms[0];
+    assert!((z.focus_norm.x - 0.25).abs() < 0.01 && (z.focus_norm.y - 0.75).abs() < 0.01);
+    assert!(
+        z.auto
+            && z.end_rec_ns
+                <= proj.recording.pauses[0].start_host_ns - proj.recording.start_host_ns
+    );
+    assert_eq!(
+        sc_core::zoom::zoom_new(&pdir).expect("zooms"),
+        0,
+        "only once"
+    );
 }

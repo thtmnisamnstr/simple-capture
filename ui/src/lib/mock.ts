@@ -4,7 +4,7 @@
 // camera chosen). Exports offer what the macOS helpers encode; `?helpers=full` offers the Windows
 // and Linux set (x264, x265, gifski).
 
-import type { KeptTake } from './editor.ts';
+import type { KeptTake, Zoom } from './editor.ts';
 import type {
   Background,
   GradientStop,
@@ -119,6 +119,7 @@ const capabilities: CapabilitiesDto = {
   application_source: true,
   app_audio: true,
   show_clicks: q.get('clicks') !== 'off',
+  follows_clicks: true,
   mic_modes: true,
   switch_source: true,
   exclusion: 'per_window',
@@ -991,6 +992,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         { id: 'm2', tl_ns: 21 * S, label: 'Intro done' },
       ],
       kept_take: keptTake,
+      has_clicks: true,
       revision: mockRevision,
       can_undo: true,
       can_redo: false,
@@ -1069,6 +1071,13 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     });
     return null;
   }
+  if (action === 'zoom_to_clicks') {
+    const zoomed = mockDoc as { zooms?: Zoom[] };
+    const made = [4, 15].map((s, i) => ({ id: `auto-${i}`, start_rec_ns: s * S, end_rec_ns: (s + 4) * S, scale: 1.8, focus_norm: { x: 0.3 + i * 0.4, y: 0.4 }, auto: true }));
+    zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => !z.auto), ...made].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
+    mockRevision += 1;
+    return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
+  }
   if (action === 'edit' && a.op && typeof a.op === 'object') {
     const op = JSON.parse(JSON.stringify(a.op)) as { op: string; item?: { id: string }; ids?: string[] };
     const list = (mockDoc as { redactions?: { id: string }[] }).redactions ?? [];
@@ -1086,6 +1095,12 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     }
     if (op.op === 'delete_text') texts.splice(0, texts.length, ...texts.filter((t) => !op.ids?.includes(t.id)));
     (mockDoc as { redactions?: unknown[] }).redactions = list;
+    const zoomed = mockDoc as { zooms?: Zoom[] };
+    if (op.op === 'upsert_zoom' && op.item) {
+      zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => z.id !== op.item!.id), op.item as Zoom].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
+    }
+    if (op.op === 'delete_zooms') zoomed.zooms = (zoomed.zooms ?? []).filter((z) => !op.ids?.includes(z.id));
+    if (op.op === 'set_canvas') (mockDoc as { output: { canvas: unknown } }).output.canvas = (op as unknown as { canvas: unknown }).canvas;
     mockRevision += 1;
     return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
   }

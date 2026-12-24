@@ -792,7 +792,9 @@ impl Core {
             })
             .collect();
         let mut v = dto::capabilities(&caps, &per);
-        v["own_clicks"] = json!(!caps.show_clicks && self.platform.desktop().pointer().is_ok());
+        let follows = self.platform.desktop().pointer().is_ok();
+        v["own_clicks"] = json!(!caps.show_clicks && follows);
+        v["follows_clicks"] = json!(follows);
         Ok(v)
     }
 

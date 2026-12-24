@@ -11,6 +11,7 @@
   } from '../lib/backgrounds.ts';
   import { api, errorText } from '../lib/api.ts';
   import { basename } from '../lib/format.ts';
+  import FrameStyleRows from './FrameStyleRows.svelte';
 
   let { canvas = $bindable(), onclose }: { canvas: CanvasDto; onclose: () => void } = $props();
 
@@ -125,6 +126,8 @@
       <span class="muted ellipsis">{canvas.background_image ? basename(canvas.background_image) : 'PNG or JPEG, fills the frame'}</span>
     </div>
   {/if}
+
+  <FrameStyleRows frame={canvas.frame ?? null} onchange={(frame) => (canvas = { ...canvas, frame })} />
 
   {#if error}<p class="warn" role="alert">{error}</p>{/if}
   <div class="row end"><button onclick={onclose}>Done</button></div>

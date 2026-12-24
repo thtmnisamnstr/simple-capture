@@ -31,11 +31,16 @@ directly on your local network, encrypted, and only after you pair them.
   recording gets them by itself.
 - Record more camera takes in the editor, each cut and placed like the first. A take is kept if the
   window closes, the disk fills up or the app quits while you record: the editor offers to add it.
+- Zoom in on part of the screen for a while: add a zoom at the playhead (Z), drag the picture to
+  choose what it shows, or press Zoom to Clicks to follow the clicks in the recording. "Zoom to the
+  clicks" in the recorder does that for every new recording (macOS and Windows).
+- Space, round corners and a shadow around the screen, over the background you chose. Set them for
+  one recording under Frame, or for new ones in the recorder.
 - Markers show as flags on the ruler; `;` and `'` jump between them.
 - Blur boxes have their own tab: draw a box on the picture, choose Blur or Black, and find every
   box in one list.
-- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Blur, Camera, Frame and
-  Audio, and the same names in the menus.
+- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Blur, Zoom, Camera, Frame
+  and Audio, and the same names in the menus.
 
 ### Library
 - Import Video… turns a video you already have into a project you can edit and export. You can

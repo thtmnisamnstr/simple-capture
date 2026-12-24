@@ -468,6 +468,16 @@ impl SyntheticPlatform {
         self.hub.0.emit_now(e)
     }
 
+    /// Where the pointer is from now on; there is none to read until this is called.
+    pub fn set_pointer(&self, at: sc_geometry::PointF, buttons: u8) {
+        *self
+            .hub
+            .0
+            .pointer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(crate::Pointer { at, buttons });
+    }
+
     /// Screen streams started and not yet stopped (or dropped).
     pub fn active_screen_streams(&self) -> usize {
         self.hub.0.active_screen_streams()

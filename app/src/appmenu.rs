@@ -109,6 +109,7 @@ pub const TIMELINE: &[Row] = &[
     None,
     Some(("add_text", "Add Text", "T")),
     Some(("add_blur", "Add Blur Box", "B")),
+    Some(("add_zoom", "Add Zoom", "Z")),
     None,
     Some(("zoom_in", "Zoom In", "CmdOrCtrl+Equal")),
     Some(("zoom_out", "Zoom Out", "CmdOrCtrl+Minus")),

@@ -54,6 +54,7 @@ export interface CapabilitiesDto {
   show_clicks: boolean;
   /** simple-capture draws the click highlights itself (the system cannot). */
   own_clicks?: boolean;
+  follows_clicks?: boolean;
   mic_modes: boolean;
   switch_source: boolean;
   exclusion: ExclusionKind;
@@ -81,7 +82,9 @@ export type Background =
   | { kind: 'image'; asset: string; sha256: string; fit: 'cover'; focus_norm: PointF };
 
 export type Aspect = 'original' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
-export interface CanvasDto { aspect: Aspect; background: Background; background_image: string | null; fit?: 'contain' | 'cover' }
+/** The screen picture set into the background; lengths in 1080ths of the short side. */
+export interface FrameStyle { padding_1080: number; radius_1080: number; shadow: number }
+export interface CanvasDto { aspect: Aspect; background: Background; background_image: string | null; fit?: 'contain' | 'cover'; frame?: FrameStyle | null }
 
 export interface RecorderSettings {
   source: SourceSpecDto | null;
@@ -105,6 +108,7 @@ export interface RecorderSettings {
   phone_camera?: string | null;
   phone_mic?: string | null;
   auto_captions?: string | null;
+  auto_zoom?: boolean;
 }
 
 export type CameraShape = 'circle' | 'square' | 'rect_4_3' | 'rect_16_9' | 'rect_3_4' | 'rect_9_16' | 'rounded';

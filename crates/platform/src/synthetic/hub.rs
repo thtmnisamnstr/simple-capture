@@ -393,6 +393,7 @@ pub(super) struct Hub {
     state: Mutex<State>,
     cv: Condvar,
     deliver: Mutex<()>,
+    pub(super) pointer: Mutex<Option<crate::Pointer>>,
 }
 
 struct Handle {
@@ -453,6 +454,7 @@ impl Hub {
             }),
             cv: Condvar::new(),
             deliver: Mutex::new(()),
+            pointer: Mutex::new(None),
         }
     }
 
@@ -1269,5 +1271,10 @@ impl Desktop for HubRef {
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>) {
         done(None);
+    }
+
+    fn pointer(&self) -> Result<crate::Pointer> {
+        let p = lock(&self.0.pointer);
+        (*p).ok_or(Error::Unsupported("synthetic: read the pointer"))
     }
 }

@@ -121,16 +121,15 @@ const HOLD_NS: i64 = 1_600_000_000;
 const TOGETHER_NS: i64 = 3_000_000_000;
 /// Two zooms with less than this between them are joined: out and straight in again is restless.
 const JOIN_NS: i64 = 1_500_000_000;
-/// The click that stops the recording is not worth a zoom.
+/// The click that pauses, stops or switches the source is not worth a zoom.
 const LAST_NS: i64 = 1_000_000_000;
 
-/// Zooms that follow the recording's clicks. `sections` are the screen sections' spans in
-/// recording time; a zoom stays inside its own.
+/// Zooms that follow the recording's clicks. `sections` are the spans in recording time that show
+/// one source without a pause; a zoom stays inside its own.
 pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zoom> {
-    let end = sections.last().map_or(0, |s| s.1);
     let reach = 0.7 / DEFAULT_SCALE;
     struct Group {
-        segment: usize,
+        section: usize,
         from: i64,
         to: i64,
         lo: PointF,
@@ -138,11 +137,14 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
     }
     let mut groups: Vec<Group> = Vec::new();
     for p in presses {
-        if p.t_rec_ns >= end - LAST_NS || p.segment >= sections.len() {
+        let Some(section) = sections
+            .iter()
+            .position(|s| s.0 <= p.t_rec_ns && p.t_rec_ns < s.1 - LAST_NS)
+        else {
             continue;
-        }
+        };
         if let Some(g) = groups.last_mut()
-            && g.segment == p.segment
+            && g.section == section
             && p.t_rec_ns - g.to <= TOGETHER_NS
         {
             let lo = PointF {
@@ -159,7 +161,7 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
             }
         }
         groups.push(Group {
-            segment: p.segment,
+            section,
             from: p.t_rec_ns,
             to: p.t_rec_ns,
             lo: p.at,
@@ -167,13 +169,13 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
         });
     }
     let mut out: Vec<Zoom> = Vec::new();
-    let mut last_segment = usize::MAX;
+    let mut last_section = usize::MAX;
     for g in groups {
-        let (a, b) = sections[g.segment];
+        let (a, b) = sections[g.section];
         let mut start = (g.from - LEAD_NS).max(a);
         let stop = (g.to + HOLD_NS).min(b);
         if let Some(prev) = out.last_mut()
-            && last_segment == g.segment
+            && last_section == g.section
             && start - prev.end_rec_ns < JOIN_NS
         {
             start = start.max(prev.start_rec_ns + MIN_ZOOM_NS);
@@ -182,7 +184,7 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
         if stop - start < MIN_ZOOM_NS {
             continue;
         }
-        last_segment = g.segment;
+        last_section = g.section;
         out.push(Zoom {
             id: crate::ids::new_id(),
             start_rec_ns: start,
@@ -202,13 +204,21 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
 /// The zooms the clicks recorded in `dir` ask for; empty without a pointer log.
 pub fn from_clicks(p: &crate::project::ProjectV1, dir: &std::path::Path) -> Vec<Zoom> {
     let end = p.duration_ns().unwrap_or(0);
-    let sections: Vec<(i64, i64)> = p
-        .recording
-        .screen
-        .segments
-        .iter()
-        .map(|s| (s.start_rec_ns, s.end_rec_ns.unwrap_or(end)))
-        .collect();
+    let start = p.recording.start_host_ns;
+    let mut sections = Vec::new();
+    for s in &p.recording.screen.segments {
+        let mut from = s.start_rec_ns;
+        let to = s.end_rec_ns.unwrap_or(end);
+        for pause in &p.recording.pauses {
+            let (a, b) = (pause.start_host_ns - start, pause.end_host_ns - start);
+            if a < to && b > from {
+                sections.push((from, a));
+                from = b;
+            }
+        }
+        sections.push((from, to));
+    }
+    sections.retain(|s| s.0 < s.1);
     from_presses(&crate::pointer::in_picture(p, dir), &sections)
 }
 

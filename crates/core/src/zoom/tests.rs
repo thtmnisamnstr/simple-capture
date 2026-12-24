@@ -15,9 +15,8 @@ fn zoom(id: &str, a: i64, b: i64, x: f64, y: f64) -> Zoom {
     }
 }
 
-fn press(segment: usize, t: i64, x: f64, y: f64) -> PicturePress {
+fn press(t: i64, x: f64, y: f64) -> PicturePress {
     PicturePress {
-        segment,
         t_rec_ns: t,
         at: PointF { x, y },
     }
@@ -83,12 +82,12 @@ fn an_edit_keeps_zooms_apart_and_in_order() {
 fn clicks_make_zooms() {
     let z = from_presses(
         &[
-            press(0, 5 * S, 0.2, 0.2),
-            press(0, 6 * S, 0.3, 0.25),
-            press(0, 7 * S, 0.9, 0.9),
-            press(0, 20 * S, 0.5, 0.5),
-            press(1, 31 * S, 0.5, 0.5),
-            press(1, 59_500 * MS, 0.5, 0.0),
+            press(5 * S, 0.2, 0.2),
+            press(6 * S, 0.3, 0.25),
+            press(7 * S, 0.9, 0.9),
+            press(20 * S, 0.5, 0.5),
+            press(31 * S, 0.5, 0.5),
+            press(59_500 * MS, 0.5, 0.0),
         ],
         &[(0, 30 * S), (30 * S, 60 * S)],
     );
@@ -115,7 +114,7 @@ fn a_burst_of_clicks_all_over_makes_zooms_that_never_overlap() {
     let clicks: Vec<PicturePress> = (0..200)
         .map(|i| {
             let at = |k: i64| (i * k % 97) as f64 / 97.0;
-            press(0, 2 * S + i * 173 * MS, at(31), at(57))
+            press(2 * S + i * 173 * MS, at(31), at(57))
         })
         .collect();
     let z = from_presses(&clicks, &[(0, 60 * S)]);

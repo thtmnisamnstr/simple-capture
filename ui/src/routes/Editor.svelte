@@ -5,6 +5,7 @@
   import { isExportProgress, isExportState, isObject } from '../lib/guards.ts';
   import {
     NS,
+    blurLabel,
     dragRect,
     drawnRect,
     editor,
@@ -12,6 +13,10 @@
     keyAt,
     locate,
     newRedaction,
+    newZoom,
+    panZoom,
+    zoomAt,
+    zoomLabel,
     onTimeline,
     overlayAt,
     takeIds,
@@ -21,6 +26,7 @@
     markerJump,
     type TimelineMarker,
     type Redaction,
+    type Zoom,
     type Doc,
     type DocUpdate,
     type EditOp,
@@ -34,7 +40,7 @@
   import { keyCommand, menuCommand, type EditorCommand } from '../lib/editorkeys.ts';
   import type { CameraKey, ExportProgressDto, ExportStateDto } from '../lib/types.ts';
   import Icon from '../components/Icon.svelte';
-  import Timeline, { type Thumbs } from '../components/editor/Timeline.svelte';
+  import Timeline, { type ItemLane, type Thumbs } from '../components/editor/Timeline.svelte';
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
@@ -79,7 +85,7 @@
   let pxPerSec = $state(40);
   let fitted = false;
   const initial = hashParams(window.location.hash);
-  let tab = $state<'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
+  let tab = $state<'clip' | 'text' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
   let selectedText = $state<string | null>(initial.get('text'));
   let fonts = $state<FontInfo[]>([]);
   let systemFonts = $state<string[]>([]);
@@ -113,7 +119,9 @@
   let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
-  let selectedBlur = $state<string | null>(null);
+  let selectedItem = $state<{ kind: 'blur' | 'zoom'; id: string } | null>(null);
+  const selectedBlur = $derived(selectedItem?.kind === 'blur' ? selectedItem.id : null);
+  const selectedZoom = $derived(selectedItem?.kind === 'zoom' ? selectedItem.id : null);
   /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
   let drawingBlur = $state(false);
   let drawDrag = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -196,7 +204,7 @@
     if (u) absorb(u);
   }
 
-  const selectionKey = $derived(`${selected.join(',')}|${selectedText ?? ''}|${selectedBlur ?? ''}`);
+  const selectionKey = $derived(`${selected.join(',')}|${selectedText ?? ''}|${selectedItem?.id ?? ''}`);
   $effect(() => {
     void selectionKey;
     void steps.seal();
@@ -569,7 +577,7 @@
 
   function selectText(id: string) {
     selectedText = id;
-    selectedBlur = null;
+    selectedItem = null;
     selected = [];
     tab = 'text';
     const it = textItems.find((t) => t.id === id);
@@ -612,7 +620,7 @@
       startTextDrag(e, 'move', hit.id);
     } else {
       selectedText = null;
-      selectedBlur = null;
+      selectedItem = null;
       editingText = null;
     }
   }
@@ -708,6 +716,7 @@
     split: () => split(),
     delete: () => {
       if (selectedBlur && !selected.length && !range) deleteBlur();
+      else if (selectedZoom && !selected.length && !range) deleteZoom();
       else if (selectedText && !selected.length && !range) deleteText();
       else void deleteSelection();
     },
@@ -717,12 +726,13 @@
       selected = [];
       range = null;
       selectedText = null;
-      selectedBlur = null;
+      selectedItem = null;
       editingText = null;
       armDraw(false);
     },
     add_text: () => addText(),
     add_blur: () => addBlur(),
+    add_zoom: () => addZoom(),
     zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
     zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
     snapping: () => toggleSnapping(),
@@ -794,17 +804,34 @@
   const shownBlurs = $derived(blurs.filter((b) => b.start_rec_ns <= recNs && recNs < b.end_rec_ns));
   const blurSel = $derived(blurs.find((b) => b.id === selectedBlur) ?? null);
 
-  function selectBlur(id: string | null) {
+  const zooms = $derived(doc?.zooms ?? []);
+  const zoomSel = $derived(zooms.find((z) => z.id === selectedZoom) ?? null);
+  const lanes = $derived<ItemLane[]>([
+    { kind: 'zoom', name: 'Zoom', items: zooms.map((z) => ({ ...z, label: zoomLabel(z) })) },
+    { kind: 'blur', name: 'Blur', items: blurs.map((b) => ({ ...b, label: blurLabel(b.style) })) },
+  ]);
+
+  function moveItem(kind: string, id: string, s: number, e: number) {
+    const span = recSpan(clips, s, e);
+    if (!span) return;
+    const at = { start_rec_ns: span[0], end_rec_ns: span[1] };
+    const b = blurs.find((x) => x.id === id);
+    const z = zooms.find((x) => x.id === id);
+    if (kind === 'blur' && b) void edit({ op: 'upsert_redaction', item: { ...b, ...at } });
+    if (kind === 'zoom' && z) void edit({ op: 'upsert_zoom', item: { ...z, ...at, auto: false } });
+  }
+
+  function selectItem(kind: 'blur' | 'zoom', id: string | null) {
     if (id === null) {
-      selectedBlur = null;
+      selectedItem = null;
       return;
     }
-    selectedBlur = id;
-    tab = 'blur';
+    selectedItem = { kind, id };
+    tab = kind;
     selectedText = null;
     editingText = null;
     selected = [];
-    const b = blurs.find((x) => x.id === id);
+    const b = [...blurs, ...zooms].find((x) => x.id === id);
     const first = b ? onTimeline(clips, b)[0] : undefined;
     if (b && first && (recNs < b.start_rec_ns || recNs >= b.end_rec_ns)) seek(first[0] + Math.min(500_000_000, (first[1] - first[0]) / 2), true);
   }
@@ -816,7 +843,80 @@
     if (!at) return;
     const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns, rect);
     void edit({ op: 'upsert_redaction', item: b });
-    selectBlur(b.id);
+    selectItem('blur', b.id);
+  }
+
+  function addZoom() {
+    if (!doc) return;
+    if (playing) void editor.pause();
+    const at = locate(clips, st0, Math.min(Math.max(0, playhead), duration - 1));
+    if (!at) return;
+    const here = zoomAt(zooms, at.rec_ns);
+    if (here) {
+      selectItem('zoom', here.id);
+      return;
+    }
+    const z = newZoom(crypto.randomUUID(), at.rec_ns, clips[at.index], zooms);
+    if (!z) {
+      error = 'There is no room for a zoom here.';
+      return;
+    }
+    void edit({ op: 'upsert_zoom', item: z });
+    selectItem('zoom', z.id);
+  }
+
+  async function zoomToClicks() {
+    selectedItem = null;
+    const u = await run(steps.track(editor.zoomToClicks()));
+    if (u) absorb(u);
+  }
+
+  function changeZoom(z: Zoom, coalesce?: string) {
+    void edit({ op: 'upsert_zoom', item: { ...z, auto: false } }, coalesce && `${coalesce}-${z.id}`);
+  }
+
+  function deleteZoom() {
+    if (!selectedZoom) return;
+    void edit({ op: 'delete_zooms', ids: [selectedZoom] });
+    selectedItem = null;
+  }
+
+  const zoomThumb = $derived.by(() => {
+    if (!thumbs) return null;
+    const i = Math.floor(recNs / 1e6 / thumbs.step_ms);
+    return thumbs.ready.has(i) ? `${scUrl('thumb')}/${thumbs.step_ms}/${i}.png` : null;
+  });
+
+  let panDrag: { x: number; y: number; start: Zoom } | null = null;
+  let panQueued: Zoom | null = null;
+
+  function panDown(e: PointerEvent) {
+    if (e.button !== 0 || !zoomSel) return;
+    const p = previewPoint(e);
+    if (p && frame?.text?.some((t) => inBox(boxOf(t.quad), p.x, p.y))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    panDrag = { x: e.clientX, y: e.clientY, start: $state.snapshot(zoomSel) as Zoom };
+  }
+
+  function panMove(e: PointerEvent) {
+    const sc = frame?.screen;
+    if (!panDrag || !sc || sc.w <= 0 || sc.h <= 0) return;
+    const first = panQueued === null;
+    panQueued = panZoom(panDrag.start, (e.clientX - panDrag.x) / sc.w, (e.clientY - panDrag.y) / sc.h);
+    if (first)
+      requestAnimationFrame(() => {
+        const next = panQueued;
+        panQueued = null;
+        if (next) changeZoom(next, 'zoom-pan');
+      });
+  }
+
+  function panUp() {
+    if (!panDrag) return;
+    panDrag = null;
+    void steps.seal();
   }
 
   function armDraw(on: boolean) {
@@ -857,7 +957,7 @@
   function deleteBlur() {
     if (!selectedBlur) return;
     void edit({ op: 'delete_redactions', ids: [selectedBlur] });
-    selectedBlur = null;
+    selectedItem = null;
   }
 
   type BlurDrag = { id: string; corner: [number, number] | null; x: number; y: number; start: Redaction };
@@ -870,7 +970,7 @@
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    if (selectedBlur !== b.id) selectBlur(b.id);
+    if (selectedBlur !== b.id) selectItem('blur', b.id);
     blurDrag = { id: b.id, corner, x: e.clientX, y: e.clientY, start: $state.snapshot(b) as Redaction };
   }
 
@@ -908,11 +1008,13 @@
     camMove(e);
     onTextMove(e);
     blurMove(e);
+    panMove(e);
   }}
   onpointerup={() => {
     camUp();
     onTextUp();
     blurUp();
+    panUp();
   }}
 />
 
@@ -998,6 +1100,19 @@
         {#if frame && previewEl && guides.y !== null}
           {@const o = previewEl.getBoundingClientRect()}
           <span class="guide h" style:top="{frame.rect.y - o.top + guides.y * frame.rect.h}px" style:left="{frame.rect.x - o.left}px" style:width="{frame.rect.w}px"></span>
+        {/if}
+        {#if zoomSel && zoomSel.start_rec_ns <= recNs && recNs < zoomSel.end_rec_ns && frame?.screen && !playing && previewEl}
+          {@const o = previewEl.getBoundingClientRect()}
+          <div
+            class="pan"
+            style:left="{frame.rect.x - o.left}px"
+            style:top="{frame.rect.y - o.top}px"
+            style:width="{frame.rect.w}px"
+            style:height="{frame.rect.h}px"
+            role="presentation"
+            title="Drag the picture to choose what the zoom shows"
+            onpointerdown={panDown}
+          ></div>
         {/if}
         {#if textQuad && textSel && !playing && previewEl && frame}
           {@const o = previewEl.getBoundingClientRect()}
@@ -1182,9 +1297,18 @@
           canDrawBlur={!!frame?.screen}
           onaddblur={() => addBlur()}
           ondrawblur={armDraw}
-          onselectblur={selectBlur}
+          onselectblur={(id) => selectItem('blur', id)}
           onblurstyle={(b, style) => void edit({ op: 'upsert_redaction', item: { ...b, style } })}
           ondeleteblur={deleteBlur}
+          zoom={zoomSel}
+          hasClicks={st.has_clicks ?? false}
+          aspect={frame?.screen && frame.screen.h > 0 ? frame.screen.w / frame.screen.h : 16 / 9}
+          thumb={zoomThumb}
+          onaddzoom={addZoom}
+          onzoomclicks={() => void zoomToClicks()}
+          onselectzoom={(id) => selectItem('zoom', id)}
+          onzoom={changeZoom}
+          ondeletezoom={deleteZoom}
           onedit={(op, c) => void edit(op, c)}
           onsplit={split}
           onduplicate={duplicate}
@@ -1230,6 +1354,7 @@
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title={`Paste at playhead (${kbd('⌘V')})`}>Paste</button>
       <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
       <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
+      <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
       <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
       {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
       <button
@@ -1269,14 +1394,10 @@
           {range}
           {markers}
           marks={silencePanel ? silenceMarks : []}
-          {blurs}
-          {selectedBlur}
-          onselectblur={selectBlur}
-          onblurmove={(id, s, e) => {
-            const b = blurs.find((x) => x.id === id.split('#')[0]);
-            const span = recSpan(clips, s, e);
-            if (b && span) void edit({ op: 'upsert_redaction', item: { ...b, start_rec_ns: span[0], end_rec_ns: span[1] } });
-          }}
+          {lanes}
+          selectedItem={selectedItem?.id ?? null}
+          onselectitem={(kind, id) => selectItem(kind as 'blur' | 'zoom', id)}
+          onitemmove={moveItem}
           {thumbs}
           {cameraThumbs}
           {snapping}
@@ -1290,7 +1411,7 @@
           onseek={seek}
           onselect={(ids) => {
             selected = ids;
-            if (ids.length) selectedBlur = null;
+            if (ids.length) selectedItem = null;
             if (ids.length) tab = 'clip';
           }}
           onrange={(r) => (range = r)}
@@ -1436,6 +1557,7 @@
   .preview {
     position: absolute;
     inset: 0;
+    overflow: clip;
     background: #000;
   }
   .preview.native {
@@ -1448,6 +1570,14 @@
     visibility: hidden;
     width: 1px;
     height: 1px;
+  }
+  .pan {
+    position: absolute;
+    cursor: grab;
+    touch-action: none;
+  }
+  .pan:active {
+    cursor: grabbing;
   }
   .drawarea {
     position: absolute;

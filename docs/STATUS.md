@@ -59,13 +59,11 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   can't drop one that arrives during its write. By hand: MANUAL_TEST CT14 to CT16.
 - [x] New recordings captioned by themselves in a chosen language (ADR-098, macOS 26). By hand: MANUAL_TEST
   AC1 to AC5.
-
-Listed, not started:
-
-- Automatic captions. Captions made on request exist on the Mac (macOS 26, ADR-079) and on the iPhone and
-  iPad. Not there: making them by themselves after a recording, and captions on Windows and Linux (out of
-  scope in SPEC). Which of the two the owner means is open.
-- Auto-zoom and framing (needs a SPEC change), annotations, and iCloud transfer (D9.1).
+- [x] Zooms, by hand or from the recording's clicks, and space, round corners and a shadow around the
+  screen (ADR-099). By hand: MANUAL_TEST ZF1 to ZF9.
+- [ ] Annotations: arrows, boxes and highlights.
+- [ ] iCloud transfer, both ways, for the App Store and the direct-download Mac app (D9.1 as changed by
+  the owner on 2026-12-23), built against a stand-in folder until 0.1.1 has shipped.
 
 ## iPhone and iPad companion
 

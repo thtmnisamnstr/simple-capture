@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -8,6 +8,8 @@
   import { editor } from '../../lib/editor.ts';
   import TextInspector from './TextInspector.svelte';
   import BlurInspector from './BlurInspector.svelte';
+  import ZoomInspector from './ZoomInspector.svelte';
+  import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
 
@@ -46,6 +48,15 @@
     onselectblur = () => {},
     onblurstyle = () => {},
     ondeleteblur = () => {},
+    zoom = null,
+    hasClicks = false,
+    aspect = 16 / 9,
+    thumb = null,
+    onaddzoom = () => {},
+    onzoomclicks = () => {},
+    onselectzoom = () => {},
+    onzoom = () => {},
+    ondeletezoom = () => {},
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -56,7 +67,7 @@
     cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
-    tab?: 'clip' | 'text' | 'blur' | 'camera' | 'audio' | 'frame';
+    tab?: 'clip' | 'text' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
     onsplit: () => void;
     onduplicate: () => void;
@@ -85,6 +96,16 @@
     onselectblur?: (id: string | null) => void;
     onblurstyle?: (box: Redaction, style: RedactStyle) => void;
     ondeleteblur?: () => void;
+    /** The selected zoom. */
+    zoom?: Zoom | null;
+    hasClicks?: boolean;
+    aspect?: number;
+    thumb?: string | null;
+    onaddzoom?: () => void;
+    onzoomclicks?: () => void;
+    onselectzoom?: (id: string | null) => void;
+    onzoom?: (zoom: Zoom, coalesce?: string) => void;
+    ondeletezoom?: () => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -125,8 +146,8 @@
     );
   }
 
-  function setCanvas(patch: Partial<ProjectCanvas>) {
-    onedit({ op: 'set_canvas', canvas: { ...canvas, ...patch } });
+  function setCanvas(patch: Partial<ProjectCanvas>, coalesce?: string) {
+    onedit({ op: 'set_canvas', canvas: { ...canvas, ...patch } }, coalesce);
   }
 
   async function chooseImage() {
@@ -145,7 +166,7 @@
 
 <div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['blur', 'Blur'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['blur', 'Blur'], ['zoom', 'Zoom'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>
@@ -236,6 +257,20 @@
         onselect={onselectblur}
         onstyle={onblurstyle}
         ondelete={ondeleteblur}
+      />
+    {:else if tab === 'zoom'}
+      <ZoomInspector
+        zooms={doc.zooms ?? []}
+        {clips}
+        selected={zoom}
+        {hasClicks}
+        {aspect}
+        {thumb}
+        onadd={onaddzoom}
+        onclicks={onzoomclicks}
+        onselect={onselectzoom}
+        onchange={onzoom}
+        ondelete={ondeletezoom}
       />
     {:else if tab === 'camera'}
       {#if !overlay || !key}
@@ -431,6 +466,7 @@
       {/if}
       <h2>Background</h2>
       <div class="group">
+        <FrameStyleRows frame={canvas.frame ?? null} onchange={(frame, control) => setCanvas({ frame }, `frame-${control}`)} />
         <div class="grow stack">
           <div class="swatches">
             {#each SOLID_PALETTE as hex (hex)}
