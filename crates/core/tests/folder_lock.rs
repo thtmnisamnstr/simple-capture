@@ -219,8 +219,11 @@ fn lock_of_a_killed_process_is_stale() {
     let d = dir.path().to_str().expect("utf8 path");
     let mut child = common::spawn_helper("helper_lock_holder", &[("SC_CORE_LOCK_HELPER", d)]);
     common::wait_for_line(&mut child, "LOCKED");
+    // `wait` closes stdin first, and a thread of the dying helper could still see that and unlock.
+    let stdin = child.stdin.take();
     child.kill().expect("SIGKILL helper");
     child.wait().expect("reap");
+    drop(stdin);
     assert!(
         dir.path().join(".lock").exists(),
         "killed holder leaves its lock"
