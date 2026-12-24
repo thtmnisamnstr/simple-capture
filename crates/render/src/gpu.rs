@@ -372,15 +372,41 @@ pub(crate) fn summarize(info: &wgpu::AdapterInfo) -> AdapterSummary {
     }
 }
 
+/// wgpu 31 tries out indirect command buffers, which we don't use, on every new Metal device, and
+/// the iOS simulator aborts on that instead of failing. An adapter made strict leaves it out (a whole
+/// strict instance would refuse the simulator's GPU for its limits), and devices take the same path.
+#[cfg(target_os = "ios")]
+fn ios_adapter(instance: &wgpu::Instance) -> std::result::Result<wgpu::Adapter, String> {
+    use wgpu_hal::Instance as _;
+    let desc = wgpu_hal::InstanceDescriptor {
+        name: "sc_render",
+        flags: wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        telemetry: None,
+        display: None,
+    };
+    // SAFETY: a Metal instance has no requirements, and its adapter keeps what it needs alive.
+    unsafe {
+        let hal = wgpu_hal::metal::Instance::init(&desc).map_err(|e| e.to_string())?;
+        let adapter = hal.enumerate_adapters(None).into_iter().next();
+        let adapter = adapter.ok_or("no Metal device")?;
+        Ok(instance.create_adapter_from_hal::<wgpu_hal::api::Metal>(adapter))
+    }
+}
+
 /// `Ok(None)` only for `Auto` with no usable adapter.
 pub(crate) fn open(backends: wgpu::Backends, auto: bool) -> Result<Option<Gpu>> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
     let instance = wgpu::Instance::new(desc);
+    #[cfg(not(target_os = "ios"))]
     let hardware = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }));
+    #[cfg(target_os = "ios")]
+    let hardware = ios_adapter(&instance);
     let mut tried = Vec::new();
     let mut candidates = Vec::new();
     match hardware {

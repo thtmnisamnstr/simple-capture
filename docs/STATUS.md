@@ -68,6 +68,9 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   RELEASING.md, "Turning on iCloud", then MANUAL_TEST IC7 to IC9 on real devices.
 - [x] Dependabot's open updates folded in, so 0.2.0 is one pull request (owner, 2026-12-24): wgpu 31.0.1
   (#59) and the windows crate 0.101.0 (#62), both with code changes; Rust 1.100.1 (#5) was already here.
+  wgpu 31 tries out indirect command buffers on every new Metal device, which the iOS simulator aborts on,
+  so on iOS `sc_render` makes a strict adapter, which leaves that out. In the simulator the GPU tests match
+  the CPU ones; the owner's device pass covers wgpu 31 on a real iPhone or iPad.
 - [x] [ROADMAP.md](ROADMAP.md) for both apps. Flathub is on hold until Linux is no longer experimental, and
   needs a manifest the owner writes by hand (`packaging/flatpak/README.md`).
 - [x] A project from a later version says what this one leaves out (ADR-103); captions in a 9:16 frame stay
