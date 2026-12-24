@@ -494,6 +494,7 @@ fn ensure_tex(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     *slot = Some(Tex { tex, view });
@@ -1110,6 +1111,7 @@ impl Gpu {
                     format: wgpu::TextureFormat::Rgba8Uint,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 self.queue.write_texture(
                     tex.as_image_copy(),
