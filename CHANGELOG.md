@@ -78,8 +78,8 @@ directly on your local network, encrypted, and only after you pair them.
   Plasma only in an automated session.
 
 ### Windows
-- The Windows build is still experimental: it passes its automated tests but has not been tried on a
-  real desktop.
+- The Windows build is still experimental: it has been installed, and has recorded, edited and
+  exported, only in an automated session on a hosted machine, not on a real desktop.
 
 ## 0.1.1 (2026-12-22)
 

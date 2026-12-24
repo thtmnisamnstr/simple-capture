@@ -197,3 +197,23 @@ Still open:
   changes (the tray-icon crate replaces its temporary PNG while the shell reads it); cosmetic.
 - KDE on a real desktop (not only the headless session), and KDE on X11. Packaging: see
   docs/LINUX_DISTRIBUTION.md.
+
+## 8. Findings on a hosted Windows machine (Windows Server 2025, x64), 2026-12-24
+
+A GitHub `windows-2025` runner has a real desktop session but no GPU, camera or sound device. In a
+temporary workflow (run 51632295105, code of `release/0.2` at 5efc893 plus one tooling commit):
+
+- The setup `.exe` from the `package` run installed silently (`/S`), and the installed app started:
+  main window open, tray and shortcuts ready, launch tasks done in 1.2 s. Screenshots don't show
+  its windows, which are excluded from capture on purpose.
+- Windows.Graphics.Capture delivered frames of the main display
+  (`cargo test -p simple-capture-capture-windows --test backend` with `SC_REQUIRE_DISPLAY=1`).
+- With the shipped FFmpeg helper, the iPhone app's test project decoded, and so did the helper
+  round trips.
+- The debug app, driven by a flow like `tools/linux-dev/flows/editor.txt`, recorded the display for
+  9 s (1024×768, Media Foundation), edited it (split, delete, speed, mute, copy, paste, undo, text)
+  and exported MP4, GIF and WebM: all 38 steps passed, the three files play, and the text is in the
+  picture.
+
+Not covered: a physical computer, a GPU (NVENC and other hardware encoders), a camera, a microphone
+or system audio, more than one display, and SmartScreen's warning on the unsigned installer.
