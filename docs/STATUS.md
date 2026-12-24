@@ -66,6 +66,10 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   and tested against a stand-in folder. By hand with the folder: MANUAL_TEST IC1 to IC6.
 - [ ] Turning iCloud on for the App Store and direct-download builds, after 0.1.1 has shipped:
   RELEASING.md, "Turning on iCloud", then MANUAL_TEST IC7 to IC9 on real devices.
+- [x] Dependabot's open updates folded in, so 0.2.0 is one pull request (owner, 2026-12-24): wgpu 31.0.1
+  (#59) and the windows crate 0.101.0 (#62), both with code changes; Rust 1.100.1 (#5) was already here.
+- [x] [ROADMAP.md](ROADMAP.md) for both apps. Flathub is on hold until Linux is no longer experimental, and
+  needs a manifest the owner writes by hand (`packaging/flatpak/README.md`).
 
 ## iPhone and iPad companion
 

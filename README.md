@@ -79,15 +79,15 @@ global shortcuts through the portal on Wayland.
   https://thtmnisamnstr.github.io/simple-capture (instructions there), or the `.deb` from Releases.
 - **Fedora:** the signed dnf repository at the same address, or the `.rpm` from Releases.
 - **Arch Linux:** `simple-capture-bin` in the AUR (from the first Linux release).
-- **Any distro:** the Flatpak (Flathub, coming) or the `.AppImage` from Releases; the Snap is
-  coming to the Snap Store.
+- **Any distro:** the `.AppImage` from Releases; the Snap is coming to the Snap Store. A Flatpak
+  on Flathub waits until the Linux build is no longer experimental.
 
 Linux builds the screen track with GStreamer (VA-API, NVENC or OpenH264), so install your
 distro's GStreamer "bad" plugins for hardware encoding; the packages recommend them.
 
 ## Build from source
 
-Requirements: Rust 1.95 (`rust-toolchain.toml`), Node 26 with pnpm, and on Linux the packages
+Requirements: Rust 1.100.1 (`rust-toolchain.toml`), Node 26 with pnpm, and on Linux the packages
 listed in `.github/actions/setup/action.yml`.
 
 ```bash
@@ -129,6 +129,7 @@ License or Apache-2.0. Details: `docs/LICENSES.md`, `docs/THIRD_PARTY.md`.
 
 ## Documentation
 
+- `docs/ROADMAP.md`: what is planned next, for the desktop and the iPhone and iPad app
 - `docs/SPEC.md`: what the app must do
 - `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`: how it is built and why
 - `docs/CODEC_MATRIX.md`: encoders, formats and measured speeds

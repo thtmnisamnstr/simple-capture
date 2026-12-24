@@ -77,6 +77,10 @@ directly on your local network, encrypted, and only after you pair them.
 - The Linux build is still experimental: it has been tried on a real GNOME desktop, but on KDE
   Plasma only in an automated session.
 
+### Windows
+- The Windows build is still experimental: it passes its automated tests but has not been tried on a
+  real desktop.
+
 ## 0.1.1 (2026-12-22)
 
 ### Changed

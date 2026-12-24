@@ -42,8 +42,24 @@ A full build takes about an hour on 4 cores (Skia, FFmpeg's encoders and the app
 
 ## Submitting to Flathub
 
-Flathub builds from a manifest in its own repository, so the submission copies this one with
-one change: the two `type: dir` sources become the release tag.
+**Not yet.** The owner decided on 2026-12-24 to wait until the Linux build is no longer
+experimental. CI keeps building this Flatpak meanwhile.
+
+**This manifest can't be submitted.** Flathub's
+[requirements](https://docs.flathub.org/docs/for-app-authors/requirements) (read 2026-12-23) forbid
+AI-generated or AI-assisted manifests, even disclosed ones, and submission pull requests opened by
+AI agents. This one was written with an AI agent. So, when Linux leaves experimental, the owner:
+
+1. rereads the requirements, and asks Flathub whether the generated source lists
+   (`*-sources.json`) may be used;
+2. writes a new manifest by hand, without AI help;
+3. opens the pull request, and writes its text, themselves, and discloses the AI-assisted code in
+   the app as Flathub asks.
+
+What the submission has to cover:
+
+Flathub builds from a manifest in its own repository, where the two `type: dir` sources of a local
+build become the release tag:
 
 ```yaml
       - type: git
