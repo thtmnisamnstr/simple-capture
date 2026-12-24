@@ -166,7 +166,10 @@ pub fn bind(wanted: Vec<Wanted>, activated: Arc<dyn Fn(&str) + Send + Sync>) -> 
     });
     let (portal, session, bound, mut stream) = started.map_err(|e| {
         let text = e.to_string();
-        if text.contains("UnknownInterface") || text.contains("No such interface") {
+        if matches!(e, ashpd::Error::PortalNotFound(_))
+            || text.contains("UnknownInterface")
+            || text.contains("No such interface")
+        {
             Error::Unsupported("this desktop offers no global shortcuts to apps")
         } else {
             Error::Other(format!("global shortcuts portal: {e}"))

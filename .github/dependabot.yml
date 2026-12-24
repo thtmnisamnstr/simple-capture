@@ -44,6 +44,9 @@ updates:
       # stay at the windows crate's version; bump it by hand in the same PR as windows.
       - dependency-name: "windows-core"
         update-types: ["version-update:semver-major"]
+      # 0.14 breaks the Flatpak on hosts whose xdg-dbus-proxy is older than 0.1.6 (ADR-102).
+      - dependency-name: "ashpd"
+        versions: [">=0.14"]
 
   # The Tauri CLI refuses to build when @tauri-apps/* and the tauri crates differ in major or
   # minor version, so merge the npm and cargo tauri group PRs together.

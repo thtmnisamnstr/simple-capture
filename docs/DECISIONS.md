@@ -4671,3 +4671,19 @@ they are not a substitute for an M1 run.
 - **Consequences:** a copy can be added on one device only, unless it is copied again. macOS and iOS
   decide when uploads run. Turning iCloud on for the App ID invalidates the current Mac App Store
   profile, and the DMG build then needs a Developer ID profile.
+
+## ADR-102: ashpd stays at 0.13 while Flatpak hosts have an old xdg-dbus-proxy
+
+- **Status:** Accepted (2026-12-24).
+- **Context:** inside a Flatpak every D-Bus connection goes through the host's `xdg-dbus-proxy`.
+  Before 0.1.6 (August 2024) the proxy cannot take a sign-in sent in one write. zbus 5 waits for
+  each answer when it runs in a Flatpak; zbus 6, which ashpd 0.14 needs, dropped that.
+- **Evidence:** on a hosted Ubuntu 24.04 machine the Flatpak built with ashpd 0.14.3 failed every
+  screen pick with "D-Bus handshake failed: Unexpected EOF during handshake", so it could not
+  record. The same code with ashpd 0.13.13 picked the screen (temporary runs 51632295105 and
+  51638176974).
+- **Decision:** ashpd 0.13.13 with zbus 5. Dependabot does not offer 0.14.
+- **Alternatives:** asking people to update `xdg-dbus-proxy` (it comes with the distribution, and
+  Ubuntu 24.04 is the oldest system we support); a proxy inside the Flatpak (the sandbox's bus
+  connection is the host's).
+- **Consequences:** revisit when Ubuntu 24.04 is no longer supported, or if it gets 0.1.6.

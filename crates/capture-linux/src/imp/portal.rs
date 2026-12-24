@@ -279,8 +279,8 @@ async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashp
         .select_sources(
             &session,
             SelectSourcesOptions::default()
-                .set_cursor_mode(CursorMode::EMBEDDED)
-                .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+                .set_cursor_mode(CursorMode::Embedded)
+                .set_sources(SourceType::Monitor | SourceType::Window)
                 .set_multiple(false)
                 .set_persist_mode(PersistMode::ExplicitlyRevoked)
                 .set_restore_token(restore.as_deref()),
@@ -311,7 +311,7 @@ async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashp
     };
     let window = stream
         .source_type()
-        .is_some_and(|t| t.contains(SourceType::WINDOW));
+        .is_some_and(|t| t == SourceType::Window);
     match response.restore_token() {
         Some(token) => write_token(token),
         None => forget_last(),

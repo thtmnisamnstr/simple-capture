@@ -80,7 +80,7 @@ fn init_tracing(data_dir: &std::path::Path) -> Option<PathBuf> {
     use tracing_subscriber::util::SubscriberInitExt;
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_env("SC_LOG")
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,zbus::proxy=error"))
     };
     let logs = data_dir.join("logs");
     let log_path = logs.join("simple-capture-app.log");
