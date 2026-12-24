@@ -242,6 +242,37 @@ fn audio_round_trips_with_silence_and_skip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The last buffer can end just after the stop: a reader gets the samples up to the stop.
+#[test]
+fn audio_past_the_finished_end_is_not_read() {
+    let dir = temp_dir("audio-end");
+    let path = dir.join("mic.sctrk");
+    let mut tw = SctrkWriterFactory
+        .audio(
+            &path,
+            &AudioWriterSpec {
+                sample_rate: 48_000,
+                channels: 1,
+                bitrate: 128_000,
+                fragment_interval_s: 1.0,
+            },
+        )
+        .unwrap();
+    let buf = AudioBuffer {
+        pts: HostTime(0),
+        sample_rate: 48_000,
+        channels: 1,
+        frames: 480,
+        data: AudioData::F32Interleaved(vec![0.25; 480].into()),
+    };
+    tw.append_audio(&buf, 0, 0).unwrap();
+    tw.finish(Some(9_958_333)).unwrap();
+    let mut r = SctrkDecoder.open_audio(&path, 48_000, 1).unwrap();
+    let mut out = vec![0f32; 1000];
+    assert_eq!(r.read(&mut out).unwrap(), 478);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn time_scale_ten_delivers_ten_seconds_of_30fps_in_about_one_second() {
     let p = SyntheticPlatform::new(Scenario::new().time_scale(10.0).screen(
