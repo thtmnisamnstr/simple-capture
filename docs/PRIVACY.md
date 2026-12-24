@@ -1,6 +1,6 @@
 # simple-capture Privacy Policy
 
-Effective date: December 4, 2026
+Effective date: December 23, 2026
 
 simple-capture is a screen recorder and editor. This policy covers every copy of the app: the
 one on the Mac App Store, the builds published on GitHub (and installed through Homebrew), and
@@ -164,6 +164,9 @@ phone app's privacy manifests declare no tracking and no collected data.
 - **Recordings for a Mac.** When you use Record for This Mac, the phone's camera and microphone
   files for that recording are kept in the app's folders until the Mac has collected them, and
   deleted 7 days after that.
+- **New recordings waiting for a device.** When you choose a device under Your Devices › New
+  Recordings (off by default), a copy of each new recording waits in the app's own folder until it
+  was sent to that device, you delete the recording, or you turn this off.
 - **Remote notes.** Notes you type on the Remote screen are kept on the device, per Mac, and are
   never sent to the Mac.
 - **Settings.** Recording defaults, export settings and presets, and editor preferences.
@@ -191,7 +194,7 @@ You can turn any of them off at any time in the Settings app.
 - **Camera**: to record with a camera, add yourself to a project, record a camera take in the
   editor, or record for your Mac as its camera.
 - **Microphone**: to record your voice with a recording, and to record for your Mac as its
-  microphone.
+  microphone. When the microphone is switched off there, the camera records without sound.
 - **Photos (add only)**: to save an export to your photo library. The app cannot see your
   photos. Importing a clip uses the system photo picker, which gives the app only the clip you
   pick and needs no permission.
@@ -199,7 +202,8 @@ You can turn any of them off at any time in the Settings app.
   copy projects and videos with them, use the phone as a remote for your Mac's recorder, and
   record for your Mac. The phone connects only while simple-capture is open and you have turned
   on sharing or started a copy, the Remote or Record for This Mac; while it records for a Mac,
-  the connection to that Mac stays open until the recording ends, even if the phone locks.
+  the connection to that Mac stays open until the recording ends, even if the phone locks. A copy
+  you start on the phone can also go on after it locks; iOS shows its progress and a Stop button.
 - **Notifications**: so the app can tell you "Screen recording saved" when you stop a recording
   from another app. These notifications are made on the device; nothing is sent from a server.
 

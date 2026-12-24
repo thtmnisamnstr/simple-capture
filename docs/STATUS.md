@@ -54,8 +54,9 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
 - [x] Send back from the phone, desktop half (ADR-096): `land_back` in `sc_core`, feature `send_back` in
   the link, the Trash and "in use" rules in the app, and what Your Devices says. The iPhone half is in
   the iOS repo. By hand: MANUAL_TEST SB1 to SB5.
-- [ ] Smoother phone copying: copies go on after the phone locks, and new recordings can go to the Mac by
-  themselves. Phone-side only (iOS repo); the Mac needs no change.
+- [x] Smoother phone copying: copies started on the phone go on after it locks, and new recordings can go
+  to one chosen device by themselves (iOS repo ADR-090, ADR-091). Phone-side only; the Mac needs no change.
+  By hand, in the iOS repo's MANUAL_TEST: SC1 to SC7.
 
 Listed, not started:
 

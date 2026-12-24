@@ -141,7 +141,8 @@ public struct CapHelloOK: LinkPayload {
 
 /// `cap_arm{session, mic, camera, title?, mac_project_id?}`: get ready to record. `mic` asks for
 /// the phone as the recording's microphone; `camera` for its camera (`null` for none). With a
-/// camera the phone records its microphone too, as a backup the Mac keeps muted. Answered
+/// camera the phone records its microphone too when it was switched on there, as a backup the Mac
+/// keeps muted. Answered
 /// `error busy` while another Mac owns a session, `error no_space` without room for it.
 public struct CapArmRequest: LinkPayload {
     public static let t = "cap_arm"
