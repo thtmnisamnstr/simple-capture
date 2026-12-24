@@ -477,18 +477,22 @@ public struct PutBegin: LinkPayload {
     public var name: String
     public var totalBytes: Int64
     public var files: [FileEntry]
+    /// Feature `send_back` (ADR-096): the id of the receiver's project this one was copied from
+    /// and should take the place of.
+    public var replaces: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, name, files
+        case id, kind, name, files, replaces
         case totalBytes = "total_bytes"
     }
 
-    public init(id: Int64, kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry]) {
+    public init(id: Int64, kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry], replaces: String? = nil) {
         self.id = id
         self.kind = kind
         self.name = name
         self.totalBytes = totalBytes
         self.files = files
+        self.replaces = replaces
     }
 }
 
@@ -571,10 +575,19 @@ public struct PutCommitOK: LinkPayload {
     public var name: String
     /// The phone already had identical content.
     public var already: Bool
-    public init(re: Int64, name: String, already: Bool) {
+    /// Feature `send_back` (ADR-096): the project took the original's place.
+    public var replaced: Bool?
+    /// With `replaced`: the project's `rev` now, for the sender's copy to be based on.
+    public var rev: String?
+    /// Why the original was kept and the project landed as a copy: `changed` or `gone`.
+    public var kept: String?
+    public init(re: Int64, name: String, already: Bool, replaced: Bool? = nil, rev: String? = nil, kept: String? = nil) {
         self.re = re
         self.name = name
         self.already = already
+        self.replaced = replaced
+        self.rev = rev
+        self.kept = kept
     }
 }
 

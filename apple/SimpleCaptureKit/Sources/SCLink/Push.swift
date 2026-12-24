@@ -22,13 +22,16 @@ extension LinkClient {
     /// skipped, a partial one resumes at the phone's length, and a file the phone finds damaged is
     /// sent again once from the start. `progress` counts bytes the phone has out of the total.
     /// `hashes` supplies each file's SHA-256 (for example from a cache); nil reads every file.
+    /// `replaces` sends a project back to take the place of the one it was copied from (ADR-096);
+    /// a device without feature `send_back` is not asked and lands a copy.
     public func push(
-        kind: PushKind, source: URL, hashes: PushHashes? = nil, progress: (@Sendable (PullProgress) -> Void)? = nil
+        kind: PushKind, source: URL, hashes: PushHashes? = nil, replaces: String? = nil, progress: (@Sendable (PullProgress) -> Void)? = nil
     ) async throws -> LandResult {
         let (name, items) = try await Task.detached { try await Self.pushItems(kind: kind, source: source, hashes: hashes) }.value
         let files = items.map(\.entry)
         let total = files.reduce(Int64(0)) { $0 + $1.bytes }
-        let begin = try await putBegin(kind: kind, name: name, files: files)
+        let begin = try await putBegin(
+            kind: kind, name: name, files: files, replaces: peer.features.contains(LinkFeature.sendBack) ? replaces : nil)
         var have: [String: Int64] = [:]
         for h in begin.have { have[h.path] = h.bytes }
         var done = files.reduce(Int64(0)) { $0 + (have[$1.path] == $1.bytes ? $1.bytes : 0) }
@@ -47,7 +50,7 @@ extension LinkClient {
             done += f.bytes
         }
         let ok = try await putCommit(token: begin.token)
-        return LandResult(name: ok.name, already: ok.already)
+        return LandResult(name: ok.name, already: ok.already, replaced: ok.replaced ?? false, rev: ok.rev, kept: ok.kept)
     }
 
     /// `pushItems(kind:source:)` with each file's hash from `hashes` (nil: read and hash it).

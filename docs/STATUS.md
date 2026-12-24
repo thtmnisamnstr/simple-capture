@@ -47,6 +47,23 @@ Known and left for later, none of them new data loss in an existing project:
 - Landing a large push holds up other link commands until it is done.
 - While an old-style device is still paired, a modified paired client can hide which key it used.
 
+## After the release review: more for 0.2.0
+
+The owner asked on 2026-12-23 for more features in the same pull request, without a release yet.
+
+- [x] Send back from the phone, desktop half (ADR-096): `land_back` in `sc_core`, feature `send_back` in
+  the link, the Trash and "in use" rules in the app, and what Your Devices says. The iPhone half is in
+  the iOS repo. By hand: MANUAL_TEST SB1 to SB5.
+- [ ] Smoother phone copying: copies go on after the phone locks, and new recordings can go to the Mac by
+  themselves. Phone-side only (iOS repo); the Mac needs no change.
+
+Listed, not started:
+
+- Automatic captions. Captions made on request exist on the Mac (macOS 26, ADR-079) and on the iPhone and
+  iPad. Not there: making them by themselves after a recording, and captions on Windows and Linux (out of
+  scope in SPEC). Which of the two the owner means is open.
+- Auto-zoom and framing (needs a SPEC change), annotations, and iCloud transfer (D9.1).
+
 ## iPhone and iPad companion
 
 The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one

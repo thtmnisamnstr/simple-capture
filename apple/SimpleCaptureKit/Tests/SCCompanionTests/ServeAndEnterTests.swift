@@ -114,7 +114,7 @@ final class ServeAndEnterTests: XCTestCase {
         XCTAssertEqual(hello.role, "mac")
         XCTAssertEqual(hello.deviceName, "Ada’s Mac")
         XCTAssertTrue(hello.deviceID.hasPrefix(macID))
-        XCTAssertEqual(Set(hello.features), [LinkFeature.exports, LinkFeature.push])
+        XCTAssertEqual(Set(hello.features), [LinkFeature.exports, LinkFeature.push, LinkFeature.sendBack])
         let connected = try await out.wait("peer")
         XCTAssertEqual(connected["state"], "connected")
         XCTAssertEqual(connected["name"], "Ada’s iPhone")
@@ -203,6 +203,28 @@ final class ServeAndEnterTests: XCTestCase {
             XCTAssertEqual(code, .badRequest)
             XCTAssertTrue(message.contains("missing files"), message)
         }
+
+        // ADR-096: a project sent back names the original, and the app's answer goes to the sender.
+        let back = Task { try await client.push(kind: .project, source: mine, replaces: "mac1") }
+        let third = try await out.wait("received", count: 3, timeout: .seconds(10))
+        XCTAssertNil(second["replaces"])
+        XCTAssertEqual(third["replaces"], "mac1")
+        await send(c, [
+            "cmd": "received_done", "id": try XCTUnwrap(third["id"]), "code": "not_ready", "message": "It is open on this Mac.",
+        ])
+        do {
+            _ = try await back.value
+            XCTFail("the original is open")
+        } catch let e as LinkClientError {
+            XCTAssertEqual(e, .remote(.notReady, "It is open on this Mac."))
+        }
+        let retry = Task { try await client.push(kind: .project, source: mine, replaces: "mac1") }
+        let fourth = try await out.wait("received", count: 4, timeout: .seconds(10))
+        await send(c, [
+            "cmd": "received_done", "id": try XCTUnwrap(fourth["id"]), "name": "Mac take.sc", "already": false, "replaced": true, "rev": "abc",
+        ])
+        let replaced = try await retry.value
+        XCTAssertEqual(replaced, LandResult(name: "Mac take.sc", already: false, replaced: true, rev: "abc"))
         await client.close()
         let gone = try await out.wait("peer", count: 2)
         XCTAssertEqual(gone["state"], "disconnected")

@@ -1071,6 +1071,16 @@ Link reliability (ADR-082). Needs: the phone paired both ways (DL1), this Mac sh
 | LR17 | A phone paired with an earlier build (no `key_id`), then update only the Mac | Both directions keep working without pairing again |
 | LR18 | LR17, then forget that phone on the Mac (no other old-way device paired) | The phone can no longer reach the Mac; `link_key` in the Mac's link folder has changed; devices paired with this build keep working |
 
+Send back (ADR-096). Start with a Mac project copied to the phone (DL13):
+
+| # | Step | Expected |
+|---|---|---|
+| SB1 | iPhone: cut the copy and change its title → Send to Device… → Send Back to <Mac> | It takes seconds even for a long recording. The Mac's Library shows one project with the phone's edit; the old one is in the Trash and opens after Put Back. Your Devices says "“<title>” was updated from <phone>. The version it replaced is in the Trash." |
+| SB2 | Edit the copy on the phone again and send it back again | It replaces the Mac's project again; still one project in the Library |
+| SB3 | Mac: open that project in the editor. iPhone: edit and Send Back | The phone says it is open on the Mac; the Mac's project is unchanged. Close the editor and send back again: it replaces it |
+| SB4 | Mac: edit that project and close it. iPhone: Send Back without copying it again | The phone says it was added as a copy because the Mac's changed; the Library has both |
+| SB5 | iPhone: Send Back to a Mac with an earlier 0.2.0 build | Nothing is sent; the phone says that Mac has an earlier simple-capture that can't replace the original, and sending a copy still works |
+
 Phone projects arrive on the desktop by other routes too (D5, all three OSes):
 
 | # | Step | Expected |
@@ -1225,6 +1235,7 @@ holds the release; one in C or D can be fixed later or left out of the notes.
 | R10 | Use the phone as the remote: start, pause, add a marker, stop | RM6 and the remote rows after it |
 | R11 | Record with the phone as camera and microphone, pausing once; clap at the start and after the pause: picture and sound meet the clap | CP1, CP3, CP4 in the Capture section |
 | R12 | Handoff a project from the phone to the Mac | HO1 |
+| R13 | Edit a Mac project on the phone and send it back: one project, the old one in the Trash | SB1, SB3 |
 
 **C. If you have a second Mac:** DL17, DL19 and DL20.
 

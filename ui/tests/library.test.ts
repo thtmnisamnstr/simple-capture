@@ -173,6 +173,10 @@ test('copy results read as the plan words them', () => {
   const got = (x: Partial<LinkResult>): LinkResult => r({ op: 'receive', from: 'Studio Mac', ...x });
   assert.equal(resultText(got({ kind: 'project' })), 'Received “Take” from Studio Mac. It is in the Library.');
   assert.equal(resultText(got({ kind: 'project', already: true })), '“Take” from Studio Mac is already on this Mac.');
+  assert.equal(resultText(got({ kind: 'project', replaced: true })), '“Take” was updated from Studio Mac. The version it replaced is in the Trash.');
+  assert.equal(resultText(got({ kind: 'project', replaced: true, already: true })), '“Take” from Studio Mac is already on this Mac.');
+  assert.equal(resultText(got({ kind: 'project', kept: 'changed' })), '“Take” from Studio Mac was added as a copy, because the one on this Mac has changed since it was sent.');
+  assert.equal(resultText(got({ kind: 'project', kept: 'gone' })), 'Received “Take” from Studio Mac. It is in the Library.');
   assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov' })), 'Received “Clip.mov” from Studio Mac. It is in the simple-capture folder.');
   assert.equal(resultText(got({ kind: 'export', name: 'Clip.mov', already: true })), '“Clip.mov” from Studio Mac is already in the simple-capture folder.');
   assert.equal(resultText(r({ op: 'pull_export', name: 'Demo.mp4' })), 'Copied “Demo.mp4” to the simple-capture folder.');

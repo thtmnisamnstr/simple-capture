@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{ProjectState, TrackKind};
+use crate::project::TrackKind;
 
 struct Scratch(PathBuf);
 
@@ -328,4 +328,164 @@ fn created_at_gives_the_folder_time() {
     assert_eq!((t.y, t.mo, t.d, t.h, t.mi, t.s), (2026, 11, 30, 9, 5, 7));
     assert!(created_local("yesterday").is_none());
     assert!(created_local("2026-13-30T09:05:07Z").is_none());
+}
+
+/// An original in `mac`, a copy of it in `phone` that was then given `title` and one more file.
+fn sent_out_and_edited(mac: &Path, phone: &Path, title: &str) -> (PathBuf, PathBuf) {
+    let original = land(&staged(mac, "p1", b"frames"), mac, &origin("r0"))
+        .expect("original")
+        .dir;
+    let mut o = ProjectV1::load(&original).expect("load");
+    o.extra.remove(IMPORTED_FROM);
+    o.save(&original).expect("save");
+    let out = copied(&original, phone, "in.part");
+    let copy = land(&out, phone, &origin(&rev(&original).expect("rev")))
+        .expect("copy")
+        .dir;
+    let mut c = ProjectV1::load(&copy).expect("load");
+    c.title = title.into();
+    c.extra.insert("future_key".into(), json!([1, 2]));
+    c.save(&copy).expect("save");
+    std::fs::write(copy.join("tracks/camera-take.mov"), b"take").expect("take");
+    (original, copy)
+}
+
+fn to_bin(bin: &Path) -> impl FnOnce(&Path) -> Result<(), String> + '_ {
+    move |dir| {
+        std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
+        std::fs::rename(dir, bin.join(dir.file_name().expect("name"))).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn sending_back_replaces_an_unchanged_original_and_keeps_it_in_the_bin() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let before = std::fs::read(original.join("project.json")).expect("read");
+    let part = copied(&copy, &mac.0, "back");
+    let SentBack::Replaced {
+        dir,
+        already: false,
+        rev: now,
+    } = land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+    else {
+        panic!("replaced")
+    };
+    assert_eq!(dir, original, "the same folder");
+    assert_eq!(listed(&mac.0), vec![original.clone()]);
+    assert_eq!(now, rev(&dir).expect("rev"));
+    let p = ProjectV1::load(&dir).expect("load");
+    assert_eq!(p.id, "p1");
+    assert!(!p.extra.contains_key(IMPORTED_FROM), "still the original");
+    assert_eq!(p.extra["future_key"], json!([1, 2]));
+    assert!(dir.join("tracks/camera-take.mov").is_file());
+    let kept = bin.0.join(original.file_name().expect("name"));
+    assert_eq!(
+        std::fs::read(kept.join("project.json")).expect("read"),
+        before
+    );
+}
+
+#[test]
+fn a_copy_can_be_sent_back_again_once_it_knows_the_new_rev() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "First edit");
+    let part = copied(&copy, &mac.0, "back");
+    let SentBack::Replaced { dir, rev: now, .. } =
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+    else {
+        panic!("replaced")
+    };
+    assert_ne!(dir, original, "a new title gets its own folder name");
+    assert_eq!(listed(&mac.0), vec![dir.clone()]);
+
+    let mut c = ProjectV1::load(&copy).expect("load");
+    assert!(!based_on(&mut c, "someone-else", &now));
+    assert!(based_on(&mut c, "p1", &now));
+    c.save(&copy).expect("save");
+    let again = copied(&copy, &mac.0, "same");
+    assert!(matches!(
+        land_back(&again, &mac.0, &origin("x"), |_| true, |_| panic!("kept")),
+        Ok(SentBack::Replaced { already: true, .. })
+    ));
+    c.title = "Second edit".into();
+    c.save(&copy).expect("save");
+    let part = copied(&copy, &mac.0, "back2");
+    let SentBack::Replaced { dir, .. } =
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)).expect("back")
+    else {
+        panic!("replaced")
+    };
+    assert_eq!(listed(&mac.0), vec![dir.clone()]);
+    assert_eq!(ProjectV1::load(&dir).expect("load").title, "Second edit");
+}
+
+#[test]
+fn sending_back_never_replaces_an_original_that_changed_or_is_gone() {
+    let (mac, phone) = (Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "Phone title");
+    let mut o = ProjectV1::load(&original).expect("load");
+    o.title = "Mac title".into();
+    o.save(&original).expect("save");
+    let part = copied(&copy, &mac.0, "back");
+    let Ok(SentBack::Copied {
+        landed,
+        why: Kept::Changed,
+    }) = land_back(&part, &mac.0, &origin("x"), |_| false, |_| panic!("kept"))
+    else {
+        panic!("a copy")
+    };
+    assert!(landed.fresh_id);
+    assert_eq!(ProjectV1::load(&original).expect("load").title, "Mac title");
+    assert_eq!(listed(&mac.0).len(), 2);
+
+    std::fs::remove_dir_all(&original).expect("deleted on the Mac");
+    std::fs::remove_dir_all(&landed.dir).expect("and the copy");
+    let part = copied(&copy, &mac.0, "back");
+    assert!(matches!(
+        land_back(&part, &mac.0, &origin("x"), |_| false, |_| panic!("none")),
+        Ok(SentBack::Copied {
+            why: Kept::Gone,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_original_in_use_or_that_cannot_be_moved_stays_and_the_staged_copy_is_untouched() {
+    let (mac, phone, bin) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (original, copy) = sent_out_and_edited(&mac.0, &phone.0, "From the phone");
+    let part = copied(&copy, &mac.0, "back");
+    let arrived = rev(&part).expect("rev");
+    let was = rev(&original).expect("rev");
+    assert_eq!(
+        land_back(
+            &part,
+            &mac.0,
+            &origin("x"),
+            |d| d == original,
+            |_| panic!("kept")
+        ),
+        Err(SendBackError::InUse)
+    );
+    assert_eq!(
+        land_back(
+            &part,
+            &mac.0,
+            &origin("x"),
+            |_| false,
+            |_| Err("no Trash".into())
+        ),
+        Err(SendBackError::Failed("no Trash".into()))
+    );
+    assert_eq!(
+        rev(&part).expect("rev"),
+        arrived,
+        "a retry sends nothing again"
+    );
+    assert_eq!(rev(&original).expect("rev"), was);
+    assert!(matches!(
+        land_back(&part, &mac.0, &origin("x"), |_| false, to_bin(&bin.0)),
+        Ok(SentBack::Replaced { already: false, .. })
+    ));
 }

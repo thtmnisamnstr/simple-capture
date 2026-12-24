@@ -759,7 +759,9 @@ actor ServerSession {
                     return try await fail(m.id, .tooLarge, "not enough free space on this device")
                 }
                 guard try await claim("push:" + StagingInbox.token(kind: m.kind, name: m.name, files: m.files), m.id) else { return }
-                let (token, have) = try await push.inbox.begin(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
+                let replaces = m.kind == .project && push.receiver.replacesOriginals ? m.replaces : nil
+                let (token, have) = try await push.inbox.begin(
+                    kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files, replaces: replaces, local: await localFiles(replaces))
                 var staged: [String: Int64] = [:]
                 for h in have { staged[h.path] = h.bytes }
                 beginMoving(
@@ -793,7 +795,11 @@ actor ServerSession {
                 let item = try await push.inbox.ready(token: m.token)
                 let landed: LandResult
                 do {
-                    landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
+                    if let original = item.replaces {
+                        landed = try await push.receiver.land(back: item.staged, name: item.name, replaces: original, from: client)
+                    } else {
+                        landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
+                    }
                 } catch {
                     endMoving("push:" + m.token, completed: false)
                     throw error
@@ -802,7 +808,10 @@ actor ServerSession {
                 await releaseKeys(self)
                 endMoving("push:" + m.token, completed: true)
                 onEvent(.received(kind: item.kind, name: landed.name, already: landed.already))
-                try await send(.putCommitOK(PutCommitOK(re: m.id, name: landed.name, already: landed.already)))
+                try await send(.putCommitOK(
+                    PutCommitOK(
+                        re: m.id, name: landed.name, already: landed.already, replaced: landed.replaced ? true : nil, rev: landed.rev,
+                        kept: landed.kept)))
             } catch {
                 try await fail(m.id, Self.code(error), "\(error)")
             }
@@ -968,6 +977,7 @@ actor ServerSession {
     /// when that provider offers it (ADR-088).
     private func features() async -> [String] {
         var out = (exports == nil ? [] : [LinkFeature.exports]) + (receiver == nil ? [] : [LinkFeature.push])
+        if receiver?.replacesOriginals == true { out.append(LinkFeature.sendBack) }
         if offersPairKeys, case .pairing = mode { out.append(LinkFeature.pairKeys) }
         if let remote, await remote.isEnabled() { out.append(LinkFeature.remote) }
         if let capture {
@@ -975,6 +985,13 @@ actor ServerSession {
             if capture.offersPreview { out.append(LinkFeature.capturePreview) }
         }
         return out
+    }
+
+    /// The files of the project a push is sent back to replace, where they are on this disk.
+    private func localFiles(_ project: String?) async -> [FileEntry: URL] {
+        guard let project, let folder = await provider.localFolder(of: project), let files = try? await provider.files(of: project)
+        else { return [:] }
+        return Dictionary(files.map { ($0, folder.appendingPathComponent($0.path)) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// The remote provider, or nil after answering: `unknown_type` when this server has none (as

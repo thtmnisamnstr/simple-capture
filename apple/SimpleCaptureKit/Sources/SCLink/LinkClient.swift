@@ -407,10 +407,10 @@ public actor LinkClient {
 
     /// `put_begin`; the phone may hash staged files before it answers, so this waits as long as
     /// `manifest`.
-    func putBegin(kind: PushKind, name: String, files: [FileEntry]) async throws -> PutBeginOK {
+    func putBegin(kind: PushKind, name: String, files: [FileEntry], replaces: String? = nil) async throws -> PutBeginOK {
         let total = files.reduce(Int64(0)) { $0 + $1.bytes }
         let reply = try await request(timeout: options.manifestTimeout) {
-            .putBegin(PutBegin(id: $0, kind: kind, name: name, totalBytes: total, files: files))
+            .putBegin(PutBegin(id: $0, kind: kind, name: name, totalBytes: total, files: files, replaces: replaces))
         }
         guard case .putBeginOK(let m) = reply else { throw unexpected(reply) }
         guard Hex.isLowerHex(m.token, count: 32) else { throw LinkClientError.protocolViolation("bad token") }

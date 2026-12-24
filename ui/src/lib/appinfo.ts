@@ -234,6 +234,9 @@ export interface LinkResult {
   name?: string;
   kind?: 'project' | 'export';
   already?: boolean;
+  replaced?: boolean;
+  /** `receive`: `sc_core::landing::Kept` (ADR-096). */
+  kept?: 'changed' | 'gone';
   code?: string;
   message?: string;
   resumable?: boolean;
@@ -489,6 +492,8 @@ export function resultText(r: LinkResult, devices: LinkDevice[] = []): string | 
   if (r.op === 'receive') {
     const from = r.from ? ` from ${r.from}` : '';
     if (!r.ok) return `“${r.title}”${from} couldn’t be taken: ${r.message ?? 'it failed.'}`;
+    if (r.replaced && !r.already) return `“${r.title}” was updated${from}. The version it replaced is in the Trash.`;
+    if (r.kept === 'changed' && !r.already) return `“${r.title}”${from} was added as a copy, because the one on this Mac has changed since it was sent.`;
     if (r.kind === 'export') return r.already ? `“${r.name ?? r.title}”${from} is already in ${VIDEO_PLACE}.` : `Received “${r.name ?? r.title}”${from}. It is in ${VIDEO_PLACE}.`;
     if (r.already) return `“${r.title}”${from} is already on this Mac.`;
     return `Received “${r.title}”${from}. It is in the Library.`;

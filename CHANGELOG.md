@@ -9,7 +9,9 @@ directly on your local network, encrypted, and only after you pair them.
 ### Your devices (Mac)
 - Pair an iPhone, iPad or another Mac by typing a short code (or sending it with AirDrop), then
   copy projects and exported videos either way from Library › Your Devices. Copies resume after a
-  dropped connection and never overwrite anything.
+  dropped connection.
+- Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, and the
+  version it replaces goes to the Trash. If the Mac's project changed meanwhile, both are kept.
 - While simple-capture is open, paired devices can copy with this Mac; turn off "Let Other
   Devices Copy with This Mac" to stop that. macOS asks once for Local Network access.
 - Handoff: a project open in the editor on one device can be continued on the other.

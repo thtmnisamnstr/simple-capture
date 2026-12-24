@@ -20,6 +20,7 @@ public actor StagingInbox {
         var name: String
         var files: [FileEntry]
         var verified: [String]
+        var replaces: String?
     }
 
     public init(root: URL) {
@@ -65,12 +66,17 @@ public actor StagingInbox {
     /// Starts or resumes a push. Returns its token and, for every file, the bytes already staged:
     /// a verified file reports its full size, a partial file its length. A file found complete
     /// but not yet verified (the connection dropped before `put_end`) is hashed now.
-    public func begin(kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry]) throws -> (token: String, have: [PutHave]) {
+    ///
+    /// `replaces` is the project this one is sent back to replace (ADR-096), and `local` the files
+    /// this device already has: one with the same path, size and SHA-256 is cloned instead of sent.
+    public func begin(
+        kind: PushKind, name: String, totalBytes: Int64, files: [FileEntry], replaces: String? = nil, local: [FileEntry: URL] = [:]
+    ) throws -> (token: String, have: [PutHave]) {
         try Self.validate(kind: kind, name: name, totalBytes: totalBytes, files: files)
         let token = Self.token(kind: kind, name: name, files: files)
         let dir = root.appendingPathComponent(token)
         let fm = FileManager.default
-        var state = State(kind: kind, name: name, files: files, verified: [])
+        var state = State(kind: kind, name: name, files: files, verified: [], replaces: replaces)
         if let old = try? JSONDecoder().decode(State.self, from: Data(contentsOf: dir.appendingPathComponent("state.json"))),
             old.kind == kind, old.name == name, Set(old.files.map(\.path)) == Set(files.map(\.path)),
             Rev.compute(old.files) == Rev.compute(files)
@@ -92,6 +98,12 @@ public actor StagingInbox {
             if let s = size, s > f.bytes {
                 try? fm.removeItem(at: url)
                 size = nil
+            }
+            if (size ?? 0) < f.bytes, let source = local[f] {
+                try? fm.removeItem(at: url)
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.copyItem(at: source, to: url)
+                size = Self.size(url)
             }
             if size == nil, f.bytes == 0 {
                 try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -183,7 +195,7 @@ public actor StagingInbox {
 
     /// What to land once every file is verified; throws `notReady` otherwise. `staged` is the
     /// project folder or the export file.
-    public func ready(token: String) throws -> (kind: PushKind, name: String, staged: URL) {
+    public func ready(token: String) throws -> (kind: PushKind, name: String, staged: URL, replaces: String?) {
         let state = try load(token)
         for f in state.files {
             guard state.verified.contains(f.path), Self.size(dataURL(token: token, path: f.path)) == f.bytes else {
@@ -192,7 +204,7 @@ public actor StagingInbox {
         }
         let data = root.appendingPathComponent(token).appendingPathComponent("data")
         let staged = state.kind == .export ? data.appendingPathComponent(state.name) : data
-        return (state.kind, state.name, staged)
+        return (state.kind, state.name, staged, state.replaces)
     }
 
     /// Deletes a push's staging folder; an unknown token is not an error.

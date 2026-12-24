@@ -1,6 +1,7 @@
 //! Landing a project copied from another device into a Library (IOS_PLAN G.5 "Landing on the
 //! Mac", ADR-084). The Mac and the phone both call [`land`], so a project that goes back and forth
-//! is recognised the same way on each. Nothing is ever overwritten or merged.
+//! is recognised the same way on each. [`land`] never overwrites or merges; [`land_back`] replaces a
+//! project that is unchanged since the copy was made, after moving it to the Trash.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::folder::LocalDateTime;
-use crate::project::ProjectV1;
+use crate::project::{ProjectState, ProjectV1};
 
 /// The folder inside a Library where copies wait until they land; listings skip it.
 pub const INCOMING: &str = ".sc-incoming";
@@ -277,6 +278,17 @@ pub fn land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>
         Err(e) => return Err(format!("remove {}: {e}", staged.join(MANIFEST).display())),
     }
     p.save(staged).map_err(|e| e.to_string())?;
+    let dir = place(staged, root, &p)?;
+    Ok(Landed {
+        dir,
+        already: false,
+        id: p.id,
+        fresh_id,
+    })
+}
+
+/// Renames `staged` into `root` under a free name made from the recording's `created_at` and title.
+fn place(staged: &Path, root: &Path, p: &ProjectV1) -> Result<PathBuf, String> {
     let t = created_local(&p.created_at).unwrap_or_else(LocalDateTime::now);
     for _ in 0..8 {
         let dir =
@@ -285,18 +297,162 @@ pub fn land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>
         match std::fs::rename(staged, &dir) {
             Ok(()) => {
                 crate::fsio::fsync_dir(root).map_err(|e| e.to_string())?;
-                return Ok(Landed {
-                    dir,
-                    already: false,
-                    id: p.id,
-                    fresh_id,
-                });
+                return Ok(dir);
             }
             Err(_) if dir.exists() => continue,
             Err(e) => return Err(format!("move into the Library: {e}")),
         }
     }
     Err("no free folder name in the Library".into())
+}
+
+/// Why [`land_back`] added a copy instead of replacing the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// The original changed after the copy was made.
+    Changed,
+    /// The Library no longer has the original.
+    Gone,
+}
+
+impl Kept {
+    /// The value of `put_commit_ok.kept`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kept::Changed => "changed",
+            Kept::Gone => "gone",
+        }
+    }
+}
+
+/// What [`land_back`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SentBack {
+    /// The original was replaced, or already had this content (`already`). `rev` is the
+    /// project's [`rev`] now, which the sender records so it can send back again.
+    Replaced {
+        dir: PathBuf,
+        already: bool,
+        rev: String,
+    },
+    /// The original was left alone and the project landed as [`land`] lands one.
+    Copied { landed: Landed, why: Kept },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendBackError {
+    /// The original is being edited, exported or recorded: nothing changed, and the same call
+    /// works once it is free.
+    InUse,
+    Failed(String),
+}
+
+impl From<String> for SendBackError {
+    fn from(e: String) -> Self {
+        SendBackError::Failed(e)
+    }
+}
+
+/// Lands an edited copy in place of the project it was copied from (ADR-096). The original is the
+/// Library project whose `id` is the copy's `imported_from.project_id`. It is replaced only while
+/// its [`rev`] is still the copy's `imported_from.rev`; a changed or missing original leaves the
+/// copy to [`land`].
+///
+/// `retire` moves the original out of the Library, somewhere the owner can get it back from (the
+/// Trash, or Recently Deleted). The replacement keeps the original's `id`, its own `imported_from`
+/// and, when the title is the same, its folder name.
+pub fn land_back(
+    staged: &Path,
+    root: &Path,
+    from: &Origin,
+    in_use: impl Fn(&Path) -> bool,
+    retire: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<SentBack, SendBackError> {
+    let mut p =
+        ProjectV1::load(staged).map_err(|e| format!("This recording can't be read: {e}"))?;
+    let missing = p.missing_files(staged);
+    if !missing.is_empty() {
+        return Err(format!("This recording is missing files: {}", missing.join(", ")).into());
+    }
+    let copied = |why| {
+        let landed = land(staged, root, from)?;
+        Ok(SentBack::Copied { landed, why })
+    };
+    let origin = |k: &str| {
+        let v = p.extra.get(IMPORTED_FROM)?.get(k)?.as_str()?;
+        Some(v.to_owned())
+    };
+    let (Some(key), Some(base)) = (origin("project_id"), origin("rev")) else {
+        return copied(Kept::Gone);
+    };
+    let originals: Vec<Candidate> = candidates(root, &key)
+        .into_iter()
+        .filter(|c| c.project.id == key)
+        .collect();
+    if originals.is_empty() {
+        return copied(Kept::Gone);
+    }
+    p.id = key;
+    if let Some(same) = originals
+        .iter()
+        .find(|c| same_content(staged, &p, &c.dir, &c.project))
+    {
+        return Ok(SentBack::Replaced {
+            dir: same.dir.clone(),
+            already: true,
+            rev: rev(&same.dir)?,
+        });
+    }
+    let Some(original) = originals
+        .iter()
+        .find(|c| rev(&c.dir).is_ok_and(|r| r == base))
+    else {
+        return copied(Kept::Changed);
+    };
+    if original.project.state == ProjectState::Recording || in_use(&original.dir) {
+        return Err(SendBackError::InUse);
+    }
+    match original.project.extra.get(IMPORTED_FROM) {
+        Some(v) => p.extra.insert(IMPORTED_FROM.into(), v.clone()),
+        None => p.extra.remove(IMPORTED_FROM),
+    };
+    retire(&original.dir)?;
+    if original.dir.exists() {
+        return Err("The original could not be moved out of the Library."
+            .to_string()
+            .into());
+    }
+    p.save(staged).map_err(|e| e.to_string())?;
+    let dir = if p.title == original.project.title {
+        std::fs::rename(staged, &original.dir)
+            .map_err(|e| format!("move into the Library: {e}"))?;
+        crate::fsio::fsync_dir(root).map_err(|e| e.to_string())?;
+        original.dir.clone()
+    } else {
+        place(staged, root, &p)?
+    };
+    let rev = rev(&dir)?;
+    Ok(SentBack::Replaced {
+        dir,
+        already: false,
+        rev,
+    })
+}
+
+/// After [`land_back`] replaced the original, the copy in `dir` is based on the original's new
+/// `rev`, so it can be sent back again. Does nothing to a project that was not copied from
+/// `project_id`.
+pub fn based_on(p: &mut ProjectV1, project_id: &str, rev: &str) -> bool {
+    let Some(from) = p
+        .extra
+        .get_mut(IMPORTED_FROM)
+        .and_then(|v| v.as_object_mut())
+        .filter(|f| f.get("project_id").and_then(|v| v.as_str()) == Some(project_id))
+    else {
+        return false;
+    };
+    from.insert("rev".into(), json!(rev));
+    true
 }
 
 #[cfg(test)]

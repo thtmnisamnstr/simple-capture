@@ -7,22 +7,40 @@ public struct LandResult: Equatable, Sendable {
     public var name: String
     /// The phone already had identical content; nothing new was added.
     public var already: Bool
+    /// ADR-096: it took the place of the project it was copied from, whose `rev` is now `rev`.
+    public var replaced: Bool
+    public var rev: String?
+    /// ADR-096: why it landed as a copy although it was sent back: `changed` or `gone`.
+    public var kept: String?
 
-    public init(name: String, already: Bool) {
+    public init(name: String, already: Bool, replaced: Bool = false, rev: String? = nil, kept: String? = nil) {
         self.name = name
         self.already = already
+        self.replaced = replaced
+        self.rev = rev
+        self.kept = kept
     }
 }
 
 /// What a receiver or the staging area throws; the server answers with the matching code.
-public enum ReceiverError: Error, Equatable, Sendable {
+public enum ReceiverError: Error, Equatable, Sendable, CustomStringConvertible {
     case badRequest(String)
     case io(String)
+    /// ADR-096: the project to replace is open or being recorded; what was sent stays staged.
+    case inUse(String)
 
     var code: LinkErrorCode {
         switch self {
         case .badRequest: .badRequest
+        case .inUse: .notReady
         case .io: .io
+        }
+    }
+
+    /// The words the sender shows.
+    public var description: String {
+        switch self {
+        case .badRequest(let why), .io(let why), .inUse(let why): why
         }
     }
 }
@@ -36,6 +54,11 @@ public protocol LinkReceiver: Sendable {
     /// The same, told who sent it (from its `hello`, ADR-076). The server calls this one; by
     /// default it calls `land(kind:name:staged:)`.
     func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult
+    /// ADR-096: this receiver can put a project in the place of the one it was copied from
+    /// (feature `send_back`). False unless a receiver says otherwise.
+    var replacesOriginals: Bool { get }
+    /// Lands a project sent back to replace the project with id `replaces`.
+    func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult
     /// Free space where pushed items land, or nil when unknown; `put_begin` refuses with
     /// `too_large` when `total_bytes × 1.1` does not fit.
     func freeBytes() -> Int64?
@@ -44,6 +67,12 @@ public protocol LinkReceiver: Sendable {
 extension LinkReceiver {
     public func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
         try await land(kind: kind, name: name, staged: staged)
+    }
+
+    public var replacesOriginals: Bool { false }
+
+    public func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await land(kind: .project, name: name, staged: staged, from: sender)
     }
 }
 

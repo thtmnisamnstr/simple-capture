@@ -59,6 +59,13 @@ public protocol ProjectProvider: Sendable {
     func poster(of project: String) async throws -> Data?
     /// The Mac has the project at this `rev`; the phone shows it as "On your Mac". Never deletes.
     func markDone(project: String, rev: String) async throws
+    /// Where the project's files are on this device's disk, or nil when they are not plain files
+    /// in one folder. A project sent back (ADR-096) takes the tracks it shares from here.
+    func localFolder(of project: String) async -> URL?
+}
+
+extension ProjectProvider {
+    public func localFolder(of project: String) async -> URL? { nil }
 }
 
 /// Reads a file through a `FileHandle`.

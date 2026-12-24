@@ -104,6 +104,8 @@ public actor DirectoryProjectProvider: ProjectProvider {
         doneRevs[project] = rev
     }
 
+    public func localFolder(of project: String) async -> URL? { try? folder(of: project) }
+
     // MARK: - Folder scanning
 
     private struct Meta {

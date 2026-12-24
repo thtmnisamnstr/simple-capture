@@ -118,6 +118,9 @@ public enum LinkFeature {
     /// `pair_done.confirm`), and connections may use it (`sc-link-2.<key id>`, `hello.key_id`).
     /// Listed by a listener that is pairing; a client asks for it in `pair.features`.
     public static let pairKeys = "pair_keys"
+    /// ADR-096: `put_begin.replaces`: a project copied from this device and edited can take the
+    /// original's place. `put_commit_ok` then carries `replaced`, `rev` or `kept`.
+    public static let sendBack = "send_back"
 }
 
 /// The fixed strings of protocol version 1.

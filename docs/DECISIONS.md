@@ -4480,3 +4480,38 @@ they are not a substitute for an M1 run.
   allows it).
 - **Consequences:** the iPhone and iPad app follows the same rule. ADR-060 to ADR-094 are on the 0.2.0
   line; this one was written for 0.1.1 and carried into it.
+
+## ADR-096: A project sent back takes the original's place
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-074 (`push`) and ADR-084 (the
+  landing rule). The project format and link protocol version 1 are unchanged.
+- **Context:** A Mac project copied to a phone, edited there and sent to the Mac landed as a second
+  project beside the original. The owner wants the edited version to replace it, with a backup.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib landing::` (replaced and kept in the
+  bin, sent back twice, changed, gone, in use, a Trash that fails); `cargo test --locked
+  -p simple-capture-app link::` (the app's answers); `SendBackTests` over loopback, including a new
+  client with an older device and an older client with a new device; `ServeAndEnterTests`; the golden
+  bytes of every earlier message are unchanged.
+- **Decision:**
+  - A device that can do this lists `send_back` in `hello_ok.features`. The sender then adds
+    `replaces`, the original's project id (its copy's `imported_from.project_id`), to `put_begin`. A
+    device without the feature is not sent the key and lands a copy, as before.
+  - `sc_core::landing::land_back` is the one rule for the Mac and the phone. The original is replaced
+    only while its `rev` equals the copy's `imported_from.rev`, that is, unchanged since it was copied.
+    It first moves to the Trash (Recently Deleted on a phone); the replacement keeps its `id`, its own
+    `imported_from` and, with the same title, its folder.
+  - Original changed or deleted: the project lands as a copy by the ADR-084 rule and
+    `put_commit_ok.kept` says `changed` or `gone`. Original open in the editor or exporting:
+    `error not_ready`, nothing changes and what was sent stays staged, so a retry sends nothing twice.
+  - After replacing, `put_commit_ok` has `replaced` and the project's new `rev`. The sender stores it in
+    its copy's `imported_from.rev` (`landing::based_on`), so the copy can be edited and sent back again.
+  - Files the original already has (same path, size and SHA-256) are cloned into staging instead of
+    sent, so sending back an edit moves little more than `project.json`. Clones are hashed like any
+    other staged file.
+- **Alternatives:** replacing without comparing `rev` (loses edits made on the Mac); merging the two
+  edits (no sound rule for two timelines); asking on the Mac first (nobody may be at it; the Trash
+  gives the same safety); closing the Mac's editor (takes the project away from someone using it).
+- **Consequences:** a paired device can now change what the Library shows, always recoverably. If the
+  reply is lost after replacing, an identical retry answers `already` with the `rev`; edits made
+  before that retry land as a copy. A project recorded on the phone, copied to the Mac and edited again
+  on the phone still lands as a copy: the phone's project is the original there.

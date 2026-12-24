@@ -505,6 +505,7 @@ mod mac {
     type Merge =
         Box<dyn Fn(&Path, &Path, Option<&ClockFit>) -> Result<Value, String> + Send + Sync>;
     type Editing = Box<dyn Fn(&Path) -> bool + Send + Sync>;
+    type Trash = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
     pub struct LinkConfig {
         pub library: PathBuf,
@@ -525,6 +526,10 @@ mod mac {
         pub merge: Merge,
         /// The editor has this project open, so a merge waits for its Reload.
         pub editing: Editing,
+        /// The project is open in the editor or being exported, so nothing may take its place.
+        pub in_use: Editing,
+        /// Moves a project folder to the Trash.
+        pub trash: Trash,
     }
 
     /// What the Mac's recorder did, for the phones recording with it (ADR-086), after the start
@@ -2513,6 +2518,9 @@ mod mac {
                     if let Ok(p) = sc_core::project::ProjectV1::load(&staged) {
                         result["title"] = json!(p.title);
                     }
+                    if v["replaces"].is_string() {
+                        return self.sent_back(&id, &staged, &origin, result);
+                    }
                     match import::land(&staged, &self.cfg.library, &origin) {
                         Ok(dir) => {
                             (self.cfg.emit)("library-changed", json!({}));
@@ -2560,6 +2568,66 @@ mod mac {
                 _ => {
                     let reply = failed(&mut result, "bad_request", "unknown kind");
                     (reply, result)
+                }
+            }
+        }
+
+        /// [`sc_core::landing::land_back`] for a push that names its original (ADR-096).
+        fn sent_back(
+            &self,
+            id: &Value,
+            staged: &Path,
+            origin: &import::Origin,
+            mut result: Value,
+        ) -> (Value, Value) {
+            use sc_core::landing::{SendBackError, SentBack};
+            let done = |dir: &Path, already: bool| {
+                json!({ "cmd": "received_done", "id": id, "name": crate::link::file_name(dir),
+                    "already": already })
+            };
+            match sc_core::landing::land_back(
+                staged,
+                &self.cfg.library,
+                origin,
+                |d| (self.cfg.in_use)(d),
+                |d| (self.cfg.trash)(d),
+            ) {
+                Ok(SentBack::Replaced { dir, already, rev }) => {
+                    (self.cfg.emit)("library-changed", json!({}));
+                    result["dir"] = json!(dir);
+                    result["already"] = json!(already);
+                    result["replaced"] = json!(true);
+                    let mut reply = done(&dir, already);
+                    reply["replaced"] = json!(true);
+                    reply["rev"] = json!(rev);
+                    (reply, result)
+                }
+                Ok(SentBack::Copied { landed, why }) => {
+                    (self.cfg.emit)("library-changed", json!({}));
+                    result["dir"] = json!(landed.dir);
+                    result["already"] = json!(landed.already);
+                    result["kept"] = json!(why.as_str());
+                    let mut reply = done(&landed.dir, landed.already);
+                    reply["kept"] = json!(why.as_str());
+                    (reply, result)
+                }
+                Err(e) => {
+                    let (code, message) = match e {
+                        SendBackError::InUse => (
+                            "not_ready",
+                            "It is open or being exported on this Mac.".to_owned(),
+                        ),
+                        SendBackError::Failed(e) => ("io", e),
+                    };
+                    tracing::warn!("link: land a project sent back: {message}");
+                    result["ok"] = json!(false);
+                    result["code"] = json!(code);
+                    result["message"] = json!(message);
+                    (
+                        json!({ "cmd": "received_done", "id": id, "code": code,
+                            "message": message }),
+                        result,
+                    )
                 }
             }
         }
@@ -2862,6 +2930,8 @@ mod mac {
             let merged: Merged = Arc::new(Mutex::new(Vec::new()));
             let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (seen_in, merged_in, editing_in) = (seen.clone(), merged.clone(), editing.clone());
+            let in_use_in = editing.clone();
+            let bin = lib.0.join("Trash");
             let link = Link::new(LinkConfig {
                 library: lib.0.join("Library"),
                 state_dir: lib.0.join("state"),
@@ -2877,6 +2947,12 @@ mod mac {
                     Ok(json!({ "tracks": [], "warnings": [] }))
                 }),
                 editing: Box::new(move |_| editing_in.load(std::sync::atomic::Ordering::SeqCst)),
+                in_use: Box::new(move |_| in_use_in.load(std::sync::atomic::Ordering::SeqCst)),
+                trash: Box::new(move |d| {
+                    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+                    std::fs::rename(d, bin.join(d.file_name().expect("name")))
+                        .map_err(|e| e.to_string())
+                }),
             });
             let (tx, rx) = mpsc::channel();
             {
@@ -2895,6 +2971,58 @@ mod mac {
                 editing,
                 lib,
             }
+        }
+
+        /// ADR-096: a project this Mac gave to a phone comes back edited.
+        #[test]
+        fn a_project_sent_back_replaces_its_original_and_the_original_goes_to_the_trash() {
+            use sc_core::project::ProjectV1;
+            let t = link();
+            let library = t.lib.0.join("Library");
+            let original = library.join("Talk.sc");
+            crate::link::loopback::phone_project(&original, "p1");
+            let base = crate::import::rev(&original).expect("rev");
+            let staged =
+                crate::link::push_staging(&library).join("0123456789abcdef0123456789abcdef/data");
+            let edited = |title: &str| {
+                crate::link::loopback::phone_project(&staged, "p1");
+                let _ = std::fs::remove_dir_all(staged.join("thumbs"));
+                let mut p = ProjectV1::load(&staged).expect("load");
+                p.title = title.into();
+                p.extra.insert(
+                    "imported_from".into(),
+                    json!({ "device_id": "mac", "project_id": "p1", "rev": base }),
+                );
+                p.save(&staged).expect("save");
+            };
+            let ev = json!({ "ev": "received", "id": "r1", "kind": "project", "name": "Talk.sc",
+                "staged": staged, "device": DEV, "device_name": "Ada’s iPhone", "replaces": "p1" });
+
+            edited("Phone edit");
+            t.editing.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (reply, result) = t.link.received(&ev);
+            assert_eq!(reply["code"], "not_ready", "{reply}");
+            assert_eq!(result["ok"], false);
+            assert!(original.is_dir() && staged.is_dir());
+
+            t.editing.store(false, std::sync::atomic::Ordering::SeqCst);
+            let (reply, result) = t.link.received(&ev);
+            assert_eq!(reply["replaced"], true, "{reply}");
+            assert_eq!(result["replaced"], true);
+            assert_eq!(result["title"], "Phone edit");
+            let dir = PathBuf::from(result["dir"].as_str().expect("dir"));
+            assert_eq!(reply["rev"], crate::import::rev(&dir).expect("rev"));
+            assert_eq!(ProjectV1::load(&dir).expect("load").title, "Phone edit");
+            assert!(!original.exists());
+            let old = ProjectV1::load(&t.lib.0.join("Trash/Talk.sc")).expect("in the Trash");
+            assert_eq!(old.title, "Phone take");
+            assert!(lock(&t.seen).iter().any(|(e, _)| e == "library-changed"));
+
+            edited("A second phone's edit");
+            let (reply, result) = t.link.received(&ev);
+            assert_eq!(reply["kept"], "changed", "{reply}");
+            assert_eq!(result["kept"], "changed");
+            assert!(dir.is_dir(), "the project here is left alone");
         }
 
         fn sent(rx: &Receiver<Cmd>) -> Vec<Value> {
@@ -3387,6 +3515,8 @@ mod mac {
                 }),
                 merge: Box::new(|_, _, _| Err("no merge in this test".into())),
                 editing: Box::new(|_| false),
+                in_use: Box::new(|_| false),
+                trash: Box::new(|_| Err("no Trash in this test".into())),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -3497,6 +3627,8 @@ mod mac {
                 remote_state: Box::new(|| json!({ "phase": "idle" })),
                 merge: Box::new(|_, _, _| Err("no merge in this test".into())),
                 editing: Box::new(|_| false),
+                in_use: Box::new(|_| false),
+                trash: Box::new(|_| Err("no Trash in this test".into())),
             });
             let (tx, _rx) = mpsc::channel();
             let mut st = lock(&link.state);
@@ -3546,6 +3678,8 @@ mod mac {
                 remote_state: Box::new(|| json!({ "phase": "idle" })),
                 merge: Box::new(|_, _, _| Err("no merge in this test".into())),
                 editing: Box::new(|_| false),
+                in_use: Box::new(|_| false),
+                trash: Box::new(|_| Err("no Trash in this test".into())),
             });
             link.autostart().expect("autostart");
             let until = Instant::now() + Duration::from_secs(10);
@@ -3675,6 +3809,8 @@ mod mac {
                 remote_state: Box::new(|| json!({ "phase": "idle" })),
                 merge: Box::new(|_, _, _| Err("no merge in this test".into())),
                 editing: Box::new(|_| false),
+                in_use: Box::new(|_| false),
+                trash: Box::new(|_| Err("no Trash in this test".into())),
             });
             let (tx, rx) = mpsc::channel();
             lock(&link.state).helper = Some(tx);
@@ -3879,6 +4015,23 @@ impl crate::core::Core {
                 editing: {
                     let core = std::sync::Arc::downgrade(self);
                     Box::new(move |dir| core.upgrade().is_some_and(|c| c.editing(dir)))
+                },
+                in_use: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |dir| {
+                        core.upgrade()
+                            .is_some_and(|c| c.editing(dir) || c.exporting(dir))
+                    })
+                },
+                trash: {
+                    let core = std::sync::Arc::downgrade(self);
+                    Box::new(move |dir| {
+                        let core = core.upgrade().ok_or("simple-capture is quitting")?;
+                        core.platform
+                            .desktop()
+                            .trash(dir)
+                            .map_err(|e| e.to_string())
+                    })
                 },
             })
         })
@@ -4321,7 +4474,7 @@ mod loopback {
             .collect()
     }
 
-    fn phone_project(dir: &Path, id: &str) {
+    pub(super) fn phone_project(dir: &Path, id: &str) {
         std::fs::create_dir_all(dir.join("tracks")).expect("tracks");
         let mut p = ProjectV1::new_recording(
             id.into(),
@@ -4442,6 +4595,8 @@ mod loopback {
             remote_state: Box::new(|| json!({ "phase": "idle" })),
             merge: Box::new(|_, _, _| Err("no merge in this test".into())),
             editing: Box::new(|_| false),
+            in_use: Box::new(|_| false),
+            trash: Box::new(|_| Err("no Trash in this test".into())),
         });
 
         let status = link.status();
@@ -4914,6 +5069,8 @@ mod loopback {
                     .map_err(|e| e.to_string())
             }),
             editing: Box::new(|_| false),
+            in_use: Box::new(|_| false),
+            trash: Box::new(|_| Err("no Trash in this test".into())),
         });
 
         let ready = link

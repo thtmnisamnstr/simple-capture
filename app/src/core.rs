@@ -882,11 +882,14 @@ impl Core {
         Ok(self.move_folder_to_title(dir, title))
     }
 
+    pub(crate) fn exporting(&self, dir: &Path) -> bool {
+        matches!(&*lock(&self.phase), Phase::Exporting { project_dir, .. } if project_dir == dir)
+    }
+
     /// Moves `dir` to match `title`, or after the export that is reading it ends. Retries for a
     /// second: Windows refuses while a reader that is shutting down still holds a file.
     pub fn move_folder_to_title(&self, dir: &Path, title: &str) -> PathBuf {
-        let exporting = matches!(&*lock(&self.phase), Phase::Exporting { project_dir, .. } if project_dir == dir);
-        if exporting {
+        if self.exporting(dir) {
             lock(&self.folder_moves).push((dir.to_path_buf(), title.to_string()));
             return dir.to_path_buf();
         }

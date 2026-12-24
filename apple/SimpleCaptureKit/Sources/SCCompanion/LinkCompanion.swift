@@ -924,8 +924,8 @@ public actor LinkCompanion {
         do {
             let me = try LocalDevice.info(stateDir: config.stateDir, name: String(name.prefix(64)), app: config.app)
             let key = try LocalDevice.linkKey(stateDir: config.stateDir)
-            let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, sender in
-                try await self.receive(kind: kind, name: name, staged: staged, from: sender)
+            let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, sender, replaces in
+                try await self.receive(kind: kind, name: name, staged: staged, from: sender, replaces: replaces)
             }
             let keys = (try? peers.serverKeys()) ?? (pairKeys: [], acceptsLinkKey: true)
             server = LinkServer(
@@ -1021,11 +1021,12 @@ public actor LinkCompanion {
 
     /// A push arrived complete: the app lands it (projects with `import::land`, videos into its
     /// downloads) and answers `received_done`, whose result goes back to the sender.
-    private func receive(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
+    private func receive(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?, replaces: String?) async throws -> LandResult {
         let id = UUID().uuidString.lowercased()
         var v: JSONValue = ["ev": "received", "id": .string(id), "kind": .string(kind.rawValue), "name": .string(name), "staged": .string(staged.path)]
         if let d = sender?.deviceID, Self.safeName(d) != nil { v["device"] = .string(d) }
         if let n = sender?.deviceName { v["device_name"] = .string(n) }
+        if let replaces { v["replaces"] = .string(replaces) }
         let timeout = config.landTimeout
         return try await withCheckedThrowingContinuation { c in
             landings[id] = c
@@ -1045,9 +1046,16 @@ public actor LinkCompanion {
         guard let c = landings.removeValue(forKey: id) else { return log("received_done for nothing waiting") }
         if let code = cmd["code"]?.string {
             let message = cmd["message"]?.string ?? code
-            c.resume(throwing: code == "bad_request" ? ReceiverError.badRequest(message) : ReceiverError.io(message))
+            switch code {
+            case "bad_request": c.resume(throwing: ReceiverError.badRequest(message))
+            case "not_ready": c.resume(throwing: ReceiverError.inUse(message))
+            default: c.resume(throwing: ReceiverError.io(message))
+            }
         } else {
-            c.resume(returning: LandResult(name: cmd["name"]?.string ?? "", already: cmd["already"]?.boolValue ?? false))
+            c.resume(
+                returning: LandResult(
+                    name: cmd["name"]?.string ?? "", already: cmd["already"]?.boolValue ?? false,
+                    replaced: cmd["replaced"]?.boolValue ?? false, rev: cmd["rev"]?.string, kept: cmd["kept"]?.string))
         }
     }
 
@@ -1065,19 +1073,24 @@ private struct EmptyProvider: ProjectProvider {
 /// Hands each complete push to the app (`received`) and waits for its `received_done`.
 struct CompanionReceiver: LinkReceiver {
     let volume: URL
-    let handler: @Sendable (PushKind, String, URL, ConnectedPeer?) async throws -> LandResult
+    let replacesOriginals = true
+    let handler: @Sendable (PushKind, String, URL, ConnectedPeer?, _ replaces: String?) async throws -> LandResult
 
-    init(volume: URL, handler: @escaping @Sendable (PushKind, String, URL, ConnectedPeer?) async throws -> LandResult) {
+    init(volume: URL, handler: @escaping @Sendable (PushKind, String, URL, ConnectedPeer?, _ replaces: String?) async throws -> LandResult) {
         self.volume = volume
         self.handler = handler
     }
 
     func land(kind: PushKind, name: String, staged: URL) async throws -> LandResult {
-        try await handler(kind, name, staged, nil)
+        try await handler(kind, name, staged, nil, nil)
     }
 
     func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
-        try await handler(kind, name, staged, sender)
+        try await handler(kind, name, staged, sender, nil)
+    }
+
+    func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await handler(.project, name, staged, sender, replaces)
     }
 
     func freeBytes() -> Int64? {

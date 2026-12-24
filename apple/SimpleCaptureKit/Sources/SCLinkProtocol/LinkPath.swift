@@ -67,7 +67,7 @@ public enum LinkPath {
     }
 }
 
-public struct FileEntry: Codable, Equatable, Sendable {
+public struct FileEntry: Codable, Hashable, Sendable {
     public var path: String
     public var bytes: Int64
     /// Lowercase hex SHA-256 of the file.

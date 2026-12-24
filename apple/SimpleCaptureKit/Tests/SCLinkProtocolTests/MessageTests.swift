@@ -102,6 +102,21 @@ final class MessageTests: XCTestCase {
             .putBegin(PutBegin(id: 15, kind: .export, name: "Demo.mp4", totalBytes: 20, files: [FileEntry(path: "Demo.mp4", bytes: 20, sha256: sha)])),
             #"{"files":[{"bytes":20,"path":"Demo.mp4","sha256":"\#(sha)"}],"id":15,"kind":"export","name":"Demo.mp4","t":"put_begin","total_bytes":20}"#
         ),
+        // ADR-096: feature "send_back".
+        (
+            .putBegin(PutBegin(
+                id: 16, kind: .project, name: "Take.sc", totalBytes: 10, files: [FileEntry(path: "project.json", bytes: 10, sha256: sha)],
+                replaces: "p-42")),
+            #"{"files":[{"bytes":10,"path":"project.json","sha256":"\#(sha)"}],"id":16,"kind":"project","name":"Take.sc","replaces":"p-42","t":"put_begin","total_bytes":10}"#
+        ),
+        (
+            .putCommitOK(PutCommitOK(re: 17, name: "Take.sc", already: false, replaced: true, rev: sha)),
+            #"{"already":false,"name":"Take.sc","re":17,"replaced":true,"rev":"\#(sha)","t":"put_commit_ok"}"#
+        ),
+        (
+            .putCommitOK(PutCommitOK(re: 18, name: "Take 2.sc", already: false, kept: "changed")),
+            #"{"already":false,"kept":"changed","name":"Take 2.sc","re":18,"t":"put_commit_ok"}"#
+        ),
         // ADR-076: who the client is, roles, sealed pairing both ways.
         (
             .hello(Hello(id: 1, role: "mac", app: "sc-companion 1", deviceID: "89abcdef0011223344556677", deviceName: "Ada’s Mac", model: "Mac14,2")),
