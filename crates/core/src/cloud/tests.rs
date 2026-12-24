@@ -333,7 +333,7 @@ impl Drive for Slow {
         }
     }
 
-    fn fetch(&self, file: &Path) -> Result<(), String> {
+    fn download(&self, file: &Path) -> Result<(), String> {
         self.asked.lock().expect("asked").insert(file.into());
         Ok(())
     }
@@ -396,7 +396,7 @@ impl Drive for Off {
         FileState::default()
     }
 
-    fn fetch(&self, _: &Path) -> Result<(), String> {
+    fn download(&self, _: &Path) -> Result<(), String> {
         Err(OFF.into())
     }
 
@@ -479,7 +479,7 @@ fn a_cancelled_copy_is_not_an_error() {
                 ..FileState::default()
             }
         }
-        fn fetch(&self, _: &Path) -> Result<(), String> {
+        fn download(&self, _: &Path) -> Result<(), String> {
             Ok(())
         }
         fn alone(&self, p: &Path, f: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {

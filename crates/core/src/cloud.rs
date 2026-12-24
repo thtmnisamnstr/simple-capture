@@ -54,7 +54,7 @@ pub trait Drive: Send + Sync {
     fn documents(&self) -> Option<PathBuf>;
     fn state(&self, file: &Path) -> FileState;
     /// Asks for a file's content; it arrives later.
-    fn fetch(&self, file: &Path) -> Result<(), String>;
+    fn download(&self, file: &Path) -> Result<(), String>;
     /// Runs `f`, which moves or deletes `path`, while nothing else reads or writes it.
     fn alone(&self, path: &Path, f: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
 }
@@ -77,7 +77,7 @@ impl Drive for Folder {
         }
     }
 
-    fn fetch(&self, _: &Path) -> Result<(), String> {
+    fn download(&self, _: &Path) -> Result<(), String> {
         Ok(())
     }
 
@@ -215,7 +215,7 @@ fn file_in(dir: &Path, path: &str) -> PathBuf {
 fn read_item(drive: &dyn Drive, dir: &Path) -> Option<Result<Item, String>> {
     let file = dir.join(ITEM);
     if !drive.state(&file).is_here() {
-        let _ = drive.fetch(&file);
+        let _ = drive.download(&file);
         return None;
     }
     let read = match std::fs::read(&file) {
@@ -535,7 +535,7 @@ pub fn take(
             }
             waiting = true;
             if looks % ASK_AGAIN_AFTER == 0 {
-                drive.fetch(&file)?;
+                drive.download(&file)?;
             }
         }
         if stop.load(Ordering::Relaxed) || !progress(here, total) {

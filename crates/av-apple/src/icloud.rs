@@ -219,7 +219,7 @@ impl Drive for ICloud {
         })
     }
 
-    fn fetch(&self, file: &Path) -> Result<(), String> {
+    fn download(&self, file: &Path) -> Result<(), String> {
         autoreleasepool(|_| {
             let Some(u) = url(file) else { return Ok(()) };
             match NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&u) {
