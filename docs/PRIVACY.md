@@ -204,11 +204,13 @@ You can turn any of them off at any time in the Settings app.
   on sharing or started a copy, the Remote or Record for This Mac; while it records for a Mac,
   the connection to that Mac stays open until the recording ends, even if the phone locks. A copy
   you start on the phone can also go on after it locks; iOS shows its progress and a Stop button.
+  Copies the app starts by itself (New Recordings) run only while it is open.
 - **Notifications**: so the app can tell you "Screen recording saved" when you stop a recording
   from another app. These notifications are made on the device; nothing is sent from a server.
 
-What the screen, cameras and microphone capture is written only to files on the device and
-processed only there: drawing waveforms, finding silences, making captions and encoding exports
+The app uses the cameras to show you the picture before you record, and records only after you start.
+What it records is written to files on the device and processed only there (the small preview
+pictures it sends the Mac it records for are the one thing sent while recording): drawing waveforms, finding silences, making captions and encoding exports
 all happen on the device.
 
 ### Captions, Control Center and Live Activities
