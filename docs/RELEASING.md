@@ -278,6 +278,26 @@ Developer ID app (`release/bundle/macos/simple-capture.app`) into
 run is killed, it stays in that folder and the next run refuses to start: move it back into
 `target/skia/release/bundle/macos`, or delete the folder.
 
+## iPhone and iPad
+
+The app for iPhone and iPad is released from its own repository, by hand with Xcode's tools:
+[docs/RELEASING.md](https://github.com/thtmnisamnstr/simple-capture-ios/blob/main/docs/RELEASING.md)
+there has every step. This repository never builds, uploads or submits it. What the two releases
+share:
+
+- **One App Store record** (bundle ID `com.simplecapture.desktop`). The name, subtitle, privacy policy
+  URL, categories, age rating, App Privacy answers, price and availability belong to both. They
+  live in `appstore/` here, and every Mac release writes them again, so change them here and not only
+  in App Store Connect.
+- **Separate versions, builds and reviews.** `scripts/asc/asc.py` reads and changes only the macOS ones:
+  an iOS build doesn't raise the Mac's build number, and an iOS version in review doesn't block a
+  Mac release or get canceled by one (`SharedRecord` in `scripts/asc/test_asc.py`).
+- **The privacy policy** is `docs/PRIVACY.md` on this repository's `main`. Its "iPhone and iPad" section
+  must say what the iOS repository's `docs/PRIVACY.md` says, and be on `main` before an iOS submission.
+- **Order.** Release the Mac version with the device link first (0.2.0): the iOS review notes ask App
+  Review to try it with the Mac app. The iOS repository's `engine` pin must be a commit on this
+  repository's `main`, so merge the release branch with a merge commit, not a squash.
+
 ## Cutting a version
 
 1. `main` has everything to release (merge the working branch through a pull request).

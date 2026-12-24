@@ -970,6 +970,84 @@ class Submit(Stateful):
         self.assertEqual(fake.writes(), [])
 
 
+class SharedRecord(Stateful):
+    """The iPhone and iPad app shares the app record: its versions, builds and submissions must not
+    change what a Mac release does."""
+
+    def fake(self, mac_state="PREPARE_FOR_SUBMISSION"):
+        builds = [("IB", "IOS", "0.2.0", "41"), ("MB", "MAC_OS", "0.2.0", "7")]
+        versions = [("IOS", store_version("IV", "0.2.0", "WAITING_FOR_REVIEW")),
+                    ("IOS", store_version("IOLD", "0.1.0", "READY_FOR_DISTRIBUTION")),
+                    ("MAC_OS", store_version("MV", "0.2.0", mac_state))]
+        submissions = [("IOS", submission("IS", "WAITING_FOR_REVIEW", "IV"))]
+
+        def wanted(params, key, value):
+            return params.get(key) in (None, value)
+
+        def get_builds(params, body, key):
+            return {"data": [
+                {"id": i, "attributes": {"version": n, "processingState": "VALID",
+                                         "usesNonExemptEncryption": False}}
+                for i, platform, version, n in builds
+                if wanted(params, "filter[preReleaseVersion.platform]", platform)
+                and wanted(params, "filter[preReleaseVersion.version]", version)
+                and wanted(params, "filter[version]", n)]}
+
+        def get_uploads(params, body, key):
+            return {"data": [
+                {"id": "U" + i, "attributes": {"cfBundleVersion": n}}
+                for i, platform, _, n in builds + [("X", "IOS", "0.2.0", "42")]
+                if wanted(params, "filter[platform]", platform)]}
+
+        def by_platform(rows):
+            return lambda params, body, key: {
+                "data": [r for p, r in rows if wanted(params, "filter[platform]", p)]}
+
+        return FakeAsc({
+            ("GET", "/v1/builds"): get_builds,
+            ("GET", "/v1/apps/123/buildUploads"): get_uploads,
+            ("GET", "/v1/apps/123/appStoreVersions"): by_platform(versions),
+            ("GET", "/v1/reviewSubmissions"): by_platform(submissions),
+            ("GET", "/v1/appStoreVersions/MV/build"): {"data": {"id": "MB"}},
+            ("GET", "/v1/apps/123/appInfos"): {"data": [
+                {"id": "I1", "attributes": {"state": "PREPARE_FOR_SUBMISSION"}}]},
+            ("GET", "/v1/appInfos/I1/ageRatingDeclaration"): {"data": {"id": "AR1",
+                                                                       "attributes": {}}},
+            ("GET", "/v1/apps/123/appPricePoints"): {"data": [
+                {"id": "PP0", "attributes": {"customerPrice": "0.0"}}]},
+            ("GET", "/v1/territories"): {"data": [{"id": "USA"}]},
+        })
+
+    def test_next_build_ignores_ios_builds_and_uploads(self):
+        code, out = self.run_main(self.fake(), ["next-build"])
+        self.assertEqual((code, out.strip()), (0, "8"))
+
+    def test_prepare_ignores_ios_versions_and_builds(self):
+        self.listing()
+        fake = self.fake()
+        fake.routes[("GET", "/v1/appStoreVersions/MV/build")] = {"data": {"id": "OLD"}}
+        code, _ = self.run_main(fake, [
+            "prepare", "--version", "0.2.0", "--build", "7", "--metadata", self.tmp,
+            "--skip-screenshots", "--changelog", os.path.join(self.tmp, "none.md")])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.sent("PATCH", "/v1/appStoreVersions/MV/relationships/build"),
+                         [asc.ref("builds", "MB")])
+        self.assertEqual([p for _, p in fake.writes() if "/IV" in p or "/IB" in p], [])
+        with self.assertRaises(asc.Fail) as ctx:
+            self.run_main(self.fake(), [
+                "prepare", "--version", "0.2.0", "--build", "41", "--metadata", self.tmp])
+        self.assertIn("no build 41", str(ctx.exception))
+
+    def test_submit_ignores_an_ios_submission_in_review(self):
+        fake = self.fake()
+        self.assertEqual(self.run_main(fake, ["submit", "--version", "0.2.0"])[0], 0)
+        created = fake.sent("POST", "/v1/reviewSubmissions")[0]["data"]
+        self.assertEqual(created["attributes"], {"platform": "MAC_OS"})
+        item = fake.sent("POST", "/v1/reviewSubmissionItems")[0]["data"]["relationships"]
+        self.assertEqual(item["appStoreVersion"]["data"]["id"], "MV")
+        self.assertNotIn("/v1/reviewSubmissions/IS", [p for _, p in fake.writes()])
+
+
 class Preflight(Stateful):
     def preflight(self, versions, version="0.1.0", *flags, changelog=None):
         fake = FakeAsc({("GET", "/v1/apps/123/appStoreVersions"): {"data": versions}})
