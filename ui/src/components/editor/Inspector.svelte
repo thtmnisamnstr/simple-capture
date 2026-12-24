@@ -476,6 +476,9 @@
     margin: 10px 12px 6px;
     display: flex;
   }
+  .tabs button {
+    padding: 1px 4px;
+  }
   .body {
     flex: 1;
     overflow-y: auto;

@@ -250,8 +250,10 @@ run is killed, it stays in that folder and the next run refuses to start: move i
 ## Cutting a version
 
 1. `main` has everything to release (merge the working branch through a pull request).
-2. The version in `Cargo.toml`, `app/tauri.conf.json` and `ui/package.json` matches, and
-   `CHANGELOG.md` has its `## <version>` section. From the second store version on, that
+2. The version in `Cargo.toml`, `app/tauri.conf.json`, `ui/package.json` and the newest
+   `<release>` in `app/linux/io.github.thtmnisamnstr.simple-capture.metainfo.xml` (the Snap takes
+   its version from it) matches; `scripts/ci/version-check.sh` checks all four. `CHANGELOG.md` has
+   its `## <version>` section. Set the release date in both files. From the second store version on, that
    section is also the App Store's What's New (Mac App Store, Each release, step 2), so
    `python3 -I appstore/check.py` must pass (CI runs it on pull requests and on `main`).
 3. Tag `main` (`git tag v0.1.0 && git push origin v0.1.0`). The package workflow checks the tag

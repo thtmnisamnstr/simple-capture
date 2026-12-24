@@ -1233,6 +1233,7 @@
       {#if selected.length}<span class="badge">{selected.length} selected</span>{/if}
       <span class="spacer"></span>
       <span class="caption muted hint">Shift-drag to select a range · I/O set it</span>
+      <span class="zoomers">
       <button class="plain icon" onclick={() => (pxPerSec = Math.max(pxPerSec / 1.4, 2))} aria-label="Zoom out" title="Zoom the timeline out">−</button>
       <input type="range" class="zoom" min="0" max="1" step="0.001" aria-label="Timeline zoom"
         value={Math.log(pxPerSec / 2) / Math.log(300)}
@@ -1240,6 +1241,7 @@
       <button class="plain icon" onclick={() => (pxPerSec = Math.min(pxPerSec * 1.4, 600))} aria-label="Zoom in" title="Zoom the timeline in">+</button>
       <button class="plain" onclick={fitZoom} title="Fit the whole timeline in view">Fit</button>
       <button class="plain" aria-pressed={snapping} class:on={snapping} onclick={toggleSnapping} title="Snap to the playhead, cuts and text edges (N)">Snap</button>
+      </span>
     </div>
     <div class="timeline" style:height="{timelineH}px" bind:this={timelineEl}>
       {#if doc}
@@ -1557,6 +1559,7 @@
   .tlbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 4px;
     padding: 5px 10px;
     border-bottom: 1px solid var(--separator);
@@ -1564,11 +1567,23 @@
   .spacer {
     flex: 1;
   }
+  .zoomers {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
   .zoom {
     width: 110px;
   }
   .hint {
     margin-right: 8px;
+    white-space: nowrap;
+  }
+  @media (max-width: 1300px) {
+    .hint {
+      display: none;
+    }
   }
   button.on {
     color: var(--accent-ink);

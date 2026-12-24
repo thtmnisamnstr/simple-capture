@@ -1171,7 +1171,8 @@ Under the dev host (§1–§9) this table should stay empty.
 
 Installers come from the `package` workflow's artifacts (Actions → package → the run →
 `simple-capture-windows-x86_64` or `simple-capture-linux-x86_64`). Nothing here has been tried
-on a real Windows or Linux desktop yet (ADR-048).
+on a real Windows desktop yet (ADR-048). Linux was tried on a real GNOME 50 desktop on 2026-11-27,
+before the branch was rebased onto v0.1.1; KDE Plasma only in a headless session.
 
 ### Windows (10 2004 or later; 11 removes the yellow capture border)
 | # | Step | Expected |
@@ -1195,3 +1196,36 @@ on a real Windows or Linux desktop yet (ADR-048).
 | LX4 | Camera (a webcam that offers YUYV) | Records; an MJPEG-only camera says so |
 | LX5 | Self-test | Encoders list `libx264`; the real-capture step says it is skipped on Linux |
 | LX6 | Export MP4 and GIF; Move to Trash from the Library | Files play; the project is in the Trash |
+
+## 14. Release pass for 0.2.0 (owner)
+
+The shortest set of steps that decides whether 0.2.0 ships. The IDs point at the full rows above.
+Build once with `scripts/local-bundle.sh`, quit every other simple-capture, open the bundle it
+prints, and use an iPhone or iPad with the current iOS build on the same Wi-Fi. A failure in A or B
+holds the release; one in C or D can be fixed later or left out of the notes.
+
+**A. The Mac app itself**
+
+| # | Do | IDs |
+|---|---|---|
+| R1 | Open the bundle over your 0.1.1 settings and Library. Your recordings are all listed, and one opens and plays | AS1 |
+| R2 | Record a display for 20 s with camera, mic and system audio, pausing once and typing in TextEdit after each click on the bar | AS4, AS7 |
+| R3 | In that recording: split, move text, draw a blur box, undo and redo, then export an MP4 and play it | BB2, AS8 |
+| R4 | Import a portrait iPhone video and an HDR one: upright, normal colours, sound in step | IV1–IV3 |
+| R5 | Record Camera… over a stretch of the video, then export it: lips match and only one voice plays | CT1–CT6, CT11 |
+| R6 | Captions with Wi-Fi off, after downloading the language once | CP0–CP3, CP6 in §10j |
+
+**B. With the iPhone or iPad (gate D6, and the Capture gate)**
+
+| # | Do | IDs |
+|---|---|---|
+| R7 | Allow Local Network, pair with a code, copy a project each way and play both | DL0, DL1, DL4, DL13 |
+| R8 | Leave the phone's app halfway through a large copy, come back: it continues and lands | DL5, DL6 |
+| R9 | Forget the phone while it is connected: it can no longer list or copy | DL10, LR16 |
+| R10 | Use the phone as the remote: start, pause, add a marker, stop | RM6 and the remote rows after it |
+| R11 | Record with the phone as camera and microphone, pausing once; clap at the start and after the pause: picture and sound meet the clap | CP1, CP3, CP4 in the Capture section |
+| R12 | Handoff a project from the phone to the Mac | HO1 |
+
+**C. If you have a second Mac:** DL17, DL19 and DL20.
+
+**D. Linux, on the Ubuntu GNOME machine:** install the .deb from the latest `package` run, then LX1 to LX6.

@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "sc-devtools"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3962,7 +3962,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple-capture-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "gtk",
  "libc",
@@ -3992,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-av-apple"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "libc",
@@ -4012,7 +4012,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-capture-common"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "simple-capture-core",
@@ -4022,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-capture-linux"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -4044,7 +4044,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-capture-macos"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-capture-windows"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "simple-capture-capture-common",
  "simple-capture-core",
@@ -4085,7 +4085,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -4105,7 +4105,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-decode"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "simple-capture-core",
  "simple-capture-geometry",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-diagnostics"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "simple-capture-core",
@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-export"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-geometry"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4167,7 +4167,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-helpers"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -4179,7 +4179,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-platform"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4190,7 +4190,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-player"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "serde_json",
@@ -4207,7 +4207,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-record"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4220,7 +4220,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-render"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "objc2",
  "objc2-core-foundation",
@@ -4239,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-text"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "serde_json",
@@ -4250,7 +4250,7 @@ dependencies = [
 
 [[package]]
 name = "simple-capture-tracks"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "simple-capture-geometry",
  "simple-capture-helpers",

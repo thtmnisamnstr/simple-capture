@@ -72,6 +72,13 @@
     <category>Recorder</category>
   </categories>
   <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <p>Recordings start right away and at the screen's real resolution, the last screen or
+        window you shared is remembered, and global shortcuts work on Wayland. Also new: Import
+        Video, more camera takes in the editor, and packages for arm64.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-28">
       <description>
         <p>First Linux release (experimental): GNOME and KDE Plasma on Wayland.</p>

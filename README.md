@@ -42,8 +42,9 @@ local network only when you copy it there.
 | Our windows in the video | excluded | excluded | hidden while recording |
 | Captions | SpeechAnalyzer on macOS 26+ (on the Mac) | not available (captions made elsewhere still show) | not available (captions made elsewhere still show) |
 
-macOS is the primary platform. The Windows and Linux builds are experimental: they compile and
-pass their tests in CI, but have not yet been tried on a real desktop; see `docs/MANUAL_TEST.md` §13.
+macOS is the primary platform. The Windows and Linux builds are experimental. Linux has been tried
+on a real GNOME desktop, and on KDE Plasma only in an automated session; Windows compiles and
+passes its tests in CI but has not yet been tried on a real desktop. See `docs/MANUAL_TEST.md` §13.
 
 ## Install
 

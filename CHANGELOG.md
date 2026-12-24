@@ -28,10 +28,14 @@ directly on your local network, encrypted, and only after you pair them.
   restyle, and follows your cuts.
 - Record more camera takes in the editor, each cut and placed like the first.
 - Markers show as flags on the ruler; `;` and `'` jump between them.
-- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Camera, Frame and
+- Blur boxes have their own tab: draw a box on the picture, choose Blur or Black, and find every
+  box in one list.
+- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Blur, Camera, Frame and
   Audio, and the same names in the menus.
 
 ### Library
+- Import Video… turns a video you already have into a project you can edit and export. You can
+  also drag videos and `.sc` projects onto the Library.
 - Damaged or newer projects stay in the Library instead of disappearing, and "Add from folder…"
   adds `.sc` projects from anywhere.
 
