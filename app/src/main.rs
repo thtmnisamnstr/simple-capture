@@ -19,6 +19,7 @@ mod editor_render;
 mod editor_take;
 mod exports;
 mod handoff;
+mod icloud;
 mod import;
 mod library;
 mod link;
@@ -235,6 +236,11 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
                 && let Some(core) = app.try_state::<Arc<Core>>()
             {
                 core.link_autostart();
+            }
+            if !driver_active()
+                && let Some(core) = app.try_state::<Arc<Core>>()
+            {
+                core.cloud_autostart();
             }
             #[cfg(debug_assertions)]
             if let Some(core) = app.try_state::<Arc<Core>>() {

@@ -118,6 +118,7 @@ pub struct Core {
     #[cfg(target_os = "macos")]
     pub(crate) link: OnceLock<Arc<crate::link::Link>>,
     pub(crate) remote: crate::remote::RemoteNotes,
+    pub(crate) cloud: crate::icloud::Slot,
 }
 
 impl Core {
@@ -185,6 +186,7 @@ impl Core {
             #[cfg(target_os = "macos")]
             link: OnceLock::new(),
             remote: crate::remote::RemoteNotes::default(),
+            cloud: crate::icloud::Slot::default(),
         }
     }
 

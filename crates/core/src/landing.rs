@@ -82,15 +82,26 @@ pub fn project_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 /// The G.5 `rev` of a project folder: the lowercase hex SHA-256 of the lines
 /// `path\0bytes\0sha256\n`, sorted by path.
 pub fn rev(dir: &Path) -> Result<String, String> {
-    let mut lines = Vec::new();
+    let mut files = Vec::new();
     for (rel, path) in project_files(dir)? {
         let bytes = std::fs::metadata(&path)
             .map_err(|e| format!("read {}: {e}", path.display()))?
             .len();
         let sha = crate::sha::sha256_file(&path).map_err(|e| e.to_string())?;
+        files.push((rel, bytes, sha));
+    }
+    Ok(rev_of(
+        files.iter().map(|(r, b, s)| (r.as_str(), *b, s.as_str())),
+    ))
+}
+
+/// [`rev`] from paths, sizes and SHA-256 that are known already, sorted by path.
+pub fn rev_of<'a>(files: impl Iterator<Item = (&'a str, u64, &'a str)>) -> String {
+    let mut lines = Vec::new();
+    for (rel, bytes, sha) in files {
         lines.extend_from_slice(format!("{rel}\0{bytes}\0{sha}\n").as_bytes());
     }
-    Ok(crate::sha::sha256_bytes(&lines))
+    crate::sha::sha256_bytes(&lines)
 }
 
 /// The wall-clock time at the start of an RFC 3339 `created_at` (`YYYY-MM-DDTHH:MM:SS…`), which

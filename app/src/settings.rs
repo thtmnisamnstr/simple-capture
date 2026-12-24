@@ -133,6 +133,8 @@ pub struct RecorderSettings {
     pub auto_captions: Option<String>,
     /// New recordings get zooms that follow their clicks (ADR-099).
     pub auto_zoom: bool,
+    /// Copying through iCloud (ADR-101).
+    pub icloud: bool,
 }
 
 pub fn default_camera_key() -> CameraKey {
@@ -167,6 +169,7 @@ impl Default for RecorderSettings {
             phone_mic: None,
             auto_captions: None,
             auto_zoom: false,
+            icloud: false,
         }
     }
 }
@@ -380,6 +383,7 @@ mod tests {
             phone_mic: None,
             auto_captions: Some("en-US".into()),
             auto_zoom: true,
+            icloud: true,
         };
         store.save(&s).expect("save");
         assert_eq!(store.load(), s);

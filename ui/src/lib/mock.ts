@@ -484,6 +484,63 @@ function mockServed() {
   }, 250);
 }
 
+/** `?icloud=off|signed-out|none`: the iCloud sheet's other faces; on with one copy otherwise. */
+const cloud = {
+  on: q.get('icloud') === null,
+  items: [
+    { name: 'c1', title: 'Whiteboard', created_at: '2026-12-22T10:12:00-08:00', duration_ns: 95e9, device_name: 'Gavin’s iPhone', mine: false, copied_at: 1_798_000_000, bytes: 184_000_000, here_bytes: 0, sent_bytes: 184_000_000, in_library: false, usable: true },
+    { name: 'c2', title: 'Weekly update', created_at: '2026-12-20T09:00:00-08:00', duration_ns: 312e9, device_name: 'This Mac', mine: true, copied_at: 1_797_900_000, bytes: 640_000_000, here_bytes: 640_000_000, sent_bytes: 256_000_000, in_library: true, usable: true },
+  ] as Record<string, unknown>[],
+  running: null as Record<string, unknown> | null,
+  last: null as Record<string, unknown> | null,
+};
+function mockCloud(action: string, a: Record<string, unknown>): unknown {
+  if (q.get('icloud') === 'none') return { available: false };
+  const run = (op: string, title: string, total: number, finish: () => void) => {
+    if (cloud.running) throw new Error(`“${cloud.running.title}” is still being copied.`);
+    cloud.running = { op, title, done_bytes: total / 4, total_bytes: total };
+    cloud.last = null;
+    setTimeout(() => {
+      if (!cloud.running) return;
+      cloud.running = null;
+      cloud.last = { op, title, ok: true };
+      finish();
+      busEmit('cloud-changed', cloud.last);
+    }, 300);
+    return null;
+  };
+  const item = cloud.items.find((i) => i.name === a.item);
+  switch (action) {
+    case 'cloud_status':
+      return cloud.on ? { available: true, on: true, ready: q.get('icloud') !== 'signed-out', items: cloud.items.map((i) => ({ ...i })), running: cloud.running ?? undefined, last: cloud.last ?? undefined } : { available: true, on: false };
+    case 'cloud_enable':
+      cloud.on = a.on === true;
+      return null;
+    case 'cloud_put': {
+      const it = folderOf(a);
+      if (!it) throw new Error('no such recording in the library');
+      return run('put', it.title, it.bytes, () => {
+        cloud.items = [{ name: `put-${it.title}`, title: it.title, created_at: it.created_at, device_name: 'This Mac', mine: true, copied_at: Date.now() / 1000, bytes: it.bytes, here_bytes: it.bytes, sent_bytes: 0, in_library: true, usable: true }, ...cloud.items];
+      });
+    }
+    case 'cloud_take':
+      if (!item) throw new Error('This copy was removed from iCloud.');
+      return run('take', String(item.title), Number(item.bytes), () => {
+        cloud.items = cloud.items.filter((i) => i !== item);
+        busEmit('library-changed', {});
+      });
+    case 'cloud_cancel':
+      cloud.running = null;
+      cloud.last = null;
+      return null;
+    case 'cloud_remove':
+      cloud.items = cloud.items.filter((i) => i !== item);
+      return null;
+    default:
+      throw new Error(`unknown app action "${action}"`);
+  }
+}
+
 function mockLink(action: string, a: Record<string, unknown>): unknown {
   switch (action) {
     case 'link_status':
@@ -646,6 +703,7 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
 
 function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
   if (action.startsWith('link_')) return mockLink(action, a);
+  if (action.startsWith('cloud_')) return mockCloud(action, a);
   switch (action) {
     case 'about':
       return {

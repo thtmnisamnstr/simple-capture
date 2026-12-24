@@ -62,8 +62,10 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
 - [x] Zooms, by hand or from the recording's clicks, and space, round corners and a shadow around the
   screen (ADR-099). By hand: MANUAL_TEST ZF1 to ZF9.
 - [x] Arrows, boxes and highlights that stay on what they mark (ADR-100). By hand: MANUAL_TEST DR1 to DR7.
-- [ ] iCloud transfer, both ways, for the App Store and the direct-download Mac app (D9.1 as changed by
-  the owner on 2026-12-23), built against a stand-in folder until 0.1.1 has shipped.
+- [x] iCloud transfer, both ways, Mac half (ADR-101; D9.1 as changed by the owner on 2026-12-23), built
+  and tested against a stand-in folder. By hand with the folder: MANUAL_TEST IC1 to IC6.
+- [ ] Turning iCloud on for the App Store and direct-download builds, after 0.1.1 has shipped:
+  RELEASING.md, "Turning on iCloud", then MANUAL_TEST IC7 to IC9 on real devices.
 
 ## iPhone and iPad companion
 

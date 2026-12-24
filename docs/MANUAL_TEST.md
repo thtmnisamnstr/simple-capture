@@ -1193,6 +1193,24 @@ another corner, then stop.
 | DR6 | Add a zoom over it; play and export | It moves and grows with the picture and never covers the space around the screen |
 | DR7 | Select it and press Delete; press D, then Escape | It is gone; drawing is switched off and nothing is added |
 
+## 10o. iCloud (ADR-101)
+
+IC1 to IC6 use a plain folder in place of iCloud: quit simple-capture, then
+`mkdir -p /tmp/sc-cloud && SC_ICLOUD_DIR=/tmp/sc-cloud just run`. IC7 to IC9 need builds signed for
+iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same Apple Account.
+
+| # | Step | Expected |
+|---|---|---|
+| IC1 | Start the app without `SC_ICLOUD_DIR` in a build not signed for iCloud; open the Library | There is no iCloud… button and no Copy to iCloud |
+| IC2 | With the folder: Library › iCloud… | It says what is copied and where, and is off; nothing is in the folder yet |
+| IC3 | Turn On; close; select a recording; Copy to iCloud | The copy shows progress, then the recording is in the list with its size |
+| IC4 | Move the recording to the Trash; iCloud… › Copy Here | It is in the Library again and plays; the list and the folder's `Outbox` are empty |
+| IC5 | Copy one again, delete one file under `Outbox/…/files`, move the original to the Trash, Copy Here | It says what is wrong; the Library gets nothing |
+| IC6 | Turn Off, then on again | The list comes back; turning off deletes nothing |
+| IC7 | On the iPhone turn iCloud on and copy a recording; on the Mac open iCloud… on another network | It appears with the iPhone's name; Copy Here downloads it with progress, and it opens and plays |
+| IC8 | The other way: copy from the Mac, add on the iPhone | The same; the copy leaves iCloud on both |
+| IC9 | Do IC7 with the DMG build and with the App Store build; sign out of iCloud and open iCloud… | Both see the same copies; signed out, it says so and offers nothing else |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

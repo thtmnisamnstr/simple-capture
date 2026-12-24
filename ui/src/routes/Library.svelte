@@ -2,7 +2,10 @@
   import { api, errorText } from '../lib/api.ts';
   import {
     ADD_FROM_FOLDER,
+    CLOUD,
+    COPY_TO_CLOUD,
     COPY_WITH_PHONE,
+    cloudApi,
     IMPORT_VIDEO,
     droppable,
     importFailedText,
@@ -34,6 +37,7 @@
   import { formatBytes, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { isObject } from '../lib/guards.ts';
   import Icon from '../components/Icon.svelte';
+  import CloudSheet from '../components/library/CloudSheet.svelte';
   import LinkSheet from '../components/library/LinkSheet.svelte';
 
   const SORT_KEY = 'sc.library-sort';
@@ -54,6 +58,9 @@
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
   const mac = hostOs() === 'macos';
   let linkSheet = $state<{ send: LibraryItem | null; notice?: string | null } | null>(null);
+  let cloudSheet = $state<{ put: LibraryItem | null } | null>(null);
+  /** This copy of the app can use iCloud (ADR-101). */
+  let hasCloud = $state(false);
   /** The video import running now (ADR-092). */
   let importing = $state<{ name?: string; fraction: number; waiting: number } | null>(null);
   /** Files are being dragged over the window. */
@@ -116,6 +123,10 @@
 
   $effect(() => {
     load();
+    cloudApi.status().then(
+      (s) => (hasCloud = s.available),
+      () => {},
+    );
     const onFocus = () => load();
     window.addEventListener('focus', onFocus);
     const offs = [
@@ -252,6 +263,10 @@
       if (e.key === 'Escape') linkSheet = null;
       return;
     }
+    if (cloudSheet) {
+      if (e.key === 'Escape') cloudSheet = null;
+      return;
+    }
     if (confirming || renaming || (e.target as HTMLElement)?.tagName === 'INPUT') return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault();
@@ -382,9 +397,12 @@
   {/if}
 
   <footer>
-    <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
-    {#if mac}<button class="add" disabled={busy} onclick={importVideo}><Icon name="film" size={14} />{IMPORT_VIDEO}</button>{/if}
-    {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="devices" size={14} />{COPY_WITH_PHONE}</button>{/if}
+    {#if !chosen.length}
+      <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
+      {#if mac}<button class="add" disabled={busy} onclick={importVideo}><Icon name="film" size={14} />{IMPORT_VIDEO}</button>{/if}
+      {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="devices" size={14} />{COPY_WITH_PHONE}</button>{/if}
+      {#if hasCloud}<button class="add" onclick={() => (cloudSheet = { put: null })}><Icon name="cloud" size={14} />{CLOUD}</button>{/if}
+    {/if}
     {#if current?.unreadable}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
@@ -399,6 +417,7 @@
       <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
       {#if mac}<button disabled={busy || !editable(current)} onclick={(e) => run(() => appApi.shareProject(folderName(current!.dir), 'library', shareAt(e)))}>{SHARE}</button>{/if}
       {#if mac}<button disabled={busy || !editable(current)} onclick={() => (linkSheet = { send: current })}>{SEND_TO_PHONE}</button>{/if}
+      {#if hasCloud}<button disabled={busy || !editable(current)} onclick={() => (cloudSheet = { put: current })}>{COPY_TO_CLOUD}</button>{/if}
       <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.exportFrom(folderName(current!.dir)))}><Icon name="export" size={14} />Export…</button>
       <button class="primary" disabled={busy || !editable(current)} onclick={() => run(() => editor.open(current!.dir))}>Edit</button>
     {:else if chosen.length > 1}
@@ -411,6 +430,10 @@
 
   {#if linkSheet}
     <LinkSheet send={linkSheet.send} notice={linkSheet.notice} onclose={() => ((linkSheet = null), load())} />
+  {/if}
+
+  {#if cloudSheet}
+    <CloudSheet put={cloudSheet.put} onclose={() => ((cloudSheet = null), load())} />
   {/if}
 
   {#if recoveryOf}
@@ -621,6 +644,7 @@
   }
   footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
@@ -653,7 +677,8 @@
     font-weight: 600;
   }
   .sel {
-    margin-right: auto;
+    flex: 1 1 40px;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

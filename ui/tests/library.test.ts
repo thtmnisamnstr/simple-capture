@@ -108,8 +108,8 @@ test('an unreadable recording is listed but can only be shown or trashed', async
 
 test('the Library footer has an "Add from folder…" button that adds the picked recording', async () => {
   const src = readFileSync(new URL('../src/routes/Library.svelte', import.meta.url), 'utf8');
-  const button = src.match(/<footer>\s*<button[^>]*onclick=\{addFolder\}>\{ADD_FROM_FOLDER\}<\/button>/);
-  assert.ok(button, 'the footer starts with the button');
+  const button = src.match(/<footer>\s*\{#if !chosen\.length\}\s*<button[^>]*onclick=\{addFolder\}>\{ADD_FROM_FOLDER\}<\/button>/);
+  assert.ok(button, 'the footer starts with the button while nothing is selected');
   assert.ok(!/disabled=\{[^}]*current/.test(button![0]), 'it does not need a selection');
   assert.equal(ADD_FROM_FOLDER, 'Add from folder…');
   const before = (await mockInvoke<Library>('app', { action: 'library' })).items.length;

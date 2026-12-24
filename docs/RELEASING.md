@@ -210,6 +210,37 @@ go into the repository or a chat.
    already submitted the version, the run that Publish starts doesn't replace that build: it
    stops because the version is in review.
 
+### Turning on iCloud
+
+Copying through iCloud (DECISIONS ADR-101) is in the code, but a build shows it only when it is
+signed for the container. The steps marked "you" are the owner's. Wait until no version is in
+review: step 2 invalidates the Mac App Store profile, and app-store fails until step 3 is done.
+
+1. **You:** developer.apple.com → Certificates, Identifiers & Profiles → Identifiers → iCloud
+   Containers → +: `iCloud.com.simplecapture.desktop`. A container can never be deleted.
+2. **You:** Identifiers → App IDs → `com.simplecapture.desktop` → iCloud: choose iCloud Documents (CloudKit
+   is not needed) and assign the container.
+3. **You:** make the Mac App Store profile again (`scripts/appstore-setup.sh --renew-certs`, as below)
+   and a new **Developer ID** profile for the same App ID (Profiles → + → Developer ID), and store the
+   second one, base64-encoded, as the secret `DEVID_PROVISION_PROFILE`.
+4. In one pull request:
+   - Add these to `app/macos/entitlements.appstore.plist`:
+     `com.apple.developer.icloud-container-identifiers` and
+     `com.apple.developer.ubiquity-container-identifiers` (each `[iCloud.com.simplecapture.desktop]`)
+     and `com.apple.developer.icloud-services` (`[CloudDocuments]`). The DMG gets the same three plus
+     the application and team identifiers, in a file of its own, so that builds without a profile
+     keep signing with `app/macos/entitlements.plist`. macOS does not start an app that claims these
+     without a matching profile.
+   - `scripts/mas-check.sh`: the store file is the base plus exactly those five keys, the profile must
+     carry the same iCloud values, and `--dmg` accepts and checks a Developer ID profile.
+   - `.github/workflows/package.yml`: write the Developer ID profile to
+     `Contents/embedded.provisionprofile` before `scripts/macos-sign.sh`, and pass
+     `SC_ENTITLEMENTS`.
+   - `CHANGELOG.md`, the store description and the privacy answers: say that recordings can be copied
+     through the person's own iCloud. The developer still receives nothing.
+5. **You:** docs/MANUAL_TEST.md IC7 to IC9 with a TestFlight build, the DMG and an iPhone. That the DMG
+   and the App Store build share one container is expected, but has not been tried.
+
 ### Renewing the signing certificates
 
 The Apple Distribution and Mac Installer Distribution certificates last a year, and the profile

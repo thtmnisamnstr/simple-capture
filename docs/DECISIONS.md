@@ -4637,3 +4637,37 @@ they are not a substitute for an M1 run.
   a zoom would leave them behind); drawing in the shader (a second drawing path for the CPU renderer
   and for every new shape); freehand drawing (hard to edit afterwards; can be added as a kind).
 - **Consequences:** shapes show only while the screen picture does, not over a full-frame camera.
+
+## ADR-101: Copies through the person's own iCloud Drive, both ways
+
+- **Status:** Accepted (2026-12-23) by the owner, who widened docs/IOS_PLAN.md D9.1, M12 and G.8 from
+  "iPhone to Mac, App Store build only" to both directions and every signed Mac build (App Store,
+  DMG, Homebrew). Built and tested against a stand-in folder; no released build offers it until the
+  owner has done the Apple setup (docs/RELEASING.md, "Turning on iCloud").
+- **Context:** Your Devices needs both devices on one network. A recording made on a trip should
+  reach the Mac at home without an account with us or a server of ours.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib cloud`; `cargo test --locked -p
+  sc-av-apple --lib icloud`; `cargo test --locked -p simple-capture-app icloud`;
+  `ui/tests/cloud.test.ts`. Not yet run against real iCloud.
+- **Decision:**
+  - One implementation in `sc_core::cloud`, used by the Mac and the phone, over a small `Drive`
+    trait. `Folder` is a plain folder (tests, `SC_ICLOUD_DIR`); `sc_av_apple::icloud::ICloud` is the
+    container `iCloud.com.simplecapture.desktop`.
+  - A copy is `Outbox/<project id>-<revision>/` with `files/` and an `item.json` (`v: 1`) that lists
+    every file with its size and SHA-256. `item.json` is written last. Unknown fields are kept, and
+    a newer `v` is listed as made by a newer simple-capture and is not opened.
+  - A copy is added to a Library only when the person asks. Every path and hash is checked in a
+    hidden folder, which then moves in with one rename. It always lands as a copy: iCloud never
+    replaces a project, so there is no Send Back here.
+  - The device that adds a copy deletes it from iCloud afterwards. Copying the same project again
+    from the same device replaces its older copy. A device deletes its own copies after 30 days,
+    the next time it starts with iCloud on.
+  - Off at first. The app does not touch the container until the person turns it on. A build that
+    is not signed for iCloud does not show it at all.
+  - The device identifier in `item.json` is made for this purpose and is not the device link's.
+- **Alternatives:** syncing the whole Library (large files, and conflicts between edits); CloudKit
+  records (no progress per file, and more code); keeping copies until the sender confirms (the
+  sender may not be opened for weeks, while the copy uses the person's storage).
+- **Consequences:** a copy can be added on one device only, unless it is copied again. macOS and iOS
+  decide when uploads run. Turning iCloud on for the App ID invalidates the current Mac App Store
+  profile, and the DMG build then needs a Developer ID profile.

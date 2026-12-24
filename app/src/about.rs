@@ -280,6 +280,7 @@ impl Core {
                 self.share_path(path, args)
             }
             a if crate::link::ACTIONS.contains(&a) => self.link_action(a, args),
+            a if crate::icloud::ACTIONS.contains(&a) => self.cloud_action(a, args),
             "library_export" => {
                 let dir = self.library_dir(args)?;
                 self.editor_open(&dir)?;

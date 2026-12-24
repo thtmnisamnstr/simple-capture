@@ -12,8 +12,9 @@ covered in "iPhone and iPad" below.
 simple-capture collects no data. It has no account, no ads, no analytics, no crash reporting and
 no tracking, and it never connects to the internet, so nothing you record or do in the app is
 sent to the developer or to anyone else. Your recordings stay on your devices. They move between
-your own iPhone, iPad and Mac only when you copy, send or share them, and the app's own copies go
-directly over your local network, encrypted, without passing through any server.
+your own iPhone, iPad and Mac only when you copy, send or share them. The app's own copies go directly
+over your local network, encrypted, without passing through any server, unless you turn on copying
+through your own iCloud Drive.
 
 ## What the app collects
 
@@ -128,6 +129,20 @@ the Mac.
 - **AirDrop and the share sheet.** Share… sends a project or a video with Apple's AirDrop, or
   with the app you choose (Messages, Mail and others), under their own privacy policies.
 
+## iCloud (macOS, iPhone and iPad)
+
+Some versions of simple-capture can copy recordings between your devices through your own iCloud
+Drive. It is off until you turn it on, and versions without it do not show it. When it is on:
+
+- Only the recordings you choose are copied, each with its title, length and date, the name of the
+  device it came from and a random identifier that simple-capture made for that device.
+- Apple stores the copies in your iCloud account, under Apple's privacy policy, and they count
+  toward your storage. The developer has no access to them. macOS or iOS sends and fetches them; the
+  app itself still connects only to your own devices.
+- A copy is deleted from iCloud when one of your devices adds it to its Library, when you remove it,
+  or after 30 days, the next time the device that made it opens simple-capture with iCloud on.
+  Turning iCloud off deletes nothing, so remove the copies first if you no longer want them there.
+
 ## Captions (macOS 26 or later)
 
 Captions are made on your Mac by macOS's own speech recognition: the app hands it the sound of
@@ -221,7 +236,8 @@ all happen on the device.
 
 - **Captions** are made on the device by iOS's own speech recognition, as on the Mac: your audio
   is never sent anywhere, and iOS downloads a speech model from Apple only after you tap
-  "Download from Apple".
+  "Download from Apple" or choose a language for "Caption new recordings" that is not on the device
+  yet. That setting is off at first; with it on, each new recording is captioned when it is saved.
 - **The Record Screen control** in Control Center, on the Lock Screen and on the Action button
   only opens simple-capture.
 - **Live Activities and the Dynamic Island** show a screen recording's time or a copy's progress;

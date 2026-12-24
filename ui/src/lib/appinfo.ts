@@ -372,6 +372,79 @@ export const linkApi = {
   forget: (device: string) => call<null>('link_forget', { device }),
 };
 
+/** One copy in the person's iCloud (`sc_core::cloud::Entry`, ADR-101). */
+export interface CloudItem {
+  name: string;
+  title: string;
+  created_at?: string;
+  duration_ns?: number;
+  device_name: string;
+  mine: boolean;
+  copied_at: number;
+  bytes: number;
+  here_bytes: number;
+  sent_bytes: number;
+  in_library: boolean;
+  problem?: string;
+  usable: boolean;
+}
+export interface CloudOutcome {
+  op: 'put' | 'take';
+  title: string;
+  ok: boolean;
+  cancelled?: boolean;
+  already?: boolean;
+  dir?: string;
+  error?: string;
+}
+export interface CloudStatus {
+  /** This copy of the app is signed for iCloud; without it the Library offers none. */
+  available: boolean;
+  on?: boolean;
+  /** iCloud Drive answers. */
+  ready?: boolean;
+  items?: CloudItem[];
+  running?: { op: 'put' | 'take'; title: string; done_bytes: number; total_bytes: number };
+  last?: CloudOutcome;
+}
+
+export const cloudApi = {
+  status: () => call<CloudStatus>('cloud_status'),
+  enable: (on: boolean) => call<null>('cloud_enable', { on }),
+  put: (name: string) => call<null>('cloud_put', { name }),
+  take: (item: string) => call<null>('cloud_take', { item }),
+  cancel: () => call<null>('cloud_cancel'),
+  remove: (item: string) => call<null>('cloud_remove', { item }),
+};
+
+export const CLOUD = 'iCloud…';
+export const CLOUD_TITLE = 'iCloud';
+export const COPY_TO_CLOUD = 'Copy to iCloud';
+export const CLOUD_ABOUT =
+  'Copy recordings between your devices when they aren’t near each other. Copies go through your own iCloud Drive and count toward its storage. Only the recordings you choose are copied.';
+export const CLOUD_KEPT = 'A copy leaves iCloud once another device adds it, or after 30 days. Your Library keeps its own.';
+export const CLOUD_OFF = 'iCloud Drive isn’t available. In System Settings, sign in to iCloud and turn on iCloud Drive.';
+
+export const CLOUD_REMOVE_ASK = 'It isn’t in this Library. Delete it from iCloud for all your devices?';
+
+/** Where a copy is, under its title. */
+export function cloudItemText(i: CloudItem): string {
+  if (i.problem) return i.problem;
+  if (i.mine) {
+    if (i.sent_bytes < i.bytes) return `Uploading · ${formatBytes(i.sent_bytes)} of ${formatBytes(i.bytes)}`;
+    return `From this Mac · ${formatBytes(i.bytes)}`;
+  }
+  return `From ${i.device_name || 'another device'} · ${formatBytes(i.bytes)}`;
+}
+
+/** What the last copy came to; `null` for a cancelled one, which needs no words. */
+export function cloudOutcomeText(o: CloudOutcome): string | null {
+  if (o.cancelled) return null;
+  if (!o.ok) return `“${o.title}” wasn’t copied. ${o.error ?? ''}`.trim();
+  if (o.op === 'put') return `“${o.title}” is in iCloud. It uploads in the background.`;
+  return o.already ? `“${o.title}” was already in the Library.` : `“${o.title}” is in the Library.`;
+}
+
 // One vocabulary with the iPhone and iPad app (ADR-078).
 /** The Library footer button that opens Your Devices (macOS only). */
 export const COPY_WITH_PHONE = 'Your Devices…';

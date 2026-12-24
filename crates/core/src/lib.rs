@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod captions;
 pub mod clocksync;
+pub mod cloud;
 pub mod edit;
 pub mod error;
 pub mod folder;
