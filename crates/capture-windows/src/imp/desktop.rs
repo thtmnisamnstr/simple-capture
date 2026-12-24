@@ -85,7 +85,7 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
             return Ok(());
         }
         self.refused.store(true, Ordering::SeqCst);
-        Err(HRESULT::from_win32(ERROR_CANCELLED.0).into())
+        Err(ERROR_CANCELLED.to_hresult().into())
     }
     fn StartOperations(&self) -> windows::core::Result<()> {
         Ok(())
