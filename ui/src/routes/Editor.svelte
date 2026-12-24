@@ -1512,6 +1512,9 @@
     {#if autoCaptions}
       <div class="status" role="status"><span>{autoCaptions}</span></div>
     {/if}
+    {#if st?.newer}
+      <div class="status" role="status"><Icon name="warning" size={13} /><span>{st.newer}</span></div>
+    {/if}
     {#if captureBanner}
       <div class="status" role="status">
         <span>{captureBanner.text}{captureBanner.reload ? ' —' : ''}</span>

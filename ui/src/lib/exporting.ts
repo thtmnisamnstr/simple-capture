@@ -36,6 +36,7 @@ export interface ExportOptions {
   reference: { w: number; h: number };
   ratio: [number, number];
   default_dir: string | null;
+  newer?: string | null;
 }
 
 export interface ExportEstimate {
@@ -146,9 +147,9 @@ export const DESTINATIONS: Destination[] = [
   {
     id: 'vertical',
     label: 'TikTok, Reels & Shorts',
-    hint: 'Vertical 1080 × 1920 MP4, high quality',
+    hint: 'Vertical 1080 × 1920 MP4, high quality, your recording\'s frame rate up to 60',
     frame: '9:16',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'long', value: 1920 }, fps: 30, audio_kbps: 192 }),
+    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'long', value: 1920 }, fps: 60, audio_kbps: 192 }),
   },
   {
     id: 'gif',

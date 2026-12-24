@@ -22,6 +22,7 @@ pub mod silence;
 pub mod takes;
 pub mod text;
 pub mod time;
+pub mod uses;
 pub mod zoom;
 
 pub use error::{Error, Result};

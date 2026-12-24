@@ -70,6 +70,9 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   (#59) and the windows crate 0.101.0 (#62), both with code changes; Rust 1.100.1 (#5) was already here.
 - [x] [ROADMAP.md](ROADMAP.md) for both apps. Flathub is on hold until Linux is no longer experimental, and
   needs a manifest the owner writes by hand (`packaging/flatpak/README.md`).
+- [x] A project from a later version says what this one leaves out (ADR-103); captions in a 9:16 frame stay
+  clear of the social apps' buttons (ADR-104); the vertical export keeps 60 fps. Tests in `uses.rs`,
+  `captions/editor/tests.rs` and `crates/text/tests/captions.rs`. By hand: MANUAL_TEST X16, CV1 to CV3.
 
 ## iPhone and iPad companion
 

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use sc_geometry::Ratio;
+
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
     FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
@@ -409,6 +411,8 @@ pub struct Limits {
     pub rec_len_ns: i64,
     /// Each camera take's length in its own clock, by its camera track id (ADR-079).
     pub takes: BTreeMap<String, i64>,
+    /// The picture's own shape, which `Aspect::Original` shows.
+    pub original: Option<Ratio>,
 }
 
 impl Limits {
@@ -428,7 +432,16 @@ impl Limits {
                     (t.id.clone(), len)
                 })
                 .collect(),
+            original: match p.recording.screen.segments.as_slice() {
+                [] => None,
+                [only] => Some(Ratio::new(only.content_px.w, only.content_px.h)),
+                _ => Some(p.output.canvas.ratio),
+            },
         }
+    }
+
+    pub fn shape(&self, canvas: &Canvas) -> Option<Ratio> {
+        canvas.aspect.ratio().or(self.original)
     }
 
     /// The limits an editor of `doc` works within: the recording's length (at least as long as
@@ -564,6 +577,8 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             );
         }
         EditOp::SetCanvas { canvas } => {
+            let (from, to) = (lim.shape(&d.output.canvas), lim.shape(canvas));
+            crate::captions::refit_captions(&mut d.text, from, to);
             d.output.canvas = Canvas {
                 frame: canvas.frame.as_ref().and_then(FrameStyle::checked),
                 ..canvas.clone()

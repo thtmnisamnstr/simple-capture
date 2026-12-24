@@ -820,6 +820,7 @@ In the editor with any recording, press ⌘E:
 | X13 | Start an export and press Cancel | "Export cancelled"; no `.part` file left |
 | X14 | After an export: Show in Finder, Copy (paste into Finder or Messages), Open | Each works |
 | X15 | Output folder: choose another folder; name template `{title} {size}` | The file lands there with that name; a second export gets " 2" |
+| X16 | With the app closed, add `"uses": [{"id": "test", "name": "music"}]` at the top level of a copied project's `project.json`; open it, then the export sheet; rename the project | The editor and the sheet say the project uses music, which this version can't show or export; the export still works; the `uses` line is still in the file |
 
 ## 10f. Recording controls (M7)
 
@@ -1122,6 +1123,14 @@ Captions for new recordings by themselves (ADR-098), on the same bundle and macO
 | AC3 | "Show Summary", record speech, rename the recording in the summary while it says "Making captions…" | "Made N captions."; opened from the Library under its new name, the recording has them |
 | AC4 | "Export", record speech; then record 10 s of silence | The first video has the captions in it. The silent recording gets none and says nothing about captions |
 | AC5 | Record with a phone as the microphone (CP6 of the phone section); then set the menu to Off and record again | The first is captioned from the phone's sound after it arrives; the second gets no captions |
+
+Captions in vertical video (ADR-104), on any captioned recording:
+
+| # | Step | Expected |
+|---|---|---|
+| CV1 | Frame tab → 9:16 on a recording with captions nobody has changed | The captions become short lines a little above the lower third and slightly left of centre; ⌘Z brings the old frame and the old lines back in one step |
+| CV2 | Move one caption and reword another, then change the frame to 9:16 and back to Original | The moved one stays where you put it; the reworded one keeps its words and moves with the rest |
+| CV3 | Export with "TikTok, Reels & Shorts" from a 60 fps recording; look at the video as a draft in TikTok, Instagram and YouTube | The video is 60 fps; no caption is under a button or the description |
 
 ## 10k. One look with the phone (ADR-087)
 

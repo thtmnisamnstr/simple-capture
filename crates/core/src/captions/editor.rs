@@ -4,12 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_geometry::PointF;
+use sc_geometry::{Aspect, PointF, Ratio};
 use serde_json::{Value, json};
 
 use super::{
-    Limits, MARKER_VERSION, OUTPUT_KEY, OutputCaptions, Transcript, Word, caption_ids, fingerprint,
-    group, to_timeline,
+    CaptionMarker, Limits, MARKER_VERSION, MIN_CAPTION_NS, OUTPUT_KEY, OutputCaptions, Transcript,
+    Word, caption_ids, fingerprint, group, is_caption, join, to_timeline,
 };
 use crate::edit::{Doc, EditOp, History, Limits as EditLimits};
 use crate::project::{
@@ -170,22 +170,122 @@ pub fn words_anim(item_ns: i64, last_word_rel_ns: i64, n: usize) -> TextAnim {
     }
 }
 
+/// Where captions sit in a frame and how long a line may be. In 9:16 that is the middle of what
+/// TikTok, Reels and Shorts all leave clear of their buttons, which is left of centre (ADR-104).
+fn placement(shape: Option<Ratio>) -> (PointF, Limits) {
+    let normal = Limits::default();
+    if shape == Aspect::R9x16.ratio() {
+        let lim = Limits {
+            max_chars: 16,
+            ..normal
+        };
+        (PointF { x: 0.42, y: 0.6 }, lim)
+    } else {
+        (PointF { x: 0.5, y: 0.86 }, normal)
+    }
+}
+
+fn caption_place(shape: Option<Ratio>) -> TextTransform {
+    TextTransform {
+        center_norm: placement(shape).0,
+        ..TextTransform::default()
+    }
+}
+
 /// The caption items for `words` (recording time of `track`) on `doc`.
-pub fn caption_items(doc: &Doc, words: &[Word], track: TrackKind, locale: &str) -> Vec<TextItem> {
-    group(&to_timeline(words, doc, track), Limits::default())
+pub fn caption_items(
+    doc: &Doc,
+    lim: &EditLimits,
+    words: &[Word],
+    track: TrackKind,
+    locale: &str,
+) -> Vec<TextItem> {
+    let words = to_timeline(words, doc, track);
+    items_for(&words, track, locale, lim.shape(&doc.output.canvas))
+}
+
+fn items_for(
+    words: &[Word],
+    track: TrackKind,
+    locale: &str,
+    shape: Option<Ratio>,
+) -> Vec<TextItem> {
+    group(words, placement(shape).1)
         .iter()
         .map(|c| {
             let mut item = c.to_item(track, locale);
             item.style = caption_style();
-            item.transform = TextTransform {
-                center_norm: PointF { x: 0.5, y: 0.86 },
-                ..TextTransform::default()
-            };
+            item.transform = caption_place(shape);
             let last = c.words.last().map_or(0, |w| w.start_ns - c.start_ns);
             item.anim = words_anim(c.end_ns - c.start_ns, last, c.words.len());
             item
         })
         .collect()
+}
+
+/// Reading a project back can change the last digit of a duration.
+fn same_anim(a: &TextAnim, b: &TextAnim) -> bool {
+    let mut a = a.clone();
+    if let (Some(x), Some(y)) = (a.in_.as_mut(), b.in_.as_ref())
+        && (x.duration_s - y.duration_s).abs() < 1e-6
+    {
+        x.duration_s = y.duration_s;
+    }
+    a == *b
+}
+
+/// The words of a caption nobody has changed since it was generated, in timeline time.
+fn untouched_words(item: &TextItem) -> Option<Vec<Word>> {
+    let m = CaptionMarker::read(&item.extra).filter(|m| m.v == MARKER_VERSION)?;
+    let words: Vec<Word> = m
+        .words
+        .iter()
+        .map(|(a, b, text)| Word {
+            start_ns: item.start_tl_ns + a,
+            end_ns: item.start_tl_ns + b,
+            text: text.clone(),
+        })
+        .collect();
+    let said = words.iter().map(|w| w.end_ns).max()?;
+    let len = item.end_tl_ns - item.start_tl_ns;
+    let last = m.words.last().map_or(0, |w| w.0);
+    let generated = (item.end_tl_ns == said || len == MIN_CAPTION_NS)
+        && item.content == join(&words)
+        && item.style == caption_style()
+        && same_anim(&item.anim, &words_anim(len, last, words.len()));
+    generated.then_some(words)
+}
+
+/// Fits the captions in `text` to a new frame shape: ones still where they were generated move,
+/// and when nobody has changed any of them their lines are split again for the new width.
+pub(crate) fn refit_captions(text: &mut Vec<TextItem>, from: Option<Ratio>, to: Option<Ratio>) {
+    let (old, new) = (caption_place(from), caption_place(to));
+    if old == new {
+        return;
+    }
+    let caps: Vec<&TextItem> = text.iter().filter(|t| is_caption(t)).collect();
+    let words: Option<Vec<Vec<Word>>> = caps
+        .iter()
+        .map(|t| untouched_words(t).filter(|_| t.transform == old))
+        .collect();
+    let source = caps
+        .first()
+        .and_then(|t| CaptionMarker::read(&t.extra))
+        .map(|m| (m.track, m.locale));
+    match (words, source) {
+        (Some(words), Some((track, locale))) => {
+            let items = items_for(&words.concat(), track, &locale, to);
+            text.retain(|t| !is_caption(t));
+            text.extend(items);
+        }
+        _ => {
+            for t in text.iter_mut() {
+                if is_caption(t) && t.transform == old {
+                    t.transform = new.clone();
+                }
+            }
+        }
+    }
 }
 
 /// `doc` with its caption items swapped for `items` and the output's marker set, by sequential
@@ -230,7 +330,7 @@ pub fn apply_transcript(
     t: &Transcript,
 ) -> Result<(usize, bool), String> {
     let doc = h.doc().clone();
-    let items = caption_items(&doc, &t.words, track, &t.locale);
+    let items = caption_items(&doc, lim, &t.words, track, &t.locale);
     let marker = OutputCaptions::new(track, &t.locale, &doc);
     let next = with_captions(&doc, &items, Some(&marker), lim)?;
     Ok((items.len(), commit(h, next)))
@@ -267,7 +367,7 @@ pub fn apply_to_new(
     let doc = h.doc();
     if doc.output.extra.contains_key(OUTPUT_KEY)
         || !caption_ids(doc).is_empty()
-        || caption_items(doc, &t.words, track, &t.locale).is_empty()
+        || caption_items(doc, lim, &t.words, track, &t.locale).is_empty()
     {
         return Ok((0, false));
     }

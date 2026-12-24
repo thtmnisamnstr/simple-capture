@@ -79,6 +79,8 @@ export interface EditorState {
   markers?: TimelineMarker[];
   kept_take?: KeptTake | null;
   has_clicks?: boolean;
+  /** What this version can't show in the project (ADR-103). */
+  newer?: string | null;
   revision: number;
   can_undo: boolean;
   can_redo: boolean;

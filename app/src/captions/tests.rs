@@ -132,6 +132,7 @@ fn captions(d: &Doc) -> Vec<&TextItem> {
 const LIM: EditLimits = EditLimits {
     rec_len_ns: LEN,
     takes: std::collections::BTreeMap::new(),
+    original: None,
 };
 
 fn generate(dir: &Path, p: &ProjectV1, fake: &Path) -> (Transcript, Vec<String>) {

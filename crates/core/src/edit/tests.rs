@@ -42,6 +42,7 @@ fn doc(clips: Vec<Clip>) -> Doc {
 const LIM: Limits = Limits {
     rec_len_ns: 60 * S,
     takes: BTreeMap::new(),
+    original: None,
 };
 
 fn ranges(d: &Doc) -> Vec<(i64, i64)> {

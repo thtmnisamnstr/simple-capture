@@ -4687,3 +4687,48 @@ they are not a substitute for an M1 run.
   Ubuntu 24.04 is the oldest system we support); a proxy inside the Flatpak (the sandbox's bus
   connection is the host's).
 - **Consequences:** revisit when Ubuntu 24.04 is no longer supported, or if it gets 0.1.6.
+
+## ADR-103: A project says what it uses, so an older version can say what it leaves out
+
+- **Status:** Accepted (2026-12-24), asked for by the owner.
+- **Context:** version 1 of the project file only grows by adding fields. An app that does not know
+  a field keeps it but ignores it, so music added in a later version would be missing from an older
+  version's picture and export, and nobody would be told. Raising `schema_version` would stop the
+  older app from opening the project at all.
+- **Evidence:** `crates/core/src/uses.rs` tests: unknown features are named, malformed lists never
+  stop a project from opening, and the list and the unknown data survive a save by this version.
+- **Decision:**
+  - `project.json` may have a top-level `"uses": [{"id": "music", "name": "music"}]`. It is optional
+    and is not part of the `ProjectV1` struct. Unknown keys in an entry are kept.
+  - A version that adds something an older one would leave out of the picture or the sound writes an
+    entry while the project has it, removes the entry when it no longer does, and adds the `id` to
+    `KNOWN` in `uses.rs`. It leaves entries it does not know as they are. `name` is a short lower-case
+    English noun, because the older app has no other word for it.
+  - Entries this version does not know are named in the editor and in the export sheet, on the Mac,
+    Windows, Linux, iPhone and iPad. Exporting stays possible.
+  - Names are cut to 40 characters and five entries, because the file may come from someone else.
+  - 0.2.0 only reads the list. The one version older than it, 0.1.x, would not look at what it wrote.
+- **Alternatives:** a warning for any unknown field (most unknown fields change nothing people can
+  see, and `imported_from` is one); a minimum version number (it cannot say what is missing).
+- **Consequences:** every later feature that changes the picture or the sound needs an entry. 0.1.x
+  stays silent.
+
+## ADR-104: Captions in a 9:16 frame stay clear of the social apps' buttons
+
+- **Status:** Accepted (2026-12-24), asked for by the owner. Changes the look in IOS_PLAN.md G.7 for
+  9:16 only.
+- **Context:** captions sat at 86% of the height. TikTok, Reels and Shorts cover the bottom third of
+  a vertical video and a column on its right.
+- **Evidence:** the apps' ad templates, scaled to 1080 × 1920. All leave x 120 to 780, y 840 to 1248
+  clear. `crates/text/tests/captions.rs` draws captions and checks that they fit; 18 characters at
+  the centre reached x 812.
+- **Decision:**
+  - When the frame is 9:16, or "Original" with a 9:16 picture, captions are centred at 42% of the
+    width and 60% of the height, in lines of up to 16 characters. Other shapes keep 50%, 86% and 32.
+  - Changing the frame shape refits captions in the same undo step. If none has been changed since
+    they were made, their lines are split again. Otherwise only the ones still in their first place
+    move, and text, style and timing stay.
+- **Alternatives:** smaller text (hard to read on a phone); the centre of the frame (it covers what
+  is being shown, or the lines shrink to 12 characters); above y 840 (the middle of the picture).
+- **Consequences:** captions are a little left of centre when a vertical video is watched elsewhere.
+  They can be dragged like any text. A line in capitals can still reach the buttons.

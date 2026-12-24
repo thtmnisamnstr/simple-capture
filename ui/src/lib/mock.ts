@@ -941,13 +941,14 @@ async function mockCaptions(action: string, a: Record<string, unknown>): Promise
       if (!captionsMock.cached.has(locale)) throw new Error(`There is no saved transcript in ${locale} for this recording; generate captions first.`);
       const keep = mockTexts().filter((t) => !('caption' in t));
       const groups = [MOCK_WORDS.slice(0, 5), MOCK_WORDS.slice(5)];
+      const vertical = (mockOutput() as { canvas?: { aspect?: string } }).canvas?.aspect === '9:16';
       const items = groups.map((g, i) => ({
         ...JSON.parse(JSON.stringify(mockTexts()[0] ?? {})),
         id: `caption-${i}`,
         start_tl_ns: g[0][0] * S,
         end_tl_ns: g[g.length - 1][1] * S,
         content: g.map((w) => w[2]).join(' '),
-        transform: { center_norm: { x: 0.5, y: 0.86 }, scale: 1, rotation_deg: 0 },
+        transform: { center_norm: vertical ? { x: 0.42, y: 0.6 } : { x: 0.5, y: 0.86 }, scale: 1, rotation_deg: 0 },
         anim: { in: { kind: 'words', duration_s: 1, easing: 'linear' } },
         caption: { v: 1, track: 'mic', locale, words: g.map(([s0, e0, t]) => [Math.round((s0 - g[0][0]) * S), Math.round((e0 - g[0][0]) * S), t]) },
       }));
@@ -965,6 +966,11 @@ async function mockCaptions(action: string, a: Record<string, unknown>): Promise
       throw new Error(`unknown editor action "${action}"`);
   }
 }
+
+/** `?newer=1`: a project from a later version, with something this one can't show. */
+const MOCK_NEWER = q.has('newer')
+  ? "This project uses music and pictures, which this version of simple-capture can't show or export. Update simple-capture to see everything in it."
+  : null;
 
 function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   if (action.startsWith('captions_')) return mockCaptions(action, a);
@@ -999,6 +1005,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       reference: { w: 3024, h: 1964 },
       ratio: [16, 9],
       default_dir: '/Users/me/Movies/simple-capture',
+      newer: MOCK_NEWER,
     };
   }
   if (action === 'export_estimate') {
@@ -1051,6 +1058,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       ],
       kept_take: keptTake,
       has_clicks: true,
+      newer: MOCK_NEWER,
       revision: mockRevision,
       can_undo: true,
       can_redo: false,

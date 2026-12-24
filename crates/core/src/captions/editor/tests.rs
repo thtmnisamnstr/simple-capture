@@ -12,6 +12,7 @@ const LEN: i64 = 3_000 * MS;
 const LIM: EditLimits = EditLimits {
     rec_len_ns: LEN,
     takes: std::collections::BTreeMap::new(),
+    original: None,
 };
 
 struct Temp(PathBuf);
@@ -430,4 +431,149 @@ fn a_new_recording_is_captioned_once_and_only_with_speech() {
     );
     assert_eq!(uncaptioned_track(&p), None);
     assert_eq!(caption_closed(&dir.0, TrackKind::Mic, &t), Ok(0), "once");
+}
+
+fn long_transcript() -> Transcript {
+    let text =
+        "In this video we will look at how the new settings window works and where to find it";
+    Transcript {
+        v: 1,
+        locale: "en-US".into(),
+        words: text
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| Word {
+                start_ns: i as i64 * 150 * MS,
+                end_ns: (i as i64 * 150 + 140) * MS,
+                text: w.into(),
+            })
+            .collect(),
+        extra: Extra::new(),
+    }
+}
+
+fn captioned(aspect: Aspect) -> History {
+    let mut h = History::new(crate::takes::timeline_doc(&project(true)));
+    set_aspect(&mut h, aspect);
+    apply_transcript(&mut h, &LIM, TrackKind::Mic, &long_transcript()).expect("captions");
+    h
+}
+
+fn set_aspect(h: &mut History, aspect: Aspect) {
+    let canvas = crate::project::Canvas {
+        aspect,
+        ..h.doc().output.canvas.clone()
+    };
+    h.apply(&EditOp::SetCanvas { canvas }, &LIM, None)
+        .expect("canvas");
+}
+
+type Shown = (i64, i64, String, f64, serde_json::Value);
+
+fn shown(d: &Doc) -> Vec<Shown> {
+    captions(d)
+        .iter()
+        .map(|t| {
+            let marker = t.extra["caption"].clone();
+            let y = t.transform.center_norm.y;
+            (t.start_tl_ns, t.end_tl_ns, t.content.clone(), y, marker)
+        })
+        .collect()
+}
+
+#[test]
+fn captions_in_a_vertical_frame_are_short_and_clear_of_the_buttons() {
+    for aspect in Aspect::ALL {
+        let h = captioned(aspect);
+        let caps = captions(h.doc());
+        assert!(!caps.is_empty());
+        let longest = caps.iter().map(|t| t.content.chars().count()).max();
+        let (x, y, limit) = match aspect {
+            Aspect::R9x16 => (0.42, 0.6, 16),
+            _ => (0.5, 0.86, 32),
+        };
+        assert!(longest <= Some(limit), "{aspect:?}: {longest:?}");
+        assert!(
+            caps.iter()
+                .all(|t| t.transform.center_norm == PointF { x, y })
+        );
+    }
+}
+
+#[test]
+fn a_new_frame_shape_refits_untouched_captions_in_the_same_step() {
+    let mut h = captioned(Aspect::Original);
+    let wide = h.doc().clone();
+    set_aspect(&mut h, Aspect::R9x16);
+    assert_eq!(shown(h.doc()), shown(captioned(Aspect::R9x16).doc()));
+    assert_eq!(h.doc().output.extra, wide.output.extra);
+    h.undo();
+    assert_eq!(h.doc(), &wide);
+    h.redo();
+    set_aspect(&mut h, Aspect::R16x9);
+    assert_eq!(shown(h.doc()), shown(&wide));
+}
+
+#[test]
+fn a_new_frame_shape_keeps_what_someone_changed() {
+    let mut h = captioned(Aspect::Original);
+    let mut moved = captions(h.doc())[0].clone();
+    moved.transform.center_norm.y = 0.2;
+    let mut reworded = captions(h.doc())[1].clone();
+    reworded.content = "Corrected".into();
+    let mut title = TextItem::new(0, 1_000 * MS, "Title");
+    title.transform.center_norm = PointF { x: 0.5, y: 0.86 };
+    for item in [&moved, &reworded, &title] {
+        h.apply(&EditOp::UpsertText { item: item.clone() }, &LIM, None)
+            .expect("edit");
+    }
+    let before = h.doc().text.clone();
+    set_aspect(&mut h, Aspect::R9x16);
+    let after = &h.doc().text;
+    assert_eq!(after.len(), before.len());
+    let y = |id: &str| {
+        let t = after.iter().find(|t| t.id == id).expect("kept");
+        (t.content.clone(), t.transform.center_norm.y)
+    };
+    assert_eq!(y(&moved.id), (moved.content.clone(), 0.2));
+    assert_eq!(y(&reworded.id), ("Corrected".into(), 0.6));
+    assert_eq!(y(&title.id), ("Title".into(), 0.86));
+}
+
+#[test]
+fn a_vertical_recording_in_its_own_shape_counts_as_vertical() {
+    let mut p = project(true);
+    p.recording.screen.segments[0].content_px.w = 1080;
+    p.recording.screen.segments[0].content_px.h = 1920;
+    let doc = crate::takes::timeline_doc(&p);
+    let lim = EditLimits::for_project(&p, &doc);
+    let mut h = History::new(doc);
+    apply_transcript(&mut h, &lim, TrackKind::Mic, &long_transcript()).expect("captions");
+    assert_eq!(captions(h.doc())[0].transform.center_norm.y, 0.6);
+}
+
+#[test]
+fn a_changed_animation_is_kept_and_a_saved_project_still_refits() {
+    let mut h = captioned(Aspect::Original);
+    let saved = serde_json::to_string(h.doc()).expect("json");
+    let mut again = History::new(serde_json::from_str(&saved).expect("doc"));
+    set_aspect(&mut again, Aspect::R9x16);
+    assert_eq!(shown(again.doc()), shown(captioned(Aspect::R9x16).doc()));
+
+    let mut still = captions(h.doc())[0].clone();
+    still.anim.in_ = None;
+    h.apply(
+        &EditOp::UpsertText {
+            item: still.clone(),
+        },
+        &LIM,
+        None,
+    )
+    .expect("edit");
+    let count = captions(h.doc()).len();
+    set_aspect(&mut h, Aspect::R9x16);
+    let after = captions(h.doc());
+    assert_eq!(after.len(), count);
+    let kept = after.iter().find(|t| t.id == still.id).expect("kept");
+    assert_eq!((&kept.anim.in_, kept.transform.center_norm.y), (&None, 0.6));
 }

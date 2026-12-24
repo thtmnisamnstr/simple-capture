@@ -149,6 +149,7 @@ pub fn options(
         "reference": refsize,
         "ratio": [ratio.num, ratio.den],
         "default_dir": project_dir.parent(),
+        "newer": sc_core::uses::newer_notice(project),
     });
     if let Some(f) = formats {
         v["formats"] = json!(f);

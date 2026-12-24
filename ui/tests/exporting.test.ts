@@ -14,7 +14,9 @@ test('hand-made settings match no destination', () => {
 test('email stays under the attachment limit and vertical asks for 9:16', () => {
   const email = DESTINATIONS.find((d) => d.id === 'email')!.settings();
   assert.deepEqual(email.quality, { tier: 'target_size', mb: 18 });
-  assert.equal(DESTINATIONS.find((d) => d.id === 'vertical')!.frame, '9:16');
+  const vertical = DESTINATIONS.find((d) => d.id === 'vertical')!;
+  assert.equal(vertical.frame, '9:16');
+  assert.equal(vertical.settings().fps, 60);
 });
 
 test('the Size menu lists the long side the vertical destination sets', () => {

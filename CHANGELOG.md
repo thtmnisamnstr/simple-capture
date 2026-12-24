@@ -28,7 +28,8 @@ directly on your local network, encrypted, and only after you pair them.
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
   restyle, and follows your cuts. Choose a language under "Caption new recordings" and every new
-  recording gets them by itself.
+  recording gets them by itself. In a 9:16 frame they are short lines placed clear of the buttons
+  TikTok, Reels and Shorts draw over the video, and they move there when you change the frame.
 - Record more camera takes in the editor, each cut and placed like the first. A take is kept if the
   window closes, the disk fills up or the app quits while you record: the editor offers to add it.
 - Zoom in on part of the screen for a while: add a zoom at the playhead (Z), drag the picture to
@@ -49,11 +50,14 @@ directly on your local network, encrypted, and only after you pair them.
   also drag videos and `.sc` projects onto the Library.
 - Damaged or newer projects stay in the Library instead of disappearing, and "Add from folder…"
   adds `.sc` projects from anywhere.
+- When a project from a later version has something in it that this version can't show, the editor
+  and the export sheet say so. This version leaves that part of the project as it is.
 
 ### Changed
 - Stop is offered only once a recording has started. Until then the menu says Starting… and the
   record shortcut does nothing.
-- Quick export keeps the recording's frame rate: a 60 fps recording no longer exports at 30.
+- Quick export keeps the recording's frame rate: a 60 fps recording no longer exports at 30. The
+  "TikTok, Reels & Shorts" export keeps it too.
 
 ### Linux
 - The last screen or window you shared is remembered: Record, the tray and the record shortcut

@@ -1,0 +1,158 @@
+//! `uses` in project.json: what a project contains that a version may not know (ADR-103).
+
+use serde_json::Value;
+
+use crate::project::ProjectV1;
+
+pub const KEY: &str = "uses";
+
+/// The `id`s this version can show. A version that adds something older ones would leave out lists
+/// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
+const KNOWN: [&str; 0] = [];
+
+const MAX_NAMES: usize = 5;
+const MAX_NAME_CHARS: usize = 40;
+
+/// What to tell the person when `p` has something this version can't show.
+pub fn newer_notice(p: &ProjectV1) -> Option<String> {
+    notice(p.extra.get(KEY)?, &KNOWN)
+}
+
+fn notice(uses: &Value, known: &[&str]) -> Option<String> {
+    let unknown: Vec<&Value> = uses
+        .as_array()?
+        .iter()
+        .filter(|u| {
+            u.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !known.contains(&id))
+        })
+        .collect();
+    if unknown.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for name in unknown
+        .iter()
+        .filter_map(|u| u.get("name")?.as_str())
+        .map(clean)
+    {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let what = if names.len() < unknown.len() || names.len() > MAX_NAMES {
+        "features from a newer version".to_string()
+    } else {
+        list(&names)
+    };
+    Some(format!(
+        "This project uses {what}, which this version of simple-capture can't show or export. \
+         Update simple-capture to see everything in it."
+    ))
+}
+
+/// The name comes from a file that may be someone else's.
+fn clean(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn project() -> ProjectV1 {
+        ProjectV1::new_recording(
+            "id".into(),
+            "Title".into(),
+            "2026-12-24T10:00:00+00:00".into(),
+            "0.2.0".into(),
+            crate::ClockKind::MachHost,
+        )
+    }
+
+    fn uses(v: Value) -> Option<String> {
+        notice(&v, &["music"])
+    }
+
+    #[test]
+    fn a_project_of_this_version_says_nothing() {
+        assert_eq!(newer_notice(&project()), None);
+        assert_eq!(uses(json!([])), None);
+        assert_eq!(uses(json!([{ "id": "music", "name": "music" }])), None);
+    }
+
+    #[test]
+    fn unknown_features_are_named() {
+        let one =
+            uses(json!([{ "id": "music", "name": "music" }, { "id": "x", "name": "pictures" }]));
+        assert_eq!(
+            one.expect("a notice"),
+            "This project uses pictures, which this version of simple-capture can't show or export. \
+             Update simple-capture to see everything in it."
+        );
+        let three = uses(json!([
+            { "id": "a", "name": "pictures" },
+            { "id": "b", "name": "fades", "since": "0.9.0" },
+            { "id": "c", "name": "voice-over" },
+        ]));
+        assert!(
+            three
+                .expect("a notice")
+                .contains("uses pictures, fades and voice-over, which")
+        );
+    }
+
+    #[test]
+    fn odd_entries_never_stop_a_project_from_opening() {
+        for v in [
+            json!(null),
+            json!("music"),
+            json!([1, null, "x", {}]),
+            json!({ "id": "x" }),
+        ] {
+            assert_eq!(uses(v), None);
+        }
+        for v in [
+            json!([{ "id": "x" }]),
+            json!([{ "id": "x", "name": " \n" }, { "id": "y", "name": "fades" }]),
+        ] {
+            assert!(
+                uses(v)
+                    .expect("a notice")
+                    .contains("features from a newer version")
+            );
+        }
+        let long = uses(json!([{ "id": "x", "name": "n".repeat(5_000) }])).expect("a notice");
+        assert!(long.chars().count() < 250, "{long}");
+    }
+
+    #[test]
+    fn a_newer_projects_list_survives_a_save_by_this_version() {
+        let mut raw = serde_json::to_value(project()).expect("json");
+        let list = json!([{ "id": "music", "name": "music", "more": { "a": 1 } }]);
+        raw[KEY] = list.clone();
+        raw["music"] = json!([{ "file": "tracks/song.m4a" }]);
+        let mut p: ProjectV1 = serde_json::from_value(raw).expect("opens");
+        assert!(newer_notice(&p).is_some());
+        p.title = "Renamed".into();
+        let saved = serde_json::to_value(&p).expect("json");
+        assert_eq!(saved[KEY], list);
+        assert_eq!(saved["music"][0]["file"], "tracks/song.m4a");
+    }
+}

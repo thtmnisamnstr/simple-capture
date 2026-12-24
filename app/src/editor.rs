@@ -342,6 +342,7 @@ impl Core {
                     "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
                 })),
                 "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
+                "newer": sc_core::uses::newer_notice(&s.project),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),

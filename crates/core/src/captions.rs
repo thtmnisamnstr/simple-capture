@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 mod editor;
 
+pub(crate) use editor::refit_captions;
 pub use editor::{
     TRACK_ORDER, apply_cached, apply_to_new, apply_transcript, cached_locales, caption_closed,
     caption_items, caption_style, check_locale, check_transcript, choose_track, parse_track,

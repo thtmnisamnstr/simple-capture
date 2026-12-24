@@ -27,8 +27,8 @@ Words:
   captions.
 - **Captions as a file.** Save SRT or VTT next to the video, and open one made elsewhere, which also
   gives Windows and Linux a way to add captions.
-- **Captions that stay readable once posted.** In a vertical video, place them above the buttons
-  TikTok, Reels and Shorts draw over the picture, with a guide in the preview that shows that area.
+- **See what the apps cover.** A guide in the preview for vertical video that shows where TikTok,
+  Reels and Shorts draw their buttons. Captions already stay clear of them.
 
 Sound and narration:
 
@@ -41,7 +41,7 @@ Sound and narration:
 Export:
 
 - **Know the limits before you export.** Say when a video is too long or too large for the place it
-  is made for, and keep 60 fps recordings at 60 for vertical video.
+  is made for.
 
 ### After that
 
@@ -123,7 +123,6 @@ Before Linux stops being experimental:
 - **Choose the microphone**, AirPods and USB ones included, and see which one is in use.
 - **Precise editing by touch.** Step one frame at a time, and select several clips, without a
   keyboard.
-- **Share right after saving to Photos.**
 - **Ready for Apple's April 2027 requirements**: built with the iOS 27 SDK, with iPhone Duo
   screenshots in the App Store.
 - **Try Apple's new way to record the screen** on iOS 27, which replaces the one the app uses. The

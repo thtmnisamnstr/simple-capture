@@ -209,6 +209,9 @@
     {#if dest}
       <p class="caption hint">{DESTINATIONS.find((d) => d.id === dest)?.hint}</p>
     {/if}
+    {#if opts?.newer}
+      <p class="frame-note" role="status"><span>{opts.newer}</span></p>
+    {/if}
     {#if wantsFrame && wantsFrame !== frame}
       <p class="frame-note" role="status">
         <span>This is made for a {wantsFrame} frame; yours is {frame === 'original' ? 'the original shape' : frame}.</span>
