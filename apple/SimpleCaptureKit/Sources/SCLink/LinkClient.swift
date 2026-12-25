@@ -617,8 +617,7 @@ public actor LinkClient {
         closed = true
         pingTask?.cancel()
         pingTask = nil
-        if let reason { try? await conn.send(.bye(Bye(reason: reason))) }
-        conn.cancel()
+        if let reason { await conn.close(saying: reason) } else { conn.cancel() }
     }
 
     // MARK: - Internals

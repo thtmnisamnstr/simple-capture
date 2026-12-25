@@ -195,6 +195,18 @@ final class FramedConnection: Sendable {
         }
     }
 
+    /// Says `bye` and closes. A device that stopped reading never takes the bye: cancelling is
+    /// what ends the send.
+    func close(saying reason: ByeReason) async {
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(1))
+            cancel()
+        }
+        try? await send(.bye(Bye(reason: reason)))
+        deadline.cancel()
+        cancel()
+    }
+
     func cancel() {
         connection.cancel()
     }

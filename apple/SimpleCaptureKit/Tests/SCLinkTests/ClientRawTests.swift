@@ -128,4 +128,44 @@ final class ClientRawTests: XCTestCase {
         conn.cancel()
         phone.stop()
     }
+
+    func testCloseEndsAPushToADeviceThatStoppedReading() async throws {
+        let phone = try await RawPhone()
+        async let accepted = phone.accept(features: [LinkFeature.push])
+        let client = try await Fixture.connect(phone.port)
+        let conn = try await accepted
+        let dir = try Fixture.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("Big.mp4")
+        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil))
+        let h = try FileHandle(forWritingTo: file)
+        try h.truncate(atOffset: 200 << 20)
+        try h.close()
+
+        let sent = Box<Int64>(0)
+        let push = Task { try await client.push(kind: .export, source: file) { sent.set($0.doneBytes) } }
+        guard case .putBegin(let begin) = try await RawPhone.message(conn) else { return XCTFail() }
+        try await conn.send(.putBeginOK(PutBeginOK(re: begin.id, token: String(repeating: "a", count: 32), have: [])))
+        guard case .put(let put) = try await RawPhone.message(conn) else { return XCTFail() }
+        try await conn.send(.putOK(PutOK(re: put.id)))
+        var (last, since) = (Int64(0), ContinuousClock.now)
+        while last == 0 || ContinuousClock.now - since < .seconds(3) {
+            if sent.get != last { (last, since) = (sent.get, .now) }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertLessThan(last, 200 << 20, "the copy is stuck partway")
+
+        let closed = expectation(description: "closed")
+        Task {
+            await client.close(reason: .user)
+            closed.fulfill()
+        }
+        await fulfillment(of: [closed], timeout: 10)
+        conn.cancel()
+        do {
+            _ = try await push.value
+            XCTFail("the push ends with the connection")
+        } catch {}
+        phone.stop()
+    }
 }

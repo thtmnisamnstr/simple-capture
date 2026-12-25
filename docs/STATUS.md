@@ -76,6 +76,10 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
 - [x] A project from a later version says what this one leaves out (ADR-103); captions in a 9:16 frame stay
   clear of the social apps' buttons (ADR-104); the vertical export keeps 60 fps. Tests in `uses.rs`,
   `captions/editor/tests.rs` and `crates/text/tests/captions.rs`. By hand: MANUAL_TEST X16, CV1 to CV3.
+- [x] Stopping a copy ends it within a second when the other device has stopped reading. `LinkClient.close`
+  waited for its goodbye to be sent, for more than 30 seconds in the test; the serving side already had the
+  limit, and both now use it. `ClientRawTests.testCloseEndsAPushToADeviceThatStoppedReading` fails without
+  the fix.
 
 ## iPhone and iPad companion
 

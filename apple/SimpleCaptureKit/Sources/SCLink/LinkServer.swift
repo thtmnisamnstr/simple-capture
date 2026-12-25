@@ -593,15 +593,7 @@ actor ServerSession {
     func close(reason: ByeReason) async {
         guard !closed else { return }
         closed = true
-        // A device that stopped reading never takes the bye: cancelling is what ends the send.
-        let conn = conn
-        let deadline = Task {
-            try? await Task.sleep(for: .seconds(1))
-            conn.cancel()
-        }
-        try? await conn.send(.bye(Bye(reason: reason)))
-        deadline.cancel()
-        conn.cancel()
+        await conn.close(saying: reason)
     }
 
     /// The pair key this connection proved, and whether it has said `hello`.
