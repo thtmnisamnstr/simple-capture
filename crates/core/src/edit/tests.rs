@@ -1352,3 +1352,33 @@ fn a_marker_on_a_held_frame_shows_once() {
         .collect();
     assert_eq!(at, [4 * S]);
 }
+
+#[test]
+fn markers_are_added_renamed_and_deleted() {
+    let d = doc(vec![clip(0, 10 * S)]);
+    let m = |id: &str, t_rec_ns, label: Option<&str>| EditOp::UpsertMarker {
+        marker: Marker {
+            id: id.into(),
+            t_rec_ns,
+            label: label.map(Into::into),
+            source_device_id: None,
+            extra: Extra::new(),
+        },
+    };
+    let d = apply(&d, &m("late", 8 * S, None), &LIM).expect("add");
+    let d = apply(&d, &m("early", 2 * S, Some(" First\n part ")), &LIM).expect("add");
+    let d = apply(&d, &m("late", 7 * S, Some("  ")), &LIM).expect("move");
+    let got: Vec<_> = d
+        .markers
+        .iter()
+        .map(|m| (&*m.id, m.t_rec_ns, m.label.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [("early", 2 * S, Some("First part")), ("late", 7 * S, None)]
+    );
+    assert!(apply(&d, &m("x", 61 * S, None), &LIM).is_err());
+    let ids = vec!["early".into()];
+    let d = apply(&d, &EditOp::DeleteMarkers { ids }, &LIM).expect("delete");
+    assert_eq!(d.markers.len(), 1);
+}

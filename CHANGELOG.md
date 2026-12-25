@@ -37,7 +37,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Space, round corners and a shadow around the screen.
 - In a tall frame, put the screen above the camera, which fills the space below (Frame tab).
 - Add Shortcut, in the Text tab, shows a keyboard shortcut at the playhead.
-- Markers show as flags on the ruler; `;` and `'` jump between them.
+- Markers show as flags on the ruler; `;` and `'` jump between them. Press M to add one, name them under
+  Markers…, and copy the named ones as chapters for a video description.
 - Blur boxes have their own tab, with Blur or Black.
 - The same tabs and names as the iPhone and iPad app.
 

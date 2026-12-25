@@ -1084,6 +1084,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         { id: 'm1', tl_ns: 6 * S },
         { id: 'm2', tl_ns: 21 * S, label: 'Intro done' },
       ],
+      chapters: { text: '0:00 Intro\n0:21 Intro done', youtube: false },
       kept_take: keptTake,
       has_clicks: true,
       newer: MOCK_NEWER,

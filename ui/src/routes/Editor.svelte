@@ -37,6 +37,8 @@
     undoSteps,
     markerJump,
     type TimelineMarker,
+    type Chapters,
+    type Marker,
     type Redaction,
     type Zoom,
     type Annotation,
@@ -58,6 +60,7 @@
   import DrawOverlay from '../components/editor/DrawOverlay.svelte';
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
+  import MarkersPanel from '../components/editor/MarkersPanel.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { autoText, CAPTIONS_BUTTON, type CaptionsAuto } from '../lib/captions.ts';
@@ -83,6 +86,8 @@
   let st = $state<EditorState | null>(null);
   let doc = $state<Doc | null>(null);
   let markers = $state<TimelineMarker[]>([]);
+  let chapters = $state<Chapters>({ text: '', youtube: false });
+  let newMarker = $state<string | null>(null);
   let revision = $state(0);
   let canUndo = $state(false);
   let canRedo = $state(false);
@@ -127,10 +132,8 @@
     }
   }
   let titleDraft = $state<string | null>(null);
-  let silencePanel = $state(false);
-  let captionsPanel = $state(false);
+  let panel = $state<'silences' | 'markers' | 'captions' | 'camera' | 'voice' | null>(null);
   const mac = hostOs() === 'macos';
-  let takePanel = $state<'camera' | 'voice' | null>(null);
   let takeBusy = $state(false);
   let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
@@ -200,6 +203,7 @@
   function absorb(u: DocUpdate) {
     if (u.doc) doc = u.doc;
     if (u.markers) markers = u.markers;
+    if (u.chapters) chapters = u.chapters;
     if (u.revision !== undefined) revision = Math.max(revision, u.revision);
     if (u.can_undo !== undefined) canUndo = u.can_undo;
     if (u.can_redo !== undefined) canRedo = u.can_redo;
@@ -244,6 +248,7 @@
     }
     doc = s.doc;
     markers = s.markers ?? [];
+    chapters = s.chapters ?? { text: '', youtube: false };
     revision = s.revision;
     canUndo = s.can_undo;
     canRedo = s.can_redo;
@@ -485,6 +490,25 @@
     if (next !== null) seek(next, true);
   }
 
+  async function addMarker() {
+    if (!doc || playhead >= duration) return;
+    const at = locate(clips, st0, playhead);
+    if (!at || clips[at.index].hidden) {
+      error = 'A marker needs a place where the screen shows.';
+      return;
+    }
+    const id = crypto.randomUUID();
+    await edit({ op: 'upsert_marker', marker: { id, t_rec_ns: Math.round(at.rec_ns), label: null } });
+    if (error) return;
+    openPanel('markers');
+    newMarker = id;
+  }
+
+  function renameMarker(id: string, label: string) {
+    const marker = doc?.markers?.find((m: Marker) => m.id === id);
+    if (marker) void edit({ op: 'upsert_marker', marker: { ...marker, label } });
+  }
+
   const selection = () =>
     range && Math.abs(range[1] - range[0]) > 0
       ? { a_tl_ns: Math.min(...range), b_tl_ns: Math.max(...range) }
@@ -527,10 +551,11 @@
     if (u) absorb(u);
   }
 
-  function openTake(kind: 'camera' | 'voice') {
-    takePanel = takePanel === kind ? null : kind;
-    silencePanel = false;
-    captionsPanel = false;
+  function openPanel(next: typeof panel) {
+    if (takeBusy) return;
+    panel = next;
+    newMarker = null;
+    silenceMarks = [];
   }
 
   function split() {
@@ -785,6 +810,7 @@
     add_text: () => addText(),
     add_blur: () => addBlur(),
     add_zoom: () => addZoom(),
+    add_marker: () => void addMarker(),
     draw: () => armShape(drawing ? null : lastShape),
     zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
     zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
@@ -1474,17 +1500,17 @@
   </main>
 
   <section class="bottom">
-    {#if takePanel}
+    {#if panel === 'camera' || panel === 'voice'}
       <CameraTakePanel
-        voice={takePanel === 'voice'}
+        voice={panel === 'voice'}
         {playhead}
         onbusy={(b) => (takeBusy = b)}
         onadded={() => void load()}
         onkept={() => void load()}
-        onclose={() => (takePanel = null)}
+        onclose={() => (panel = null)}
       />
     {/if}
-    {#if silencePanel}
+    {#if panel === 'silences'}
       <SilencePanel
         {revision}
         onpreview={(r) => (silenceMarks = r)}
@@ -1493,14 +1519,23 @@
           absorb(u);
           range = null;
         }}
-        onclose={() => {
-          silencePanel = false;
-          silenceMarks = [];
-        }}
+        onclose={() => openPanel(null)}
       />
     {/if}
-    {#if captionsPanel}
-      <CaptionsPanel {revision} onupdate={absorb} onclose={() => (captionsPanel = false)} />
+    {#if panel === 'markers'}
+      <MarkersPanel
+        {markers}
+        {chapters}
+        focus={newMarker}
+        onadd={() => void addMarker()}
+        onrename={renameMarker}
+        ondelete={(id) => void edit({ op: 'delete_markers', ids: [id] })}
+        onseek={(tl) => seek(tl, true)}
+        onclose={() => openPanel(null)}
+      />
+    {/if}
+    {#if panel === 'captions'}
+      <CaptionsPanel {revision} onupdate={absorb} onclose={() => openPanel(null)} />
     {/if}
     <div class="tlbar">
       <button class="plain" onclick={split} title="Split at playhead (S)"><Icon name="scissors" size={14} /> Split</button>
@@ -1513,18 +1548,19 @@
       <button class="plain" aria-pressed={drawing !== null} class:on={drawing !== null} onclick={() => armShape(drawing ? null : lastShape)} disabled={!doc} title="Draw an arrow, a box or a highlight on the screen (D)"><Icon name="arrow" size={14} /> Draw</button>
       <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
-      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = null))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
-      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = null))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
+      <button class="plain" onclick={() => openPanel(panel === 'silences' ? null : 'silences')} aria-expanded={panel === 'silences'} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
+      <button class="plain" onclick={() => openPanel(panel === 'markers' ? null : 'markers')} aria-expanded={panel === 'markers'} disabled={!doc || takeBusy} title="Name the markers and copy them as chapters (M adds one)">Markers…</button>
+      {#if mac}<button class="plain" onclick={() => openPanel(panel === 'captions' ? null : 'captions')} aria-expanded={panel === 'captions'} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
       <button
         class="plain"
-        onclick={() => openTake('camera')}
-        aria-expanded={takePanel === 'camera'}
+        onclick={() => openPanel(panel === 'camera' ? null : 'camera')}
+        aria-expanded={panel === 'camera'}
         disabled={!doc || takeBusy}
         title="Record yourself with the camera from the playhead while the video plays"><Icon name="camera" size={14} /> Record Camera…</button>
       <button
         class="plain"
-        onclick={() => openTake('voice')}
-        aria-expanded={takePanel === 'voice'}
+        onclick={() => openPanel(panel === 'voice' ? null : 'voice')}
+        aria-expanded={panel === 'voice'}
         disabled={!doc || takeBusy}
         title="Record a voice-over from the playhead while the video plays"><Icon name="mic" size={14} /> Record Voice…</button>
       <span class="spacer"></span>
@@ -1557,7 +1593,7 @@
           {selected}
           {range}
           {markers}
-          marks={silencePanel ? silenceMarks : []}
+          marks={panel === 'silences' ? silenceMarks : []}
           {lanes}
           selectedItem={selectedItem?.id ?? null}
           onselectitem={(kind, id) => selectItem(kind as ItemKind, id)}

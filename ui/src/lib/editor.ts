@@ -57,6 +57,7 @@ export interface Doc {
   text: TextItem[];
   redactions?: Redaction[];
   zooms?: Zoom[];
+  markers?: Marker[];
   annotations?: Annotation[];
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
@@ -84,6 +85,8 @@ export interface TimelineMarker {
   tl_ns: number;
   label?: string | null;
 }
+export interface Marker { id: string; t_rec_ns: number; label?: string | null }
+export interface Chapters { text: string; youtube: boolean }
 /** `duration_ns` is null while the take's recording still needs repair. */
 export interface KeptTake {
   at_tl_ns: number;
@@ -100,6 +103,7 @@ export interface EditorState {
   doc: Doc;
   /** The recording's markers on the current timeline, sorted by time. */
   markers?: TimelineMarker[];
+  chapters?: Chapters;
   kept_take?: KeptTake | null;
   has_clicks?: boolean;
   /** What this version can't show in the project (ADR-103). */
@@ -114,6 +118,7 @@ export interface EditorState {
 export interface DocUpdate {
   doc?: Doc;
   markers?: TimelineMarker[];
+  chapters?: Chapters;
   revision: number;
   can_undo?: boolean;
   can_redo?: boolean;
@@ -139,6 +144,8 @@ export type Track = 'screen' | 'camera';
 export type EditOp =
   | { op: 'split'; at_tl_ns: number; track?: Track | null }
   | { op: 'set_linked'; linked: boolean }
+  | { op: 'upsert_marker'; marker: Marker }
+  | { op: 'delete_markers'; ids: string[] }
   | { op: 'slide_clip'; id: string; by_tl_ns: number }
   | { op: 'set_segment_framing'; segment_id: string; framing: SegmentFraming | null }
   | { op: 'trim'; clip_id: string; edge: 'start' | 'end'; rec_ns: number }

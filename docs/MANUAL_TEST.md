@@ -1291,6 +1291,15 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | SA4 | Hide the camera with a keyframe halfway | From there the screen has the whole frame |
 | SA5 | Choose 16:9, then 9:16 again; export | The bubble in 16:9, the two halves in 9:16, and the export looks the same as the preview |
 
+## 10w. Markers and chapters (ADR-111)
+
+| # | Do | Expect |
+|---|---|---|
+| MC1 | Editor, press M at a few places and type a name each time | A flag at each; Return leaves the name field; undo takes the last change back |
+| MC2 | Cut out a part before a marker | The flag and its time in the panel move with the video |
+| MC3 | Copy Chapters, paste into a text editor | One line per named marker, the first at 0:00 |
+| MC4 | Reopen the project | The names are still there |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

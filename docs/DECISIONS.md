@@ -4875,3 +4875,19 @@ they are not a substitute for an M1 run.
   free placement of both (a layout editor, for a choice most people make once).
 - **Consequences:** older versions show the camera as a bubble, so a project that uses it says so
   (ADR-103, `screen-above-camera`).
+
+## ADR-111: Markers can be edited, and named ones make a chapter list
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Markers you can add and name".
+- **Context:** markers could only be placed while recording, without a name from the Mac, and only jumped to.
+- **Decision:**
+  - Markers are part of the edited document, with undo. They stay in `recording.markers`, by recording
+    time, so they follow cuts and older versions show them with their names.
+  - M adds one at the playhead. The Markers panel names, deletes and jumps to them.
+  - Named markers make the chapter list, one `1:23 Name` line each, for a video description. If the first
+    isn't at 0:00 the list starts with "0:00 Intro", which YouTube requires. The panel says when YouTube
+    would not show them (fewer than three, or one under ten seconds).
+- **Alternatives:** chapters inside the exported file (few players show them, and upload sites ignore
+  them); a separate list of timeline markers (two kinds of the same thing).
+- **Consequences:** a marker needs a place in the recording, so none can sit in a gap where only the
+  camera shows.

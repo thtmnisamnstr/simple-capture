@@ -14,6 +14,7 @@ pub mod journal;
 pub mod keys;
 pub mod landing;
 pub mod library;
+pub mod markers;
 pub mod pointer;
 pub mod project;
 pub mod remote_capture;

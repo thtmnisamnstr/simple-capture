@@ -353,7 +353,8 @@ impl Core {
                     "id": g.id, "start_rec_ns": g.start_rec_ns, "end_rec_ns": g.end_rec_ns,
                 })).collect::<Vec<_>>(),
                 "doc": s.history.doc(),
-                "markers": timeline_markers(&s.project, s.history.doc()),
+                "markers": timeline_markers(s.history.doc()),
+                "chapters": chapters(s.history.doc()),
                 "kept_take": kept.map(|k| json!({
                     "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
                     "voice": k.voice.is_some(),
@@ -383,7 +384,8 @@ impl Core {
         }
         let v = json!({
             "doc": s.history.doc(),
-            "markers": timeline_markers(&s.project, s.history.doc()),
+            "markers": timeline_markers(s.history.doc()),
+                "chapters": chapters(s.history.doc()),
             "revision": s.history.revision(),
             "can_undo": s.history.can_undo(),
             "can_redo": s.history.can_redo(),
@@ -821,9 +823,14 @@ impl Core {
     }
 }
 
-/// The recording's markers where they show on `doc`'s timeline: `[{id, tl_ns, label?}]`.
-fn timeline_markers(p: &ProjectV1, doc: &Doc) -> Value {
-    json!(markers_on_timeline(&doc.edl, &p.recording.markers))
+/// The markers where they show on `doc`'s timeline: `[{id, tl_ns, label?}]`.
+fn timeline_markers(doc: &Doc) -> Value {
+    json!(markers_on_timeline(&doc.edl, &doc.markers))
+}
+
+fn chapters(doc: &Doc) -> Value {
+    let shown = markers_on_timeline(&doc.edl, &doc.markers);
+    json!(sc_core::markers::chapters(&shown, doc.duration()))
 }
 
 #[cfg(test)]
@@ -859,11 +866,15 @@ mod tests {
         ]))
         .expect("markers");
         assert_eq!(
-            timeline_markers(&p, &Doc::of(&p)),
+            timeline_markers(&Doc::of(&p)),
             json!([
                 {"id": "m1", "tl_ns": 1_000_000_000_i64},
                 {"id": "m3", "tl_ns": 3_000_000_000_i64, "label": "Intro done"},
             ])
+        );
+        assert_eq!(
+            chapters(&Doc::of(&p)),
+            json!({"text": "0:00 Intro\n0:03 Intro done", "youtube": false})
         );
     }
 

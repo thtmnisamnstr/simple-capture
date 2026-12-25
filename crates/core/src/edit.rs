@@ -44,6 +44,8 @@ pub struct Doc {
     pub sounds: Vec<Sound>,
     #[serde(default)]
     pub sound_fix: SoundFix,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -60,6 +62,7 @@ impl Doc {
             annotations: p.annotations.clone(),
             sounds: p.sounds.clone(),
             sound_fix: p.sound_fix.clone(),
+            markers: p.recording.markers.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -75,6 +78,7 @@ impl Doc {
         p.annotations = self.annotations.clone();
         p.sounds = self.sounds.clone();
         p.sound_fix = self.sound_fix.clone();
+        p.recording.markers = self.markers.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
@@ -412,6 +416,12 @@ pub enum EditOp {
     DeleteAnnotations {
         ids: Vec<String>,
     },
+    UpsertMarker {
+        marker: Marker,
+    },
+    DeleteMarkers {
+        ids: Vec<String>,
+    },
     /// Swaps the zooms made from clicks for these.
     SetAutoZooms {
         items: Vec<Zoom>,
@@ -668,6 +678,10 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
         EditOp::UpsertAnnotation { item } => upsert_annotation(&mut d, item, lim)?,
         EditOp::DeleteAnnotations { ids } => d.annotations.retain(|a| !ids.contains(&a.id)),
+        EditOp::UpsertMarker { marker } => {
+            crate::markers::upsert(&mut d, marker, lim.rec_len_ns)?;
+        }
+        EditOp::DeleteMarkers { ids } => d.markers.retain(|m| !ids.contains(&m.id)),
         EditOp::DeleteZooms { ids } => d.zooms.retain(|z| !ids.contains(&z.id)),
         EditOp::SetAutoZooms { items } => crate::zoom::replace_auto(&mut d.zooms, items),
         EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked, lim)?,
