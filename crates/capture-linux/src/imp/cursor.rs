@@ -18,7 +18,9 @@ struct Seen {
     node: u32,
     picture: SizePx,
     at: Option<PointF>,
+    /// In the stream's own pixels, of which a recorded one is `scale`.
     look: Option<PointerLook>,
+    scale: f64,
 }
 
 /// The streams running now that carry a pointer, the latest last.
@@ -35,6 +37,7 @@ pub fn begin(stream: StreamTag, node: u32, picture: SizePx) {
         picture,
         at: None,
         look: None,
+        scale: 1.0,
     });
 }
 
@@ -57,6 +60,7 @@ pub fn note(
         return;
     };
     seen.picture = out;
+    seen.scale = scale(picture, out);
     if !cursor.is_valid() {
         seen.at = None;
         return;
@@ -87,11 +91,19 @@ pub fn note(
     seen.look = image.map(|i| look(i, (hot.x, hot.y)));
 }
 
+fn sides(s: SizePx) -> (f64, f64) {
+    (f64::from(s.w.max(1)), f64::from(s.h.max(1)))
+}
+
+fn scale(picture: SizePx, out: SizePx) -> f64 {
+    let ((w, h), (ow, oh)) = (sides(picture), sides(out));
+    (ow / w).min(oh / h)
+}
+
 /// Where `fit_packed` puts a point: a window that was resized is recorded at its first size.
 fn fitted(p: PointF, picture: SizePx, out: SizePx) -> PointF {
-    let size = |s: SizePx| (f64::from(s.w.max(1)), f64::from(s.h.max(1)));
-    let ((w, h), (ow, oh)) = (size(picture), size(out));
-    let k = (ow / w).min(oh / h);
+    let ((w, h), (ow, oh)) = (sides(picture), sides(out));
+    let k = scale(picture, out);
     PointF {
         x: p.x * k + (ow - w * k) / 2.0,
         y: p.y * k + (oh - h * k) / 2.0,
@@ -149,11 +161,31 @@ pub fn pointer() -> Option<Pointer> {
 pub fn look_now(last: Option<u64>) -> LookNow {
     let all = live();
     let shown = all.last().filter(|s| s.at.is_some());
-    match shown.and_then(|s| s.look.as_ref()) {
+    match shown.and_then(|s| Some(scaled(s.look.as_ref()?, s.scale))) {
         None => LookNow::Hidden,
-        Some(l) if last == Some(l.id) => LookNow::Same,
-        Some(l) => LookNow::New(l.clone()),
+        Some((id, ..)) if last == Some(id) => LookNow::Same,
+        Some((id, l, k)) => {
+            let small = |p: PointF| PointF {
+                x: p.x * k,
+                y: p.y * k,
+            };
+            LookNow::New(PointerLook {
+                id,
+                image: l.image.clone(),
+                size: small(l.size),
+                hot: small(l.hot),
+            })
+        }
     }
+}
+
+/// `l` with its own id at `scale`, in steps: each new size is another picture in the project, and
+/// a window being resized goes through many.
+fn scaled(l: &PointerLook, scale: f64) -> (u64, &PointerLook, f64) {
+    let steps = (scale * 64.0).round().max(1.0);
+    let mut h = std::hash::DefaultHasher::new();
+    (l.id, steps as u64).hash(&mut h);
+    (h.finish(), l, steps / 64.0)
 }
 
 pub fn picture_of(node: u32) -> Option<RectPt> {
@@ -194,6 +226,26 @@ mod tests {
         let wide = SizePx { w: 2000, h: 800 };
         assert_eq!(at(1000.0, 400.0, wide), (500.0, 400.0));
         assert_eq!(at(0.0, 0.0, wide), (0.0, 200.0));
+    }
+
+    #[test]
+    fn a_pointer_shrinks_with_a_picture_that_is_recorded_smaller() {
+        let (screen, out) = (SizePx { w: 3072, h: 1920 }, SizePx { w: 1920, h: 1200 });
+        assert_eq!(scale(screen, out), 0.625);
+        let image = RgbaImage {
+            size: SizePx { w: 48, h: 48 },
+            stride: 192,
+            data: vec![9; 48 * 192],
+        };
+        let l = look(image, (8, 16));
+        let at = |scale: f64| {
+            let (id, l, k) = scaled(&l, scale);
+            (id, l.size.x * k, l.hot.x * k, l.hot.y * k)
+        };
+        let (whole, small) = (at(1.0), at(0.625));
+        assert_eq!((whole.1, whole.2, whole.3), (48.0, 8.0, 16.0));
+        assert_eq!((small.1, small.2, small.3), (30.0, 5.0, 10.0));
+        assert_ne!(whole.0, small.0, "a look of its own");
     }
 
     #[test]

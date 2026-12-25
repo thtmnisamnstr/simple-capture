@@ -278,24 +278,23 @@ async fn offers_metadata(proxy: &Screencast) -> bool {
         .is_ok_and(|m| m.contains(CursorMode::Metadata))
 }
 
-/// The portal can send the pointer beside the picture. Asked once; a portal that does not answer
-/// in time can't.
+/// The portal can send the pointer beside the picture. Asked until it answers: one that is still
+/// starting may take longer than this waits.
 pub fn sends_pointer() -> bool {
     static SENDS: OnceLock<bool> = OnceLock::new();
-    *SENDS.get_or_init(|| {
-        runtime().block_on(async {
-            let asked = async {
-                ready().await;
-                match Screencast::new().await {
-                    Ok(p) => offers_metadata(&p).await,
-                    Err(_) => false,
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(2), asked)
-                .await
-                .unwrap_or(false)
-        })
-    })
+    if let Some(sends) = SENDS.get() {
+        return *sends;
+    }
+    let asked = async {
+        ready().await;
+        let proxy = Screencast::new().await.ok()?;
+        Some(offers_metadata(&proxy).await)
+    };
+    let answer = runtime()
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), asked).await })
+        .ok()
+        .flatten();
+    answer.is_some_and(|a| *SENDS.get_or_init(|| a))
 }
 
 /// Shows the dialog, or with a restore token reopens that pick without it (the portal falls
