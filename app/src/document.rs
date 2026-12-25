@@ -154,6 +154,13 @@ pub fn import_package(src: &Path, root: &Path, free: Option<u64>) -> Result<Path
     crate::import::import_folder(src, root)
 }
 
+/// `src` as a folder of the Library at `root`, when that is where it is.
+pub fn in_library(src: &Path, root: &Path) -> Option<PathBuf> {
+    let src = std::fs::canonicalize(src).ok()?;
+    let inside = src.parent()? == std::fs::canonicalize(root).ok()?;
+    inside.then(|| Some(root.join(src.file_name()?)))?
+}
+
 /// `RunEvent::Opened`: the files macOS asked the app to open.
 pub fn opened(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
     use tauri::Manager;
@@ -226,11 +233,21 @@ impl Core {
         }
     }
 
-    /// Lands each opened package in the Library, reports each with `library-opened`
-    /// (`{dir}` or `{path, error}`), and shows the Library: the person opened a document.
-    pub fn open_packages(&self, paths: &[PathBuf]) {
+    /// Opens a recording that is in the Library in the editor. Any other lands in the Library,
+    /// which is shown and told of each with `library-opened` (`{dir}` or `{path, error}`).
+    pub fn open_packages(self: &Arc<Self>, paths: &[PathBuf]) {
         let root = self.projects_dir();
+        let mut show = false;
         for src in paths {
+            if let Some(dir) = in_library(src, &root) {
+                if let Err(e) = self.editor_open(&dir) {
+                    tracing::warn!(path = %src.display(), "open a project package: {e}");
+                    self.emit("library-opened", json!({ "path": src, "error": e }));
+                    show = true;
+                }
+                continue;
+            }
+            show = true;
             let free = self.platform.free_disk_bytes(&root).ok();
             match import_package(src, &root, free) {
                 Ok(dir) => {
@@ -243,7 +260,7 @@ impl Core {
                 }
             }
         }
-        if let Err(e) = self.show_window("library", true) {
+        if show && let Err(e) = self.show_window("library", true) {
             tracing::warn!("show the Library: {e}");
         }
     }
@@ -344,6 +361,29 @@ mod tests {
                 .expect_err("no room")
                 .contains("free space")
         );
+    }
+
+    #[test]
+    fn a_recording_in_the_library_is_known_by_its_folder() {
+        let library = tmp("in-library");
+        let dir = library.0.join("One.sc");
+        package(&dir, "0f6a2c1e-5b7d-4e3f-9a8b-1c2d3e4f5a6b");
+        let there = Some(dir.clone());
+        assert_eq!(in_library(&dir, &library.0), there);
+        #[cfg(unix)]
+        {
+            let link = tmp("in-library-link").0.with_extension("link");
+            std::os::unix::fs::symlink(&library.0, &link).expect("link");
+            assert_eq!(in_library(&link.join("One.sc"), &library.0), there);
+            let _ = std::fs::remove_file(&link);
+        }
+        package(
+            &dir.join("inside.sc"),
+            "1f6a2c1e-5b7d-4e3f-9a8b-1c2d3e4f5a6b",
+        );
+        assert_eq!(in_library(&dir.join("inside.sc"), &library.0), None);
+        assert_eq!(in_library(&tmp("elsewhere").0, &library.0), None);
+        assert_eq!(in_library(&library.0.join("gone.sc"), &library.0), None);
     }
 
     #[test]
