@@ -1,6 +1,8 @@
 //! What the pointer looks like now.
 
 use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use sc_geometry::{PointF, SizePx};
 use sc_platform::{Error, LookNow, PointerLook, Result};
@@ -15,6 +17,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const MAX: i32 = 512;
+/// A cursor is drawn again after this long: a new pointer scheme keeps the handles.
+const TRUSTED: Duration = Duration::from_secs(1);
+
+struct Drawn {
+    cursor: usize,
+    scale: f64,
+    id: u64,
+    at: Instant,
+}
+
+static LAST: Mutex<Option<Drawn>> = Mutex::new(None);
 
 pub fn look(last: Option<u64>, scale: f64) -> Result<LookNow> {
     let mut info = CURSORINFO {
@@ -26,12 +39,26 @@ pub fn look(last: Option<u64>, scale: f64) -> Result<LookNow> {
     if info.flags.0 & CURSOR_SHOWING.0 == 0 || info.hCursor.is_invalid() {
         return Ok(LookNow::Hidden);
     }
+    let cursor = info.hCursor.0 as usize;
+    let mut drawn_last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = drawn_last.as_ref().is_some_and(|d| {
+        (d.cursor, d.scale, Some(d.id)) == (cursor, scale, last) && d.at.elapsed() < TRUSTED
+    });
+    if same {
+        return Ok(LookNow::Same);
+    }
     let (size, hot) = shape(info.hCursor)?;
     let black = drawn(info.hCursor, size, 0)?;
     let white = drawn(info.hCursor, size, 0xff)?;
     let mut h = std::hash::DefaultHasher::new();
     (&black, &white, hot, scale.to_bits()).hash(&mut h);
     let id = h.finish();
+    *drawn_last = Some(Drawn {
+        cursor,
+        scale,
+        id,
+        at: Instant::now(),
+    });
     if last == Some(id) {
         return Ok(LookNow::Same);
     }
