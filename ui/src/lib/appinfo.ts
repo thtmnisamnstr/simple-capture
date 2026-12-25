@@ -196,6 +196,15 @@ export function clickSelect(
 // The device link (docs/IOS_PLAN.md D6.3, ADR-074, ADR-075, ADR-076): copy projects and exported
 // videos both ways between this Mac and every paired iPhone, iPad and Mac.
 
+export type OtherCopy = 'same' | 'newer' | 'older' | 'both';
+
+export function otherCopyText(other: OtherCopy | null | undefined): string | null {
+  if (other === 'newer') return 'Changed later than the copy in your Library';
+  if (other === 'older') return 'Older than the copy in your Library';
+  if (other === 'both') return 'This and the copy in your Library were each changed';
+  return null;
+}
+
 export interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string; pair_key?: boolean }
 export interface LinkProject {
   id: string;
@@ -209,6 +218,7 @@ export interface LinkProject {
   poster: { bytes: number; sha256: string } | null;
   /** 'same': this copy is in the Library; 'other': another copy is (Copy again); null: not here. */
   on_mac: 'same' | 'other' | null;
+  other?: OtherCopy | null;
 }
 export interface LinkExport { id: string; name: string; bytes: number; created_at: string; kind: 'video' | 'gif' | string }
 export interface LinkListing<T> { device: string; items: T[]; error: { code: string; message: string } | null }
@@ -385,6 +395,7 @@ export interface CloudItem {
   here_bytes: number;
   sent_bytes: number;
   in_library: boolean;
+  other?: OtherCopy | null;
   problem?: string;
   usable: boolean;
 }

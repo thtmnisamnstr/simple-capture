@@ -283,6 +283,9 @@ pub fn land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>
         IMPORTED_FROM.into(),
         json!({ "device_id": from.device_id, "project_id": key, "rev": from.rev }),
     );
+    if let Some(e) = crate::edited::read(staged) {
+        p.extra[IMPORTED_FROM][crate::edited::COPIED_AT] = json!(e.at);
+    }
     match std::fs::remove_file(staged.join(MANIFEST)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -398,7 +401,9 @@ fn original(staged: &Path, root: &Path, p: &ProjectV1, base: &str) -> Option<Ori
     }
     for found in originals {
         let before = stamp(&found.dir).ok()?;
-        if serde_json::from_slice::<ProjectV1>(&before.1).ok()? != found.project {
+        let mut read = serde_json::from_slice::<ProjectV1>(&before.1).ok()?;
+        read.extra.remove(crate::edited::KEY);
+        if read != found.project {
             return None;
         }
         let same = same_content(staged, p, &found.dir, &found.project);
@@ -600,9 +605,9 @@ pub fn separate_ids(root: &Path, in_use: impl Fn(&Path) -> bool) -> usize {
 }
 
 /// After [`land_back`] replaced the original, the copy in `dir` is based on the original's new
-/// `rev`, so it can be sent back again. Does nothing to a project that was not copied from
-/// `project_id`.
-pub fn based_on(p: &mut ProjectV1, project_id: &str, rev: &str) -> bool {
+/// `rev`, so it can be sent back again. `edited_at` is when the version that was sent was last
+/// changed ([`crate::edited`]). Does nothing to a project that was not copied from `project_id`.
+pub fn based_on(p: &mut ProjectV1, project_id: &str, rev: &str, edited_at: Option<i64>) -> bool {
     let Some(from) = p
         .extra
         .get_mut(IMPORTED_FROM)
@@ -612,6 +617,10 @@ pub fn based_on(p: &mut ProjectV1, project_id: &str, rev: &str) -> bool {
         return false;
     };
     from.insert("rev".into(), json!(rev));
+    match edited_at {
+        Some(at) => from.insert(crate::edited::COPIED_AT.into(), json!(at)),
+        None => from.remove(crate::edited::COPIED_AT),
+    };
     true
 }
 

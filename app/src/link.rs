@@ -2641,9 +2641,15 @@ mod mac {
             let mut items = v[ev].as_array().cloned().unwrap_or_default();
             if ev == "projects" {
                 let copies = import::library_copies(&self.cfg.library);
+                let edits = sc_core::edited::Copies::of(&self.cfg.library);
                 for i in &mut items {
                     let id = i["id"].as_str().unwrap_or("");
-                    i["on_mac"] = json!(import::on_mac(&copies, id, i["rev"].as_str()));
+                    let on_mac = import::on_mac(&copies, id, i["rev"].as_str());
+                    let other = serde_json::from_value(i["edited"].clone())
+                        .ok()
+                        .and_then(|e| edits.compare(id, e));
+                    i["on_mac"] = json!(on_mac);
+                    i["other"] = json!(other);
                 }
             }
             let answer = json!({ "device": device, "items": items, "error": v.get("error") });

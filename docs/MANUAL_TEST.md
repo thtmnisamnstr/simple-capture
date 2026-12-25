@@ -1319,6 +1319,18 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | FT4 | Close the panel while it looks | It stops at once, and can be started again |
 | FT5 | The same on Windows | As above, or no button when Windows has no text recognition for your languages |
 
+## 10z. Which copy is newer (ADR-114)
+
+Needs a paired iPhone or iPad with the same version.
+
+| # | Do | Expect |
+|---|---|---|
+| NC1 | Copy a project from the phone, change it on the phone, open Your Devices on the Mac | "Changed later than the copy in your Library" under it |
+| NC2 | Change the Mac's copy too, and look again | "This and the copy in your Library were each changed" |
+| NC3 | With the project open in the phone's editor, continue it from the Mac's Dock | The Mac's copy opens; the status line says the phone's was changed later, with Copy It Here |
+| NC4 | Copy It Here | The phone's version is added and opens; the first copy is still in the Library |
+| NC5 | The same with a phone on 0.1 | No word about newer or older, and copying works as before |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

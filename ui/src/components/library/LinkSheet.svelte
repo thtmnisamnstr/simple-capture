@@ -36,6 +36,7 @@
     type LinkResult,
     type LinkServedProgress,
     type LinkState,
+    otherCopyText,
   } from '../../lib/appinfo.ts';
   import { onEvent } from '../../lib/events.ts';
   import { formatBytes, formatElapsed, revealLabel } from '../../lib/format.ts';
@@ -351,6 +352,7 @@
                 </div>
                 <span class="name" title={p.title}>{p.title}</span>
                 <span class="caption tnum">{whenLabel(p.created_at)} · {formatBytes(p.bytes)}</span>
+                {#if otherCopyText(p.other)}<span class="caption">{otherCopyText(p.other)}</span>{/if}
                 {#if p.state !== 'ready'}
                   <span class="caption muted">{p.state === 'recording' ? 'Still recording' : `Busy on the ${kind}`}</span>
                 {:else if p.on_mac !== 'same'}

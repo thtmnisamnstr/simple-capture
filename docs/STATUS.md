@@ -110,6 +110,10 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 - [x] Finding text to hide (ADR-113). Tests: `sensitive/tests.rs`, `decode/tests/sensitive.rs` with a
   stand-in reader, and `av-apple/tests/text.rs` with Apple's real recognition on a drawn page. The panel
   looked at in a headless browser. The Windows reader is only compiled. In the app: MANUAL_TEST FT1 to FT5.
+- [x] Which copy is newer (ADR-114). Tests: `edited/tests.rs`, `the_list_says_which_copy_was_changed_later`,
+  `the_time_of_the_last_change_travels_and_a_newer_copy_is_offered`, and old-peer listings both ways in
+  `MessageTests`. The iCloud sheet and the editor's line looked at in a headless browser. Not run between
+  two real devices: MANUAL_TEST NC1 to NC5.
 
 ## iPhone and iPad companion
 

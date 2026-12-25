@@ -89,6 +89,11 @@
   let doc = $state<Doc | null>(null);
   let markers = $state<TimelineMarker[]>([]);
   let chapters = $state<Chapters>({ text: '', youtube: false });
+  async function answerOffer(take: boolean) {
+    await (take ? editor.takeOffer() : editor.dropOffer()).catch((e) => (error = String(e)));
+    if (st) st.offer = null;
+  }
+
   let looked = $state<Suggestion | null>(null);
   let newMarker = $state<string | null>(null);
   let revision = $state(0);
@@ -1676,6 +1681,13 @@
     {/if}
     {#if st?.newer}
       <div class="status" role="status"><Icon name="warning" size={13} /><span>{st.newer}</span></div>
+    {/if}
+    {#if st?.offer}
+      <div class="status" role="status">
+        <span>{st.offer}</span>
+        <button class="link" title="Adds the other copy to your Library and opens it. This one stays." onclick={() => void answerOffer(true)}>Copy It Here</button>
+        <button class="link" onclick={() => void answerOffer(false)}>Dismiss</button>
+      </div>
     {/if}
     {#if captureBanner}
       <div class="status" role="status">

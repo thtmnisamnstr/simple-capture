@@ -267,21 +267,11 @@ pub unsafe fn user_activity_start(
     unsafe {
         let msg_ptr = objc_msgSend as *const ();
         let send_id: unsafe extern "C" fn(Id, Sel, Id) -> Id = std::mem::transmute(msg_ptr);
-        let send_2: unsafe extern "C" fn(Id, Sel, Id, Id) = std::mem::transmute(msg_ptr);
         let send_bool: unsafe extern "C" fn(Id, Sel, bool) = std::mem::transmute(msg_ptr);
         let kind = ns_string(kind);
-        let dict = send0(
-            objc_getClass(c"NSMutableDictionary".as_ptr()),
-            c"dictionary",
-        );
+        let dict = string_dictionary(info);
         if kind.is_null() || dict.is_null() {
             return 0;
-        }
-        for (k, v) in info {
-            let (k, v) = (ns_string(k), ns_string(v));
-            if !k.is_null() && !v.is_null() {
-                send_2(dict, sel(c"setObject:forKey:"), v, k);
-            }
         }
         let class = objc_getClass(c"NSUserActivity".as_ptr());
         let activity = send_id(send0(class, c"alloc"), sel(c"initWithActivityType:"), kind);
@@ -301,6 +291,42 @@ pub unsafe fn user_activity_start(
         }
         send0(activity, c"becomeCurrent");
         activity as usize
+    }
+}
+
+unsafe fn string_dictionary(info: &[(&str, String)]) -> Id {
+    unsafe {
+        let send_2: unsafe extern "C" fn(Id, Sel, Id, Id) =
+            std::mem::transmute(objc_msgSend as *const ());
+        let dict = send0(
+            objc_getClass(c"NSMutableDictionary".as_ptr()),
+            c"dictionary",
+        );
+        if dict.is_null() {
+            return dict;
+        }
+        for (k, v) in info {
+            let (k, v) = (ns_string(k), ns_string(v));
+            if !k.is_null() && !v.is_null() {
+                send_2(dict, sel(c"setObject:forKey:"), v, k);
+            }
+        }
+        dict
+    }
+}
+
+/// # Safety
+/// Main thread only; `activity` came from [`user_activity_start`] and was not stopped.
+pub unsafe fn user_activity_update(activity: usize, info: &[(&str, String)]) {
+    unsafe {
+        let msg_ptr = objc_msgSend as *const ();
+        let send_id: unsafe extern "C" fn(Id, Sel, Id) = std::mem::transmute(msg_ptr);
+        let send_bool: unsafe extern "C" fn(Id, Sel, bool) = std::mem::transmute(msg_ptr);
+        let dict = string_dictionary(info);
+        if activity != 0 && !dict.is_null() {
+            send_id(activity as Id, sel(c"setUserInfo:"), dict);
+            send_bool(activity as Id, sel(c"setNeedsSave:"), true);
+        }
     }
 }
 

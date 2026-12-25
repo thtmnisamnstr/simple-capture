@@ -107,6 +107,7 @@ export interface EditorState {
   kept_take?: KeptTake | null;
   has_clicks?: boolean;
   finds_text?: boolean;
+  offer?: string | null;
   /** What this version can't show in the project (ADR-103). */
   newer?: string | null;
   revision: number;
@@ -493,6 +494,8 @@ export const editor = {
   fonts: () => call<{ bundled: import('./text.ts').FontInfo[]; system: string[] }>('fonts'),
   pickColor: () => call<[number, number, number, number] | null>('pick_color'),
   sensitiveFind: () => call<Suggestion[] | null>('sensitive_find'),
+  takeOffer: () => call<void>('take_offer'),
+  dropOffer: () => call<void>('drop_offer'),
   sensitiveStop: () => call<void>('sensitive_stop'),
   exportOptions: () => call<unknown>('export_options'),
   exportEstimate: (settings: unknown, range: [number, number] | null) => call<unknown>('export_estimate', { settings, range }),

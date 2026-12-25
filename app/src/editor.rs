@@ -76,6 +76,7 @@ pub struct EditorHost {
     pub view: Mutex<Option<usize>>,
     pub frames: AtomicU64,
     pub take: Mutex<Option<crate::editor_take::TakeRec>>,
+    pub offer: Mutex<Option<crate::handoff::Offer>>,
     next_id: AtomicU64,
     scan: Mutex<()>,
 }
@@ -251,6 +252,14 @@ impl Core {
             a if a.starts_with("captions_") => self.editor_captions(a, args),
             "sensitive_find" => self.sensitive_find(),
             "sensitive_stop" => self.sensitive_stop(),
+            "take_offer" => {
+                self.handoff_take_offer();
+                Ok(json!(null))
+            }
+            "drop_offer" => {
+                *lock(&self.editor.offer) = None;
+                Ok(json!(null))
+            }
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -364,6 +373,7 @@ impl Core {
                 "finds_text": self.platform.text_reader().is_some(),
                 "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
                 "newer": sc_core::uses::newer_notice(&s.project),
+                "offer": lock(&self.editor.offer).as_ref().filter(|o| o.dir == s.dir).map(|o| o.text()),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -604,6 +614,7 @@ impl Core {
             tracing::warn!(dir = %dir.display(), "autosave: {e}");
             return;
         }
+        self.handoff_saved(&dir);
         let mut guard = lock(&self.editor.session);
         if let Some(s) = guard.as_mut().filter(|s| s.dir == dir) {
             s.saved_rev = rev;

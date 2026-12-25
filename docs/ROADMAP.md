@@ -52,8 +52,6 @@ Make a video from more than one thing:
 
 Stay safe:
 
-- **Know which copy is newer.** When the same project is on two devices, say which copy is older,
-  and offer both if each was edited.
 - **Duplicate a project, and go back to an earlier version** of it.
 
 ### Later

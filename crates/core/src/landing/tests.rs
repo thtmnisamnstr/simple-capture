@@ -83,6 +83,7 @@ fn land_renames_the_staged_folder_into_the_library() {
     let root = Scratch::new();
     let part = staged(&root.0, "p1", b"frames");
     std::fs::write(part.join(MANIFEST), b"{}").expect("manifest");
+    let edited = crate::edited::read(&part).expect("time").at;
     #[cfg(unix)]
     let ino = {
         use std::os::unix::fs::MetadataExt;
@@ -122,7 +123,9 @@ fn land_renames_the_staged_folder_into_the_library() {
     assert_eq!(p.id, "p1");
     assert_eq!(
         p.extra.get(IMPORTED_FROM),
-        Some(&json!({ "device_id": "phone-1", "project_id": "p1", "rev": "r1" }))
+        Some(&json!({
+            "device_id": "phone-1", "project_id": "p1", "rev": "r1", "edited_at": edited,
+        }))
     );
     assert_eq!(listed(&root.0), [dir], "only the landed project is listed");
 }
@@ -405,8 +408,8 @@ fn a_copy_can_be_sent_back_again_once_it_knows_the_new_rev() {
     assert_eq!(listed(&mac.0), vec![dir.clone()]);
 
     let mut c = ProjectV1::load(&copy).expect("load");
-    assert!(!based_on(&mut c, "someone-else", &new_rev));
-    assert!(based_on(&mut c, "p1", &new_rev));
+    assert!(!based_on(&mut c, "someone-else", &new_rev, None));
+    assert!(based_on(&mut c, "p1", &new_rev, Some(5)));
     c.save(&copy).expect("save");
     let again = copied(&copy, &mac.0, "same");
     assert!(matches!(

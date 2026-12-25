@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::edited::{Copies, Edit, Other};
 use crate::landing::{INCOMING, Landed, Origin, land, project_files, rev_of};
 use crate::project::{Extra, ProjectState, ProjectV1};
 
@@ -108,6 +109,8 @@ pub struct Item {
     pub device_name: String,
     /// Unix seconds.
     pub copied_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<Edit>,
     pub files: Vec<ItemFile>,
     #[serde(flatten)]
     pub extra: Extra,
@@ -168,6 +171,9 @@ pub struct Entry {
     pub sent_bytes: u64,
     /// The Library has this copy, or the project it was made from.
     pub in_library: bool,
+    /// This copy next to the Library's, where that can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<Other>,
     /// Why it can't be added, or can't be uploaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -262,10 +268,10 @@ fn in_library(root: &Path) -> Vec<(String, Option<String>, Option<String>)> {
 /// Every copy whose list has arrived, newest first.
 pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<Entry>, String> {
     let dirs = copies(&outbox(drive)?);
-    let have = if dirs.is_empty() {
-        Vec::new()
+    let (have, edits) = if dirs.is_empty() {
+        (Vec::new(), None)
     } else {
-        in_library(library)
+        (in_library(library), Some(Copies::of(library)))
     };
     let mut out = Vec::new();
     for dir in dirs {
@@ -288,6 +294,7 @@ pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<En
                     here_bytes: 0,
                     sent_bytes: 0,
                     in_library: false,
+                    other: None,
                     problem: Some(problem),
                     usable: false,
                 });
@@ -321,6 +328,9 @@ pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<En
             here_bytes,
             sent_bytes,
             in_library,
+            other: item
+                .edited
+                .and_then(|e| edits.as_ref()?.compare(&item.project_id, e)),
             usable: bad.is_none(),
             problem: bad.or(problem),
         });
@@ -435,6 +445,7 @@ pub fn put(
         device_id: device.id.clone(),
         device_name: device.name.clone(),
         copied_at: now,
+        edited: crate::edited::read(&staged),
         files: listed,
         extra: Extra::new(),
     };

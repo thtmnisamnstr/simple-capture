@@ -135,7 +135,10 @@ fn a_copy_crosses_whole_and_is_known_on_both_sides() {
     let p = ProjectV1::load(&landed.dir).expect("load");
     assert_eq!(
         p.extra.get(crate::landing::IMPORTED_FROM),
-        Some(&json!({ "device_id": "phone-1", "project_id": "p1", "rev": rev }))
+        Some(&json!({
+            "device_id": "phone-1", "project_id": "p1", "rev": rev,
+            "edited_at": crate::edited::read(&dir).expect("time").at,
+        }))
     );
     assert!(empty(&t.at("mac").join(INCOMING)));
 
@@ -150,6 +153,33 @@ fn a_copy_crosses_whole_and_is_known_on_both_sides() {
     let again = add(&t.drive(), &name, &t.at("mac")).expect("take");
     assert!(again.already);
     assert_eq!(again.dir, landed.dir);
+}
+
+#[test]
+fn the_list_says_which_copy_was_changed_later() {
+    let t = Tmp::new();
+    let dir = project(&t.at("phone"), "p1", b"frames");
+    let first = send(&t, &dir, &phone(), NOW).expect("put");
+    let seen = |t: &Tmp| {
+        let l = list(&t.drive(), &mac(), &t.at("mac")).expect("list");
+        (l[0].name.clone(), l[0].other)
+    };
+    assert_eq!(seen(&t), (first.clone(), None), "nothing here to compare");
+    let landed = add(&t.drive(), &first, &t.at("mac")).expect("take").dir;
+    let retitle = |dir: &Path, title: &str| {
+        let mut p = ProjectV1::load(dir).expect("load");
+        p.title = title.into();
+        p.save(dir).expect("save");
+    };
+    retitle(&dir, "Run");
+    let second = send(&t, &dir, &phone(), NOW + 1).expect("put");
+    assert_eq!(seen(&t), (second.clone(), Some(Other::Newer)));
+    retitle(&landed, "Hike");
+    assert_eq!(seen(&t), (second.clone(), Some(Other::Both)));
+    edit_item(&t, &second, |v| {
+        v.as_object_mut().expect("object").remove("edited");
+    });
+    assert_eq!(seen(&t), (second, None), "from a version that doesn't say");
 }
 
 #[test]

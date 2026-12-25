@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use sc_core::edited::{Edit, Other};
 use sc_core::project::ProjectV1;
 
 #[cfg(not(target_os = "macos"))]
@@ -18,6 +19,9 @@ pub const KEY_FOLDER: &str = "folder";
 pub const KEY_TITLE: &str = "title";
 pub const KEY_DEVICE_ID: &str = "device_id";
 pub const KEY_DEVICE_NAME: &str = "device_name";
+/// ADR-114: [`Edit`] as decimal text; versions before 0.2 neither send nor read them.
+pub const KEY_EDITED_AT: &str = "edited_at";
+pub const KEY_EDITED_BASE: &str = "edited_base";
 
 const TEXT_MAX: usize = 512;
 
@@ -28,6 +32,7 @@ pub struct Activity {
     pub title: String,
     pub device_id: String,
     pub device_name: String,
+    pub edited: Option<Edit>,
 }
 
 fn plain_id(s: &str) -> bool {
@@ -91,6 +96,7 @@ impl Activity {
             title,
             device_id: device_id.to_owned(),
             device_name: readable_text(device_name),
+            edited: sc_core::edited::read(dir),
         })
     }
 
@@ -104,6 +110,10 @@ impl Activity {
             (KEY_DEVICE_ID, self.device_id.clone()),
             (KEY_DEVICE_NAME, self.device_name.clone()),
         ]);
+        if let Some(e) = self.edited {
+            v.push((KEY_EDITED_AT, e.at.to_string()));
+            v.extend(e.base.map(|b| (KEY_EDITED_BASE, b.to_string())));
+        }
         v
     }
 
@@ -133,13 +143,37 @@ impl Activity {
             .map(readable_text)
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "the other device".to_owned());
+        let number = |k| get(k).and_then(|v| v.parse::<i64>().ok());
         Ok(Activity {
+            edited: number(KEY_EDITED_AT).map(|at| Edit {
+                at,
+                base: number(KEY_EDITED_BASE),
+            }),
             project_id: project_id.to_owned(),
             folder,
             title,
             device_id: device_id.to_owned(),
             device_name,
         })
+    }
+}
+
+/// The other device's copy of the project open in the editor, when it has changes this one lacks.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub dir: PathBuf,
+    pub act: Activity,
+    pub other: Other,
+}
+
+impl Offer {
+    pub fn text(&self) -> String {
+        let name = &self.act.device_name;
+        if self.other == Other::Both {
+            format!("This project was changed here and on {name}.")
+        } else {
+            format!("This project was changed later on {name}.")
+        }
     }
 }
 
@@ -168,9 +202,9 @@ pub fn pull_error(code: &str, message: String) -> PullError {
     }
 }
 
-type Preference = (u8, bool, std::cmp::Reverse<String>);
+type Preference = (bool, u8, bool, std::cmp::Reverse<String>);
 
-/// The project with this `project_id`, else a copy made from it (`imported_from.project_id`);
+/// The copy with the same last change; else the project with this `project_id`, else a copy made from it (`imported_from.project_id`);
 /// among equals the folder with the advertised name, else the newest folder name.
 pub fn find_local(library: &Path, act: &Activity) -> Option<PathBuf> {
     let rd = std::fs::read_dir(library).ok()?;
@@ -198,7 +232,10 @@ pub fn find_local(library: &Path, act: &Activity) -> Option<PathBuf> {
             continue;
         };
         let named = act.folder.as_deref() == Some(name.as_str());
-        let key = (rank, !named, std::cmp::Reverse(name));
+        let same = act.edited.is_some_and(|there| {
+            sc_core::edited::read(&dir).is_some_and(|here| here.at == there.at)
+        });
+        let key = (!same, rank, !named, std::cmp::Reverse(name));
         if best.as_ref().is_none_or(|(k, _)| key < *k) {
             best = Some((key, dir));
         }
@@ -213,6 +250,8 @@ pub trait Continuation {
     /// the landed folder.
     fn pull(&self, act: &Activity) -> Result<PathBuf, PullError>;
     fn open(&self, dir: &Path) -> Result<(), String>;
+    /// Says in the editor of `dir`, about to open, that the sender's copy has changes it lacks.
+    fn offer(&self, dir: &Path, act: &Activity, other: Option<Other>);
     fn tell(&self, message: &str);
 }
 
@@ -224,23 +263,37 @@ pub enum Outcome {
     Failed(String),
 }
 
-pub fn continue_activity(act: &Activity, env: &dyn Continuation) -> Outcome {
-    let open = |dir: PathBuf, copied: bool| match env.open(&dir) {
+fn open(env: &dyn Continuation, dir: PathBuf, copied: bool) -> Outcome {
+    match env.open(&dir) {
         Ok(()) if copied => Outcome::Copied(dir),
         Ok(()) => Outcome::Opened(dir),
         Err(e) => {
             env.tell(&e);
             Outcome::Failed(e)
         }
-    };
-    if let Some(dir) = env.local(act) {
-        return open(dir, false);
     }
+}
+
+pub fn continue_activity(act: &Activity, env: &dyn Continuation) -> Outcome {
+    let Some(dir) = env.local(act) else {
+        return fetch(act, env);
+    };
+    let other = act
+        .edited
+        .zip(sc_core::edited::read(&dir))
+        .map(|(there, here)| sc_core::edited::compare(here, there))
+        .filter(|o| matches!(o, Other::Newer | Other::Both));
+    env.offer(&dir, act, other);
+    open(env, dir, false)
+}
+
+/// Copies the project from the sender and opens the copy.
+fn fetch(act: &Activity, env: &dyn Continuation) -> Outcome {
     match env.paired(&act.device_id) {
         Ok(true) => match env.pull(act) {
-            Ok(dir) => open(dir, true),
+            Ok(dir) => open(env, dir, true),
             Err(PullError::Failed(e)) if e == crate::import::ALREADY_HERE => match env.local(act) {
-                Some(dir) => open(dir, false),
+                Some(dir) => open(env, dir, false),
                 None => Outcome::Failed(e),
             },
             Err(PullError::Unreachable) => {
@@ -286,7 +339,7 @@ mod mac {
     use serde_json::json;
     use tauri::Manager;
 
-    use super::{Activity, Continuation, PullError};
+    use super::{Activity, Continuation, Offer, Other, PullError};
     use crate::core::{Core, lock};
 
     const PAIRED_WAIT: Duration = Duration::from_secs(10);
@@ -296,6 +349,7 @@ mod mac {
     // thread drops any change whose generation is no longer the latest.
     static GENERATION: AtomicU64 = AtomicU64::new(0);
     static CURRENT: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+    static ADVERTISED: Mutex<Option<(PathBuf, Activity)>> = Mutex::new(None);
     static IDENTITY: Mutex<Option<(String, String)>> = Mutex::new(None);
 
     pub fn install(app: &tauri::AppHandle) {
@@ -352,6 +406,14 @@ mod mac {
                 .map_err(|(code, message)| super::pull_error(&code, message))
         }
 
+        fn offer(&self, dir: &Path, act: &Activity, other: Option<Other>) {
+            *lock(&self.0.editor.offer) = other.map(|other| Offer {
+                dir: dir.to_path_buf(),
+                act: act.clone(),
+                other,
+            });
+        }
+
         fn open(&self, dir: &Path) -> Result<(), String> {
             self.0.editor_open(dir).map(|_| ())
         }
@@ -400,13 +462,51 @@ mod mac {
                     return;
                 };
                 if let Some(act) = Activity::for_project(&dir, &project, &id, &name) {
+                    *lock(&ADVERTISED) = Some((dir, act.clone()));
                     core.handoff_set(generation, Some(act));
                 }
             });
         }
 
+        /// Tells the other devices when the open project was changed, after a save.
+        pub fn handoff_saved(&self, dir: &Path) {
+            let info = {
+                let mut advertised = lock(&ADVERTISED);
+                let Some((_, act)) = advertised.as_mut().filter(|(d, _)| d == dir) else {
+                    return;
+                };
+                let edited = sc_core::edited::read(dir);
+                if act.edited == edited {
+                    return;
+                }
+                act.edited = edited;
+                act.user_info()
+            };
+            let run = self.app.run_on_main_thread(move || {
+                if let Some((activity, _)) = *lock(&CURRENT) {
+                    unsafe { crate::objc::user_activity_update(activity, &info) };
+                }
+            });
+            if let Err(e) = run {
+                tracing::warn!("handoff: {e}");
+            }
+        }
+
+        /// Copies the other device's version next to the one that is open, and opens it.
+        pub fn handoff_take_offer(self: &Arc<Self>) {
+            let Some(offer) = lock(&self.editor.offer).take() else {
+                return;
+            };
+            let core = self.clone();
+            std::thread::spawn(move || {
+                let outcome = super::fetch(&offer.act, &Here(core));
+                tracing::info!(?outcome, "handoff: the other copy");
+            });
+        }
+
         pub fn handoff_stop(&self) {
             let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+            *lock(&ADVERTISED) = None;
             self.handoff_set(generation, None);
         }
 
@@ -459,6 +559,10 @@ impl Core {
         _project: &sc_core::project::ProjectV1,
     ) {
     }
+
+    pub fn handoff_saved(&self, _dir: &Path) {}
+
+    pub fn handoff_take_offer(self: &std::sync::Arc<Self>) {}
 
     pub fn handoff_stop(&self) {}
 }
@@ -688,6 +792,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_time_of_the_last_change_travels_and_a_newer_copy_is_offered() {
+        let lib = tmp();
+        let p = project("phone-take-1", "Bike ride", None);
+        let dir = save(&lib.0, "2026-12-01 08.30.00 Bike ride.sc", &p);
+        let mut act = Activity::for_project(&dir, &p, PHONE, "My iPhone").expect("activity");
+        let here = act.edited.expect("a saved project has a time");
+        act.edited = Some(Edit {
+            at: here.at + 5,
+            base: Some(here.at),
+        });
+        let sent: Vec<(String, String)> = act
+            .user_info()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        assert_eq!(Activity::from_user_info(&sent).expect("parses"), act);
+
+        let open = |act: &Activity| {
+            let env = Fake::new(dir.to_str(), Ok(true), Err("unused"));
+            let outcome = continue_activity(act, &env);
+            assert_eq!(outcome, Outcome::Opened(dir.clone()));
+            env.log()
+        };
+        let opened = format!("open {}", dir.display());
+        assert_eq!(open(&act), ["local", "offer Newer", opened.as_str()]);
+        act.edited = Some(here);
+        assert_eq!(open(&act), ["local", opened.as_str()], "the same");
+        act.edited = None;
+        assert_eq!(
+            open(&act),
+            ["local", opened.as_str()],
+            "an older version doesn't say"
+        );
+    }
+
     struct Fake {
         local: RefCell<Vec<Option<PathBuf>>>,
         paired: Result<bool, String>,
@@ -713,6 +853,12 @@ mod tests {
     }
 
     impl Continuation for Fake {
+        fn offer(&self, _dir: &Path, _act: &Activity, other: Option<Other>) {
+            if let Some(o) = other {
+                self.log.borrow_mut().push(format!("offer {o:?}"));
+            }
+        }
+
         fn local(&self, _act: &Activity) -> Option<PathBuf> {
             self.log.borrow_mut().push("local".into());
             let mut l = self.local.borrow_mut();

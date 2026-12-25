@@ -4926,3 +4926,25 @@ they are not a substitute for an M1 run.
   trusted); names and phone numbers (too many wrong hits to review).
 - **Consequences:** text that shows for less than half a second, or while it scrolls, can be missed. The
   first search on a Mac takes up to a minute while macOS prepares its text recognition.
+
+## ADR-114: Which copy is newer
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Know which copy is newer".
+- **Context:** the same project can be on a phone and a Mac. Handoff opened the copy that was here even
+  when the other device's had later work, and neither iCloud nor Your Devices said which copy was which.
+- **Decision:**
+  - `project.json` gets `edited: {at, of}`: when the project was last changed, and a digest of what was
+    saved. Saving it unchanged, giving it another id, copying it or exporting it is no change.
+  - A version that doesn't know the field keeps the old time while it edits. The digest no longer fits
+    then, and the time counts as unknown.
+  - `imported_from.edited_at` is the time of the copy that arrived. With it, two copies that were each
+    changed are told apart from one that is only behind.
+  - One rule, `sc_core::edited::compare`, answers same, newer, older or both for iCloud (`item.json`
+    `edited`), the device link (`list_ok` projects `edited`) and Handoff (`edited_at`, `edited_base`).
+  - Handoff opens the copy that is here, and the editor's status line offers the other one. Taking it adds a
+    project; nothing is replaced.
+- **Alternatives:** the file's own time (a copy gets a new one); comparing `rev` (it says different, not
+  which is later, and needs every byte read); merging (two edits of one timeline have no right answer).
+- **Consequences:** every field is optional. A device on an older version sends none and is shown nothing
+  new, and it ignores what it is sent. The times come from each device's clock, so a clock that is wrong
+  can swap newer and older; it can't hide that both were changed.

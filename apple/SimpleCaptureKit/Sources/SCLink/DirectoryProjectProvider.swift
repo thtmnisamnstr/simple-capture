@@ -43,7 +43,7 @@ public actor DirectoryProjectProvider: ProjectProvider {
                 ProjectSummary(
                     id: meta.id, name: folder.lastPathComponent, title: meta.title, createdAt: meta.createdAt,
                     durationNs: meta.durationNs, bytes: files.reduce(0) { $0 + $1.bytes },
-                    rev: state == .ready ? Rev.compute(files) : nil, state: state, poster: poster))
+                    rev: state == .ready ? Rev.compute(files) : nil, state: state, poster: poster, edited: meta.edited))
         }
         return out.sorted { $0.createdAt > $1.createdAt }
     }
@@ -114,6 +114,7 @@ public actor DirectoryProjectProvider: ProjectProvider {
         var createdAt: String
         var state: String
         var durationNs: Int64
+        var edited: ProjectEdit?
     }
 
     private struct ProjectJSON: Decodable {
@@ -121,11 +122,15 @@ public actor DirectoryProjectProvider: ProjectProvider {
             var start_host_ns: Int64?
             var stop_host_ns: Int64?
         }
+        struct Edited: Decodable { var at: Int64? }
+        struct From: Decodable { var edited_at: Int64? }
         var id: String
         var title: String?
         var created_at: String?
         var state: String?
         var recording: Recording?
+        var edited: Edited?
+        var imported_from: From?
     }
 
     private static func readMeta(_ folder: URL) -> Meta? {
@@ -137,7 +142,10 @@ public actor DirectoryProjectProvider: ProjectProvider {
             let (length, overflow) = stop.subtractingReportingOverflow(start)
             duration = overflow ? 0 : max(0, length)
         }
-        return Meta(id: p.id, title: p.title ?? "", createdAt: p.created_at ?? "", state: p.state ?? "", durationNs: duration)
+        let edited = p.edited?.at.map { ProjectEdit(at: $0, base: p.imported_from?.edited_at) }
+        return Meta(
+            id: p.id, title: p.title ?? "", createdAt: p.created_at ?? "", state: p.state ?? "", durationNs: duration,
+            edited: edited)
     }
 
     private static func state(_ folder: URL, _ meta: Meta) -> ProjectState {

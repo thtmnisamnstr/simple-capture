@@ -5,6 +5,7 @@ pub mod captions;
 pub mod clocksync;
 pub mod cloud;
 pub mod edit;
+pub mod edited;
 pub mod error;
 pub mod folder;
 pub mod fsio;

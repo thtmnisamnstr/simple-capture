@@ -1019,8 +1019,9 @@ impl ProjectV1 {
                 Self::SCHEMA_VERSION
             )));
         }
-        let project: ProjectV1 = serde_json::from_slice(&bytes)
+        let mut project: ProjectV1 = serde_json::from_slice(&bytes)
             .map_err(|e| Error::Json(format!("{}: {e}", path.display())))?;
+        project.extra.remove(crate::edited::KEY);
         if let Some(t) = project
             .recording
             .tracks
@@ -1048,9 +1049,15 @@ impl ProjectV1 {
             .collect()
     }
 
-    /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder).
+    /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder), with when it was
+    /// last changed ([`crate::edited`]).
     pub fn save(&self, dir: &Path) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
+        let mut p = self.clone();
+        match crate::edited::stamp(self, dir) {
+            Some(v) => p.extra.insert(crate::edited::KEY.into(), v),
+            None => p.extra.remove(crate::edited::KEY),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&p)?;
         bytes.push(b'\n');
         crate::fsio::atomic_write(&dir.join(Self::FILE_NAME), &bytes)
     }

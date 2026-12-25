@@ -399,6 +399,20 @@ final class MessageTests: XCTestCase {
         let text = String(decoding: try Message.listOK(ListOK(re: 1, projects: [p])).encoded(), as: UTF8.self)
         XCTAssertTrue(text.contains(#""rev":null"#))
         XCTAssertTrue(text.contains(#""poster":null"#))
+        XCTAssertFalse(text.contains("edited"), "a listing without the time is as it always was")
+    }
+
+    func testAListingSaysWhenAProjectWasChanged() throws {
+        let p = ProjectSummary(
+            id: "p", name: "n", title: "t", createdAt: "c", durationNs: 1, bytes: 2, rev: nil, state: .busy, poster: nil,
+            edited: ProjectEdit(at: 1_798_000_000_123, base: 5))
+        let data = try Message.listOK(ListOK(re: 1, projects: [p])).encoded()
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#""edited":{"at":1798000000123,"base":5}"#))
+        guard case .listOK(let back) = try Message.decode(data) else { return XCTFail("not a listing") }
+        XCTAssertEqual(back.projects, [p])
+        let old = #"{"t":"list_ok","re":1,"projects":[{"id":"p","name":"n","title":"t","created_at":"c","duration_ns":1,"bytes":2,"rev":null,"state":"ready","poster":null}]}"#
+        guard case .listOK(let older) = try Message.decode(Data(old.utf8)) else { return XCTFail("not a listing") }
+        XCTAssertNil(older.projects[0].edited)
     }
 }
 

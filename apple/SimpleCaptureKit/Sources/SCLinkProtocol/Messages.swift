@@ -96,6 +96,19 @@ public struct PosterInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// When a project was last changed (Rust `sc_core::edited::Edit`, ADR-114).
+public struct ProjectEdit: Codable, Equatable, Sendable {
+    /// Unix milliseconds.
+    public var at: Int64
+    /// `at` of the copy this one was made from.
+    public var base: Int64?
+
+    public init(at: Int64, base: Int64? = nil) {
+        self.at = at
+        self.base = base
+    }
+}
+
 public struct ProjectSummary: Codable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -107,16 +120,18 @@ public struct ProjectSummary: Codable, Equatable, Sendable {
     public var rev: String?
     public var state: ProjectState
     public var poster: PosterInfo?
+    /// Absent when a version that doesn't know it saved the project last, or sent this.
+    public var edited: ProjectEdit?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, title, bytes, rev, state, poster
+        case id, name, title, bytes, rev, state, poster, edited
         case createdAt = "created_at"
         case durationNs = "duration_ns"
     }
 
     public init(
         id: String, name: String, title: String, createdAt: String, durationNs: Int64, bytes: Int64,
-        rev: String?, state: ProjectState, poster: PosterInfo?
+        rev: String?, state: ProjectState, poster: PosterInfo?, edited: ProjectEdit? = nil
     ) {
         self.id = id
         self.name = name
@@ -127,6 +142,7 @@ public struct ProjectSummary: Codable, Equatable, Sendable {
         self.rev = rev
         self.state = state
         self.poster = poster
+        self.edited = edited
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -140,6 +156,7 @@ public struct ProjectSummary: Codable, Equatable, Sendable {
         try c.encode(rev, forKey: .rev)
         try c.encode(state, forKey: .state)
         try c.encode(poster, forKey: .poster)
+        try c.encodeIfPresent(edited, forKey: .edited)
     }
 }
 
