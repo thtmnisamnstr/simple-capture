@@ -52,7 +52,6 @@ Make a video from more than one thing:
 
 Fit the place it is for:
 
-- **Vertical layout** with the screen above and the camera below.
 - **Markers you can add and name**, and a chapter list from them for a video description.
 - **Export a part** of a project, and **save a frame** as a picture for a cover.
 

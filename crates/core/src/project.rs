@@ -319,8 +319,28 @@ pub struct Canvas {
     pub background: Background,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameStyle>,
+    /// In a frame taller than wide, the screen above the camera: the screen's share of the height
+    /// (ADR-110).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_above: Option<f64>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl Canvas {
+    pub const SCREEN_ABOVE: std::ops::RangeInclusive<f64> = 0.25..=0.75;
+
+    pub fn checked(&self) -> Canvas {
+        let (lo, hi) = Self::SCREEN_ABOVE.into_inner();
+        Canvas {
+            frame: self.frame.as_ref().and_then(FrameStyle::checked),
+            screen_above: self
+                .screen_above
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(lo, hi)),
+            ..self.clone()
+        }
+    }
 }
 
 /// The screen picture set into the background, in 1080ths of the output's short side (ADR-099).
@@ -966,6 +986,7 @@ impl ProjectV1 {
                         color: Rgba([0.07, 0.07, 0.08, 1.0]),
                     },
                     frame: None,
+                    screen_above: None,
                     extra: Extra::new(),
                 },
                 segment_framing: None,

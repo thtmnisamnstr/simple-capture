@@ -8,17 +8,24 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 3] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE];
+const KNOWN: [&str; 4] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE, SCREEN_ABOVE];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
 const LESS_NOISE: &str = "less-noise";
+const SCREEN_ABOVE: &str = "screen-above-camera";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
+    let canvas = &p.output.canvas;
+    let shape = canvas.aspect.ratio().unwrap_or(canvas.ratio);
+    let screen_above = canvas.screen_above.is_some()
+        && shape.den > shape.num
+        && !p.camera_layout.overlays.is_empty();
     let ours = [
         (VOICE_OVER, "a voice-over", !p.sounds.is_empty()),
         (EVEN_LOUDNESS, "even loudness", p.sound_fix.even_loudness),
         (LESS_NOISE, "less noise", p.sound_fix.less_noise),
+        (SCREEN_ABOVE, "the screen above the camera", screen_above),
     ];
     let mut list = match p.extra.get(KEY) {
         Some(Value::Array(l)) => l.clone(),
@@ -184,5 +191,28 @@ mod tests {
         let saved = serde_json::to_value(&p).expect("json");
         assert_eq!(saved[KEY], list);
         assert_eq!(saved["music"][0]["file"], "tracks/song.m4a");
+    }
+
+    #[test]
+    fn the_screen_above_the_camera_counts_only_where_it_shows() {
+        use crate::project::{CameraKey, CameraOverlay};
+        use sc_geometry::Aspect;
+        let mut p = project();
+        p.output.canvas.screen_above = Some(0.5);
+        p.output.canvas.aspect = Aspect::R9x16;
+        refresh(&mut p);
+        assert!(!p.extra.contains_key(KEY), "there is no camera");
+        p.camera_layout.overlays.push(CameraOverlay {
+            id: "cam0".into(),
+            track_id: "camera-1".into(),
+            keyframes: vec![CameraKey::default_placement()],
+            extra: Default::default(),
+        });
+        refresh(&mut p);
+        assert_eq!(p.extra[KEY][0]["id"], SCREEN_ABOVE);
+        assert_eq!(newer_notice(&p), None);
+        p.output.canvas.aspect = Aspect::R16x9;
+        refresh(&mut p);
+        assert!(!p.extra.contains_key(KEY), "a wide frame has the bubble");
     }
 }

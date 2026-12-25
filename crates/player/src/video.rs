@@ -10,7 +10,7 @@ use sc_core::camera::{CameraPlacement, camera_at};
 use sc_core::edit::{Doc, locate_in, starts};
 use sc_core::image::RgbaImage;
 use sc_core::pointer::{Press, fraction, presses, section_rect};
-use sc_core::project::{Annotation, Fit, FrameStyle, ProjectV1};
+use sc_core::project::{Annotation, Canvas, Fit, FrameStyle, ProjectV1};
 use sc_core::zoom::view_at;
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
 use sc_geometry::{
@@ -74,6 +74,8 @@ pub struct Composed {
     /// Where `screen` is drawn; `None` when there is nothing to draw.
     pub placed: Option<Placed>,
     pub clicks: Vec<ClickMark>,
+    /// The part of the canvas the camera fills, below the screen, instead of being a bubble.
+    pub camera_panel: Option<RectPx>,
     canvas_short: u32,
 }
 
@@ -212,6 +214,17 @@ impl TimelineVideo {
         let keys = overlay.map(|o| o.keyframes.clone());
         let mut camera = None;
         let mut camera_stand_in = false;
+        let mut camera_panel = None;
+        let mut area = whole_of(canvas);
+        if let Some((_, cam_rec)) = &shown
+            && screen_shown
+            && let Some((above, below)) = halves(&self.doc.output.canvas, canvas)
+            && keys
+                .as_ref()
+                .is_some_and(|k| camera_at(k, *cam_rec).is_some())
+        {
+            (area, camera_panel) = (above, Some(below));
+        }
         let stand_in = shown
             .as_ref()
             .filter(|(t, _)| self.main_camera.as_ref() == Some(t))
@@ -235,7 +248,7 @@ impl TimelineVideo {
             .as_ref()
             .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
             .map(|f| {
-                let mut p = Placed::new(&self.doc, &f.segment_id, rec, canvas, f.content_px);
+                let mut p = Placed::new(&self.doc, &f.segment_id, rec, canvas, area, f.content_px);
                 if !screen_shown {
                     p.style.view = None;
                 }
@@ -262,6 +275,7 @@ impl TimelineVideo {
             redact,
             placed,
             clicks,
+            camera_panel,
             canvas_short: canvas.w.min(canvas.h),
         })
     }
@@ -465,18 +479,53 @@ pub fn place(
     canvas: SizePx,
     content: RectPx,
 ) -> (RectPx, RectPx) {
+    place_in(fit, focus, frame, canvas, whole_of(canvas), content)
+}
+
+fn whole_of(size: SizePx) -> RectPx {
+    RectPx {
+        x: 0,
+        y: 0,
+        w: size.w,
+        h: size.h,
+    }
+}
+
+/// Where the screen and the camera go in a tall frame with the screen above the camera.
+fn halves(c: &Canvas, canvas: SizePx) -> Option<(RectPx, RectPx)> {
+    let share = c.checked().screen_above.filter(|_| canvas.h > canvas.w)?;
+    let above = ((f64::from(canvas.h) * share / 2.0).round() as u32 * 2).min(canvas.h - 1);
+    let part = |y, h| RectPx {
+        x: 0,
+        y,
+        w: canvas.w,
+        h,
+    };
+    Some((part(0, above), part(above as i32, canvas.h - above)))
+}
+
+/// [`place`] in the part `area` of the canvas.
+fn place_in(
+    fit: Fit,
+    focus: PointF,
+    frame: Option<&FrameStyle>,
+    canvas: SizePx,
+    area: RectPx,
+    content: RectPx,
+) -> (RectPx, RectPx) {
     let size = SizePx {
         w: content.w,
         h: content.h,
     };
     let pad = frame.map_or(0, |f| in_px(f.padding_1080, canvas));
+    let pad = pad.min(area.w.min(area.h).div_ceil(4));
     let inside = SizePx {
-        w: canvas.w.saturating_sub(2 * pad).max(2),
-        h: canvas.h.saturating_sub(2 * pad).max(2),
+        w: area.w.saturating_sub(2 * pad).max(2),
+        h: area.h.saturating_sub(2 * pad).max(2),
     };
     let set_in = |r: RectPx| RectPx {
-        x: r.x + pad as i32,
-        y: r.y + pad as i32,
+        x: area.x + r.x + pad as i32,
+        y: area.y + r.y + pad as i32,
         ..r
     };
     match fit {
@@ -525,7 +574,14 @@ pub struct Placed {
 }
 
 impl Placed {
-    pub fn new(doc: &Doc, segment: &str, rec: i64, canvas: SizePx, content: RectPx) -> Placed {
+    pub fn new(
+        doc: &Doc,
+        segment: &str,
+        rec: i64,
+        canvas: SizePx,
+        area: RectPx,
+        content: RectPx,
+    ) -> Placed {
         let (fit, focus) = framing(doc, Some(segment));
         let frame = doc
             .output
@@ -533,7 +589,7 @@ impl Placed {
             .frame
             .as_ref()
             .and_then(FrameStyle::checked);
-        let (src, dst) = place(fit, focus, frame.as_ref(), canvas, content);
+        let (src, dst) = place_in(fit, focus, frame.as_ref(), canvas, area, content);
         let within = |at: f64, from: i32, len: u32, src0: i32, src_len: u32| {
             (f64::from(from) + at * f64::from(len) - f64::from(src0)) / f64::from(src_len.max(1))
         };
@@ -715,6 +771,9 @@ impl Composed {
                 style: p.style,
             });
         let camera = self.camera.as_ref().map(|(f, p)| {
+            if let Some(panel) = self.camera_panel {
+                return sc_render::camera_panel(p, f, panel);
+            }
             let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
             sc_render::camera_layer(p, f, rects.dst)
         });
@@ -734,7 +793,11 @@ impl Composed {
         self.placed.map(|p| p.whole())
     }
 
+    /// Where the camera bubble is; `None` too when the camera fills [`Composed::camera_panel`].
     pub fn camera_dst(&self, canvas: SizePx) -> Option<RectF> {
+        if self.camera_panel.is_some() {
+            return None;
+        }
         self.camera
             .as_ref()
             .map(|(f, p)| camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose).dst)

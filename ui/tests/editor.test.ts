@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, isStacked, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip, type ProjectCanvas } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -218,4 +218,12 @@ test('something new on a held frame covers the recording around it', () => {
   assert.equal(spanClip(clips, 1, 4 * S), clips[2]);
   assert.equal(spanClip(clips, 0, S), clips[0]);
   assert.equal(spanClip([heldAt(4 * S, S)], 0, 4 * S).src_out_rec_ns, 7 * S);
+});
+
+test('the screen goes above the camera only in a frame taller than wide', () => {
+  const c = (aspect: ProjectCanvas['aspect'], ratio = { num: 16, den: 9 }) =>
+    ({ aspect, ratio, fit: 'contain', background: { kind: 'solid', color: [0, 0, 0, 1] }, screen_above: 0.5 }) as ProjectCanvas;
+  assert.deepEqual((['original', '16:9', '4:3', '1:1', '4:5', '9:16'] as const).map((a) => isStacked(c(a))), [false, false, false, false, true, true]);
+  assert.ok(isStacked(c('original', { num: 9, den: 19 })));
+  assert.ok(!isStacked({ ...c('9:16'), screen_above: null }));
 });

@@ -4858,3 +4858,20 @@ they are not a substitute for an M1 run.
 - **Consequences:** older versions and the iPhone app show them, as they are plain text. Linux on Wayland
   has no way for an app to see shortcuts pressed in others, so the setting is not shown there. A key press
   shorter than 10 ms can be missed on Windows.
+
+## ADR-110: The screen above the camera in a tall frame
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Vertical layout".
+- **Context:** a wide screen in a 9:16 frame is a strip with empty space above and below, and the bubble
+  covers part of it. Vertical tutorials put the screen on top and the speaker underneath.
+- **Decision:**
+  - `output.canvas.screen_above` is the screen's share of the frame's height, 25 to 75%. It applies in a
+    frame taller than wide and is kept, unused, in any other shape.
+  - The screen is placed in the upper part as it would be in the whole frame: Fit or Fill, space around
+    it, zooms, blur boxes and drawings all follow. The camera fills the lower part from edge to edge; its
+    zoom, crop position and mirroring apply, its shape, size, border and shadow don't.
+  - Where the camera is hidden or cut out, the screen has the whole frame, and the other way round.
+- **Alternatives:** a preset of the existing camera settings (the screen can't be moved off the middle);
+  free placement of both (a layout editor, for a choice most people make once).
+- **Consequences:** older versions show the camera as a bubble, so a project that uses it says so
+  (ADR-103, `screen-above-camera`).

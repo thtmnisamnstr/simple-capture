@@ -35,6 +35,7 @@ directly on your local network, encrypted, and only after you pair them.
 - Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
 - More camera takes, each cut and placed like the first, and kept if the app quits while you record.
 - Space, round corners and a shadow around the screen.
+- In a tall frame, put the screen above the camera, which fills the space below (Frame tab).
 - Add Shortcut, in the Text tab, shows a keyboard shortcut at the playhead.
 - Markers show as flags on the ruler; `;` and `'` jump between them.
 - Blur boxes have their own tab, with Blur or Black.

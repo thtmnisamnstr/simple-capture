@@ -28,6 +28,18 @@ export interface ProjectCanvas {
   fit: 'contain' | 'cover';
   background: Background;
   frame?: FrameStyle | null;
+  screen_above?: number | null;
+}
+
+export const SCREEN_ABOVE = { min: 0.25, max: 0.75, start: 0.5 } as const;
+
+export function isStacked(c: ProjectCanvas): boolean {
+  return c.screen_above != null && isTall(c);
+}
+
+export function isTall(c: ProjectCanvas): boolean {
+  const [w, h] = c.aspect === 'original' ? [c.ratio.num, c.ratio.den] : c.aspect.split(':').map(Number);
+  return h > w;
 }
 export interface TextItem {
   id: string;

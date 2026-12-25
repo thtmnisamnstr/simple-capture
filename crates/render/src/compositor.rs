@@ -253,3 +253,28 @@ pub fn camera_layer<'a>(
         shadow: placement.shadow.as_ref().map_or(0, |s| byte(s.strength)),
     }
 }
+
+/// The camera filling `dst` from edge to edge: only its zoom, pan and mirroring apply.
+pub fn camera_panel<'a>(
+    placement: &sc_core::camera::CameraPlacement,
+    frame: &'a FrameBuffer,
+    dst: RectPx,
+) -> CameraLayer<'a> {
+    let size = SizePx { w: dst.w, h: dst.h };
+    let aspect = sc_geometry::Ratio::of(size);
+    let src = sc_geometry::camera_rects(size, frame.0.size(), aspect, &placement.pose).src;
+    CameraLayer {
+        frame,
+        src: RectPx {
+            x: src.x.round() as i32,
+            y: src.y.round() as i32,
+            w: src.w.round().max(1.0) as u32,
+            h: src.h.round().max(1.0) as u32,
+        },
+        dst,
+        radius_px: 0,
+        mirror: placement.mirror,
+        border: None,
+        shadow: 0,
+    }
+}

@@ -285,3 +285,38 @@ fn a_project_whose_only_sound_is_a_take_still_has_sound() {
     let out = heard(&mut a, 100);
     assert!((out[48 * 50] - (0.2 + 50.0 * 48.0 / 1e6)).abs() < 1e-4);
 }
+
+#[test]
+fn the_screen_goes_above_the_camera_in_a_tall_frame_only() {
+    let (dir, p, mut doc) = setup();
+    doc.output.canvas.screen_above = Some(0.5);
+    let mut v =
+        TimelineVideo::open(&p, dir.path(), Arc::new(SctrkDecoder), doc.clone()).expect("open");
+    let tall = SizePx { w: 540, h: 960 };
+    let f = v.compose(500 * MS, tall).expect("compose");
+    let panel = f.camera_panel.expect("the camera has the lower half");
+    assert_eq!((panel.x, panel.y, panel.w, panel.h), (0, 480, 540, 480));
+    let screen = f.placed.expect("the screen").dst;
+    assert_eq!(screen.w, 540);
+    assert!(
+        screen.y > 0 && screen.y + screen.h as i32 <= 480,
+        "{screen:?}"
+    );
+    assert_eq!(f.camera_dst(tall), None, "no bubble to drag");
+    let bg = v.background(tall).expect("background");
+    let camera = f.job(tall, &bg, None, &[]).camera.expect("a camera");
+    assert_eq!(camera.dst, panel);
+    assert_eq!((camera.src.w, camera.src.h), (203, 180), "not stretched");
+    assert_eq!((camera.radius_px, camera.shadow), (0, 0));
+
+    let wide = v.compose(500 * MS, SizePx { w: 960, h: 540 });
+    assert_eq!(wide.expect("compose").camera_panel, None);
+
+    doc.camera_layout.overlays[0].keyframes[0].visible = false;
+    v.set_doc(doc);
+    let f = v.compose(500 * MS, tall).expect("compose");
+    assert_eq!(f.camera_panel, None);
+    let screen = f.placed.expect("the screen").dst;
+    let middle = screen.y + screen.h as i32 / 2;
+    assert!((middle - 480).abs() <= 1, "a hidden camera leaves it all");
+}

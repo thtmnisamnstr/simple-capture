@@ -10,8 +10,7 @@ use sc_geometry::Ratio;
 
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
-    FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem,
-    Zoom,
+    Marker, Output, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem, Zoom,
 };
 use crate::sounds::{self, Sound};
 use crate::{Error, Result};
@@ -647,10 +646,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::SetCanvas { canvas } => {
             let (from, to) = (lim.shape(&d.output.canvas), lim.shape(canvas));
             crate::captions::refit_captions(&mut d.text, from, to);
-            d.output.canvas = Canvas {
-                frame: canvas.frame.as_ref().and_then(FrameStyle::checked),
-                ..canvas.clone()
-            };
+            d.output.canvas = canvas.checked();
         }
         EditOp::UpsertText { item } => {
             if item.end_tl_ns - item.start_tl_ns < MIN_TEXT_NS {

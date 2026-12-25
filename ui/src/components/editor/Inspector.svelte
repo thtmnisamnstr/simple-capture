@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, voiceTracks, voiceName, soundLen, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, voiceTracks, voiceName, soundLen, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -148,6 +148,7 @@
     ...voiceTracks(tracks, doc.sounds ?? []),
   ]);
   const canvas = $derived(doc.output.canvas);
+  const stacked = $derived(isStacked(canvas));
 
   function setKey(patch: Partial<CameraKey>, coalesce?: string) {
     if (!overlay || !key) return;
@@ -360,6 +361,7 @@
             <span class="glabel">Show camera</span>
             <span class="gcontrol"><input type="checkbox" class="switch" checked={key.visible} onchange={(e) => setKey({ visible: e.currentTarget.checked })} /></span>
           </div>
+          {#if !stacked}
           <div class="grow stack">
             <span class="glabel">Shape</span>
             <div class="segmented wide" role="radiogroup" aria-label="Shape">
@@ -395,6 +397,7 @@
               {/each}
             </span>
           </div>
+          {/if}
           <div class="grow">
             <span class="glabel">Zoom</span>
             <span class="gcontrol"
@@ -406,6 +409,18 @@
             <span class="glabel">Mirror</span>
             <span class="gcontrol"><input type="checkbox" class="switch" checked={key.mirror} onchange={(e) => setKey({ mirror: e.currentTarget.checked })} /></span>
           </div>
+          {#if stacked}
+            {#each [['x', 'Left', 'Right'], ['y', 'Top', 'Bottom']] as const as [axis, from, to] (axis)}
+              <div class="grow">
+                <span class="glabel">{axis === 'x' ? 'Keep' : ''}</span>
+                <span class="gcontrol">
+                  <span class="caption">{from}</span>
+                  <input type="range" min="-1" max="1" step="0.02" value={key.pan_norm[axis]} aria-label="{axis === 'x' ? 'Horizontal' : 'Vertical'} crop position of the camera" oninput={(e) => setKey({ pan_norm: { ...key.pan_norm, [axis]: Number(e.currentTarget.value) } }, `cam-pan-${axis}`)} />
+                  <span class="caption">{to}</span>
+                </span>
+              </div>
+            {/each}
+          {:else}
           <div class="grow">
             <span class="glabel">Border</span>
             <span class="gcontrol"
@@ -433,7 +448,9 @@
               /></span
             >
           </div>
+          {/if}
         </div>
+        {#if stacked}<p class="caption note">The camera fills the space below the screen. Turn that off under Frame to use a bubble.</p>{/if}
         <h2>Keyframes</h2>
         <div class="group">
           <div class="grow">
@@ -537,6 +554,23 @@
             </span>
           </span>
         </div>
+        {#if isTall(canvas) && doc.camera_layout.overlays.length > 0}
+          <div class="grow">
+            <label class="glabel" for="screen-above">Screen above camera</label>
+            <span class="gcontrol">
+              <input id="screen-above" type="checkbox" class="switch" checked={stacked} onchange={(e) => setCanvas({ screen_above: e.currentTarget.checked ? SCREEN_ABOVE.start : null })} />
+            </span>
+          </div>
+          {#if stacked}
+            <div class="grow">
+              <span class="glabel">Screen height</span>
+              <span class="gcontrol">
+                <input type="range" min={SCREEN_ABOVE.min} max={SCREEN_ABOVE.max} step="0.01" value={canvas.screen_above} aria-label="Screen height" oninput={(e) => setCanvas({ screen_above: Number(e.currentTarget.value) }, 'screen-above')} />
+                <span class="muted tnum">{Math.round((canvas.screen_above ?? 0) * 100)}%</span>
+              </span>
+            </div>
+          {/if}
+        {/if}
       </div>
       {#if segmentId}
         <h2>{segmentCount > 1 ? 'This section' : 'Picture'}</h2>

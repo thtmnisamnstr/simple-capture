@@ -1281,6 +1281,16 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | KR4 | Turn the permission off in System Settings and record | The recording works, without shortcuts |
 | KR5 | Windows: record Ctrl+S, Alt+Tab, Win+E, and type € with AltGr | Three shortcuts, and nothing for € |
 
+## 10v. The screen above the camera (ADR-110)
+
+| # | Do | Expect |
+|---|---|---|
+| SA1 | Editor, a recording with a camera, Frame, 9:16, Screen above camera | The screen is in the upper half and the camera fills the lower half, unstretched; Screen height moves the border |
+| SA2 | Add a zoom, a blur box and an arrow; choose Fill | All stay on what they mark, inside the upper part |
+| SA3 | Camera tab | Zoom, Mirror and Keep change the lower part; there is no shape, size or position |
+| SA4 | Hide the camera with a keyframe halfway | From there the screen has the whole frame |
+| SA5 | Choose 16:9, then 9:16 again; export | The bubble in 16:9, the two halves in 9:16, and the export looks the same as the preview |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
