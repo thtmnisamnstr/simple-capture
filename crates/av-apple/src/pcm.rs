@@ -18,7 +18,7 @@ pub const FLAG_PACKED: u32 = 8;
 const FLAG_BIG_ENDIAN: u32 = 2;
 const FLAG_ALIGNED_HIGH: u32 = 1 << 4;
 pub const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
-const MAX_BUFFERS: usize = 16;
+const MAX_BUFFERS: usize = 64;
 
 #[repr(C)]
 struct AblN {
@@ -353,5 +353,25 @@ mod tests {
                 assert!((a - b).abs() < 1e-4, "{bits} bits, flags {flags}: {back:?}");
             }
         }
+    }
+
+    #[test]
+    fn every_input_of_a_big_audio_interface_reads_back() {
+        let fmt = PcmFormat::from_asbd(AudioStreamBasicDescription {
+            mSampleRate: 48_000.0,
+            mFormatID: LPCM,
+            mFormatFlags: FLAG_FLOAT | FLAG_PACKED | FLAG_NON_INTERLEAVED,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 26,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        })
+        .expect("format");
+        let samples: Vec<f32> = (0..52u8).map(|v| f32::from(v) / 64.0).collect();
+        let bufs = fmt.encode(&samples).expect("encode");
+        let sb = make_sample(&fmt, bufs, 2, crate::util::ns_to_cmtime(0)).expect("sample");
+        assert_eq!(to_f32(&sb).expect("read"), samples);
     }
 }

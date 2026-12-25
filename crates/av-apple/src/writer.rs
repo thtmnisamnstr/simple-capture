@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
     AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus,
@@ -165,7 +165,7 @@ impl Common {
 
     fn ready(&self) -> bool {
         // SAFETY: plain getter.
-        unsafe { self.input.isReadyForMoreMediaData() }
+        autoreleasepool(|_| unsafe { self.input.isReadyForMoreMediaData() })
     }
 
     fn extend_end(&mut self, end: i64) {
@@ -368,7 +368,7 @@ impl VideoWriter {
 
     fn pool(&self) -> Result<Retained<CVPixelBufferPool>> {
         // SAFETY: plain getter; the pool exists once writing started.
-        unsafe { self.adaptor.pixelBufferPool() }.ok_or_else(|| {
+        autoreleasepool(|_| unsafe { self.adaptor.pixelBufferPool() }).ok_or_else(|| {
             Error::Other(format!(
                 "no pixel buffer pool for {}: {}",
                 self.c.path.display(),
@@ -408,11 +408,13 @@ impl VideoWriter {
     }
 
     pub fn append_pixel_buffer(&mut self, pb: &CVPixelBuffer, file_ns: i64) -> Result<()> {
+        // AVFoundation autoreleases a few objects a frame, and the writer's thread lives as long
+        // as the recording.
         // SAFETY: writing; valid pixel buffer.
-        let ok = unsafe {
+        let ok = autoreleasepool(|_| unsafe {
             self.adaptor
                 .appendPixelBuffer_withPresentationTime(pb, ns_to_cmtime(file_ns))
-        };
+        });
         if !ok {
             return Err(Error::Other(format!(
                 "append video at {file_ns} ns to {}: {}",
