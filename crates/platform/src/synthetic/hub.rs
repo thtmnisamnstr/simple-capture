@@ -387,6 +387,16 @@ struct State {
     describes: Vec<(String, usize)>,
 }
 
+type ShortcutSink = Box<dyn Fn(sc_core::keys::Shortcut) + Send>;
+
+struct ShortcutWatch(Arc<Mutex<Option<ShortcutSink>>>);
+
+impl Drop for ShortcutWatch {
+    fn drop(&mut self) {
+        *lock(&self.0) = None;
+    }
+}
+
 pub(super) struct Hub {
     pub(super) clock: Clock,
     scenario: Scenario,
@@ -394,6 +404,7 @@ pub(super) struct Hub {
     cv: Condvar,
     deliver: Mutex<()>,
     pub(super) pointer: Mutex<Option<crate::Pointer>>,
+    pub(super) shortcuts: Arc<Mutex<Option<ShortcutSink>>>,
 }
 
 struct Handle {
@@ -455,6 +466,7 @@ impl Hub {
             cv: Condvar::new(),
             deliver: Mutex::new(()),
             pointer: Mutex::new(None),
+            shortcuts: Arc::default(),
         }
     }
 
@@ -509,6 +521,7 @@ impl Hub {
             PermissionKind::Screen => screen,
             PermissionKind::Camera => camera,
             PermissionKind::Microphone => mic,
+            PermissionKind::Keyboard => PermissionStatus::Granted,
         }
     }
 
@@ -1276,5 +1289,14 @@ impl Desktop for HubRef {
     fn pointer(&self) -> Result<crate::Pointer> {
         let p = lock(&self.0.pointer);
         (*p).ok_or(Error::Unsupported("synthetic: read the pointer"))
+    }
+
+    fn can_watch_shortcuts(&self) -> bool {
+        true
+    }
+
+    fn watch_shortcuts(&self, on: ShortcutSink) -> Result<Box<dyn std::any::Any + Send>> {
+        *lock(&self.0.shortcuts) = Some(on);
+        Ok(Box::new(ShortcutWatch(self.0.shortcuts.clone())))
     }
 }

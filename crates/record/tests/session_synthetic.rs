@@ -107,6 +107,7 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         show_cursor: true,
         click_highlight: false,
         log_pointer: false,
+        log_shortcuts: false,
         camera: None,
         mic: None,
         system_audio: SystemAudioMode::Off,
@@ -2114,6 +2115,41 @@ fn a_device_that_sends_no_sound_leaves_no_audio_track() {
 #[test]
 fn fragments_stay_at_most_one_second() {
     assert!(sc_record::Tuning::default().fragment_interval_s <= 1.0);
+}
+
+#[test]
+fn shortcuts_pressed_while_recording_become_text() {
+    use sc_core::keys::{Held, Shortcut};
+    let dir = tmp("shortcuts");
+    let p = platform(Scenario::new().screen("main", ScreenScript::default()));
+    let press = |code: &str| {
+        let command = Held {
+            meta: true,
+            ..Held::default()
+        };
+        p.press_shortcut(Shortcut::new(command, code, None, true).expect("a shortcut"));
+    };
+    let mut req = request(&dir, display_spec("main", None));
+    req.log_shortcuts = true;
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 500 * MS);
+    press("KeyC");
+    sleep_host(&*p, 500 * MS);
+    s.pause().expect("pause");
+    press("KeyX");
+    s.resume().expect("resume");
+    sleep_host(&*p, 500 * MS);
+    press("KeyR");
+    sleep_host(&*p, 300 * MS);
+    s.stop(StopReason::User).expect("stop");
+    press("KeyV");
+
+    let own = ["Super+KeyR".to_string()];
+    assert_eq!(sc_core::keys::show_new(&pdir, &own).expect("shown"), 1);
+    let text = ProjectV1::load(&pdir).expect("load").text;
+    assert_eq!(text[0].content, "⌘C");
+    assert!((400 * MS..900 * MS).contains(&text[0].start_tl_ns));
 }
 
 #[test]

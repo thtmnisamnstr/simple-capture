@@ -7,66 +7,48 @@ Macs. It still has no account and never connects to the internet: devices talk t
 directly on your local network, encrypted, and only after you pair them.
 
 ### Your devices (Mac)
-- Pair an iPhone, iPad or another Mac by typing a short code (or sending it with AirDrop), then
-  copy projects and exported videos either way from Library › Your Devices. Copies resume after a
-  dropped connection.
-- Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, and the
-  version it replaces goes to the Trash. If the Mac's project changed meanwhile, both are kept.
-- While simple-capture is open, paired devices can copy with this Mac; turn off "Let Other
-  Devices Copy with This Mac" to stop that. macOS asks once for Local Network access.
-- Handoff: a project open in the editor on one device can be continued on the other.
-- Share… sends a project or an export with AirDrop, Messages or Mail, and a `.sc` project
-  received with AirDrop opens in the Library.
+- Pair an iPhone, iPad or another Mac with a short code, then copy projects and exported videos either
+  way from Library › Your Devices. Copies resume after a dropped connection.
+- Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, which goes
+  to the Trash. If both changed, both are kept.
+- Paired devices can copy while simple-capture is open, unless you turn off "Let Other Devices Copy with
+  This Mac". macOS asks once for Local Network access.
+- Handoff continues a project open in the editor on your other device, and Share… sends one with AirDrop,
+  Messages or Mail.
 
 ### Record (Mac)
-- Your iPhone as a remote: start, pause and stop the recording, switch the source, and add
-  markers from the phone. A new shortcut adds a marker from the Mac.
-- Your iPhone or iPad as a camera or microphone for a Mac recording, kept in sync, with a live
-  low-rate picture of its camera in the preview bubble. Its recording is added to the project
-  after you stop.
-- Speaker notes, on every system: a window to read from while you record, near the camera, that scrolls by itself. It
-  is not in the recording (on Linux it is, if it's on the screen you record).
+- Your iPhone as a remote: start, pause, stop, switch the source and add markers.
+- Your iPhone or iPad as the camera or microphone, kept in sync, with a live picture in the preview.
+- Speaker notes, on every system: a window to read from that scrolls by itself. It is not in the recording
+  (on Linux it is, if it's on the screen you record).
+- Show keyboard shortcuts (macOS and Windows, off by default): the shortcuts you press appear in the
+  video as text you can change. What you type is never noted. macOS asks for Input Monitoring.
 
 ### Edit
-- Add Shortcut, in the Text tab: press a keyboard shortcut and it shows at the playhead as keys.
-- Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
-  restyle, and follows your cuts. Choose a language under "Caption new recordings" and every new
-  recording gets them by itself. In a 9:16 frame they are short lines placed clear of the buttons
-  TikTok, Reels and Shorts draw over the video, and they move there when you change the frame.
-- Record more camera takes in the editor, each cut and placed like the first. A take is kept if the
-  window closes, the disk fills up or the app quits while you record: the editor offers to add it.
-- Zoom in on part of the screen for a while: add a zoom at the playhead (Z), drag the picture to
-  choose what it shows, or press Zoom to Clicks to follow the clicks in the recording. "Zoom to the
-  clicks" in the recorder does that for every new recording (macOS and Windows).
-- Record a voice-over: play the video from the playhead and talk over it, without a camera. It gets
-  its own lane, where you can move, trim and split it, and its own volume. Cuts leave it whole.
-- Even loudness and less noise: two switches in the Audio tab bring quiet and loud speech to the same
-  level and turn down a steady hum, hiss or fan. The recording itself is not changed.
-- Hold a frame: press H and the picture stays still at the playhead while you explain it. Drag its
-  edge to change how long.
-- Point things out with arrows, boxes and highlights: press D and drag on the preview. They stay on
-  what they mark through cuts and zooms.
-- Space, round corners and a shadow around the screen, over the background you chose. Set them for
-  one recording under Frame, or for new ones in the recorder.
+- Captions on macOS 26 or later: speech recognized on your Mac becomes text that follows your cuts, by
+  itself for new recordings if you like. In 9:16 it stays clear of the buttons TikTok, Reels and Shorts
+  draw over the video.
+- Voice-over: play the video and talk over it. It has its own lane and volume.
+- Even loudness and less noise: two switches in the Audio tab.
+- Hold a frame (H) while you explain it.
+- Zoom in on part of the screen (Z), or let Zoom to Clicks do it for you.
+- Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
+- More camera takes, each cut and placed like the first, and kept if the app quits while you record.
+- Space, round corners and a shadow around the screen.
+- Add Shortcut, in the Text tab, shows a keyboard shortcut at the playhead.
 - Markers show as flags on the ruler; `;` and `'` jump between them.
-- Blur boxes have their own tab: draw a box on the picture, choose Blur or Black, and find every
-  box in one list.
-- A look shared with the iPhone and iPad app: inspector tabs Clip, Text, Blur, Zoom, Camera, Frame
-  and Audio, and the same names in the menus.
+- Blur boxes have their own tab, with Blur or Black.
+- The same tabs and names as the iPhone and iPad app.
 
 ### Library
-- Import Video… turns a video you already have into a project you can edit and export. You can
-  also drag videos and `.sc` projects onto the Library.
-- Damaged or newer projects stay in the Library instead of disappearing, and "Add from folder…"
-  adds `.sc` projects from anywhere.
-- When a project from a later version has something in it that this version can't show, the editor
-  and the export sheet say so. This version leaves that part of the project as it is.
+- Import Video… turns a video you already have into a project. You can also drag videos and `.sc`
+  projects onto the Library.
+- Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
+- The editor says when a project has something from a later version that this one can't show.
 
 ### Changed
-- Stop is offered only once a recording has started. Until then the menu says Starting… and the
-  record shortcut does nothing.
-- Quick export keeps the recording's frame rate: a 60 fps recording no longer exports at 30. The
-  "TikTok, Reels & Shorts" export keeps it too.
+- Stop is offered only once a recording has started.
+- Quick export and the "TikTok, Reels & Shorts" export keep the recording's frame rate.
 
 ### Linux
 - The last screen or window you shared is remembered: Record, the tray and the record shortcut

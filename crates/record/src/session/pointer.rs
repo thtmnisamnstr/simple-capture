@@ -12,6 +12,22 @@ use sc_core::pointer::FILE_NAME;
 
 use super::shared::Shared;
 
+/// Writes each shortcut pressed while recording to `keys.jsonl` until the result is dropped.
+pub(crate) fn log_shortcuts(sh: Arc<Shared>) -> Option<Box<dyn std::any::Any + Send>> {
+    let file = std::fs::File::create(sh.dir.join(sc_core::keys::FILE_NAME)).ok()?;
+    let log = sh.clone();
+    let on = move |s: sc_core::keys::Shortcut| {
+        if !log.paused.load(Ordering::Acquire) {
+            let _ = writeln!(&file, "{}", s.line(log.now() - log.start_host()));
+        }
+    };
+    sh.platform
+        .desktop()
+        .watch_shortcuts(Box::new(on))
+        .inspect_err(|e| tracing::warn!("no keyboard shortcuts in this recording: {e}"))
+        .ok()
+}
+
 const EVERY: Duration = Duration::from_millis(16);
 
 pub(crate) struct PointerLog {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hostOs, revealLabel } from '../lib/format.ts';
   import AutoCaptions from '../components/AutoCaptions.svelte';
+  import ShowShortcuts from '../components/ShowShortcuts.svelte';
   import { keysFromEvent, keysLabel, shortcutsApi, type ShortcutRow } from '../lib/shortcuts.ts';
   import { editor } from '../lib/editor.ts';
   import { api, errorText } from '../lib/api.ts';
@@ -986,6 +987,9 @@
             </div>
           </div>
           <p class="caption note">New recordings zoom in around each click. Change or remove the zooms in the editor.</p>
+        {/if}
+        {#if caps?.sees_shortcuts}
+          <ShowShortcuts bind:value={settings.show_shortcuts} status={perms?.keyboard ?? 'granted'} onstatus={(k) => perms && (perms.keyboard = k)} />
         {/if}
         {#if hostOs() === 'macos'}
           <AutoCaptions value={settings.auto_captions ?? null} onchange={(l) => (settings!.auto_captions = l)} />

@@ -469,6 +469,13 @@ impl SyntheticPlatform {
     }
 
     /// Where the pointer is from now on; there is none to read until this is called.
+    pub fn press_shortcut(&self, s: sc_core::keys::Shortcut) {
+        let sink = self.hub.0.shortcuts.lock();
+        if let Some(on) = sink.unwrap_or_else(PoisonError::into_inner).as_ref() {
+            on(s);
+        }
+    }
+
     pub fn set_pointer(&self, at: sc_geometry::PointF, buttons: u8) {
         *self
             .hub

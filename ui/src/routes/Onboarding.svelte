@@ -9,7 +9,7 @@
   let busy = $state<PermissionKind | null>(null);
   let error = $state<string | null>(null);
 
-  const ROWS: { kind: PermissionKind; key: keyof PermissionsDto; title: string; why: string }[] = [
+  const ROWS: { kind: Exclude<PermissionKind, 'keyboard'>; key: keyof PermissionsDto; title: string; why: string }[] = [
     {
       kind: 'screen',
       key: 'screen',
@@ -20,7 +20,7 @@
     { kind: 'microphone', key: 'mic', title: 'Microphone', why: 'Only needed when you choose a microphone to narrate.' },
   ];
 
-  const LOOK: Record<PermissionKind, { icon: IconName; tint: string }> = {
+  const LOOK: Record<Exclude<PermissionKind, 'keyboard'>, { icon: IconName; tint: string }> = {
     screen: { icon: 'display', tint: '#5e5ce6' },
     camera: { icon: 'camera', tint: '#30b0c7' },
     microphone: { icon: 'mic', tint: '#ff9500' },

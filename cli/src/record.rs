@@ -201,6 +201,7 @@ fn build_request(platform: &dyn Platform, plan: &Plan) -> Result<RecordRequest, 
         show_cursor: a.cursor,
         click_highlight: a.clicks,
         log_pointer: true,
+        log_shortcuts: false,
         camera: device(|| platform.camera().devices(), &a.camera, "--camera")?,
         mic: device(|| platform.mic().devices(), &a.mic, "--mic")?,
         system_audio: match a.system_audio.as_str() {

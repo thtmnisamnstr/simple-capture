@@ -29,7 +29,8 @@ simple-capture saves these files on your computer, and only there:
   on Windows and Linux) with the recorded tracks, a project file, thumbnails and a log of that
   recording. While you record a screen, simple-capture also notes where the pointer is and when its
   buttons are pressed (never what you type), in the same folder, so the editor can zoom to your
-  clicks. When an iPhone or iPad records the camera or microphone for a Mac recording, its
+  clicks. If you turn on "Show keyboard shortcuts", it notes there which shortcuts you press while
+  recording, such as ⌘C, and when. It skips every key that types a character. When an iPhone or iPad records the camera or microphone for a Mac recording, its
   files are copied into that recording's folder after you stop.
 - **Exports.** Saved next to the recordings, or in a folder you choose. Videos you copy to the
   Mac from your other devices are saved next to the recordings too.
@@ -63,6 +64,8 @@ Permissions window, and only for what you use:
   audio while you are recording.
 - **Camera**: only when you choose a camera to appear in the video.
 - **Microphone**: only when you choose a microphone to narrate.
+- **Input Monitoring**: only when you turn on "Show keyboard shortcuts", so the app can see the
+  shortcuts you press in other apps while you record. (Windows needs no permission for this.)
 - **Local Network**: for Your Devices (below). macOS asks once, when simple-capture starts with
   sharing on (it is on unless you turn it off) or when you first open Your Devices. If you don't
   allow it, the rest of the app works as before.

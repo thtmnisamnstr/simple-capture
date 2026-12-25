@@ -233,6 +233,19 @@ pub trait Desktop: Send + Sync {
     fn pointer(&self) -> Result<Pointer> {
         Err(crate::Error::Unsupported("read the pointer"))
     }
+    /// Whether [`Desktop::watch_shortcuts`] can work here once it is allowed.
+    fn can_watch_shortcuts(&self) -> bool {
+        false
+    }
+    /// Calls `on` for every shortcut pressed in any app until the returned value is dropped, never
+    /// for typing. On macOS it needs [`crate::PermissionKind::Keyboard`] and does not ask for it.
+    fn watch_shortcuts(
+        &self,
+        on: Box<dyn Fn(sc_core::keys::Shortcut) + Send>,
+    ) -> Result<Box<dyn std::any::Any + Send>> {
+        drop(on);
+        Err(crate::Error::Unsupported("see keyboard shortcuts"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -242,6 +242,8 @@ pub enum PermissionKind {
     Screen,
     Camera,
     Microphone,
+    /// Shortcuts pressed in other apps (macOS: Input Monitoring).
+    Keyboard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -199,6 +199,7 @@ fn switch_every_500ms_with_real_writers() {
         show_cursor: true,
         click_highlight: false,
         log_pointer: false,
+        log_shortcuts: false,
         camera: Some(sc_platform::synthetic::CAMERA_DEVICE_ID.into()),
         mic: Some(sc_platform::synthetic::MIC_DEVICE_ID.into()),
         system_audio: SystemAudioMode::Off,

@@ -114,6 +114,7 @@ struct Control {
     watch: Option<Box<dyn DeviceStream>>,
     health: Option<(Sender<()>, JoinHandle<()>)>,
     pointer: Option<super::pointer::PointerLog>,
+    shortcuts: Option<Box<dyn std::any::Any + Send>>,
     results: Vec<TrackResult>,
     finished: Option<std::result::Result<StopSummary, String>>,
     camera_keys: Vec<CameraKey>,
@@ -372,6 +373,7 @@ pub(crate) fn start(
         watch: None,
         health: None,
         pointer: None,
+        shortcuts: None,
         results: Vec::new(),
         finished: None,
         camera_keys: Vec::new(),
@@ -725,6 +727,9 @@ impl Control {
                 }
                 self.save();
             }
+        }
+        if self.req.log_shortcuts {
+            self.shortcuts = super::pointer::log_shortcuts(self.sh.clone());
         }
         self.sh.set_state(SessionState::Recording);
         Ok(())
@@ -1634,6 +1639,7 @@ impl Control {
         if let Some(p) = self.pointer.take() {
             p.stop();
         }
+        self.shortcuts = None;
         if let Some((tx, j)) = self.health.take() {
             drop(tx);
             let _ = j.join();

@@ -443,6 +443,10 @@ input[type='range']::-webkit-slider-thumb {
   overflow: hidden;
 }
 
+.group + .caption.note {
+  margin: 0 10px;
+}
+
 .group > .grow {
   display: flex;
   align-items: center;

@@ -76,8 +76,6 @@ Stay safe:
 
 ### Next
 
-- **Record keyboard shortcuts** so they show in the video by themselves: off by default, and
-  shortcuts only, never what you type. (Adding them by hand is in 0.2.0.)
 - **Windows out of experimental.** Test on real Windows computers and sign the installer.
 - **Open from Finder.** Double-click a recording that is already in the Library to open it.
 
@@ -114,15 +112,13 @@ Before Linux stops being experimental:
 
 ### Next
 
-- **Teleprompter.** Your script beside the front camera, at your speed and size, never in the
-  recording.
 - **Choose the microphone**, AirPods and USB ones included, and see which one is in use.
 - **Precise editing by touch.** Step one frame at a time, and select several clips, without a
   keyboard.
 - **Ready for Apple's April 2027 requirements**: built with the iOS 27 SDK, with iPhone Duo
   screenshots in the App Store.
 - **Try Apple's new way to record the screen** on iOS 27, which replaces the one the app uses. The
-  current one stays for iOS 26.
+  trial is built and has to run on an iPhone. The current one stays for iOS 26.
 
 ### After that
 

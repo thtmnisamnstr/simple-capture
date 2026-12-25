@@ -98,7 +98,7 @@ fn consent(key: &str) -> Option<String> {
 
 pub fn permission(k: PermissionKind) -> PermissionStatus {
     let store = match k {
-        PermissionKind::Screen => return PermissionStatus::Granted,
+        PermissionKind::Screen | PermissionKind::Keyboard => return PermissionStatus::Granted,
         PermissionKind::Camera => "webcam",
         PermissionKind::Microphone => "microphone",
     };
@@ -119,7 +119,7 @@ pub fn permission(k: PermissionKind) -> PermissionStatus {
 pub fn settings_url(k: PermissionKind) -> Option<String> {
     Some(
         match k {
-            PermissionKind::Screen => "ms-settings:privacy",
+            PermissionKind::Screen | PermissionKind::Keyboard => "ms-settings:privacy",
             PermissionKind::Camera => "ms-settings:privacy-webcam",
             PermissionKind::Microphone => "ms-settings:privacy-microphone",
         }

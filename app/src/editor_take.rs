@@ -249,6 +249,7 @@ impl Core {
             show_cursor: false,
             click_highlight: false,
             log_pointer: false,
+            log_shortcuts: false,
             camera: None,
             mic,
             system_audio: sc_core::project::SystemAudioMode::Off,

@@ -159,6 +159,7 @@ pub fn record_request(
         show_cursor: s.cursor,
         click_highlight: s.click_highlight,
         log_pointer: true,
+        log_shortcuts: s.show_shortcuts,
         camera: s
             .camera
             .clone()
@@ -206,6 +207,7 @@ pub fn permission_kind(s: &str) -> Result<sc_platform::PermissionKind, String> {
         "screen" => Ok(K::Screen),
         "camera" => Ok(K::Camera),
         "microphone" | "mic" => Ok(K::Microphone),
+        "keyboard" => Ok(K::Keyboard),
         _ => Err(format!("unknown permission kind {s:?}")),
     }
 }

@@ -1,6 +1,7 @@
 mod camera;
 mod desktop;
 mod enumerate;
+mod keys;
 mod mf;
 mod overlays;
 mod sys;

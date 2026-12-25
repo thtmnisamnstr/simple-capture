@@ -112,6 +112,7 @@ const permissions: PermissionsDto = {
   screen: status('screen', 'granted'),
   camera: status('camera', 'not_determined'),
   mic: status('mic', 'not_determined'),
+  keyboard: status('keyboard', 'not_determined'),
 };
 
 const capabilities: CapabilitiesDto = {
@@ -120,6 +121,7 @@ const capabilities: CapabilitiesDto = {
   app_audio: true,
   show_clicks: q.get('clicks') !== 'off',
   follows_clicks: true,
+  sees_shortcuts: true,
   mic_modes: true,
   switch_source: true,
   exclusion: 'per_window',

@@ -606,6 +606,7 @@ impl Core {
             "screen": dto::permission_text(p.status(PermissionKind::Screen)),
             "camera": dto::permission_text(p.status(PermissionKind::Camera)),
             "mic": dto::permission_text(p.status(PermissionKind::Microphone)),
+            "keyboard": dto::permission_text(p.status(PermissionKind::Keyboard)),
         }))
     }
 
@@ -800,6 +801,7 @@ impl Core {
         let follows = self.platform.desktop().pointer().is_ok();
         v["own_clicks"] = json!(!caps.show_clicks && follows);
         v["follows_clicks"] = json!(follows);
+        v["sees_shortcuts"] = json!(self.platform.desktop().can_watch_shortcuts());
         Ok(v)
     }
 
@@ -1523,6 +1525,10 @@ impl Core {
             && let Err(e) = sc_core::zoom::zoom_new(&project_dir)
         {
             tracing::warn!("zooms for a new recording: {e}");
+        }
+        let own: Vec<String> = self.settings.load().shortcuts.into_values().collect();
+        if let Err(e) = sc_core::keys::show_new(&project_dir, &own) {
+            tracing::warn!("shortcuts for a new recording: {e}");
         }
         let project = sc_core::project::ProjectV1::load(&project_dir).ok();
         let duration = project.as_ref().and_then(|p| p.duration_ns());

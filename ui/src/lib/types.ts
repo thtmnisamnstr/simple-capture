@@ -1,11 +1,12 @@
 // DTOs mirroring the app commands and events (plan §5.2). Hand-written, snake_case.
 
-export type PermissionKind = 'screen' | 'camera' | 'microphone';
+export type PermissionKind = 'screen' | 'camera' | 'microphone' | 'keyboard';
 export type PermissionStatus = 'granted' | 'denied' | 'not_determined' | 'restricted' | 'unknown';
 export interface PermissionsDto {
   screen: PermissionStatus;
   camera: PermissionStatus;
   mic: PermissionStatus;
+  keyboard?: PermissionStatus;
 }
 
 export interface SizePx { w: number; h: number }
@@ -55,6 +56,7 @@ export interface CapabilitiesDto {
   /** simple-capture draws the click highlights itself (the system cannot). */
   own_clicks?: boolean;
   follows_clicks?: boolean;
+  sees_shortcuts?: boolean;
   mic_modes: boolean;
   switch_source: boolean;
   exclusion: ExclusionKind;
@@ -109,6 +111,7 @@ export interface RecorderSettings {
   phone_mic?: string | null;
   auto_captions?: string | null;
   auto_zoom?: boolean;
+  show_shortcuts?: boolean;
   icloud?: boolean;
 }
 

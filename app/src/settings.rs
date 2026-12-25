@@ -133,6 +133,8 @@ pub struct RecorderSettings {
     pub auto_captions: Option<String>,
     /// New recordings get zooms that follow their clicks (ADR-099).
     pub auto_zoom: bool,
+    /// New recordings show the keyboard shortcuts pressed (ADR-109).
+    pub show_shortcuts: bool,
     /// Copying through iCloud (ADR-101).
     pub icloud: bool,
 }
@@ -169,6 +171,7 @@ impl Default for RecorderSettings {
             phone_mic: None,
             auto_captions: None,
             auto_zoom: false,
+            show_shortcuts: false,
             icloud: false,
         }
     }
@@ -383,6 +386,7 @@ mod tests {
             phone_mic: None,
             auto_captions: Some("en-US".into()),
             auto_zoom: true,
+            show_shortcuts: true,
             icloud: true,
         };
         store.save(&s).expect("save");

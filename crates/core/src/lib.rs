@@ -11,6 +11,7 @@ pub mod fsio;
 pub mod ids;
 pub mod image;
 pub mod journal;
+pub mod keys;
 pub mod landing;
 pub mod library;
 pub mod pointer;

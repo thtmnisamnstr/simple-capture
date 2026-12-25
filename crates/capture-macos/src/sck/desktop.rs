@@ -90,6 +90,17 @@ impl Desktop for MacDesktop {
         }
     }
 
+    fn can_watch_shortcuts(&self) -> bool {
+        true
+    }
+
+    fn watch_shortcuts(
+        &self,
+        on: Box<dyn Fn(sc_core::keys::Shortcut) + Send>,
+    ) -> Result<Box<dyn std::any::Any + Send>> {
+        super::keys::watch(on)
+    }
+
     fn trash(&self, path: &Path) -> Result<()> {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         objc2_foundation::NSFileManager::defaultManager()

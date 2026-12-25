@@ -38,6 +38,8 @@ pub struct RecordRequest {
     pub click_highlight: bool,
     /// Keep where the pointer went and its clicks (`cursor.jsonl`), for zooms made from them.
     pub log_pointer: bool,
+    /// Keep the keyboard shortcuts pressed (`keys.jsonl`), never typing.
+    pub log_shortcuts: bool,
     pub camera: Option<String>,
     pub mic: Option<String>,
     pub system_audio: SystemAudioMode,

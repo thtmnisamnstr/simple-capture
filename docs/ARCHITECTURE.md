@@ -411,6 +411,7 @@ Movies/simple-capture/<YYYY-MM-DD HH.MM.SS> <title>.sc/
   project.json          schema-versioned document (atomic writes)
   journal.jsonl         append-only recording events (fsync'd), folded into project.json on stop
   cursor.jsonl          cursor positions + clicks, per segment (for the optional click highlight)
+  keys.jsonl            shortcuts pressed while recording, when that is switched on (ADR-109)
   tracks/screen-000.mov  tracks/screen-001.mov  …   one file per screen segment (ADR-034)
   tracks/camera.mov  tracks/mic.mov  tracks/system_audio.mov  tracks/device_audio.mov (iPhone over USB)
   assets/background-<sha256[0..12]>.<ext>             copied background images (ADR-033)

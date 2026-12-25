@@ -1271,6 +1271,16 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | KS1 | Editor, Text tab, Add Shortcut, then press a shortcut with two modifiers | It shows at the playhead as keys, in the order the system writes them; it moves, restyles and exports like text |
 | KS2 | Add Shortcut, then Cancel, or click elsewhere | Nothing is added |
 
+## 10u. Keyboard shortcuts recorded (ADR-109)
+
+| # | Do | Expect |
+|---|---|---|
+| KR1 | macOS: in the recorder, turn on Show keyboard shortcuts | macOS asks for Input Monitoring only now; until it is allowed, a line under the switch says so and Open Settings opens the right page |
+| KR2 | Record: press ⌘C, ⌘V twice, type a sentence, type in a password field, press ⌃→, then stop with the app's own shortcut | The editor has ⌘C, "⌘V ×2" and ⌃→ where they were pressed; nothing that was typed; not the app's own shortcut |
+| KR3 | Use a keyboard layout other than US, for example French, and record ⌘A | It says ⌘A, the letter on that layout |
+| KR4 | Turn the permission off in System Settings and record | The recording works, without shortcuts |
+| KR5 | Windows: record Ctrl+S, Alt+Tab, Win+E, and type € with AltGr | Three shortcuts, and nothing for € |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

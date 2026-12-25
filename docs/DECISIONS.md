@@ -4835,3 +4835,26 @@ they are not a substitute for an M1 run.
   part of teleprompter apps people complain about most).
 - **Consequences:** the window list, `tauri.conf.json` and the capability file have one more entry, and
   the bar is 40 points wider.
+
+## ADR-109: Shortcuts pressed while recording become text
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Record keyboard shortcuts".
+- **Context:** tutorials show the shortcuts being pressed. Adding them by hand works but takes time. An app
+  that reads the keyboard has to be trusted.
+- **Decision:**
+  - A setting, off by default, on macOS and Windows. While recording, key presses with Command, Control
+    or the Windows key (Alt too on Windows), and F1 to F12, go to `keys.jsonl` with their time. The
+    platform code drops everything else before it reaches the recorder, so typing is never stored.
+  - When the recording is saved they become ordinary text items in the "Keys" look: two seconds each,
+    never two at once, a repeat counted (`⌘Z ×3`). The recorder's own shortcuts are left out.
+  - macOS uses a listen-only event tap, which needs Input Monitoring. The app asks when the switch is
+    turned on and at no other time. macOS hides password fields from it. Windows has no such permission;
+    the app looks at key states every 10 ms instead of installing a keyboard hook, which security software
+    distrusts, and ignores AltGr, which types characters.
+  - The name is the character the key has in the keyboard layout in use.
+- **Alternatives:** drawing the keys during playback from the log (every app version and the phone would
+  have to know it, and it could not be restyled); reading key states on macOS (it would avoid neither the
+  question nor the need to ask).
+- **Consequences:** older versions and the iPhone app show them, as they are plain text. Linux on Wayland
+  has no way for an app to see shortcuts pressed in others, so the setting is not shown there. A key press
+  shorter than 10 ms can be missed on Windows.
