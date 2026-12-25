@@ -532,7 +532,7 @@
         g.fillStyle = c.muted ? 'rgba(220,220,230,0.5)' : 'rgba(255,255,255,0.9)';
         const from = Math.max(x0, 0);
         const to = Math.min(x1, w);
-        for (let px = from; px < to; px += 2) {
+        for (let px = from; px < to && !isHold(c); px += 2) {
           const tl = st[i] + ((px - x0) / pxPerSec) * NS;
           const loc = locate(clips, st, Math.min(tl, st[i + 1] - 1));
           if (!loc) continue;
