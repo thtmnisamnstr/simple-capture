@@ -14,12 +14,13 @@ use std::time::Instant;
 use sc_geometry::SizePx;
 use sc_helpers::{HelperProcess, SpawnSpec};
 use sc_platform::{
-    Append, AudioBuffer, AudioData, AudioWriterSpec, CpuNv12Frame, Error, FinishedTrack,
-    FrameBuffer, Result, TrackWriter, VideoCodec, VideoFrame, VideoWriterSpec, WriterFactory,
+    Append, AudioBuffer, AudioWriterSpec, CpuNv12Frame, Error, FinishedTrack, FrameBuffer, Result,
+    TrackWriter, VideoCodec, VideoFrame, VideoWriterSpec, WriterFactory,
 };
 
 use crate::encoders;
 use crate::nv12::{even, pack_nv12};
+use crate::timeline::AudioTimeline;
 
 const VIDEO_QUEUE: usize = 4;
 const AUDIO_QUEUE: usize = 256;
@@ -339,11 +340,22 @@ impl TrackWriter for VideoWriter {
 
 pub struct AudioWriter {
     path: PathBuf,
-    rate: u32,
-    channels: u16,
-    proc: Option<HelperProcess>,
-    written: u64,
-    scratch: Vec<u8>,
+    timeline: AudioTimeline,
+    pipe: AudioPipe,
+}
+
+struct AudioPipe {
+    proc: HelperProcess,
+    bytes: Vec<u8>,
+}
+
+impl AudioPipe {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        self.bytes.clear();
+        self.bytes
+            .extend(samples.iter().flat_map(|v| v.to_le_bytes()));
+        Ok(self.proc.write_frame(&self.bytes)?)
+    }
 }
 
 impl AudioWriter {
@@ -376,61 +388,12 @@ impl AudioWriter {
         })?;
         Ok(AudioWriter {
             path: path.to_path_buf(),
-            rate,
-            channels,
-            proc: Some(proc),
-            written: 0,
-            scratch: Vec::new(),
+            timeline: AudioTimeline::new(rate, channels),
+            pipe: AudioPipe {
+                proc,
+                bytes: Vec::new(),
+            },
         })
-    }
-
-    fn proc(&self) -> Result<&HelperProcess> {
-        self.proc
-            .as_ref()
-            .ok_or_else(|| Error::Other("audio track already finished".into()))
-    }
-
-    fn frame_at(&self, file_ns: i64) -> i64 {
-        (file_ns as f64 * f64::from(self.rate) / NS).round() as i64
-    }
-
-    fn write_silence(&mut self, frames: u64) -> Result<()> {
-        const CHUNK: u64 = 4_800;
-        let mut left = frames;
-        while left > 0 {
-            let n = left.min(CHUNK);
-            self.scratch.clear();
-            self.scratch
-                .resize(n as usize * usize::from(self.channels) * 4, 0);
-            self.proc()?.write_frame(&self.scratch)?;
-            self.written += n;
-            left -= n;
-        }
-        Ok(())
-    }
-
-    fn write_samples(&mut self, samples: &[f32], src_channels: u16) -> Result<()> {
-        let src_ch = usize::from(src_channels.max(1));
-        let out_ch = usize::from(self.channels);
-        let frames = samples.len() / src_ch;
-        let mut bytes = std::mem::take(&mut self.scratch);
-        bytes.clear();
-        bytes.reserve(frames * out_ch * 4);
-        for f in samples.chunks_exact(src_ch) {
-            for c in 0..out_ch {
-                let v = if out_ch == 1 && src_ch > 1 {
-                    f.iter().sum::<f32>() / src_ch as f32
-                } else {
-                    f[c.min(src_ch - 1)]
-                };
-                bytes.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        let r = self.proc()?.write_frame(&bytes);
-        self.scratch = bytes;
-        r?;
-        self.written += frames as u64;
-        Ok(())
     }
 }
 
@@ -443,58 +406,26 @@ impl TrackWriter for AudioWriter {
         if !self.is_ready() {
             return Ok(Append::NotReady);
         }
-        let AudioData::F32Interleaved(samples) = &a.data else {
-            return Err(Error::Unsupported("native audio buffers in helper tracks"));
-        };
-        if a.sample_rate != self.rate {
-            return Err(Error::Other(format!(
-                "audio at {} Hz into a {} Hz track",
-                a.sample_rate, self.rate
-            )));
-        }
-        let ch = usize::from(a.channels.max(1));
-        let start = self.frame_at(file_ns) + i64::from(skip_frames);
-        let expected = self.written as i64;
-        let tolerance = i64::from(self.rate) / 500;
-        let mut skip = skip_frames as usize;
-        if start > expected + tolerance {
-            self.write_silence((start - expected) as u64)?;
-        } else if start < expected - tolerance {
-            skip += (expected - start) as usize;
-        }
-        let total = samples.len() / ch;
-        if skip < total {
-            self.write_samples(&samples[skip * ch..total * ch], a.channels)?;
-        }
+        self.timeline
+            .append(a, file_ns, skip_frames, |_, s| self.pipe.write(s))?;
         Ok(Append::Written)
     }
 
     fn append_silence(&mut self, file_ns: i64, frames: u32) -> Result<Append> {
-        let end = self.frame_at(file_ns) + i64::from(frames);
-        let written = self.written as i64;
-        if end > written {
-            self.write_silence((end - written) as u64)?;
-        }
+        self.timeline
+            .silence(file_ns, frames, |_, s| self.pipe.write(s))?;
         Ok(Append::Written)
     }
 
     fn is_ready(&self) -> bool {
-        self.proc.as_ref().is_some_and(HelperProcess::has_room)
+        self.pipe.proc.has_room()
     }
 
     fn finish(mut self: Box<Self>, end_file_ns: Option<i64>) -> Result<FinishedTrack> {
         if let Some(end) = end_file_ns {
-            let end = self.frame_at(end);
-            let written = self.written as i64;
-            if end > written {
-                self.write_silence((end - written) as u64)?;
-            }
+            self.append_silence(end, 0)?;
         }
-        let proc = self
-            .proc
-            .take()
-            .ok_or_else(|| Error::Other("audio track already finished".into()))?;
-        let rep = proc.finish()?;
+        let rep = self.pipe.proc.finish()?;
         if !rep.success() {
             return Err(helper_error(
                 &format!("audio helper exited with {:?}", rep.code),
@@ -502,9 +433,9 @@ impl TrackWriter for AudioWriter {
             ));
         }
         Ok(FinishedTrack {
-            path: self.path.clone(),
-            duration_ns: Some((self.written as f64 * NS / f64::from(self.rate)) as i64),
-            samples: self.written,
+            path: self.path,
+            duration_ns: Some(self.timeline.duration_ns()),
+            samples: self.timeline.written(),
         })
     }
 }

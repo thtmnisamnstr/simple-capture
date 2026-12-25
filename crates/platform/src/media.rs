@@ -224,6 +224,11 @@ pub struct VideoWriterSpec {
     pub bits_per_pixel: f64,
 }
 
+impl VideoWriterSpec {
+    /// For raw tracks, per frame.
+    pub const BITS_PER_PIXEL: f64 = 0.05;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioWriterSpec {
     pub sample_rate: u32,

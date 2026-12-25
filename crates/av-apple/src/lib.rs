@@ -23,7 +23,7 @@ use sc_platform::{
 pub use frames::{MacAudioSample, MacPixelFrame, PIX_420F, PIX_420V};
 
 /// Spike 3 `encbench` default (0.05 bits per pixel per frame).
-pub const DEFAULT_BITS_PER_PIXEL: f64 = 0.05;
+pub const DEFAULT_BITS_PER_PIXEL: f64 = VideoWriterSpec::BITS_PER_PIXEL;
 
 #[derive(Debug, Default)]
 pub struct MacWriterFactory {

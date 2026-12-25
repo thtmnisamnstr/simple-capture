@@ -35,8 +35,6 @@ use super::{Notice, RecordRequest, SessionObserver, SessionState, StopSummary};
 use crate::testhooks::{HoldPoint, hold};
 use crate::{Error, Result};
 
-/// Matches `sc_capture_macos::av::DEFAULT_BITS_PER_PIXEL`.
-const BITS_PER_PIXEL: f64 = 0.05;
 const KEYFRAME_INTERVAL_S: f64 = 1.0;
 const SCK_QUEUE_DEPTH: u32 = 6;
 /// After the cut the old stream runs until its first frame at or past the cut (so every earlier
@@ -411,7 +409,7 @@ pub(crate) fn start(
         codec: VideoCodec::Hevc,
         keyframe_interval_s: KEYFRAME_INTERVAL_S,
         fragment_interval_s: req.tuning.fragment_interval_s,
-        bits_per_pixel: BITS_PER_PIXEL,
+        bits_per_pixel: VideoWriterSpec::BITS_PER_PIXEL,
     };
     let router = router::spawn(sh.clone(), writers, vspec, router_rx)
         .map_err(|e| Error::State(format!("spawn the screen writer thread: {e}")))?;
@@ -663,7 +661,7 @@ impl Control {
                         codec: VideoCodec::Hevc,
                         keyframe_interval_s: KEYFRAME_INTERVAL_S,
                         fragment_interval_s: self.req.tuning.fragment_interval_s,
-                        bits_per_pixel: BITS_PER_PIXEL,
+                        bits_per_pixel: VideoWriterSpec::BITS_PER_PIXEL,
                     };
                     (
                         writers.video(&path, &spec)?,
@@ -1381,7 +1379,7 @@ impl Control {
             codec: VideoCodec::Hevc,
             keyframe_interval_s: KEYFRAME_INTERVAL_S,
             fragment_interval_s: self.req.tuning.fragment_interval_s,
-            bits_per_pixel: BITS_PER_PIXEL,
+            bits_per_pixel: VideoWriterSpec::BITS_PER_PIXEL,
         };
         let writer = self
             .platform()
