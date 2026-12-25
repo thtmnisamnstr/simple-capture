@@ -50,18 +50,7 @@ fn cap_long_side(size: SizePx, cap: u32) -> SizePx {
 /// The reference canvas, or a size-class preset that is never larger than it; the long side is
 /// capped at [`QUICK_LONG_SIDE_CAP`].
 pub fn quick_canvas(project: &ProjectV1, size: ExportSize) -> SizePx {
-    let segs: Vec<SizePx> = project
-        .recording
-        .screen
-        .segments
-        .iter()
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect();
-    let canvas = &project.output.canvas;
-    let reference = sc_geometry::reference_canvas_size(canvas.aspect, canvas.ratio, &segs);
+    let (reference, _) = crate::plan::reference(project);
     let reference = cap_long_side(reference, QUICK_LONG_SIDE_CAP);
     let out = match size {
         ExportSize::Reference => reference,
@@ -94,21 +83,7 @@ pub fn default_out_path(project_dir: &Path) -> Result<PathBuf> {
         .strip_suffix(sc_core::folder::PROJECT_SUFFIX)
         .filter(|b| !b.is_empty())
         .unwrap_or(&name);
-    for n in 1u32..10_000 {
-        let p = parent.join(if n == 1 {
-            format!("{base}.mp4")
-        } else {
-            format!("{base} {n}.mp4")
-        });
-        let part = sc_helpers::part::part_path_for(&p);
-        if p.symlink_metadata().is_err() && part.symlink_metadata().is_err() {
-            return Ok(p);
-        }
-    }
-    Err(Error::Other(format!(
-        "sc_export: no free output name for {base}.mp4 in {}",
-        parent.display()
-    )))
+    crate::plan::free_path(parent, base, "mp4")
 }
 
 /// One output frame of the edited timeline: background, screen segment, camera.

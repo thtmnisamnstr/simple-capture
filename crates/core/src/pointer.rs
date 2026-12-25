@@ -279,11 +279,6 @@ impl Log {
     }
 }
 
-/// The presses in recording order; empty when the recording has no pointer log.
-pub fn presses(dir: &Path) -> Vec<Press> {
-    Log::read(dir).presses
-}
-
 /// Whether the log in `dir` tells clicks, from its first place; true without one.
 pub fn knows_clicks(dir: &Path) -> bool {
     use std::io::BufRead;

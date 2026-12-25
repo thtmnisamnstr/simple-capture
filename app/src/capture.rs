@@ -69,13 +69,8 @@ fn entry(spec: &CaptureSpec) -> RemoteCapture {
 pub(crate) fn pending_in(root: &Path, age: Duration) -> Vec<PendingCapture> {
     let now = std::time::SystemTime::now();
     let mut out = Vec::new();
-    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let dir = e.path();
-        if !sc_core::folder::is_project_dir(&dir) {
-            continue;
-        }
-        let young = e
-            .metadata()
+    for dir in sc_core::folder::projects(root) {
+        let young = std::fs::metadata(&dir)
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| now.duration_since(t).ok())

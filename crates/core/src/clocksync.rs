@@ -61,7 +61,8 @@ impl ClockFit {
         self.skew * 1e6
     }
 
-    pub fn phone_of_mac(&self, mac_ns: i64) -> i64 {
+    #[cfg(test)]
+    fn phone_of_mac(&self, mac_ns: i64) -> i64 {
         mac_ns + self.offset_ns + (self.skew * (mac_ns - self.anchor_mac_ns) as f64).round() as i64
     }
 

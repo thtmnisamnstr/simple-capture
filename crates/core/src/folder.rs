@@ -219,6 +219,16 @@ pub fn is_project_dir(p: &Path) -> bool {
         && (p.join(ProjectV1::FILE_NAME).is_file() || p.join(crate::journal::FILE_NAME).is_file())
 }
 
+/// The project folders directly inside `root`, in no order.
+pub fn projects(root: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_project_dir(p))
+}
+
 pub const LOCK_FILE_NAME: &str = ".lock";
 
 /// A lock file whose content cannot be read as a pid is treated as being written right now

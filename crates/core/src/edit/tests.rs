@@ -75,8 +75,7 @@ fn locate_maps_timeline_to_recording_across_cuts_and_speed() {
     assert_eq!(d.duration(), 6 * S);
     assert_eq!(locate(&d.edl, 3 * S).map(|l| l.rec_ns), Some(3 * S));
     let l = locate(&d.edl, 5 * S).expect("inside");
-    assert_eq!((l.index, l.clip_start_tl, l.clip_end_tl), (1, 4 * S, 6 * S));
-    assert_eq!(l.rec_ns, 12 * S);
+    assert_eq!((l.index, l.rec_ns), (1, 12 * S));
     assert_eq!(locate(&d.edl, 6 * S), None);
     assert_eq!(locate(&d.edl, -1), None);
 }
@@ -536,7 +535,8 @@ fn random_op(r: &mut Rng, d: &Doc, clipboard: &Clipboard) -> EditOp {
         },
         7 => EditOp::SetSpeed {
             ids: vec![some_id(r)],
-            speed: SPEEDS[r.below(SPEEDS.len() as u64) as usize],
+            speed: [(1, 2), (1, 1), (3, 2), (2, 1), (4, 1)].map(|(num, den)| Speed { num, den })
+                [r.below(5) as usize],
         },
         8 => EditOp::Trim {
             clip_id: some_id(r),
@@ -625,7 +625,7 @@ fn every_timeline_instant_maps_inside_its_clip() {
         let t = d.duration() * k / 500;
         let l = locate_in(&d.edl, &st, t).expect("inside");
         let c = &d.edl.clips[l.index];
-        assert!(l.clip_start_tl <= t && t < l.clip_end_tl);
+        assert!(st[l.index] <= t && t < st[l.index + 1]);
         assert!(c.src_in_rec_ns <= l.rec_ns && l.rec_ns <= c.src_out_rec_ns);
     }
 }

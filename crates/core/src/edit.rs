@@ -21,14 +21,6 @@ pub const MIN_CLIP_NS: i64 = 10_000_000;
 /// Shortest text item an edit may leave behind.
 pub const MIN_TEXT_NS: i64 = 100_000_000;
 
-pub const SPEEDS: [Speed; 5] = [
-    Speed { num: 1, den: 2 },
-    Speed { num: 1, den: 1 },
-    Speed { num: 3, den: 2 },
-    Speed { num: 2, den: 1 },
-    Speed { num: 4, den: 1 },
-];
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Doc {
     pub edl: Edl,
@@ -255,8 +247,6 @@ pub fn duration(edl: &Edl) -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Located {
     pub index: usize,
-    pub clip_start_tl: i64,
-    pub clip_end_tl: i64,
     pub rec_ns: i64,
 }
 
@@ -271,12 +261,9 @@ pub fn locate_in(edl: &Edl, starts: &[i64], tl: i64) -> Option<Located> {
     }
     let index = starts.partition_point(|s| *s <= tl).saturating_sub(1);
     let clip = edl.clips.get(index)?;
-    let start = starts[index];
     Some(Located {
         index,
-        clip_start_tl: start,
-        clip_end_tl: starts[index + 1],
-        rec_ns: clip.rec_at(tl - start),
+        rec_ns: clip.rec_at(tl - starts[index]),
     })
 }
 

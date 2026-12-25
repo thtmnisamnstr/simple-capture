@@ -33,11 +33,7 @@ fn find(dir: &Path, root: &Path, id: &str) -> Option<PathBuf> {
     if is_it(dir) {
         return Some(dir.to_path_buf());
     }
-    std::fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|d| sc_core::folder::is_project_dir(d) && is_it(d))
+    sc_core::folder::projects(root).find(|d| is_it(d))
 }
 
 const RETRY: Duration = Duration::from_millis(500);

@@ -104,11 +104,6 @@ pub fn camera_rects(
     }
 }
 
-/// Border width in canvas pixels for a width given in 1080 units (ADR-033).
-pub fn px_from_1080(canvas: SizePx, width_1080: f64) -> f64 {
-    width_1080 * f64::from(canvas.w.min(canvas.h)) / 1080.0
-}
-
 /// Linear interpolation, `f` in 0..1.
 pub fn lerp(a: f64, b: f64, f: f64) -> f64 {
     a + (b - a) * f
@@ -134,35 +129,6 @@ pub fn lerp_pose(a: &CameraPose, b: &CameraPose, f: f64) -> CameraPose {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-/// Centre (normalized) of a shape of `aspect` and `size` sitting in `corner` with the standard
-/// margin.
-pub fn corner_center(canvas: SizePx, aspect: Ratio, size: f64, corner: Corner) -> PointF {
-    let (cw, ch) = (f64::from(canvas.w), f64::from(canvas.h));
-    let short = cw.min(ch);
-    let (w, h) = shape_size(short * size, aspect);
-    let m = short * CAMERA_MARGIN;
-    let (left, top) = (m + w / 2.0, m + h / 2.0);
-    let (right, bottom) = (cw - m - w / 2.0, ch - m - h / 2.0);
-    let (x, y) = match corner {
-        Corner::TopLeft => (left, top),
-        Corner::TopRight => (right, top),
-        Corner::BottomLeft => (left, bottom),
-        Corner::BottomRight => (right, bottom),
-    };
-    PointF {
-        x: x / cw,
-        y: y / ch,
-    }
-}
-
 /// Keeps the whole shape inside the canvas.
 pub fn clamp_center(canvas: SizePx, aspect: Ratio, size: f64, center: PointF) -> PointF {
     let (cw, ch) = (f64::from(canvas.w), f64::from(canvas.h));
@@ -173,38 +139,4 @@ pub fn clamp_center(canvas: SizePx, aspect: Ratio, size: f64, center: PointF) ->
         x: center.x.clamp(fx, 1.0 - fx),
         y: center.y.clamp(fy, 1.0 - fy),
     }
-}
-
-/// Snaps the centre to the margin lines at the edges, and to the canvas centre lines, when within
-/// `threshold_px` canvas pixels; then clamps inside the canvas.
-pub fn snap_center(
-    canvas: SizePx,
-    aspect: Ratio,
-    size: f64,
-    center: PointF,
-    threshold_px: f64,
-) -> PointF {
-    let (cw, ch) = (f64::from(canvas.w), f64::from(canvas.h));
-    let short = cw.min(ch);
-    let (w, h) = shape_size(short * size, aspect);
-    let m = short * CAMERA_MARGIN;
-    let snap = |v: f64, targets: [f64; 3]| {
-        targets
-            .into_iter()
-            .map(|t| (t, (t - v).abs()))
-            .filter(|(_, d)| *d <= threshold_px)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(v, |(t, _)| t)
-    };
-    let x = snap(center.x * cw, [m + w / 2.0, cw / 2.0, cw - m - w / 2.0]);
-    let y = snap(center.y * ch, [m + h / 2.0, ch / 2.0, ch - m - h / 2.0]);
-    clamp_center(
-        canvas,
-        aspect,
-        size,
-        PointF {
-            x: x / cw,
-            y: y / ch,
-        },
-    )
 }

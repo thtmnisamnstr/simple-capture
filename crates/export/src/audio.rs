@@ -23,28 +23,10 @@ pub fn mix_samples(fps: u32, frames: u64) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// The edited timeline's mix (track gains, clip mute and speed, cut fades), 48 kHz stereo f32. `false` = the project has no
-/// audio tracks and no WAV was written.
+/// `samples` of the edited timeline's mix (track gains, clip mute and speed, cut fades) from
+/// timeline time `start_ns`, 48 kHz stereo f32. `false` = the project has no audio tracks and no
+/// WAV was written.
 pub fn mix_to_wav(
-    project: &ProjectV1,
-    dir: &Path,
-    decoder: Arc<dyn Decoder>,
-    fps: u32,
-    frames: u64,
-    wav: &Path,
-) -> Result<bool> {
-    mix_to_wav_cancelable(
-        project,
-        dir,
-        decoder,
-        (0, mix_samples(fps, frames)),
-        wav,
-        &AtomicBool::new(false),
-    )
-}
-
-/// `samples` of the mix from timeline time `start_ns`.
-pub(crate) fn mix_to_wav_cancelable(
     project: &ProjectV1,
     dir: &Path,
     decoder: Arc<dyn Decoder>,

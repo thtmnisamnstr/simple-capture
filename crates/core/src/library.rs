@@ -135,14 +135,7 @@ fn summarize_any(dir: &Path) -> ProjectSummary {
 /// Every project folder directly inside `root`, newest first, including folders whose project
 /// does not load (marked `unreadable`). The `.sc-incoming` staging folder is never listed.
 pub fn list(root: &Path) -> Vec<ProjectSummary> {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut out: Vec<ProjectSummary> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
-        .filter(|p| crate::folder::is_project_dir(p))
+    let mut out: Vec<ProjectSummary> = crate::folder::projects(root)
         .map(|p| summarize_any(&p))
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.dir.cmp(&a.dir)));
@@ -151,10 +144,11 @@ pub fn list(root: &Path) -> Vec<ProjectSummary> {
 
 /// The newest project that can be edited (readable and not still recording).
 pub fn latest_editable(root: &Path) -> Option<PathBuf> {
-    list(root)
-        .into_iter()
-        .find(|s| s.unreadable.is_none() && s.state != ProjectState::Recording)
-        .map(|s| s.dir)
+    crate::folder::projects(root)
+        .filter_map(|dir| Some((ProjectV1::load(&dir).ok()?, dir)))
+        .filter(|(p, _)| p.state != ProjectState::Recording)
+        .max_by(|(a, x), (b, y)| a.created_at.cmp(&b.created_at).then(x.cmp(y)))
+        .map(|(_, dir)| dir)
 }
 
 /// Copies the project in `dir` into the Library at `root` under an id of its own. A camera take

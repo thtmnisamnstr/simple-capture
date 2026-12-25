@@ -116,13 +116,6 @@ pub fn spawn(core: &Arc<Core>, session: u64, dir: PathBuf, project: Arc<ProjectV
                 tracing::warn!("thumbs folder: {e}");
                 return;
             }
-            if let Some(c) = current(&weak, session) {
-                let doc = sc_player::timeline_doc(&project);
-                let r = sc_player::voice::prepare(&project, &dir, &c.platform.decoder(), &doc);
-                if let Err(e) = r {
-                    tracing::warn!("measuring the voices: {e}");
-                }
-            }
             peaks(&weak, session, &dir, &project);
             thumbs(&weak, session, &dir, &project);
         });

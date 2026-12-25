@@ -13,7 +13,7 @@ use sc_helpers::{HelperKind, HelperProcess, Interrupter, SpawnSpec};
 use sc_platform::{Error, Platform, Result};
 use sc_render::{Backend, OutputFormat};
 
-use crate::audio::{mix_samples, mix_to_wav_cancelable};
+use crate::audio::{mix_samples, mix_to_wav};
 use crate::encode;
 use crate::plan::{ExportRequest, Plan};
 use crate::recipe::{FrameRenderer, quick_canvas};
@@ -242,7 +242,7 @@ impl Worker {
                 PathBuf::from(s)
             };
             let wp = PartFile::create(&wav_final)?;
-            let wrote = mix_to_wav_cancelable(
+            let wrote = mix_to_wav(
                 &self.project,
                 &self.dir,
                 self.platform.decoder(),

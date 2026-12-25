@@ -270,22 +270,8 @@ fn ffmpeg_prefix() -> Vec<String> {
     ])
 }
 
-/// ffmpeg arguments for a video export with the encoder the settings name: Y4M on stdin, the
-/// mixed WAV at `wav` when there is one, the file at `out`.
-pub fn video_args(st: &ExportSettings, wav: Option<&Path>, out: &Path) -> Option<Vec<String>> {
-    let encoder = video_encoder(st.video, st.encoder)?;
-    video_args_with(
-        st,
-        VideoPick {
-            encoder,
-            software_kbps: None,
-        },
-        wav,
-        out,
-    )
-}
-
-/// [`video_args`] with the encoder [`pick_video_encoder`] chose.
+/// ffmpeg arguments for a video export with the encoder [`pick_video_encoder`] chose: Y4M on
+/// stdin, the mixed WAV at `wav` when there is one, the file at `out`.
 pub fn video_args_with(
     st: &ExportSettings,
     pick: VideoPick,
@@ -452,6 +438,19 @@ mod tests {
     use super::*;
     use crate::settings::GifSettings;
     use std::path::PathBuf;
+
+    fn video_args(st: &ExportSettings, wav: Option<&Path>, out: &Path) -> Option<Vec<String>> {
+        let encoder = video_encoder(st.video, st.encoder)?;
+        video_args_with(
+            st,
+            VideoPick {
+                encoder,
+                software_kbps: None,
+            },
+            wav,
+            out,
+        )
+    }
 
     fn has(a: &[String], pair: [&str; 2]) -> bool {
         a.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1])

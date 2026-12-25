@@ -19,6 +19,11 @@ pub const MANIFEST: &str = ".manifest.json";
 
 pub const IMPORTED_FROM: &str = "imported_from";
 
+/// `key` of `p`'s `imported_from`; None when it was made here.
+pub fn came_from<'a>(p: &'a ProjectV1, key: &str) -> Option<&'a str> {
+    p.extra.get(IMPORTED_FROM)?.get(key)?.as_str()
+}
+
 /// Where a landed project came from, written to its project.json as `imported_from`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
@@ -141,25 +146,11 @@ struct Candidate {
 }
 
 fn candidates(root: &Path, key: &str) -> Vec<Candidate> {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut out: Vec<Candidate> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
-        .filter(|p| crate::folder::is_project_dir(p))
+    let mut out: Vec<Candidate> = crate::folder::projects(root)
         .filter_map(|dir| ProjectV1::load(&dir).ok().map(|p| (dir, p)))
         .filter_map(|(dir, project)| {
-            let from = project.extra.get(IMPORTED_FROM);
-            let from_id = from
-                .and_then(|f| f.get("project_id"))
-                .and_then(|v| v.as_str());
-            let rev = from
-                .and_then(|f| f.get("rev"))
-                .and_then(|v| v.as_str())
-                .map(str::to_owned);
-            if from_id == Some(key) {
+            if came_from(&project, "project_id") == Some(key) {
+                let rev = came_from(&project, "rev").map(str::to_owned);
                 Some(Candidate { dir, project, rev })
             } else if project.id == key {
                 Some(Candidate {
@@ -577,14 +568,7 @@ fn swap(
 pub fn separate_ids(root: &Path, in_use: impl Fn(&Path) -> bool) -> usize {
     let mut by_id: std::collections::BTreeMap<String, Vec<(PathBuf, ProjectV1)>> =
         std::collections::BTreeMap::new();
-    for dir in std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
-        .filter(|p| crate::folder::is_project_dir(p))
-    {
+    for dir in crate::folder::projects(root) {
         if let Ok(p) = ProjectV1::load(&dir) {
             by_id.entry(p.id.clone()).or_default().push((dir, p));
         }

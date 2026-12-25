@@ -105,19 +105,6 @@ pub fn cover_src_rect(image: SizePx, dst: SizePx, focus: PointF) -> RectPt {
     }
 }
 
-/// The smallest canvas of `ratio` that shows `content` at 1:1: `(w, w/A)` when `w/h ≥ A`, else
-/// `(h·A, h)`.
-pub fn natural_canvas(ratio: Ratio, content: SizePx) -> (f64, f64) {
-    let ratio = Ratio::new(ratio.num, ratio.den);
-    let (w, h) = (f64::from(content.w), f64::from(content.h));
-    let (a, b) = (f64::from(ratio.num), f64::from(ratio.den));
-    if u64::from(content.w) * u64::from(ratio.den) >= u64::from(content.h) * u64::from(ratio.num) {
-        (w, w * b / a)
-    } else {
-        (h * a / b, h)
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Rational {
     p: u128,
@@ -239,12 +226,6 @@ pub fn preset_size(class: SizeClass, ratio: Ratio, gif: bool) -> SizePx {
         SizeClass::S240 => 240,
     };
     from_short(Ratio::new(ratio.num, ratio.den), short, gif)
-}
-
-/// True when the fitted content is under 25 % of the canvas width or height.
-pub fn small_content(canvas: SizePx, content: SizePx) -> bool {
-    let dst = contain_fit(canvas, content);
-    u64::from(dst.w) * 4 < u64::from(canvas.w) || u64::from(dst.h) * 4 < u64::from(canvas.h)
 }
 
 /// The largest even-sized `ratio` rectangle inside `inner` (a preview's frame in its window), at
