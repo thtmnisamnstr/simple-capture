@@ -88,9 +88,21 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     out
 }
 
-/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are.
+fn without(ranges: &[(i64, i64)], a: i64, b: i64) -> Vec<(i64, i64)> {
+    ranges
+        .iter()
+        .flat_map(|&(s, e)| [(s, e.min(a)), (s.max(b), e)])
+        .filter(|(s, e)| e - s >= MIN_CUT_NS)
+        .collect()
+}
+
+/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are. Never
+/// under a voice-over.
 pub fn on_doc(doc: &crate::edit::Doc, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let screen = on_timeline(&doc.edl, spans);
+    let mut screen = on_timeline(&doc.edl, spans);
+    for s in &doc.sounds {
+        screen = without(&screen, s.start_tl_ns, s.end_tl_ns());
+    }
     let Some(cam) = &doc.camera_edl else {
         return screen;
     };

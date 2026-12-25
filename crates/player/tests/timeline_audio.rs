@@ -211,3 +211,83 @@ fn a_held_frame_is_silent_and_the_sound_goes_on_after_it() {
     assert_eq!(src_index(out[24_000]), 24_000);
     assert_eq!(src_index(out[168_000]), 72_000);
 }
+
+#[test]
+fn a_voice_over_plays_from_its_place_and_runs_on_across_a_cut() {
+    let (dir, mut p) = setup(4000);
+    let voice: Vec<f32> = (0..96_000).map(|i| 0.5 + i as f32 / 1e6).collect();
+    write_audio(dir.path(), &mut p, "voice-1", RATE, 1, 0, &voice);
+    let t = p.recording.tracks.pop().unwrap();
+    p.sound_tracks.push(t);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 1000), clip(3000, 4000)];
+    doc.sounds.push(sc_core::sounds::Sound {
+        id: "s".into(),
+        track_id: "voice-1".into(),
+        start_tl_ns: 500 * MS,
+        src_in_ns: 250 * MS,
+        src_out_ns: 1250 * MS,
+        extra: Extra::new(),
+    });
+    let mut open = |doc: &Doc| {
+        let dec = Arc::new(SctrkDecoder);
+        TimelineAudio::new(Arc::new(p.clone()), dir.path(), dec, doc.clone(), RATE)
+    };
+    let mut a = open(&doc);
+    let mut whole = Vec::new();
+    for n in [777, 30_000, 4096, 61_127] {
+        whole.extend(read(&mut a, n));
+    }
+    assert_eq!(src_index(whole[12_000]), 12_000, "before it");
+    assert_eq!(src_index(whole[30_000] - 0.5), 30_000 + 12_000 + 6_000);
+    let after = whole[60_000] - 0.5;
+    assert_eq!(src_index(after), (144_000 + 12_000) + 12_000 + 36_000);
+    assert_eq!(src_index(whole[80_000]), 144_000 + 32_000, "after it");
+
+    let mut b = open(&doc);
+    b.seek(1250 * MS);
+    let sought = read(&mut b, 1000);
+    assert!((sought[500] - whole[60_500]).abs() < 1e-6);
+
+    let mix = doc
+        .audio_mix
+        .entry("voice-1".into())
+        .or_insert_with(|| AudioMixEntry {
+            gain_db: 0.0,
+            muted: false,
+            extra: Extra::new(),
+        });
+    mix.muted = true;
+    let mut c = open(&doc);
+    assert_eq!(src_index(read(&mut c, 40_000)[30_000]), 30_000);
+}
+
+#[test]
+fn a_voice_over_stops_where_the_timeline_ends() {
+    let (dir, mut p) = setup(1000);
+    write_audio(
+        dir.path(),
+        &mut p,
+        "voice-1",
+        RATE,
+        1,
+        0,
+        &vec![0.5; 96_000],
+    );
+    let t = p.recording.tracks.pop().unwrap();
+    p.sound_tracks.push(t);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 1000)];
+    doc.sounds.push(sc_core::sounds::Sound {
+        id: "s".into(),
+        track_id: "voice-1".into(),
+        start_tl_ns: 0,
+        src_in_ns: 0,
+        src_out_ns: 2000 * MS,
+        extra: Extra::new(),
+    });
+    let dec = Arc::new(SctrkDecoder);
+    let mut a = TimelineAudio::new(Arc::new(p), dir.path(), dec, doc, RATE);
+    let out = read(&mut a, 60_000);
+    assert!(out[47_000] > 0.5 && out[48_000..].iter().all(|v| *v == 0.0));
+}

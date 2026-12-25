@@ -24,12 +24,12 @@
 
 <div class="kept" role="status">
   {#if asking}
-    <span>Delete this take? This can't be undone.</span>
+    <span>Delete this {take.voice ? 'voice-over' : 'take'}? This can't be undone.</span>
     <button class="link" disabled={!!busy} onclick={() => void act('deleting')}>Delete</button>
     <button class="link" disabled={!!busy} onclick={() => (asking = false)}>Keep</button>
   {:else}
     <span>{error ?? keptTakeText(take)}</span>
-    <button class="link" disabled={!!busy} onclick={() => void act('adding')}>{busy === 'adding' ? 'Adding…' : 'Add Take'}</button>
+    <button class="link" disabled={!!busy} onclick={() => void act('adding')}>{busy === 'adding' ? 'Adding…' : take.voice ? 'Add Voice-over' : 'Add Take'}</button>
     <button class="link" disabled={!!busy} onclick={() => (asking = true)}>Delete…</button>
   {/if}
 </div>

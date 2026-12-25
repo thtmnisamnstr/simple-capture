@@ -1,7 +1,7 @@
 //! A held frame (ADR-105) is an ordinary clip played very slowly, so 0.1.x shows it too.
 
 use super::{
-    Clip, Doc, Edl, MIN_TEXT_NS, Speed, Track, duration, index_of, locate, retime,
+    Clip, Doc, Edl, MIN_TEXT_NS, Speed, Track, duration, index_of, locate, retime_all,
     ripple_insert_all, split_at, starts, tracks,
 };
 use crate::project::Extra;
@@ -128,7 +128,7 @@ pub(super) fn set_len(d: &mut Doc, id: &str, len: i64) -> Result<()> {
     let (start, end) = (starts(&old)[i], starts(&old)[i + 1]);
     d.edl.clips[i].speed = speed;
     let by = d.edl.clips[i].tl_len() - (end - start);
-    retime(&mut d.text, &old, &d.edl);
+    retime_all(d, &old);
     if let Some(cam) = d.camera_edl.as_mut()
         && end <= duration(cam)
     {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, keptTakeText, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
+import { NS, dragSound, voiceTracks, keptTakeText, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
 import { mockInvoke, mockKeepNextTake } from '../src/lib/mock.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
@@ -91,4 +91,24 @@ test('a take that could not be added waits and can be added or deleted', async (
 test('the kept take says where it was recorded, and how long it is once that is known', () => {
   assert.match(keptTakeText({ at_tl_ns: 12 * NS, duration_ns: 65 * NS }), /at 0:12\.0 \(1:05\.0 long\)/);
   assert.doesNotMatch(keptTakeText({ at_tl_ns: 0, duration_ns: null }), /long/);
+});
+
+test('a voice-over is recorded onto its own lane', async () => {
+  const at = (await mockInvoke<{ at_tl_ns: number }>('editor', { action: 'take_voice', mic: '' })).at_tl_ns;
+  await mockInvoke('editor', { action: 'take_roll', sound: false });
+  const s = await mockInvoke<EditorState>('editor', { action: 'take_stop' });
+  await mockInvoke('editor', { action: 'pause' });
+  const sound = s.doc.sounds![0];
+  assert.equal(sound.start_tl_ns, at);
+  assert.deepEqual(voiceTracks(s.tracks, s.doc.sounds!).map((t) => trackLabel(t, s.tracks)), ['Voice-over']);
+  assert.deepEqual(voiceTracks(s.tracks, []), []);
+  assert.match(keptTakeText({ at_tl_ns: 0, duration_ns: null, voice: true }), /A voice-over recorded/);
+});
+
+test('dragging a voice-over moves it, and its ends stop at its file', () => {
+  const it = { id: 'v', track_id: 'voice-1', start_tl_ns: 5 * NS, src_in_ns: NS, src_out_ns: 4 * NS };
+  assert.deepEqual(dragSound(it, 6 * NS, 7 * NS, 10 * NS), { ...it, start_tl_ns: 7 * NS });
+  assert.deepEqual(dragSound(it, 6 * NS, 6 * NS, 8 * NS), { ...it, start_tl_ns: 6 * NS, src_in_ns: 2 * NS });
+  assert.deepEqual(dragSound(it, 6 * NS, 0, 8 * NS), { ...it, start_tl_ns: 4 * NS, src_in_ns: 0 });
+  assert.deepEqual(dragSound(it, 6 * NS, 5 * NS, 99 * NS), { ...it, src_out_ns: 6 * NS });
 });

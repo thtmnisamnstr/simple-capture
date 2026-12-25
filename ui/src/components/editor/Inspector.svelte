@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, voiceTracks, voiceName, soundLen, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -25,6 +25,8 @@
     segmentCount = 1,
     tab = $bindable('clip'),
     onedit,
+    voice = null,
+    ondeletevoice,
     onsplit,
     onduplicate,
     ondelete,
@@ -76,6 +78,8 @@
     segmentCount?: number;
     tab?: 'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
+    voice?: Sound | null;
+    ondeletevoice: () => void;
     onsplit: () => void;
     onduplicate: () => void;
     ondelete: () => void;
@@ -134,7 +138,10 @@
   const overlayTake = $derived(overlay && tracks.some((t) => t.id === overlay.track_id && t.take === t.id) ? takeLabel(tracks, overlay.track_id) : null);
   const key = $derived(overlay ? keyAt(overlay.keyframes, recNs) : null);
   const keyHere = $derived(!!overlay && overlay.keyframes.some((k) => Math.abs(k.t_rec_ns - recNs) < 1_000_000));
-  const audio = $derived(tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'));
+  const audio = $derived([
+    ...tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'),
+    ...voiceTracks(tracks, doc.sounds ?? []),
+  ]);
   const canvas = $derived(doc.output.canvas);
 
   function setKey(patch: Partial<CameraKey>, coalesce?: string) {
@@ -427,6 +434,19 @@
         </div>
       {/if}
     {:else if tab === 'audio'}
+      {#if voice}
+        <h2>{voiceName(tracks, voice.track_id)}</h2>
+        <div class="group">
+          <div class="grow">
+            <span class="glabel">Length</span>
+            <span class="gcontrol muted tnum">{formatTime(soundLen(voice))}</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button onclick={onsplit}>Split at Playhead</button>
+          <button class="destructive" onclick={ondeletevoice}>Delete</button>
+        </div>
+      {/if}
       {#if audio.length === 0}
         <p class="empty">This recording has no audio.</p>
       {:else}

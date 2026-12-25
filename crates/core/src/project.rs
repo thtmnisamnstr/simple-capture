@@ -37,6 +37,12 @@ pub struct ProjectV1 {
     /// Arrows, boxes and highlights; later ones are drawn on top (ADR-100).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
+    /// Files recorded or added for `sounds`, each on its own clock (ADR-106). Not in
+    /// `recording.tracks`, where 0.1.x would play them from the start of the recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sound_tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<crate::sounds::Sound>,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -449,6 +455,27 @@ pub fn is_project_relative(rel: &str) -> bool {
         && Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The `container` and `codec` a track file recorded with extension `ext` has.
+pub fn container_codec(ext: &str, video: bool) -> (String, String) {
+    if ext == "sctrk" {
+        ("sctrk".into(), "sctrk".into())
+    } else if ext == "mp4" {
+        (
+            "mp4_fragmented".into(),
+            if video { "h264" } else { "aac" }.into(),
+        )
+    } else if ext == "mkv" {
+        (
+            "matroska".into(),
+            if video { "hevc_or_h264" } else { "aac" }.into(),
+        )
+    } else if video {
+        ("mov_fragmented".into(), "hevc".into())
+    } else {
+        ("mov_fragmented".into(), "aac".into())
+    }
 }
 
 /// `rel` inside the project folder `dir`; an error when it is not [`is_project_relative`].
@@ -908,6 +935,8 @@ impl ProjectV1 {
             redactions: Vec::new(),
             zooms: Vec::new(),
             annotations: Vec::new(),
+            sound_tracks: Vec::new(),
+            sounds: Vec::new(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -972,6 +1001,7 @@ impl ProjectV1 {
         self.recording
             .tracks
             .iter()
+            .chain(&self.sound_tracks)
             .filter(|t| !t.path_in(dir).is_ok_and(|p| p.exists()))
             .map(|t| t.file.clone())
             .collect()

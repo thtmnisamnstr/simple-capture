@@ -24,6 +24,11 @@
     onTimeline,
     overlayAt,
     takeIds,
+    dragSound,
+    soundLen,
+    voiceName,
+    voiceTracks,
+    type Sound,
     recSpan,
     spanClip,
     isHold,
@@ -125,15 +130,16 @@
   let silencePanel = $state(false);
   let captionsPanel = $state(false);
   const mac = hostOs() === 'macos';
-  let takePanel = $state(false);
+  let takePanel = $state<'camera' | 'voice' | null>(null);
   let takeBusy = $state(false);
   let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
-  type ItemKind = 'blur' | 'zoom' | 'draw';
+  type ItemKind = 'blur' | 'zoom' | 'draw' | 'voice';
   let selectedItem = $state<{ kind: ItemKind; id: string } | null>(null);
   const selectedBlur = $derived(selectedItem?.kind === 'blur' ? selectedItem.id : null);
   const selectedDraw = $derived(selectedItem?.kind === 'draw' ? selectedItem.id : null);
+  const selectedVoice = $derived(selectedItem?.kind === 'voice' ? selectedItem.id : null);
   const selectedZoom = $derived(selectedItem?.kind === 'zoom' ? selectedItem.id : null);
   /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
   let drawingBlur = $state(false);
@@ -174,6 +180,8 @@
   const duration = $derived(st0[st0.length - 1] ?? 0);
   const fps = $derived(st?.fps ?? 30);
   const takes = $derived(st ? takeIds(st.tracks) : []);
+  const sounds = $derived(doc?.sounds ?? []);
+  const voices = $derived(voiceTracks(st?.tracks ?? [], sounds));
   const overlay = $derived(doc && st ? overlayAt(doc, st.tracks, Math.min(playhead, duration - 1), frame?.camera_overlay) : null);
   const hasCamera = $derived(!!doc?.camera_layout.overlays.length);
   const linked = $derived(!doc?.camera_edl);
@@ -287,7 +295,7 @@
       }
     };
     [peaks, micPeaks, systemPeaks] = await Promise.all([get('v1'), get('mic'), get('system')]);
-    const got = await Promise.all(takes.map(async (t) => [t, await get(`take-${encodeURIComponent(t)}`)] as const));
+    const got = await Promise.all([...takes, ...voices.map((v) => v.id)].map(async (t) => [t, await get(`take-${encodeURIComponent(t)}`)] as const));
     const next: Record<string, Uint8Array> = {};
     for (const [t, p] of got) if (p) next[t] = p;
     takePeaks = next;
@@ -519,10 +527,22 @@
     if (u) absorb(u);
   }
 
+  function openTake(kind: 'camera' | 'voice') {
+    takePanel = takePanel === kind ? null : kind;
+    silencePanel = false;
+    captionsPanel = false;
+  }
+
   function split() {
+    const at = Math.round(playhead);
+    const voice = sounds.find((s) => s.id === selectedVoice);
+    if (voice && at > voice.start_tl_ns && at < voice.start_tl_ns + soundLen(voice)) {
+      void edit({ op: 'split_sound', id: voice.id, at_tl_ns: at });
+      return;
+    }
     const tracks = new Set(selected.map(trackOf));
     const track = !linked && tracks.size === 1 ? [...tracks][0] : null;
-    void edit({ op: 'split', at_tl_ns: Math.round(playhead), track });
+    void edit({ op: 'split', at_tl_ns: at, track });
   }
 
   async function hold() {
@@ -745,6 +765,7 @@
       if (selectedBlur && !selected.length && !range) deleteBlur();
       else if (selectedZoom && !selected.length && !range) deleteZoom();
       else if (selectedDraw && !selected.length && !range) deleteDraw();
+      else if (selectedVoice && !selected.length && !range) deleteVoice();
       else if (selectedText && !selected.length && !range) deleteText();
       else void deleteSelection();
     },
@@ -843,9 +864,33 @@
     { kind: 'draw', name: 'Draw', items: drawings.map((a) => ({ ...a, label: drawLabel(a.kind) })) },
     { kind: 'zoom', name: 'Zoom', items: zooms.map((z) => ({ ...z, label: zoomLabel(z) })) },
     { kind: 'blur', name: 'Blur', items: blurs.map((b) => ({ ...b, label: blurLabel(b.style) })) },
+    {
+      kind: 'voice',
+      name: 'Voice',
+      items: sounds.map((s) => ({
+        id: s.id,
+        label: voiceName(st?.tracks ?? [], s.track_id),
+        start_tl_ns: s.start_tl_ns,
+        end_tl_ns: s.start_tl_ns + soundLen(s),
+        src_in_ns: s.src_in_ns,
+        peaks: takePeaks[s.track_id] ?? null,
+      })),
+    },
   ]);
 
+  function deleteVoice() {
+    if (!selectedVoice) return;
+    void edit({ op: 'delete_sounds', ids: [selectedVoice] });
+    selectedItem = null;
+  }
+
   function moveItem(kind: string, id: string, s: number, e: number) {
+    if (kind === 'voice') {
+      const it = sounds.find((x) => x.id === id);
+      const file = st?.tracks.find((t) => t.id === it?.track_id)?.duration_ns;
+      if (it) void edit({ op: 'upsert_sound', item: dragSound($state.snapshot(it) as Sound, file ?? it.src_out_ns, s, e) });
+      return;
+    }
     const span = recSpan(clips, s, e);
     if (!span) return;
     const at = { start_rec_ns: span[0], end_rec_ns: span[1] };
@@ -863,7 +908,7 @@
       return;
     }
     selectedItem = { kind, id };
-    tab = kind;
+    tab = kind === 'voice' ? 'audio' : kind;
     selectedText = null;
     editingText = null;
     selected = [];
@@ -1403,6 +1448,8 @@
           onzoom={changeZoom}
           ondeletezoom={deleteZoom}
           annotation={drawSel}
+          voice={sounds.find((s) => s.id === selectedVoice) ?? null}
+          ondeletevoice={deleteVoice}
           {drawing}
           ondraw={armShape}
           onselectdraw={(id) => selectItem('draw', id)}
@@ -1420,11 +1467,12 @@
   <section class="bottom">
     {#if takePanel}
       <CameraTakePanel
+        voice={takePanel === 'voice'}
         {playhead}
         onbusy={(b) => (takeBusy = b)}
         onadded={() => void load()}
         onkept={() => void load()}
-        onclose={() => (takePanel = false)}
+        onclose={() => (takePanel = null)}
       />
     {/if}
     {#if silencePanel}
@@ -1456,14 +1504,20 @@
       <button class="plain" aria-pressed={drawing !== null} class:on={drawing !== null} onclick={() => armShape(drawing ? null : lastShape)} disabled={!doc} title="Draw an arrow, a box or a highlight on the screen (D)"><Icon name="arrow" size={14} /> Draw</button>
       <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
-      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = false))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
-      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = false))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
+      <button class="plain" onclick={() => ((silencePanel = !silencePanel), (captionsPanel = false), (takePanel = null))} aria-expanded={silencePanel} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
+      {#if mac}<button class="plain" onclick={() => ((captionsPanel = !captionsPanel), (silencePanel = false), (takePanel = null))} aria-expanded={captionsPanel} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
       <button
         class="plain"
-        onclick={() => ((takePanel = !takePanel), (silencePanel = false), (captionsPanel = false))}
-        aria-expanded={takePanel}
+        onclick={() => openTake('camera')}
+        aria-expanded={takePanel === 'camera'}
         disabled={!doc || takeBusy}
         title="Record yourself with the camera from the playhead while the video plays"><Icon name="camera" size={14} /> Record Camera…</button>
+      <button
+        class="plain"
+        onclick={() => openTake('voice')}
+        aria-expanded={takePanel === 'voice'}
+        disabled={!doc || takeBusy}
+        title="Record a voice-over from the playhead while the video plays"><Icon name="mic" size={14} /> Record Voice…</button>
       <span class="spacer"></span>
       {#if range}<span class="badge">Range {formatTime(Math.abs(range[1] - range[0]))}</span>{/if}
       {#if selected.length}<span class="badge">{selected.length} selected</span>{/if}

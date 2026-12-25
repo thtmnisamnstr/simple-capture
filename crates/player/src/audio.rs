@@ -2,6 +2,7 @@
 //! with clip mute and speed (pitch kept by Signalsmith Stretch) and short fades at every cut
 //! (ARCHITECTURE §7).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,13 +27,22 @@ pub fn audio_track_ids(project: &ProjectV1) -> Vec<String> {
         .collect()
 }
 
-/// Whether any audio at all can play: the recording's own or a camera take's microphone.
+/// Whether any audio at all can play: the recording's own, a camera take's microphone or a
+/// voice-over.
 pub fn has_audio(project: &ProjectV1) -> bool {
-    project.recording.tracks.iter().any(|t| t.kind.is_audio())
+    !project.sound_tracks.is_empty() || project.recording.tracks.iter().any(|t| t.kind.is_audio())
 }
 
 fn db_to_gain(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
+}
+
+fn mix_gain(doc: &Doc, track: &str) -> f32 {
+    match doc.audio_mix.get(track) {
+        Some(m) if m.muted => 0.0,
+        Some(m) => db_to_gain(m.gain_db),
+        None => 1.0,
+    }
 }
 
 struct ClipAudio {
@@ -84,6 +94,7 @@ pub struct TimelineAudio {
     decoder: Arc<dyn Decoder>,
     rate: u32,
     lanes: Vec<Lane>,
+    sounds: SoundLane,
     buf: Vec<f32>,
 }
 
@@ -101,6 +112,7 @@ impl TimelineAudio {
             decoder,
             rate: rate.max(1),
             lanes: Vec::new(),
+            sounds: SoundLane::default(),
             buf: Vec::new(),
         };
         a.set_doc(doc);
@@ -146,6 +158,7 @@ impl TimelineAudio {
     }
 
     pub fn set_doc(&mut self, doc: Doc) {
+        self.sounds.set_doc(&doc, self.rate);
         let kinds = self.kinds(&doc);
         if kinds != self.lanes.iter().map(|l| l.kind).collect::<Vec<_>>() {
             let pos = self.position();
@@ -172,6 +185,7 @@ impl TimelineAudio {
     }
 
     pub fn seek(&mut self, tl_ns: i64) {
+        self.sounds.readers.clear();
         for l in &mut self.lanes {
             l.seek(tl_ns);
         }
@@ -179,6 +193,7 @@ impl TimelineAudio {
 
     /// Fills all of `out` (whole stereo frames) and moves on; silence past the end.
     pub fn read(&mut self, out: &mut [f32]) -> Result<()> {
+        let (from, end) = (self.position(), self.len_frames());
         let Some((first, rest)) = self.lanes.split_first_mut() else {
             out.fill(0.0);
             return Ok(());
@@ -190,6 +205,103 @@ impl TimelineAudio {
             for (o, s) in out.iter_mut().zip(&self.buf) {
                 *o = (*o + s).clamp(-1.0, 1.0);
             }
+        }
+        let left = usize::try_from(end.saturating_sub(from)).unwrap_or(usize::MAX);
+        let n = (out.len() / usize::from(CHANNELS)).min(left);
+        self.sounds.mix_into(
+            &mut out[..n * usize::from(CHANNELS)],
+            from,
+            &mut |id, src_ns| {
+                TrackAudio::open_at(
+                    &self.project,
+                    &self.dir,
+                    id,
+                    self.decoder.clone(),
+                    self.rate,
+                    CHANNELS,
+                    src_ns,
+                )
+            },
+        )
+    }
+}
+
+/// Sounds laid over the timeline (ADR-106), each at its own speed and time.
+#[derive(Default)]
+struct SoundLane {
+    rate: u32,
+    items: Vec<SoundItem>,
+    /// The sounds playing now, by their place in `items`, and the frame each reads next.
+    readers: BTreeMap<usize, (TrackAudio, u64)>,
+    buf: Vec<f32>,
+}
+
+#[derive(PartialEq)]
+struct SoundItem {
+    track_id: String,
+    start: u64,
+    end: u64,
+    src_in_ns: i64,
+    gain: f32,
+}
+
+impl SoundLane {
+    fn set_doc(&mut self, doc: &Doc, rate: u32) {
+        let frame = |ns: i64| (i128::from(ns.max(0)) * i128::from(rate) / 1_000_000_000) as u64;
+        let items: Vec<SoundItem> = doc
+            .sounds
+            .iter()
+            .map(|s| SoundItem {
+                track_id: s.track_id.clone(),
+                start: frame(s.start_tl_ns),
+                end: frame(s.end_tl_ns()),
+                src_in_ns: s.src_in_ns,
+                gain: mix_gain(doc, &s.track_id),
+            })
+            .collect();
+        self.rate = rate;
+        if items != self.items {
+            self.items = items;
+            self.readers.clear();
+        }
+    }
+
+    fn mix_into(
+        &mut self,
+        out: &mut [f32],
+        from: u64,
+        open: &mut dyn FnMut(&str, i64) -> Result<TrackAudio>,
+    ) -> Result<()> {
+        let ch = usize::from(CHANNELS);
+        let to = from + (out.len() / ch) as u64;
+        let fade = (CUT_FADE_NS as f64 * f64::from(self.rate) / 1e9).max(1.0);
+        for (i, s) in self.items.iter().enumerate() {
+            let (a, b) = (s.start.max(from), s.end.min(to));
+            if a >= b || s.gain == 0.0 {
+                self.readers.remove(&i);
+                continue;
+            }
+            let mut reader = match self.readers.remove(&i) {
+                Some((r, next)) if next == a => r,
+                _ => {
+                    let into = i128::from(a - s.start) * 1_000_000_000 / i128::from(self.rate);
+                    open(&s.track_id, s.src_in_ns + into as i64)?
+                }
+            };
+            self.buf.resize((b - a) as usize * ch, 0.0);
+            reader.read(&mut self.buf)?;
+            let at = (a - from) as usize * ch;
+            let frames = out[at..]
+                .chunks_exact_mut(ch)
+                .zip(self.buf.chunks_exact(ch));
+            for (k, (o, v)) in (a..b).zip(frames) {
+                let edge = ((k - s.start) as f64 + 0.5).min((s.end - k) as f64 - 0.5);
+                let g = s.gain * (edge / fade).min(1.0) as f32;
+                for (o, v) in o.iter_mut().zip(v) {
+                    *o = (*o + v * g).clamp(-1.0, 1.0);
+                }
+            }
+            self.readers.insert(i, (reader, b));
         }
         Ok(())
     }
@@ -260,14 +372,7 @@ impl Lane {
             .tracks
             .iter()
             .filter(|t| kind.plays(&t.kind) && (kind == LaneKind::Camera || t.take.is_none()))
-            .map(|t| {
-                let gain = match doc.audio_mix.get(&t.id) {
-                    Some(m) if m.muted => 0.0,
-                    Some(m) => db_to_gain(m.gain_db),
-                    None => 1.0,
-                };
-                (t.id.clone(), gain, t.take.clone())
-            })
+            .map(|t| (t.id.clone(), mix_gain(&doc, &t.id), t.take.clone()))
             .collect();
         let edl = kind.edl(&doc);
         self.starts_frames = starts(edl).into_iter().map(|t| self.frame_of(t)).collect();

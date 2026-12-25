@@ -156,6 +156,22 @@ fn peaks(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
             tracing::warn!("take peaks {}: {e}", cam.id);
         }
     }
+    for t in &project.sound_tracks {
+        let path = peaks_path(dir, &format!("take-{}", t.id));
+        if path.exists() {
+            continue;
+        }
+        let Some(c) = current(core, session) else {
+            return;
+        };
+        let ids = std::slice::from_ref(&t.id);
+        let r = window_peaks(&c, dir, project, ids, t.duration_ns.unwrap_or(0)).and_then(|v| {
+            sc_core::fsio::atomic_write(&path, &peak_bytes(&v)).map_err(|e| e.to_string())
+        });
+        if let Err(e) = r {
+            tracing::warn!("voice-over peaks {}: {e}", t.id);
+        }
+    }
     if let Some(c) = current(core, session) {
         c.emit(
             "editor-media",

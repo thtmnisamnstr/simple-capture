@@ -8,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use sc_core::edit::Limits;
+use sc_core::edit::{EditOp, Limits};
 use sc_core::journal::StopReason;
 use sc_core::project::{ProjectState, ProjectV1, Via};
+use sc_core::sounds::{VoiceFile, import_voice};
 use sc_core::takes::{
     TAKES_DIR, TakeNote, from_camera_recording, import_take, kept_take, put_back, take_op,
+    voice_dir,
 };
+use sc_record::voice::VoiceRecorder;
 use sc_record::{
     HealthSnapshot, Notice, RecordRequest, Session, SessionObserver, SessionState, Tuning,
 };
@@ -22,9 +25,36 @@ use serde_json::{Value, json};
 use crate::commands::opt_arg as opt;
 use crate::core::{Core, Reply, lock};
 
-/// A take being recorded for the project open in the editor.
+enum Recorder {
+    Camera(Session),
+    Voice(VoiceRecorder),
+}
+
+impl Recorder {
+    fn stop(self) -> Result<(), String> {
+        match self {
+            Recorder::Camera(s) => s
+                .stop(StopReason::User)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Recorder::Voice(v) => v.stop().map(|_| ()).map_err(|e| e.to_string()),
+        }
+    }
+
+    fn discard(self) -> Result<(), String> {
+        match self {
+            Recorder::Camera(s) => s.discard().map(|_| ()).map_err(|e| e.to_string()),
+            Recorder::Voice(v) => {
+                v.discard();
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A take or a voice-over being recorded for the project open in the editor.
 pub struct TakeRec {
-    session: Session,
+    recorder: Recorder,
     editor_id: u64,
     dir: PathBuf,
     note: TakeNote,
@@ -87,6 +117,7 @@ impl Core {
             "take_start" => {
                 self.take_start(opt::<String>(args, "camera")?, opt::<String>(args, "mic")?)
             }
+            "take_voice" => self.voice_start(opt::<String>(args, "mic")?),
             "take_roll" => self.take_roll(opt::<bool>(args, "sound")?.unwrap_or(false)),
             "take_stop" => self.take_stop(),
             "take_add" => self.take_add(),
@@ -103,14 +134,14 @@ impl Core {
         lock(&self.editor.take).is_some()
     }
 
-    /// Starts the camera and microphone; returns once they deliver. The timeline rolls with
-    /// `take_roll`, after the UI's countdown.
-    fn take_start(self: &Arc<Self>, camera: Option<String>, mic: Option<String>) -> Reply {
+    /// An empty `.takes/` for something recorded from the playhead: the editor, its project and
+    /// the note that says where it goes.
+    fn take_folder(self: &Arc<Self>) -> Result<(u64, PathBuf, TakeNote), String> {
         if self.phase().is_recording() {
-            return Err("Stop the recording before recording the camera.".into());
+            return Err("Stop the recording first.".into());
         }
         if self.take_active() {
-            return Err("The camera is already recording.".into());
+            return Err("Something is already being recorded here.".into());
         }
         let _ = self.editor_pause();
         let (editor_id, dir, at_tl, room) = {
@@ -119,8 +150,65 @@ impl Core {
             (s.id, s.dir.clone(), s.playhead, s.duration() - s.playhead)
         };
         if room < MIN_ROOM_NS {
-            return Err("Move the playhead earlier: a take starts at the playhead.".into());
+            return Err("Move the playhead earlier: recording starts at the playhead.".into());
         }
+        if kept_take(&dir).is_some() {
+            return Err("A take from before was not added yet. Add it or delete it first.".into());
+        }
+        let tmp = takes_dir(&dir);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        let note = TakeNote {
+            at_tl_ns: at_tl,
+            rolled: None,
+        };
+        note.save(&dir).map_err(|e| e.to_string())?;
+        Ok((editor_id, dir, note))
+    }
+
+    fn take_ready(&self, rec: TakeRec) -> Reply {
+        let at = rec.note.at_tl_ns;
+        *lock(&self.editor.take) = Some(rec);
+        self.emit("editor-take", json!({ "state": "ready", "at_tl_ns": at }));
+        Ok(json!({ "at_tl_ns": at }))
+    }
+
+    fn voice_start(self: &Arc<Self>, mic: Option<String>) -> Reply {
+        let mics = self.platform.mic().devices().unwrap_or_default();
+        let settings = self.get_settings()?;
+        let mic = mic
+            .filter(|m| !m.is_empty())
+            .or_else(|| settings["mic"].as_str().map(String::from))
+            .filter(|m| mics.iter().any(|d| &d.id == m))
+            .or_else(|| mics.first().map(|d| d.id.clone()))
+            .ok_or("There is no microphone to record with.")?;
+        let (editor_id, dir, note) = self.take_folder()?;
+        let core = Arc::downgrade(self);
+        let lost = move || {
+            if let Some(c) = core.upgrade() {
+                c.emit(
+                    "editor-take",
+                    json!({ "state": "notice", "text": "The microphone stopped working, so the voice-over ended." }),
+                );
+                c.take_stop_soon();
+            }
+        };
+        let voice = VoiceRecorder::start(self.platform.clone(), &voice_dir(&dir), &mic, lost)
+            .map_err(|e| {
+                let _ = std::fs::remove_dir_all(takes_dir(&dir));
+                format!("The microphone could not start: {e}")
+            })?;
+        self.take_ready(TakeRec {
+            recorder: Recorder::Voice(voice),
+            editor_id,
+            dir,
+            note,
+        })
+    }
+
+    /// Starts the camera and microphone; returns once they deliver. The timeline rolls with
+    /// `take_roll`, after the UI's countdown.
+    fn take_start(self: &Arc<Self>, camera: Option<String>, mic: Option<String>) -> Reply {
         let settings = self.get_settings()?;
         let chosen = |k: &str| {
             settings[k]
@@ -140,17 +228,8 @@ impl Core {
             Some(m) => Some(m),
             None => chosen("mic"),
         };
-        if kept_take(&dir).is_some() {
-            return Err("A take from before was not added yet. Add it or delete it first.".into());
-        }
+        let (editor_id, dir, note) = self.take_folder()?;
         let tmp = takes_dir(&dir);
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        let note = TakeNote {
-            at_tl_ns: at_tl,
-            rolled: None,
-        };
-        note.save(&dir).map_err(|e| e.to_string())?;
         let canvas = ProjectV1::new_recording(
             String::new(),
             String::new(),
@@ -189,24 +268,19 @@ impl Core {
             let _ = std::fs::remove_dir_all(&tmp);
             format!("The camera could not start: {e}")
         })?;
-        *lock(&self.editor.take) = Some(TakeRec {
-            session,
+        self.take_ready(TakeRec {
+            recorder: Recorder::Camera(session),
             editor_id,
             dir,
             note,
-        });
-        self.emit(
-            "editor-take",
-            json!({ "state": "ready", "at_tl_ns": at_tl }),
-        );
-        Ok(json!({ "at_tl_ns": at_tl }))
+        })
     }
 
     /// Plays the timeline from where the take starts and notes when it is heard.
     fn take_roll(self: &Arc<Self>, sound: bool) -> Reply {
         let at = {
             let g = lock(&self.editor.take);
-            let t = g.as_ref().ok_or("the camera is not recording")?;
+            let t = g.as_ref().ok_or("nothing is being recorded")?;
             if t.note.rolled.is_some() {
                 return Err("the timeline is already playing".into());
             }
@@ -265,24 +339,24 @@ impl Core {
         }
     }
 
-    /// Stops the take and puts it on the camera lane.
+    /// Stops the take and puts it on the timeline.
     fn take_stop(self: &Arc<Self>) -> Reply {
         let TakeRec {
-            session,
+            recorder,
             editor_id,
             dir,
             note,
         } = lock(&self.editor.take)
             .take()
-            .ok_or("the camera is not recording")?;
+            .ok_or("nothing is being recorded")?;
         let _ = self.editor_pause();
         if let Some(p) = lock(&self.editor.playback).as_ref() {
             p.set_muted(false);
         }
-        let stopped = session.stop(StopReason::User);
+        let stopped = recorder.stop();
         if note.rolled.is_none() {
             let _ = std::fs::remove_dir_all(takes_dir(&dir));
-            return self.take_failed(&dir, "The take stopped before the timeline played.".into());
+            return self.take_failed(&dir, "Recording stopped before the timeline played.".into());
         }
         if let Err(e) = &stopped {
             tracing::warn!("stop take: {e}");
@@ -302,7 +376,7 @@ impl Core {
     /// Adds the take a crash, a closed window or an error left in `.takes/`.
     fn take_add(self: &Arc<Self>) -> Reply {
         if self.take_active() {
-            return Err("The camera is still recording.".into());
+            return Err("The recording is still going.".into());
         }
         let (id, dir) = self.with_session(|s| Ok((s.id, s.dir.clone())))?;
         self.add_kept_take(id, &dir)
@@ -310,7 +384,7 @@ impl Core {
 
     fn take_delete(&self) -> Reply {
         if self.take_active() {
-            return Err("The camera is still recording.".into());
+            return Err("The recording is still going.".into());
         }
         let dir = self.with_session(|s| Ok(s.dir.clone()))?;
         let tmp = takes_dir(&dir);
@@ -328,7 +402,7 @@ impl Core {
                 self.emit("editor-take", json!({ "state": "added" }));
                 Ok(v)
             }
-            Err(e) => self.take_failed(dir, format!("The take could not be added. {e}")),
+            Err(e) => self.take_failed(dir, format!("What you recorded could not be added. {e}")),
         }
     }
 
@@ -337,6 +411,16 @@ impl Core {
         let _one_at_a_time = lock(&ADDING);
         let kept = kept_take(dir).ok_or("Nothing was recorded.")?;
         let rolled = kept.note.rolled.ok_or("Nothing was recorded.")?;
+        if let Some(voice) = &kept.voice {
+            return self.import_kept_voice(
+                editor_id,
+                dir,
+                &kept.rec_dir,
+                voice,
+                rolled,
+                kept.note.at_tl_ns,
+            );
+        }
         let rec_dir = kept.rec_dir;
         let load = || ProjectV1::load(&rec_dir).map_err(|e| e.to_string());
         if load().map_or(true, |p| p.state == ProjectState::Recording) {
@@ -369,23 +453,92 @@ impl Core {
                 put_back(&p, dir, &imported, &take);
                 return Err(e.to_string());
             }
-            let project = Arc::new(p);
-            s.project = project.clone();
-            s.limits = limits;
-            s.unsaved = true;
-            if let Some(old) = lock(&self.editor.playback).take() {
-                old.pause();
-            }
-            *lock(&self.editor.playback) = Some(sc_player::output::Playback::start(
-                project.clone(),
-                dir,
-                self.platform.decoder(),
-                s.history.doc().clone(),
-            ));
-            s.playhead = at;
-            self.doc_changed(s);
-            (s.id, project)
+            (s.id, self.take_joined(s, p, limits, dir, at))
         };
+        self.take_done(id, dir, project)
+    }
+
+    fn import_kept_voice(
+        self: &Arc<Self>,
+        editor_id: u64,
+        dir: &Path,
+        rec_dir: &Path,
+        voice: &VoiceFile,
+        rolled: (i64, i64),
+        at_tl: i64,
+    ) -> Reply {
+        let mut voice = voice.clone();
+        let from = voice.path_in(rec_dir).ok_or("Nothing was recorded.")?;
+        if voice.duration_ns.is_none() {
+            let probe = self
+                .platform
+                .decoder()
+                .probe(&from)
+                .map_err(|e| e.to_string())?;
+            voice.duration_ns = probe.duration_ns;
+        }
+        let (t0, at) = take_start(voice.first_host_ns, rolled, at_tl);
+        let (id, project) = {
+            let mut g = lock(&self.editor.session);
+            let s = g
+                .as_mut()
+                .filter(|s| s.id == editor_id && s.dir == dir)
+                .ok_or("The project was closed first.")?;
+            let at = place(at, s.playhead, s.duration())
+                .ok_or("Move the playhead earlier: the voice-over starts at the playhead.")?;
+            let mut p = (*s.project).clone();
+            s.history.doc().apply_to(&mut p);
+            let track = import_voice(&mut p, dir, &voice, &from).map_err(|e| e.to_string())?;
+            let mut limits = s.limits.clone();
+            limits.sounds = Limits::of(&p, limits.rec_len_ns).sounds;
+            s.history.seal();
+            let applied = sc_core::sounds::placed(&p, &track, at, t0)
+                .ok_or_else(|| "Nothing was recorded.".to_string())
+                .and_then(|item| {
+                    s.history
+                        .apply(&EditOp::UpsertSound { item }, &limits, None)
+                        .map_err(|e| e.to_string())
+                });
+            s.history.seal();
+            if let Err(e) = applied {
+                if let Some(t) = p.sound_tracks.last() {
+                    let _ = std::fs::rename(dir.join(&t.file), &from);
+                }
+                return Err(e);
+            }
+            (s.id, self.take_joined(s, p, limits, dir, at))
+        };
+        self.take_done(id, dir, project)
+    }
+
+    /// The open project now has another file: the player starts over with it.
+    fn take_joined(
+        &self,
+        s: &mut crate::editor::Session,
+        p: ProjectV1,
+        limits: Limits,
+        dir: &Path,
+        at: i64,
+    ) -> Arc<ProjectV1> {
+        let project = Arc::new(p);
+        s.project = project.clone();
+        s.limits = limits;
+        s.unsaved = true;
+        if let Some(old) = lock(&self.editor.playback).take() {
+            old.pause();
+        }
+        *lock(&self.editor.playback) = Some(sc_player::output::Playback::start(
+            project.clone(),
+            dir,
+            self.platform.decoder(),
+            s.history.doc().clone(),
+        ));
+        s.playhead = at;
+        self.doc_changed(s);
+        project
+    }
+
+    fn take_done(self: &Arc<Self>, id: u64, dir: &Path, project: Arc<ProjectV1>) -> Reply {
         crate::editor_media::spawn(self, id, dir.to_path_buf(), project);
         self.editor_save_now();
         let _ = std::fs::remove_dir_all(takes_dir(dir));
@@ -408,7 +561,7 @@ impl Core {
             p.pause();
             p.set_muted(false);
         }
-        if let Err(e) = rec.session.stop(StopReason::User) {
+        if let Err(e) = rec.recorder.stop() {
             tracing::warn!("stop take: {e}");
         }
         self.emit("editor-take", json!({ "state": "kept" }));
@@ -423,7 +576,7 @@ impl Core {
             p.pause();
             p.set_muted(false);
         }
-        if let Err(e) = rec.session.discard() {
+        if let Err(e) = rec.recorder.discard() {
             tracing::warn!("discard take: {e}");
         }
         let _ = std::fs::remove_dir_all(takes_dir(&rec.dir));

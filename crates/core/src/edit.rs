@@ -12,6 +12,7 @@ use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
     FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
 };
+use crate::sounds::{self, Sound};
 use crate::{Error, Result};
 
 /// Shortest clip an edit may leave behind.
@@ -39,6 +40,8 @@ pub struct Doc {
     pub zooms: Vec<Zoom>,
     #[serde(default)]
     pub annotations: Vec<Annotation>,
+    #[serde(default)]
+    pub sounds: Vec<Sound>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -53,6 +56,7 @@ impl Doc {
             redactions: p.redactions.clone(),
             zooms: p.zooms.clone(),
             annotations: p.annotations.clone(),
+            sounds: p.sounds.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -66,9 +70,11 @@ impl Doc {
         p.redactions = self.redactions.clone();
         p.zooms = self.zooms.clone();
         p.annotations = self.annotations.clone();
+        p.sounds = self.sounds.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
+        crate::uses::refresh(p);
     }
 
     pub fn duration(&self) -> i64 {
@@ -370,6 +376,16 @@ pub enum EditOp {
     DeleteText {
         ids: Vec<String>,
     },
+    UpsertSound {
+        item: Sound,
+    },
+    DeleteSounds {
+        ids: Vec<String>,
+    },
+    SplitSound {
+        id: String,
+        at_tl_ns: i64,
+    },
     UpsertRedaction {
         item: Redaction,
     },
@@ -427,6 +443,8 @@ pub struct Limits {
     pub rec_len_ns: i64,
     /// Each camera take's length in its own clock, by its camera track id (ADR-079).
     pub takes: BTreeMap<String, i64>,
+    /// Each `sound_tracks` file's length.
+    pub sounds: BTreeMap<String, i64>,
     /// The picture's own shape, which `Aspect::Original` shows.
     pub original: Option<Ratio>,
 }
@@ -447,6 +465,11 @@ impl Limits {
                         .map_or(i64::MAX, |d| t.first_sample_offset_ns.saturating_add(d));
                     (t.id.clone(), len)
                 })
+                .collect(),
+            sounds: p
+                .sound_tracks
+                .iter()
+                .map(|t| (t.id.clone(), t.duration_ns.unwrap_or(0)))
                 .collect(),
             original: match p.recording.screen.segments.as_slice() {
                 [] => None,
@@ -625,6 +648,9 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             }
         }
         EditOp::DeleteText { ids } => d.text.retain(|t| !ids.contains(&t.id)),
+        EditOp::UpsertSound { item } => sounds::upsert(&mut d, item, lim)?,
+        EditOp::DeleteSounds { ids } => d.sounds.retain(|s| !ids.contains(&s.id)),
+        EditOp::SplitSound { id, at_tl_ns } => sounds::split(&mut d, id, *at_tl_ns)?,
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
         EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
@@ -953,10 +979,12 @@ fn within<T: Timed>(items: &[T], a: i64, b: i64, origin: i64) -> Vec<T> {
 
 fn ripple_remove_all(d: &mut Doc, a: i64, b: i64) {
     ripple_remove(&mut d.text, a, b);
+    sounds::ripple_remove(&mut d.sounds, a, b);
 }
 
 fn ripple_insert_all(d: &mut Doc, at: i64, len: i64) {
     ripple_insert(&mut d.text, at, len);
+    sounds::ripple_insert(&mut d.sounds, at, len);
 }
 
 fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
@@ -1018,15 +1046,31 @@ fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()> {
             c.src_out_rec_ns = c.src_in_rec_ns + src_of(MIN_CLIP_NS, speed);
         }
     }
-    retime(&mut d.text, &old, &d.edl);
+    retime_all(d, &old);
     Ok(())
 }
 
 /// Moves timeline items along when clips keep their order and identity but change length.
+fn retime_all(d: &mut Doc, old: &Edl) {
+    retime(&mut d.text, old, &d.edl);
+    let map = time_map(old, &d.edl);
+    for s in &mut d.sounds {
+        s.start_tl_ns = map(s.start_tl_ns);
+    }
+}
+
 fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
+    let map = time_map(old, new);
+    for t in items.iter_mut() {
+        let (s, e) = (map(t.span().0), map(t.span().1));
+        t.set_span(s, e.max(s + MIN_TEXT_NS));
+    }
+}
+
+fn time_map(old: &Edl, new: &Edl) -> impl Fn(i64) -> i64 + use<> {
     let (so, sn) = (starts(old), starts(new));
     let (to, tn) = (*so.last().unwrap_or(&0), *sn.last().unwrap_or(&0));
-    let map = |t: i64| -> i64 {
+    move |t: i64| -> i64 {
         if t >= to {
             return t - to + tn;
         }
@@ -1037,10 +1081,6 @@ fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
             return na;
         }
         na + ((i128::from(t - a) * i128::from(nb - na)) / i128::from(b - a)) as i64
-    };
-    for t in items.iter_mut() {
-        let (s, e) = (map(t.span().0), map(t.span().1));
-        t.set_span(s, e.max(s + MIN_TEXT_NS));
     }
 }
 

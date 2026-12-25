@@ -10,6 +10,7 @@ use crate::edit::{Doc, EditOp, Limits, apply};
 use crate::project::{
     CameraKey, Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
+use crate::sounds::VoiceFile;
 use crate::{Error, Result};
 
 /// A take as recorded, before it is part of a project. Times are the take's own clock: its
@@ -181,12 +182,19 @@ impl TakeNote {
 }
 
 /// A take in a project's `.takes/` that is not part of the project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeptTake {
     pub note: TakeNote,
     pub rec_dir: PathBuf,
     /// None when the recording was cut off and is not repaired yet.
     pub duration_ns: Option<i64>,
+    /// Set when it is a voice-over: only sound, in `rec_dir`.
+    pub voice: Option<VoiceFile>,
+}
+
+/// Where in a project a voice-over is recorded.
+pub fn voice_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join(TAKES_DIR).join("voice")
 }
 
 /// The take waiting in `project_dir`; None for one that ended before the timeline rolled.
@@ -195,6 +203,15 @@ pub fn kept_take(project_dir: &Path) -> Option<KeptTake> {
     let note: TakeNote =
         serde_json::from_slice(&std::fs::read(takes.join(NOTE_FILE)).ok()?).ok()?;
     note.rolled?;
+    let voice = voice_dir(project_dir);
+    if let Some(v) = VoiceFile::load(&voice) {
+        return Some(KeptTake {
+            note,
+            rec_dir: voice,
+            duration_ns: v.duration_ns,
+            voice: Some(v),
+        });
+    }
     let rec_dir = std::fs::read_dir(&takes)
         .ok()?
         .flatten()
@@ -208,6 +225,7 @@ pub fn kept_take(project_dir: &Path) -> Option<KeptTake> {
         note,
         rec_dir,
         duration_ns,
+        voice: None,
     })
 }
 

@@ -8,7 +8,32 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 0] = [];
+const KNOWN: [&str; 1] = [VOICE_OVER];
+const VOICE_OVER: &str = "voice-over";
+
+/// Brings the entries this version writes up to date with what is in `p`.
+pub(crate) fn refresh(p: &mut ProjectV1) {
+    let wanted = !p.sounds.is_empty();
+    let mut list = match p.extra.get(KEY) {
+        Some(Value::Array(l)) => l.clone(),
+        Some(_) => return,
+        None => Vec::new(),
+    };
+    let is_ours = |u: &Value| u.get("id").and_then(Value::as_str) == Some(VOICE_OVER);
+    if wanted == list.iter().any(is_ours) {
+        return;
+    }
+    if wanted {
+        list.push(serde_json::json!({ "id": VOICE_OVER, "name": "a voice-over" }));
+    } else {
+        list.retain(|u| !is_ours(u));
+    }
+    if list.is_empty() {
+        p.extra.remove(KEY);
+    } else {
+        p.extra.insert(KEY.into(), Value::Array(list));
+    }
+}
 
 const MAX_NAMES: usize = 5;
 const MAX_NAME_CHARS: usize = 40;

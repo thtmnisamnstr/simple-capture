@@ -19,6 +19,7 @@ pub mod remote_capture;
 pub mod sessionlog;
 pub mod sha;
 pub mod silence;
+pub mod sounds;
 pub mod takes;
 pub mod text;
 pub mod time;

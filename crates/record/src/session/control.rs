@@ -202,26 +202,6 @@ fn check_permission(p: &dyn Platform, k: PermissionKind) -> Result<()> {
     }
 }
 
-fn container_codec(ext: &str, video: bool) -> (String, String) {
-    if ext == "sctrk" {
-        ("sctrk".into(), "sctrk".into())
-    } else if ext == "mp4" {
-        (
-            "mp4_fragmented".into(),
-            if video { "h264" } else { "aac" }.into(),
-        )
-    } else if ext == "mkv" {
-        (
-            "matroska".into(),
-            if video { "hevc_or_h264" } else { "aac" }.into(),
-        )
-    } else if video {
-        ("mov_fragmented".into(), "hevc".into())
-    } else {
-        ("mov_fragmented".into(), "aac".into())
-    }
-}
-
 fn empty_health() -> TrackHealth {
     TrackHealth {
         frames: 0,
@@ -758,7 +738,7 @@ impl Control {
         video: Option<sc_core::project::VideoInfo>,
         audio: Option<(u32, u16)>,
     ) -> Track {
-        let (container, codec) = container_codec(self.ext, video.is_some());
+        let (container, codec) = sc_core::project::container_codec(self.ext, video.is_some());
         Track {
             id: id.to_string(),
             kind,

@@ -12,6 +12,7 @@ const LEN: i64 = 3_000 * MS;
 const LIM: EditLimits = EditLimits {
     rec_len_ns: LEN,
     takes: std::collections::BTreeMap::new(),
+    sounds: std::collections::BTreeMap::new(),
     original: None,
 };
 

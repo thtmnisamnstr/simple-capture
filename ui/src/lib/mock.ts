@@ -4,7 +4,7 @@
 // camera chosen). Exports offer what the macOS helpers encode; `?helpers=full` offers the Windows
 // and Linux set (x264, x265, gifski).
 
-import type { KeptTake, Zoom } from './editor.ts';
+import type { KeptTake, Sound, Zoom } from './editor.ts';
 import type {
   Background,
   GradientStop,
@@ -828,6 +828,8 @@ function setPlaying(on: boolean) {
 }
 let mockRevision = 3;
 let mockTakes: string[] = [];
+let mockVoices = 0;
+let takeVoice = false;
 let takeAt: number | null = null;
 let keptTake: KeptTake | null = null;
 /** The next take is kept instead of added, as when the disk is full. */
@@ -837,7 +839,17 @@ export function mockKeepNextTake() {
 let keepNext = false;
 
 /** A take recorded from `at` for 4 s: its clip over the camera lane there (ADR-080). */
-function mockAddTake(at: number) {
+function mockAddTake(at: number, voice = takeVoice) {
+  if (voice) {
+    mockVoices += 1;
+    const doc = mockDoc as unknown as { sounds?: Sound[] };
+    doc.sounds = [
+      ...(doc.sounds ?? []),
+      { id: `sound-${mockVoices}`, track_id: `voice-${mockVoices}`, start_tl_ns: at, src_in_ns: 0, src_out_ns: 4 * S },
+    ];
+    mockRevision += 1;
+    return;
+  }
   const id = `camera-${mockTakes.length + 2}`;
   mockTakes.push(id);
   const d = mockDoc as unknown as {
@@ -1049,6 +1061,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
           { id: t, kind: 'camera', take: t },
           { id: `mic-${i + 2}`, kind: 'mic', take: t },
         ]),
+        ...Array.from({ length: mockVoices }, (_, i) => ({ id: `voice-${i + 1}`, kind: 'voice_over', duration_ns: 4 * S })),
       ],
       segments: [{ id: 's1', start_rec_ns: 0, end_rec_ns: 75 * S }],
       doc: mockDoc,
@@ -1067,8 +1080,9 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       clipboard_ns: 0,
     };
   }
-  if (action === 'take_start') {
+  if (action === 'take_start' || action === 'take_voice') {
     if (takeAt !== null) throw new Error('The camera is already recording.');
+    takeVoice = action === 'take_voice';
     takeAt = playheadNs;
     busEmit('editor-take', { state: 'ready', at_tl_ns: takeAt });
     return { at_tl_ns: takeAt };
@@ -1090,7 +1104,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     setPlaying(false);
     if (keepNext) {
       keepNext = false;
-      keptTake = { at_tl_ns: takeAt, duration_ns: 4 * S };
+      keptTake = { at_tl_ns: takeAt, duration_ns: 4 * S, voice: takeVoice };
       takeAt = null;
       const error = 'The take could not be added. No space left on device.';
       busEmit('editor-take', { state: 'failed', error, kept: true });
@@ -1103,7 +1117,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   }
   if (action === 'take_add') {
     if (!keptTake) throw new Error('Nothing was recorded.');
-    mockAddTake(keptTake.at_tl_ns);
+    mockAddTake(keptTake.at_tl_ns, keptTake.voice);
     keptTake = null;
     busEmit('editor-take', { state: 'added' });
     return mockEditor('state');
@@ -1162,6 +1176,11 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     if (op.op === 'delete_text') texts.splice(0, texts.length, ...texts.filter((t) => !op.ids?.includes(t.id)));
     (mockDoc as { redactions?: unknown[] }).redactions = list;
     const zoomed = mockDoc as { zooms?: Zoom[] };
+    const heard = mockDoc as unknown as { sounds?: Sound[] };
+    if (op.op === 'upsert_sound' && op.item) {
+      heard.sounds = [...(heard.sounds ?? []).filter((x) => x.id !== op.item!.id), op.item as unknown as Sound];
+    }
+    if (op.op === 'delete_sounds') heard.sounds = (heard.sounds ?? []).filter((x) => !op.ids?.includes(x.id));
     if (op.op === 'upsert_zoom' && op.item) {
       zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => z.id !== op.item!.id), op.item as Zoom].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
     }

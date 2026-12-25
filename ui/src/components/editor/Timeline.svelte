@@ -25,7 +25,10 @@
   export interface ItemLane {
     kind: string;
     name: string;
-    items: { id: string; label: string; start_rec_ns: number; end_rec_ns: number }[];
+    items: (
+      | { id: string; label: string; start_rec_ns: number; end_rec_ns: number }
+      | { id: string; label: string; start_tl_ns: number; end_tl_ns: number; peaks: Uint8Array | null; src_in_ns: number }
+    )[];
   }
 
   export interface Thumbs { step_ms: number; count: number; w: number; h: number; ready: Set<number> }
@@ -145,12 +148,29 @@
   let textGhost = $state<{ id: string; start: number; end: number } | null>(null);
   const MIN_TEXT_NS = 100_000_000;
 
-  type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number };
+  type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number; wave?: string };
+  /** The sound of a voice-over as bars, in a box 100 high and one unit wide for each 10 ms. */
+  function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns: number; peaks: Uint8Array | null }): string {
+    if (!b.peaks) return '';
+    const from = Math.floor(b.src_in_ns / 1e7);
+    const n = Math.ceil((b.end_tl_ns - b.start_tl_ns) / 1e7);
+    const step = Math.max(1, Math.round(200 / pxPerSec));
+    let d = '';
+    for (let i = 0; i < n; i += step) {
+      let m = 0;
+      for (let k = i; k < i + step && k < n; k++) m = Math.max(m, b.peaks[from + k] ?? 0);
+      const h = Math.max(4, (m / 255) * 100);
+      d += `M${i} ${100 - h}V100`;
+    }
+    return d;
+  }
   const itemLanes = $derived(
     lanes
       .map((l) => {
         const items: LaneItem[] = l.items.flatMap((b) =>
-          onTimeline(clips, b).map(([s, e], k) => ({ id: `${b.id}#${k}`, item: b.id, label: b.label, start_tl_ns: s, end_tl_ns: e })),
+          'start_tl_ns' in b
+            ? [{ id: `${b.id}#0`, item: b.id, label: b.label, start_tl_ns: b.start_tl_ns, end_tl_ns: b.end_tl_ns, wave: wavePath(b) }]
+            : onTimeline(clips, b).map(([s, e], k) => ({ id: `${b.id}#${k}`, item: b.id, label: b.label, start_tl_ns: s, end_tl_ns: e })),
         );
         const stack = stackRows(items);
         return { kind: l.kind, name: l.name, items, stack, h: stack.rows * ITEM_H };
@@ -658,6 +678,9 @@
             aria-label={it.label}
             onpointerdown={(e) => onTextDown(e, it, 'body', l.kind)}
           >
+            {#if it.wave}
+              <svg class="wave" viewBox="0 0 {Math.max(1, (it.end_tl_ns - it.start_tl_ns) / 1e7)} 100" preserveAspectRatio="none" aria-hidden="true"><path d={it.wave} /></svg>
+            {/if}
             <span class="tlabel2">{it.label}</span>
             <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start', l.kind)}></span>
             <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end', l.kind)}></span>
@@ -736,6 +759,20 @@
   }
   .link.off {
     color: var(--label-2);
+  }
+  .wave {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .wave path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke;
+    opacity: 0.45;
   }
   .scroller {
     flex: 1;
@@ -905,6 +942,9 @@
   }
   .titem.draw {
     background: #b3541e;
+  }
+  .titem.voice {
+    background: #1f7a5c;
   }
   .titem.zoom {
     background: #8a4fb5;

@@ -4759,3 +4759,29 @@ they are not a substitute for an M1 run.
 - **Consequences:** 0.1.x shows and exports a held frame correctly, labelled "0.00×". Dragging its edge
   there makes a very long clip, because that version lets no clip be shorter than 10 ms of recording;
   undo brings it back.
+
+## ADR-106: Voice-overs are sounds on the timeline, in their own lists
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Voice-over".
+- **Context:** narration recorded over a finished edit belongs to the timeline, not to the recording:
+  it plays over cuts, holds and speed changes at its own pace. Every sound so far belongs to
+  recording time and is cut with it.
+- **Evidence:** 0.1.x mixes every sound track in `recording.tracks` from the start of the recording,
+  so a voice-over listed there would be heard at the wrong time. `sounds/tests.rs` covers edits,
+  `timeline_audio.rs` what is heard, and `crates/record/tests/voice_over.rs` the recorder.
+- **Decision:**
+  - `project.json` gets two optional lists, left out when empty: `sound_tracks` (files, described like
+    any track) and `sounds` (`id`, `track_id`, `start_tl_ns`, `src_in_ns`, `src_out_ns`).
+    Music can use the same lists later.
+  - A project with a sound on the timeline has the `uses` entry "voice-over" (ADR-103), so a later 0.2
+    without it says so. 0.1.x opens the project and plays it without the voice-over.
+  - A cut under a voice-over never cuts it. One wholly inside what is cut goes with it, and one that
+    starts inside starts at the cut. Everything after a cut, hold or speed change moves with its picture.
+  - Volume and mute are per file, in `audio_mix` like every other track.
+  - Recording uses the flow of a camera take (ADR-080): from the playhead while the video plays, in
+    `.takes/voice` until it is added, kept if that fails.
+  - Remove Silences keeps the stretches a voice-over plays in.
+- **Alternatives:** a camera take with only a microphone (it would be cut with the camera lane and
+  replace the microphone there); a track in `recording.tracks` with an offset (wrong in 0.1.x).
+- **Consequences:** splitting, trimming and moving are edits of `sounds`; the file is never changed,
+  and it stays in the project when its last sound is deleted, so undo works.

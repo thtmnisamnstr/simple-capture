@@ -87,6 +87,9 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 
 - [x] Hold a frame (ADR-105). Tests in `edit/tests.rs`, `timeline_audio.rs`, `export_hold.rs` and
   `ui/tests/editor.test.ts`. By hand: MANUAL_TEST HF1 to HF6.
+- [x] Voice-over (ADR-106). Tests in `sounds/tests.rs`, `timeline_audio.rs`, `voice_over.rs` and
+  `ui/tests/takes.test.ts`; the editor's panel and lane checked against the mock in a headless browser.
+  Not run with a real microphone yet: MANUAL_TEST VO1 to VO9.
 
 ## iPhone and iPad companion
 

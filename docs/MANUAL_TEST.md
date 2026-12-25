@@ -1231,6 +1231,20 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | HF5 | Add a blur box and a zoom across a held frame | Each shows as one bar across it and covers the still picture |
 | HF6 | Export and watch it | Same as the preview |
 
+## 10q. Voice-over (ADR-106)
+
+| # | Do | Expect |
+|---|---|---|
+| VO1 | Put the playhead a few seconds in, press Record Voice…, pick a microphone, Record, talk, Stop | A countdown, then the video plays silently; a "Voice-over" bar with your voice's shape appears where the playhead was |
+| VO2 | Play it | Your words match the moment you said them; the video's own sound is still there |
+| VO3 | Drag the bar, drag each end, split it with S, delete one half, undo everything | Each does what it says; an end stops where the recording does |
+| VO4 | Cut a piece of the screen in the middle of the voice-over, then hold a frame before it | The voice-over stays whole; it moves with the picture it starts on |
+| VO5 | Audio tab: change its volume, turn it off and on | Only the voice-over changes |
+| VO6 | Unplug the microphone while recording | The take ends with a notice, and what was said is on the timeline |
+| VO7 | Quit while recording a voice-over, open the project again | The editor offers to add it |
+| VO8 | Remove Silences on a part you talked over | That part stays |
+| VO9 | Export and listen | Same as the preview |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

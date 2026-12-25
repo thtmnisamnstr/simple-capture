@@ -35,6 +35,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Zoom in on part of the screen for a while: add a zoom at the playhead (Z), drag the picture to
   choose what it shows, or press Zoom to Clicks to follow the clicks in the recording. "Zoom to the
   clicks" in the recorder does that for every new recording (macOS and Windows).
+- Record a voice-over: play the video from the playhead and talk over it, without a camera. It gets
+  its own lane, where you can move, trim and split it, and its own volume. Cuts leave it whole.
 - Hold a frame: press H and the picture stays still at the playhead while you explain it. Drag its
   edge to change how long.
 - Point things out with arrows, boxes and highlights: press D and drag on the preview. They stay on

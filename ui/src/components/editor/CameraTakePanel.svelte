@@ -6,12 +6,14 @@
   import type { CaptureDevice } from '../../lib/types.ts';
 
   let {
+    voice = false,
     playhead,
     onbusy,
     onadded,
     onkept,
     onclose,
   }: {
+    voice?: boolean;
     playhead: number;
     onbusy: (busy: boolean) => void;
     onadded: () => void;
@@ -31,7 +33,10 @@
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
 
-  $effect(() => onbusy(phase !== 'setup'));
+  $effect(() => {
+    onbusy(phase !== 'setup');
+    return () => onbusy(false);
+  });
 
   $effect(() => {
     void (async () => {
@@ -56,7 +61,7 @@
         onclose();
       } else if (s === 'failed') {
         phase = 'setup';
-        error = typeof v.error === 'string' ? v.error : 'The take could not be recorded.';
+        error = typeof v.error === 'string' ? v.error : 'It could not be recorded.';
         if (v.kept) onkept();
       } else if (s === 'cancelled') {
         phase = 'setup';
@@ -76,7 +81,7 @@
     note = null;
     phase = 'starting';
     try {
-      const r = await editor.takeStart(camera || null, mic);
+      const r = voice ? await editor.voiceStart(mic || null) : await editor.takeStart(camera || null, mic);
       at = r.at_tl_ns;
     } catch (e) {
       error = errorText(e);
@@ -129,12 +134,18 @@
   }
 </script>
 
-<div class="panel" role="dialog" aria-label="Record Camera" tabindex="-1" {onkeydown}>
+<div class="panel" role="dialog" aria-label={voice ? 'Record Voice-over' : 'Record Camera'} tabindex="-1" {onkeydown}>
   <header>
-    <h2>Record Camera</h2>
+    <h2>{voice ? 'Record Voice-over' : 'Record Camera'}</h2>
     {#if phase === 'setup'}<button class="plain close" aria-label="Close" onclick={onclose}>✕</button>{/if}
   </header>
   {#if phase === 'setup'}
+    {#if voice}
+      <p class="caption muted">
+        Records your voice from the playhead ({formatTime(playhead)}) while the video plays. It is added to the video's own sound, and
+        cuts you make later leave it whole. Hold a frame (H) where you need more time to talk.
+      </p>
+    {:else}
     <p class="caption muted">
       Records you from the playhead ({formatTime(playhead)}) while the video plays. The take goes on the camera track there, over any
       camera already in that part.
@@ -145,11 +156,12 @@
         {#each cameras as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
       </select>
     </div>
+    {/if}
     <div class="row">
       <label for="take-mic">Microphone</label>
       <select id="take-mic" bind:value={mic}>
         {#each mics as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
-        <option value="">None</option>
+        {#if !voice}<option value="">None</option>{/if}
       </select>
     </div>
     <label class="check">
@@ -159,13 +171,13 @@
   {:else}
     <p class="caption summary tnum" role="status" aria-live="assertive">
       {#if phase === 'starting'}
-        Starting the camera…
+        {voice ? 'Starting the microphone…' : 'Starting the camera…'}
       {:else if phase === 'countdown'}
         <span class="count">{count}</span> Recording starts…
       {:else if phase === 'recording'}
         <span class="dot" aria-hidden="true"></span> Recording {formatTime(Math.max(0, playhead - at))}
       {:else}
-        Saving the take…
+        Saving…
       {/if}
     </p>
   {/if}
@@ -174,7 +186,7 @@
   <div class="actions">
     {#if phase === 'setup'}
       <button onclick={onclose}>Cancel</button>
-      <button class="primary" disabled={!camera} onclick={() => void start()}>Record</button>
+      <button class="primary" disabled={voice ? !mics.length : !camera} onclick={() => void start()}>Record</button>
     {:else if phase === 'recording'}
       <button class="primary" onclick={() => void stop()}>Stop</button>
     {:else if phase !== 'saving'}

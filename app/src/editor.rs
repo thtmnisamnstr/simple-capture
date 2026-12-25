@@ -136,6 +136,11 @@ fn track_json(p: &ProjectV1) -> Value {
             .tracks
             .iter()
             .map(|t| json!({ "id": t.id, "kind": kind(t.kind), "take": t.take }))
+            .chain(
+                p.sound_tracks.iter().map(
+                    |t| json!({ "id": t.id, "kind": "voice_over", "duration_ns": t.duration_ns }),
+                ),
+            )
             .collect(),
     )
 }
@@ -340,6 +345,7 @@ impl Core {
                 "markers": timeline_markers(&s.project, s.history.doc()),
                 "kept_take": kept.map(|k| json!({
                     "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
+                    "voice": k.voice.is_some(),
                 })),
                 "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
                 "newer": sc_core::uses::newer_notice(&s.project),

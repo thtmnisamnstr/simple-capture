@@ -48,13 +48,22 @@ export interface Doc {
   annotations?: Annotation[];
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
+  sounds?: Sound[];
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
 export interface EditorTrack {
   id: string;
-  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio';
+  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio' | 'voice_over';
   /** The camera take this track belongs to (its camera track id). */
   take?: string | null;
+  duration_ns?: number | null;
+}
+export interface Sound {
+  id: string;
+  track_id: string;
+  start_tl_ns: number;
+  src_in_ns: number;
+  src_out_ns: number;
 }
 /** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
 export interface TimelineMarker {
@@ -66,6 +75,7 @@ export interface TimelineMarker {
 export interface KeptTake {
   at_tl_ns: number;
   duration_ns: number | null;
+  voice?: boolean;
 }
 export interface EditorState {
   project_dir: string;
@@ -135,6 +145,9 @@ export type EditOp =
   | { op: 'set_canvas'; canvas: ProjectCanvas }
   | { op: 'upsert_text'; item: TextItem }
   | { op: 'delete_text'; ids: string[] }
+  | { op: 'upsert_sound'; item: Sound }
+  | { op: 'delete_sounds'; ids: string[] }
+  | { op: 'split_sound'; id: string; at_tl_ns: number }
   | { op: 'upsert_redaction'; item: Redaction }
   | { op: 'delete_redactions'; ids: string[] }
   | { op: 'upsert_zoom'; item: Zoom }
@@ -452,6 +465,7 @@ export const editor = {
     call<Silences>('silences', { threshold_db: thresholdDb, min_ms: minMs }),
   /** Starts the camera and microphone for a take at the playhead; resolves once they record. */
   takeStart: (camera: string | null, mic: string | null) => call<{ at_tl_ns: number }>('take_start', { camera, mic }),
+  voiceStart: (mic: string | null) => call<{ at_tl_ns: number }>('take_voice', { mic }),
   /** Plays the timeline from the take's start; `sound` plays it aloud (headphones). */
   takeRoll: (sound: boolean) => call<void>('take_roll', { sound }),
   takeStop: () => call<EditorState>('take_stop'),
@@ -462,7 +476,28 @@ export const editor = {
 
 export function keptTakeText(t: KeptTake): string {
   const long = t.duration_ns ? ` (${formatTime(t.duration_ns)} long)` : '';
-  return `A camera take recorded at ${formatTime(t.at_tl_ns)}${long} is not on the timeline yet.`;
+  return `A ${t.voice ? 'voice-over' : 'camera take'} recorded at ${formatTime(t.at_tl_ns)}${long} is not on the timeline yet.`;
+}
+
+export const soundLen = (s: Sound): number => s.src_out_ns - s.src_in_ns;
+
+export function dragSound(it: Sound, fileLen: number, s: number, e: number): Sound {
+  const end = it.start_tl_ns + soundLen(it);
+  if (s !== it.start_tl_ns && e === end) {
+    const by = Math.max(s - it.start_tl_ns, -it.src_in_ns, -it.start_tl_ns);
+    return { ...it, start_tl_ns: it.start_tl_ns + by, src_in_ns: it.src_in_ns + by };
+  }
+  if (s === it.start_tl_ns) return { ...it, src_out_ns: Math.min(it.src_out_ns + e - end, fileLen) };
+  return { ...it, start_tl_ns: Math.max(0, s) };
+}
+
+export function voiceTracks(tracks: EditorTrack[], sounds: Sound[]): EditorTrack[] {
+  return tracks.filter((t) => t.kind === 'voice_over' && sounds.some((s) => s.track_id === t.id));
+}
+
+export function voiceName(tracks: EditorTrack[], id: string): string {
+  const all = tracks.filter((t) => t.kind === 'voice_over');
+  return all.length > 1 ? `Voice-over ${all.findIndex((t) => t.id === id) + 1}` : 'Voice-over';
 }
 
 /** The camera tracks of the takes recorded in the editor, in the order they were added. */
@@ -478,6 +513,7 @@ export function takeLabel(tracks: EditorTrack[], take: string): string {
 
 /** A track's name in the Audio list: a take's microphone says which take. */
 export function trackLabel(t: EditorTrack, tracks: EditorTrack[]): string {
+  if (t.kind === 'voice_over') return voiceName(tracks, t.id);
   return t.take ? `${takeLabel(tracks, t.take)} ${trackName(t.kind).toLowerCase()}` : trackName(t.kind);
 }
 
@@ -635,7 +671,7 @@ export function tickStep(pxPerSec: number, minPx = 70): number {
 }
 
 export function trackName(kind: EditorTrack['kind']): string {
-  return { screen: 'Screen', camera: 'Camera', mic: 'Microphone', system_audio: 'System audio', device_audio: 'Device sound' }[kind];
+  return { screen: 'Screen', camera: 'Camera', mic: 'Microphone', system_audio: 'System audio', device_audio: 'Device sound', voice_over: 'Voice-over' }[kind];
 }
 
 /** Rows for timeline items: each goes on the first row that is free at its start, so items that
