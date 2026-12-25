@@ -15,6 +15,7 @@ binaries to `third_party/out/<os>-<arch>/` (both gitignored).
 | `ffmpeg/build-macos.sh [arm64\|x86_64]` | Static LGPL FFmpeg + ffprobe for macOS (min 14.0); `SC_FFMPEG_LICENSE=gpl` builds an unshipped GPL variant with x264/x265 for local experiments |
 | `ffmpeg/build-linux.sh [linux\|windows]` | Static GPL FFmpeg + ffprobe for Linux and Windows |
 | `gifski/build.sh [linux\|windows\|arm64\|x86_64]` | gifski CLI from the pinned crates.io source, `--locked` against `gifski/gifski-<version>.Cargo.lock` (shipped on Windows and Linux only) |
+| `native/` | License texts of the native code and UI libraries inside the app itself, for every package (docs/LICENSES.md §2.4) |
 | `gifski/gifski-<version>.Cargo.lock` | The crate's own lockfile with security bumps (`lock_note` in versions.toml); replaces the crate's copy before the build |
 
 ```sh
@@ -37,8 +38,9 @@ Outputs in `third_party/out/macos-arm64/` (built in `third_party/build/macos-arm
 Nothing stages or ships it; `scripts/stage-helpers.sh` refuses it on macOS.
 
 Linux and Windows outputs (`third_party/out/linux-x86_64/`, `windows-x86_64/`) hold the GPL
-`ffmpeg`, `ffprobe` and the same `ffmpeg.*.txt` files, plus `gifski`, `gifski.LICENSE` and
-`gifski.deps.txt` (every Rust crate compiled in, with its license).
+`ffmpeg`, `ffprobe` and the same `ffmpeg.*.txt` files, plus `gifski`,
+`gifski.deps.txt` (every Rust crate compiled in, with its license) and `licenses/gifski/*` (gifski's
+license, and the license text of each of those crates).
 
 ## Licensing rules enforced by the scripts
 
@@ -73,12 +75,22 @@ Linux and Windows outputs (`third_party/out/linux-x86_64/`, `windows-x86_64/`) h
    apply only the bumps `cargo audit -f` asks for (`cargo update -p <crate> --precise <version>`),
    and record `lock_file`, `lock_sha256` and `lock_note`.
 
+## Updating the texts in native/
+
+`native/update.sh` copies `native/all` from the Skia source and npm packages this checkout builds
+with; run it after changing skia-safe, svelte or `@tauri-apps/api` (`scripts/ci/notices.sh` fails
+until it is run for a new skia-bindings). The rest was copied by hand from each project's own
+repository on 2026-12-25:
+
+| File | From |
+|---|---|
+| `all/rust-std-LICENSE-MIT` | rust-lang/rust `LICENSE-MIT` |
+| `linux/pipewire-COPYING` | PipeWire/pipewire `COPYING` |
+| `windows/webview2-loader-LICENSE` | MicrosoftEdge/WebView2Browser `LICENSE` (the SDK itself has no repository) |
+| `windows-helpers/mingw-w64-*` | mingw-w64/mingw-w64 v11.0.1 `COPYING.MinGW-w64-runtime/` and `mingw-w64-libraries/winpthreads/COPYING` |
+
 ## Known gaps (open, see docs/LICENSES.md §3.2)
 
-- `gifski/build.sh` collects only `gifski.LICENSE` (AGPL-3.0). It does not yet collect the GPL-3.0
-  text and `COPYRIGHT` (pngquant notice) of libimagequant 4.4.1, or the licence texts of the
-  permissive crates listed in `gifski.deps.txt`. A release bundle built today would be missing
-  required notices. Fix before M5 (cargo-about over gifski's `Cargo.lock`).
 - The provenance of gifski's `gifsicle` feature (`src/gifsicle.rs`, a Rust port of lossy-LZW code
   from GPL-2.0 gifsicle, no licence header) is unreviewed.
 - h264_videotoolbox (`-allow_sw 0`) cannot open when either dimension exceeds 4096 on the M3 Pro

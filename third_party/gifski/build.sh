@@ -47,13 +47,56 @@ CARGO_HOME_DIR=${CARGO_HOME:-$HOME/.cargo}
 # Panic-location strings would otherwise embed the build machine's home directory.
 export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$TP_ROOT=third_party ${RUSTFLAGS:-}"
 
+collect_licenses() {
+    local d="$OUT/licenses/gifski"
+    rm -rf "$d"; mkdir -p "$d"
+    cp "$LICENSE" "$d/gifski-LICENSE"
+    cargo metadata --manifest-path "$SRC/Cargo.toml" --locked --format-version 1 \
+        --filter-platform "$TRIPLE" > "$TP_BUILD/gifski-metadata.json"
+    python3 - "$TP_BUILD/gifski-metadata.json" "$OUT/gifski.deps.txt" > "$d/gifski-dependencies.txt" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+packages = {(p["name"], p["version"]): p for p in json.load(open(sys.argv[1]))["packages"]}
+compiled = sorted({tuple(line.split()[:2]) for line in open(sys.argv[2]) if not line.startswith("gifski ")})
+apache = None
+crates, texts, bare = [], {}, []
+for name, version in compiled:
+    p = packages[(name, version.lstrip("v"))]
+    title, spdx = f"{name} {version.lstrip('v')}", p["license"]
+    crates.append(f"  {title}: {spdx}")
+    files = sorted(f for f in Path(p["manifest_path"]).parent.iterdir()
+                   if re.match(r"licen[sc]e|copying|copyright|notice", f.name, re.I))
+    apache = apache or next((f.read_text() for f in files if "apache" in f.name.lower()), None)
+    if re.search(r" OR |/", spdx) and any("mit" in f.name.lower() for f in files):
+        files = [f for f in files if "apache" not in f.name.lower()]
+    for f in files:
+        texts.setdefault(f.read_text().strip(), []).append(title)
+    if not files:
+        if "Apache-2.0" not in spdx:
+            sys.exit(f"no license text for {title} ({spdx})")
+        authors = ", ".join(re.sub(r"\s*<[^>]*>", "", a) for a in p["authors"])
+        bare.append(f"{title} (by {authors})")
+if bare:
+    texts.setdefault(apache.strip(), []).extend(bare)
+rule = "=" * 78
+print("The Rust crates compiled into the gifski program, and their licenses. imagequant\n"
+      "(libimagequant) is GPL-3.0-or-later; gifski itself is AGPL-3.0-or-later (gifski-LICENSE).\n")
+print("\n".join(crates))
+for text, users in texts.items():
+    print(f"\n{rule}\n" + "\n".join(users) + f"\n{rule}\n\n{text}")
+PY
+    grep -q 'Jef Poskanzer' "$d/gifski-dependencies.txt" && grep -q 'GNU GENERAL PUBLIC LICENSE' "$d/gifski-dependencies.txt" ||
+        die "the libimagequant notice is missing from $d/gifski-dependencies.txt"
+}
+
 log "cargo build gifski $VERSION for $TRIPLE"
 cargo build --manifest-path "$SRC/Cargo.toml" --release --locked --target "$TRIPLE" --bin gifski
 
 cp "$CARGO_TARGET_DIR/$TRIPLE/release/gifski$EXE" "$OUT/gifski$EXE"
-cp "$LICENSE" "$OUT/gifski.LICENSE"
 cargo tree --manifest-path "$SRC/Cargo.toml" --locked --target "$TRIPLE" -e normal --prefix none \
     --format '{p} {l}' | sort -u > "$OUT/gifski.deps.txt"
+collect_licenses
 {
     echo "gifski $VERSION ($(pin gifski git_commit)), crate sha256 $(pin gifski sha256)"
     echo "Cargo.lock: third_party/gifski/$(pin gifski lock_file), sha256 $(pin gifski lock_sha256)"

@@ -67,12 +67,11 @@ modules:
         for h in ffmpeg ffprobe gifski; do install -Dm755 "$out/$h" "/app/bin/sc-$h"; done
         mkdir -p /app/lib/simple-capture/licenses/helpers
         cp -R "$out/licenses/." /app/lib/simple-capture/licenses/helpers/
-        install -Dm644 "$out/gifski.LICENSE" /app/lib/simple-capture/licenses/helpers/gifski-LICENSE
     sources:
       - type: dir
         path: ../../third_party
         dest: third_party
-        skip: [build, out]
+        skip: [build, out, native]
       - helper-sources.json
       - rust-sources.json
       - cargo-sources.json
@@ -105,6 +104,7 @@ modules:
         cp -R assets/fonts/. "$lib/fonts/"
         install -Dm644 LICENSE "$lib/licenses/LICENSE"
         install -Dm644 target/notices/THIRD_PARTY_RUST.html "$lib/licenses/THIRD_PARTY_RUST.html"
+        install -Dm644 -t "$lib/licenses/native" third_party/native/all/* third_party/native/linux/*
       - install -Dm644 app/linux/io.github.thtmnisamnstr.simple-capture.desktop -t /app/share/applications
       - install -Dm644 app/linux/io.github.thtmnisamnstr.simple-capture.metainfo.xml -t /app/share/metainfo
       - install -Dm644 app/icons/32x32.png /app/share/icons/hicolor/32x32/apps/simple-capture-app.png

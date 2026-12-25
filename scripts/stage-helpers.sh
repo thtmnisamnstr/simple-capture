@@ -34,7 +34,7 @@ else
 fi
 exe=""
 [[ $triple == *windows* ]] && exe=.exe
-rm -rf "$BIN" app/binaries-mas
+rm -rf "$BIN"
 mkdir -p "$BIN"
 for h in "${helpers[@]}"; do
   [ -f "$SRC/$h$exe" ] || { echo "stage-helpers: $SRC/$h$exe missing" >&2; exit 1; }
@@ -51,11 +51,19 @@ if [ $mac = 1 ]; then
   cp "$(swift build -c release --arch "$arch" --package-path apple/SimpleCaptureKit --show-bin-path)/sc-companion" \
     "$BIN/sc-companion-$triple"
 fi
-rm -rf "$LIC" app/gen/licenses-mas
+rm -rf "$LIC"
 mkdir -p "$LIC/helpers"
 cp LICENSE "$LIC/LICENSE"
-[ -d "$SRC/licenses" ] && cp -R "$SRC/licenses/." "$LIC/helpers/"
-[ $mac = 0 ] && [ -f "$SRC/gifski.LICENSE" ] && cp "$SRC/gifski.LICENSE" "$LIC/helpers/gifski-LICENSE"
+cp -R third_party/native/all "$LIC/native"
+case "$plat" in
+  linux-*) cp third_party/native/linux/* "$LIC/native/" ;;
+  windows-*)
+    cp third_party/native/windows/* "$LIC/native/"
+    cp third_party/native/windows-helpers/* "$LIC/helpers/"
+    ;;
+esac
+cp -R "$SRC/licenses/ffmpeg" "$LIC/helpers/"
+[ $mac = 1 ] || cp -R "$SRC/licenses/gifski" "$LIC/helpers/"
 if [ -f "$NOTICES" ]; then
   cp "$NOTICES" "$LIC/THIRD_PARTY_RUST.html"
 else

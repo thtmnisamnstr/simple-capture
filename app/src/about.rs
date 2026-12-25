@@ -64,11 +64,12 @@ fn files_in(dir: &Path, filter: impl Fn(&str) -> bool + Copy) -> Vec<PathBuf> {
 }
 
 fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
-    let (app_license, helpers, notices) = match &bundled {
+    let (app_license, helpers, notices, native) = match &bundled {
         Some(d) => (
             d.join("LICENSE"),
             d.join("helpers"),
             Some(d.join("THIRD_PARTY_RUST.html")),
+            d.join("native"),
         ),
         None => (
             repo().join("LICENSE"),
@@ -77,6 +78,7 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
                 .join(sc_helpers::platform_dir_name())
                 .join("licenses"),
             None,
+            repo().join("third_party/native/all"),
         ),
     };
     let fonts = sc_text::fonts::default_fonts_dir();
@@ -95,22 +97,12 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
         source: true,
     });
     if !cfg!(target_os = "macos") {
-        let mut gifski = files_in(&helpers, |n| n.starts_with("gifski"));
-        if gifski.is_empty() {
-            let dev = repo()
-                .join("third_party/out")
-                .join(sc_helpers::platform_dir_name())
-                .join("gifski.LICENSE");
-            if dev.is_file() {
-                gifski.push(dev);
-            }
-        }
         out.push(Entry {
             title: "gifski GIF helper",
             license: "AGPL-3.0-or-later",
-            note: "A separate program the app runs to make GIFs. Its source code is published \
-                   with each release.",
-            files: gifski,
+            note: "A separate program the app runs to make GIFs, built with libimagequant \
+                   (GPL-3.0-or-later). Its source code is published with each release.",
+            files: files_in(&helpers, |n| n.starts_with("gifski")),
             source: true,
         });
     }
@@ -128,6 +120,16 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
         license: "MIT, Apache-2.0, BSD and others",
         note: "Every library compiled into the app, with its license text.",
         files: notices.into_iter().filter(|p| p.is_file()).collect(),
+        source: false,
+    });
+    out.push(Entry {
+        title: "Graphics, text and interface libraries",
+        license: "BSD, MIT, FreeType License and others",
+        note: "Skia, FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng, zlib, Wuffs, Svelte and \
+               others. Portions of this software are copyright © 2026 The FreeType Project \
+               (www.freetype.org). All rights reserved. This software is based in part on the \
+               work of the Independent JPEG Group.",
+        files: files_in(&native, |_| true),
         source: false,
     });
     out
@@ -379,5 +381,33 @@ impl Core {
             return Err(e.to_string());
         }
         Ok(Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bundled_license_is_listed() {
+        let tmp = std::env::temp_dir().join(format!("sc-about-{}", sc_core::ids::new_id()));
+        let mut names = vec![
+            "LICENSE",
+            "THIRD_PARTY_RUST.html",
+            "helpers/ffmpeg/ffmpeg-LICENSE.md",
+            "native/skia-LICENSE",
+            "native/freetype-FTL.TXT",
+        ];
+        if !cfg!(target_os = "macos") {
+            names.push("helpers/gifski/gifski-LICENSE");
+            names.push("helpers/gifski/gifski-dependencies.txt");
+        }
+        for n in names {
+            let path = tmp.join(n);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "text").unwrap();
+            assert!(allowed(Some(tmp.clone()), &path), "{n}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }
