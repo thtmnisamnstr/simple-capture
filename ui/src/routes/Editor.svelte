@@ -2,6 +2,7 @@
   import { hostOs, kbd, revealLabel, scUrl } from '../lib/format.ts';
   import { api, errorText } from '../lib/api.ts';
   import { onEvent } from '../lib/events.ts';
+  import { focusSelect } from '../lib/focus.ts';
   import { isExportProgress, isExportState, isObject } from '../lib/guards.ts';
   import {
     NS,
@@ -158,11 +159,6 @@
   let drawingBlur = $state(false);
   let drawDrag = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   let silenceMarks = $state<[number, number][]>([]);
-
-  function focusSelect(el: HTMLInputElement) {
-    el.focus();
-    el.select();
-  }
 
   function commitTitle() {
     const t = titleDraft?.trim();
@@ -1170,11 +1166,6 @@
     blurFrames.flush();
     void steps.seal();
   }
-
-  function focusOnMount(node: HTMLTextAreaElement) {
-    node.focus();
-    node.select();
-  }
 </script>
 
 <svelte:window
@@ -1217,7 +1208,7 @@
           aria-label="Name"
           maxlength="100"
           bind:value={titleDraft}
-          use:focusSelect
+          {@attach focusSelect}
           onkeydown={(e) => {
             if (e.key === 'Enter') commitTitle();
             if (e.key === 'Escape') titleDraft = null;
@@ -1258,7 +1249,7 @@
 
   <main class="middle">
     <div class="stagewrap">
-      <div class="preview" bind:this={previewEl} class:native={frame?.native ?? true} role="presentation" onpointerdown={onPreviewDown}>
+      <div class={['preview', { native: frame?.native ?? true }]} bind:this={previewEl} role="presentation" onpointerdown={onPreviewDown}>
         {#if frame && !frame.native}
           <canvas
             bind:this={liveCanvas}
@@ -1272,15 +1263,15 @@
           <canvas bind:this={liveCanvas} class="live hidden"></canvas>
         {/if}
         {#if frame && previewEl && guides.x !== null}
-          {@const o = previewEl.getBoundingClientRect()}
+          {const o = $derived(previewEl.getBoundingClientRect())}
           <span class="guide v" style:left="{frame.rect.x - o.left + guides.x * frame.rect.w}px" style:top="{frame.rect.y - o.top}px" style:height="{frame.rect.h}px"></span>
         {/if}
         {#if frame && previewEl && guides.y !== null}
-          {@const o = previewEl.getBoundingClientRect()}
+          {const o = $derived(previewEl.getBoundingClientRect())}
           <span class="guide h" style:top="{frame.rect.y - o.top + guides.y * frame.rect.h}px" style:left="{frame.rect.x - o.left}px" style:width="{frame.rect.w}px"></span>
         {/if}
         {#if zoomSel && zoomSel.start_rec_ns <= recNs && recNs < zoomSel.end_rec_ns && frame?.screen && !playing && previewEl}
-          {@const o = previewEl.getBoundingClientRect()}
+          {const o = $derived(previewEl.getBoundingClientRect())}
           <div
             class="pan"
             style:left="{frame.rect.x - o.left}px"
@@ -1293,8 +1284,8 @@
           ></div>
         {/if}
         {#if textQuad && textSel && !playing && previewEl && frame}
-          {@const o = previewEl.getBoundingClientRect()}
-          {@const bx = boxOf(textQuad.quad)}
+          {const o = $derived(previewEl.getBoundingClientRect())}
+          {const bx = $derived(boxOf(textQuad.quad))}
           <div
             class="tbox"
             style:left="{frame.rect.x - o.left + bx.cx}px"
@@ -1307,7 +1298,7 @@
             ondblclick={() => (editingText = textSel.id)}
           >
             {#if editingText === textSel.id}
-              {@const short = Math.min(frame.rect.w, frame.rect.h)}
+              {const short = $derived(Math.min(frame.rect.w, frame.rect.h))}
               <textarea
                 class="inline"
                 value={textSel.content}
@@ -1328,7 +1319,7 @@
                 }}
                 onblur={() => (editingText = null)}
                 onpointerdown={(e) => e.stopPropagation()}
-                use:focusOnMount
+                {@attach focusSelect}
               ></textarea>
             {:else}
               {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
@@ -1345,8 +1336,8 @@
           </div>
         {/if}
         {#if frame?.screen && !playing && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
-          {@const sc = frame.screen}
+          {const origin = $derived(previewEl.getBoundingClientRect())}
+          {const sc = $derived(frame.screen)}
           {#each looked?.places ?? [] as p (p.start_rec_ns)}
             <div
               class="looked"
@@ -1357,10 +1348,9 @@
             ></div>
           {/each}
           {#each shownBlurs as b (b.id)}
-            {@const on = b.id === selectedBlur}
+            {const on = $derived(b.id === selectedBlur)}
             <div
-              class="blurbox"
-              class:sel={on}
+              class={['blurbox', { sel: on }]}
               style:left="{frame.rect.x - origin.left + sc.x + b.rect_norm.x * sc.w}px"
               style:top="{frame.rect.y - origin.top + sc.y + b.rect_norm.y * sc.h}px"
               style:width="{b.rect_norm.w * sc.w}px"
@@ -1390,7 +1380,7 @@
           {/each}
         {/if}
         {#if frame?.screen && !playing && previewEl && (drawing || shownDrawings.length)}
-          {@const origin = previewEl.getBoundingClientRect()}
+          {const origin = $derived(previewEl.getBoundingClientRect())}
           <div class="drawings" style:left="{frame.rect.x - origin.left + frame.screen.x}px" style:top="{frame.rect.y - origin.top + frame.screen.y}px">
             <DrawOverlay
               items={shownDrawings}
@@ -1406,8 +1396,8 @@
           </div>
         {/if}
         {#if drawingBlur && frame?.screen && !playing && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
-          {@const sc = frame.screen}
+          {const origin = $derived(previewEl.getBoundingClientRect())}
+          {const sc = $derived(frame.screen)}
           <div
             class="drawarea"
             style:left="{frame.rect.x - origin.left + sc.x}px"
@@ -1433,7 +1423,7 @@
           </div>
         {/if}
         {#if camRect && frame?.phone && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
+          {const origin = $derived(previewEl.getBoundingClientRect())}
           <div
             class="stand-in"
             style:left="{frame.rect.x - origin.left + camRect.x}px"
@@ -1445,10 +1435,9 @@
           </div>
         {/if}
         {#if camRect && camKey?.visible && !playing && previewEl}
-          {@const origin = previewEl.getBoundingClientRect()}
+          {const origin = $derived(previewEl.getBoundingClientRect())}
           <div
-            class="cam"
-            class:round={camKey.shape === 'circle'}
+            class={['cam', { round: camKey.shape === 'circle' }]}
             style:left="{frame!.rect.x - origin.left + camRect.x}px"
             style:top="{frame!.rect.y - origin.top + camRect.y}px"
             style:width="{camRect.w}px"
@@ -1597,7 +1586,7 @@
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title={`Copy (${kbd('⌘C')})`}>Copy</button>
       <button class="plain" onclick={paste} disabled={clipboardNs <= 0} title={`Paste at playhead (${kbd('⌘V')})`}>Paste</button>
       <button class="plain" onclick={addText} title="Add text at the playhead (T)"><Icon name="text" size={14} /> Text</button>
-      <button class="plain" aria-pressed={drawing !== null} class:on={drawing !== null} onclick={() => armShape(drawing ? null : lastShape)} disabled={!doc} title="Draw an arrow, a box or a highlight on the screen (D)"><Icon name="arrow" size={14} /> Draw</button>
+      <button class={['plain', { on: drawing !== null }]} aria-pressed={drawing !== null} onclick={() => armShape(drawing ? null : lastShape)} disabled={!doc} title="Draw an arrow, a box or a highlight on the screen (D)"><Icon name="arrow" size={14} /> Draw</button>
       <button class="plain" onclick={() => addBlur()} disabled={!doc} title="Hide part of the screen from the playhead (B)"><Icon name="blur" size={14} /> Blur</button>
       <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
       <button class="plain" onclick={() => openPanel(panel === 'silences' ? null : 'silences')} aria-expanded={panel === 'silences'} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
@@ -1627,7 +1616,7 @@
         oninput={(e) => (pxPerSec = 2 * Math.pow(300, Number(e.currentTarget.value)))} />
       <button class="plain icon" onclick={() => (pxPerSec = Math.min(pxPerSec * 1.4, 600))} aria-label="Zoom in" title="Zoom the timeline in">+</button>
       <button class="plain" onclick={fitZoom} title="Fit the whole timeline in view">Fit</button>
-      <button class="plain" aria-pressed={snapping} class:on={snapping} onclick={toggleSnapping} title="Snap to the playhead, cuts and text edges (N)">Snap</button>
+      <button class={['plain', { on: snapping }]} aria-pressed={snapping} onclick={toggleSnapping} title="Snap to the playhead, cuts and text edges (N)">Snap</button>
       </span>
     </div>
     <div class="timeline" style:height="{timelineH}px" bind:this={timelineEl}>

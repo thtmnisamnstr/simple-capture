@@ -118,7 +118,7 @@
 
   <ul class="group">
     {#each ROWS as row (row.kind)}
-      {@const status = perms?.[row.key] ?? 'unknown'}
+      {const status = $derived(perms?.[row.key] ?? 'unknown')}
       <li class="grow perm" aria-labelledby="perm-{row.kind}">
         <span class="tile" style:background={LOOK[row.kind].tint}><Icon name={LOOK[row.kind].icon} size={16} /></span>
         <div class="glabel text">
@@ -140,7 +140,7 @@
               {busy === row.kind ? 'Waiting…' : 'Continue'}
             </button>
           {:else if status !== 'granted'}
-            <button class:primary={row.kind === 'screen'} onclick={() => openSettings(row.kind)}>Open Settings…</button>
+            <button class={{ primary: row.kind === 'screen' }} onclick={() => openSettings(row.kind)}>Open Settings…</button>
           {/if}
         </div>
       </li>

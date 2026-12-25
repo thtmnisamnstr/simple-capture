@@ -42,7 +42,7 @@
   {#if versions?.length}
     <ul>
       {#each versions as v (v.name)}
-        {@const when = whenLabel(new Date(v.at).toISOString())}
+        {const when = $derived(whenLabel(new Date(v.at).toISOString()))}
         <li>
           <span class="tnum">{when}</span>
           <span class="caption muted tnum">{formatTime(v.duration_ns)}</span>

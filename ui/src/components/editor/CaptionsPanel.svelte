@@ -241,7 +241,7 @@
       {#if status?.regenerate}
         <button class="primary" onclick={again} disabled={!canRegenerate} title="Places the captions through the clips as they are now">{REGENERATE}</button>
       {/if}
-      <button class:primary={!status?.regenerate} onclick={generate} disabled={!canGenerate} title={count > 0 ? 'Replaces the current captions' : ''}>{count > 0 ? GENERATE_AGAIN : GENERATE}</button>
+      <button class={{ primary: !status?.regenerate }} onclick={generate} disabled={!canGenerate} title={count > 0 ? 'Replaces the current captions' : ''}>{count > 0 ? GENERATE_AGAIN : GENERATE}</button>
     </div>
   {/if}
 </div>

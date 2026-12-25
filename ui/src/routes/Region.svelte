@@ -181,8 +181,7 @@
 <svelte:window {onkeydown} onpointermove={move} onpointerup={up} />
 
 <div
-  class="overlay"
-  class:empty={!rect}
+  class={['overlay', { empty: !rect }]}
   role="application"
   aria-label="Select a region of {display?.name ?? 'the display'}"
   onpointerdown={(e) => down(e, 'new')}

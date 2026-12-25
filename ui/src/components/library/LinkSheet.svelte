@@ -275,11 +275,11 @@
         {/if}
         <ul class="devices">
           {#each devices as d (d.id)}
-            <li class:on={d.id === device}>
+            <li class={{ on: d.id === device }}>
               <button class="device" aria-pressed={d.id === device} onclick={() => (device = d.id)}>
                 <Icon name={deviceKind(d.model, d.role) === 'Mac' ? 'display' : 'phone'} size={14} />
                 <span class="dname">{d.name}</span>
-                <span class="dot" class:online={d.online} title={d.online ? 'Nearby' : 'Not nearby'}></span>
+                <span class={['dot', { online: d.online }]} title={d.online ? 'Nearby' : 'Not nearby'}></span>
               </button>
             </li>
           {/each}
@@ -343,7 +343,7 @@
           {#if loading && !projects}<p class="caption muted">Asking {current.name}…</p>{/if}
           <ul class="projects">
             {#each projects?.items ?? [] as p (p.id)}
-              {@const poster = linkPosterUrl(current.id, p)}
+              {const poster = $derived(linkPosterUrl(current.id, p))}
               <li>
                 <div class="poster">
                   {#if poster}<img src={poster} alt="" loading="lazy" />{/if}
@@ -387,7 +387,7 @@
   {/if}
 
   {#each served as t (t.id)}
-    {@const p = servedProgress[t.id] ?? null}
+    {const p = $derived(servedProgress[t.id] ?? null)}
     <footer class="progress served" aria-live="polite">
       <Icon name={t.dir === 'receiving' ? 'phone' : 'export'} size={14} />
       <span class="caption sel">{servedText(t, p)}</span>

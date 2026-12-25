@@ -34,6 +34,7 @@
   } from '../lib/appinfo.ts';
   import { editor } from '../lib/editor.ts';
   import { onEvent } from '../lib/events.ts';
+  import { focusSelect } from '../lib/focus.ts';
   import { formatBytes, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { isObject } from '../lib/guards.ts';
   import Icon from '../components/Icon.svelte';
@@ -250,11 +251,6 @@
     run(() => appApi.importVideo());
   }
 
-  function focusSelect(el: HTMLInputElement) {
-    el.focus();
-    el.select();
-  }
-
   function onKey(e: KeyboardEvent) {
     if (pairAsk) {
       if (e.key === 'Escape') pairAsk = null;
@@ -316,13 +312,12 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <ul class="grid" role="listbox" aria-label="Recordings" aria-multiselectable="true" onclick={(e) => e.target === e.currentTarget && (selected = [])}>
       {#each items as i (i.dir)}
-        {@const on = selected.includes(i.dir)}
+        {const on = $derived(selected.includes(i.dir))}
         <li
           role="option"
           aria-selected={on}
           aria-disabled={i.unreadable ? 'true' : undefined}
-          class:selected={on}
-          class:unreadable={!!i.unreadable}
+          class={{ selected: on, unreadable: !!i.unreadable }}
           title={i.unreadable}
           tabindex="0"
           onclick={(e) => pick(e, i)}
@@ -350,7 +345,7 @@
                 aria-label="Name"
                 maxlength="100"
                 bind:value={draft}
-                use:focusSelect
+                {@attach focusSelect}
                 onclick={(e) => e.stopPropagation()}
                 ondblclick={(e) => e.stopPropagation()}
                 onkeydown={(e) => {
@@ -440,7 +435,7 @@
   {/if}
 
   {#if recoveryOf}
-    {@const r = recoveryOf}
+    {const r = $derived(recoveryOf)}
     <div class="scrim" role="presentation" onclick={() => (recoveryOf = null)}></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rec-h">
       <h2 id="rec-h">{r.state === 'damaged' ? `“${r.title}” is damaged` : `“${r.title}” was recovered`}</h2>
@@ -472,7 +467,7 @@
   {/if}
 
   {#if pairAsk}
-    {@const ask = pairAsk}
+    {const ask = $derived(pairAsk)}
     <div class="scrim" role="presentation" onclick={() => (pairAsk = null)}></div>
     <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="pair-ask-h">
       <h2 id="pair-ask-h">{pairAskTitle(ask.name)}</h2>
@@ -485,7 +480,7 @@
   {/if}
 
   {#if confirming && confirming.length}
-    {@const list = confirming}
+    {const list = $derived(confirming)}
     <div class="scrim" role="presentation" onclick={() => (confirming = null)}></div>
     <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="trash-h">
       <h2 id="trash-h">{list.length === 1 ? `Move “${list[0].title}” to the Trash?` : `Move ${list.length} recordings to the Trash?`}</h2>

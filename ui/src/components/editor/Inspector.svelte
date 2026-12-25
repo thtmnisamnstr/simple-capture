@@ -496,7 +496,7 @@
       {:else}
         <div class="group">
           {#each audio as tr (tr.id)}
-            {@const m = mix(tr.id)}
+            {const m = $derived(mix(tr.id))}
             <div class="grow stack">
               <span class="row">
                 <span class="glabel">{trackLabel(tr, tracks)}</span>
@@ -602,7 +602,7 @@
             </span>
           </div>
           {#if ownFraming?.fit === 'cover'}
-            {@const f = ownFraming.focus_norm}
+            {const f = $derived(ownFraming.focus_norm)}
             <div class="grow">
               <span class="glabel">Keep</span>
               <span class="gcontrol">

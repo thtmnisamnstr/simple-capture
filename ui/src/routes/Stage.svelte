@@ -188,13 +188,12 @@
 
 <svelte:window onpointermove={move} onpointerup={up} {onkeydown} />
 
-<div class="stage window" class:native>
+<div class={['stage window', { native }]}>
   <div class="frame" style:width="{css.w}px" style:height="{css.h}px">
     <canvas bind:this={canvas} style:width="{css.w}px" style:height="{css.h}px"></canvas>
     {#if rect && key?.visible && cornerCamera}
       <div
-        class="cam"
-        class:round={key.shape === 'circle'}
+        class={['cam', { round: key.shape === 'circle' }]}
         style:left="{rect.x}px"
         style:top="{rect.y}px"
         style:width="{rect.w}px"

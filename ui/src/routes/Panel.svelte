@@ -578,7 +578,7 @@
       <div class="group list" role="tabpanel" aria-label="Sources">
         {#if tab === 'displays'}
           {#each displays as d (d.id)}
-            {@const spec: SourceSpecDto = { kind: 'display', display_id: d.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'display', display_id: d.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="display" />
               <span class="name">{d.name}</span>
@@ -588,7 +588,7 @@
           {/each}
         {:else if tab === 'iphone'}
           {#each devices.screens ?? [] as d (d.id)}
-            {@const spec: SourceSpecDto = { kind: 'device', device_id: d.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'device', device_id: d.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)} title="The screen of the iPhone or iPad on the cable">
               <Icon name="phone" />
               <span class="name">{d.name}</span>
@@ -596,7 +596,7 @@
             </button>
           {/each}
           {#each mirrorWindows as w (w.id)}
-            {@const spec: SourceSpecDto = { kind: 'window', window_id: w.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'window', window_id: w.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)} title="The iPhone Mirroring window: your iPhone over Wi-Fi">
               <Icon name="phone" />
               <span class="name">iPhone Mirroring</span>
@@ -626,7 +626,7 @@
           </div>
         {:else if tab === 'windows'}
           {#each all.windows.filter((w) => w.on_screen) as w (w.id)}
-            {@const spec: SourceSpecDto = { kind: 'window', window_id: w.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'window', window_id: w.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="window" />
               <span class="name">{windowTitle(w)}</span>
@@ -645,7 +645,7 @@
             </label>
           {/if}
           {#each all.apps as a (a.app.pid)}
-            {@const spec: SourceSpecDto = { kind: 'application', display_id: appDisplay ?? displays[0]?.id ?? '', pid: a.app.pid, bundle_id: a.app.bundle_id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'application', display_id: appDisplay ?? displays[0]?.id ?? '', pid: a.app.pid, bundle_id: a.app.bundle_id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="app" />
               <span class="name">{a.name}</span>
@@ -775,8 +775,8 @@
             </div>
           </div>
           {#if settings.phone_camera && mode === 'both'}
-            {@const st = phoneStatus(capture?.phones?.[settings.phone_camera], phoneName(settings.phone_camera), 'camera')}
-            <p class="caption" class:mic-missing={!st.ready} role="status">{st.text}</p>
+            {const st = $derived(phoneStatus(capture?.phones?.[settings.phone_camera], phoneName(settings.phone_camera), 'camera'))}
+            <p class={['caption', { 'mic-missing': !st.ready }]} role="status">{st.text}</p>
           {/if}
           {#if cameraBusy}
             <p class="caption mic-missing">{cameraBusy}. Recordings use {fallbackCamera?.name ?? 'no camera'} until it’s free.</p>
@@ -799,7 +799,7 @@
             </div>
           {/if}
           {#if (settings.camera || settings.phone_camera) && mode === 'both'}
-            {@const k = settings.camera_key}
+            {const k = $derived(settings.camera_key)}
             <div class="grow stack">
               <span class="glabel">Shape</span>
               <div class="segmented shapes" role="radiogroup" aria-label="Camera shape">
@@ -886,8 +886,8 @@
             <p class="caption mic-missing" role="alert">{devicesError}.</p>
           {/if}
           {#if settings.phone_mic}
-            {@const st = phoneStatus(capture?.phones?.[settings.phone_mic], phoneName(settings.phone_mic), 'mic')}
-            <p class="caption" class:mic-missing={!st.ready} role="status">{st.text}</p>
+            {const st = $derived(phoneStatus(capture?.phones?.[settings.phone_mic], phoneName(settings.phone_mic), 'mic'))}
+            <p class={['caption', { 'mic-missing': !st.ready }]} role="status">{st.text}</p>
           {/if}
           {#if micMissing && !devicesError}
             <p class="caption mic-missing">
@@ -896,7 +896,7 @@
           {/if}
           {#if settings.mic && micDb !== null}
             <div class="meter" role="meter" aria-label="Microphone level" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(micDb)}>
-              <span style:width={`${Math.max(0, Math.min(100, ((micDb + 60) / 60) * 100))}%`} class:hot={micDb > -3}></span>
+              <span style:width={`${Math.max(0, Math.min(100, ((micDb + 60) / 60) * 100))}%`} class={{ hot: micDb > -3 }}></span>
             </div>
           {/if}
           <div class="grow">
@@ -1046,9 +1046,7 @@
                     <button class="link small" onclick={() => shortcutsApi.set(sc.id, sc.default).then((r) => (shortcuts = r)).catch((e) => (error = errorText(e)))}>Default</button>
                   {/if}
                   <button
-                    class="keycap"
-                    class:capturing={capturing === sc.id}
-                    class:bad={!!sc.error}
+                    class={['keycap', { capturing: capturing === sc.id, bad: !!sc.error }]}
                     aria-label="{sc.label} shortcut"
                     title={sc.error ?? (capturing === sc.id ? 'Type the new shortcut. Delete clears it, Escape keeps it.' : 'Click to change')}
                     onclick={(e) => startCapture(e, sc.id)}

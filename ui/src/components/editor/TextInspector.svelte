@@ -216,7 +216,7 @@
       <span class="glabel">Gradient</span>
       <span class="gcontrol">
         {#if 'linear' in s.fill}
-          {@const lin = s.fill.linear}
+          {const lin = $derived(s.fill.linear)}
           <input type="color" aria-label="Gradient end" value={hex(lin.stops[1])} oninput={(e) => setStyle({ fill: { linear: { ...lin, stops: [lin.stops[0], hexToRgba(e.currentTarget.value)] } } }, key('g2'))} />
           <button class="plain icon" title="Pick the end colour" aria-label="Eyedropper for the gradient end" onclick={() => pick('end')}>⌖</button>
           <input type="range" min="0" max="360" step="15" value={lin.angle_deg} aria-label="Angle" oninput={(e) => setStyle({ fill: { linear: { ...lin, angle_deg: Number(e.currentTarget.value) } } }, key('ga'))} />
@@ -232,7 +232,7 @@
       <span class="glabel">Outline</span>
       <span class="gcontrol">
         {#if s.outline}
-          {@const o = s.outline}
+          {const o = $derived(s.outline)}
           <input type="range" min="1" max="20" step="0.5" value={o.width_1080} aria-label="Outline width" oninput={(e) => setStyle({ outline: { ...o, width_1080: Number(e.currentTarget.value) } }, key('ow'))} />
           <input type="color" aria-label="Outline colour" value={hex(o.color)} oninput={(e) => setStyle({ outline: { ...o, color: hexToRgba(e.currentTarget.value) } }, key('oc'))} />
         {/if}
@@ -243,7 +243,7 @@
       <span class="glabel">Shadow</span>
       <span class="gcontrol">
         {#if s.shadow}
-          {@const sh = s.shadow}
+          {const sh = $derived(s.shadow)}
           <input type="range" min="0" max="30" step="0.5" value={sh.blur_1080} aria-label="Shadow blur" oninput={(e) => setStyle({ shadow: { ...sh, blur_1080: Number(e.currentTarget.value) } }, key('sb'))} />
           <input type="range" min="-20" max="20" step="1" value={sh.offset_1080.y} aria-label="Shadow offset" oninput={(e) => setStyle({ shadow: { ...sh, offset_1080: { x: sh.offset_1080.x, y: Number(e.currentTarget.value) } } }, key('so'))} />
           <input type="color" aria-label="Shadow colour" value={hex(sh.color)} oninput={(e) => setStyle({ shadow: { ...sh, color: [...hexToRgba(e.currentTarget.value).slice(0, 3), sh.color[3]] as Rgba } }, key('sc'))} />
@@ -255,7 +255,7 @@
       <span class="glabel">Glow</span>
       <span class="gcontrol">
         {#if s.glow}
-          {@const g = s.glow}
+          {const g = $derived(s.glow)}
           <input type="range" min="2" max="40" step="1" value={g.radius_1080} aria-label="Glow size" oninput={(e) => setStyle({ glow: { ...g, radius_1080: Number(e.currentTarget.value) } }, key('gr'))} />
           <input type="color" aria-label="Glow colour" value={hex(g.color)} oninput={(e) => setStyle({ glow: { ...g, color: hexToRgba(e.currentTarget.value) } }, key('gc'))} />
         {/if}
@@ -286,7 +286,7 @@
       </span>
     </div>
     {#if s.background}
-      {@const b = s.background}
+      {const b = $derived(s.background)}
       <div class="grow stack">
         <span class="glabel">Background colour</span>
         <div class="swatches">
@@ -332,7 +332,7 @@
   <h2>Animation</h2>
   <div class="group">
     {#each [['in', 'In', IN_ANIMS], ['out', 'Out', OUT_ANIMS]] as [which, label, list] (which)}
-      {@const a = item.anim[which as 'in' | 'out']}
+      {const a = $derived(item.anim[which as 'in' | 'out'])}
       <div class="grow stack">
         <span class="row">
           <span class="glabel">{label}</span>
@@ -372,7 +372,7 @@
         </select>
       </span>
       {#if item.anim.emphasis}
-        {@const em = item.anim.emphasis}
+        {const em = $derived(item.anim.emphasis)}
         <span class="row">
           <span class="caption">Every</span>
           <input type="range" min="0.3" max="4" step="0.1" value={em.period_s} oninput={(e) => onchange({ ...item, anim: { ...item.anim, emphasis: { ...em, period_s: Number(e.currentTarget.value) } } }, key('em'))} />

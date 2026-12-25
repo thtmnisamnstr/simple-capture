@@ -301,7 +301,7 @@
           </div>
         {/if}
         {#if st.quality.tier === 'custom'}
-          {@const q = st.quality}
+          {const q = $derived(st.quality)}
           <div class="grow">
             <span class="glabel">{q.kbps != null ? 'Bitrate' : 'Constant quality'}</span>
             <span class="gcontrol">

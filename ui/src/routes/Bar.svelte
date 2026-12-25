@@ -246,7 +246,7 @@
       >{#each [3, 9, 15] as y (y)}<circle cx="2" cy={y} r="1.1" /><circle cx="6" cy={y} r="1.1" />{/each}</svg
     >
   </span>
-  <span class="rec" class:live={live && !paused} aria-hidden="true"></span>
+  <span class={['rec', { live: live && !paused }]} aria-hidden="true"></span>
   <span class="timer" role="timer" aria-label="Elapsed">{formatElapsed(elapsed)}</span>
   {#each chips as { c, chip: ch } (c.session)}
     <span class="remote phone {ch!.tone}" role="status" title={ch!.text} aria-label={ch!.text}><Icon name="phone" size={12} />{c.name}</span>
@@ -256,7 +256,7 @@
   {/if}
   {#if micDb !== null && live && !paused}
     <span class="mic" role="meter" aria-label="Microphone level" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(micDb)}>
-      {#each [-48, -36, -24, -12, -4] as step (step)}<i class:on={micDb >= step} class:hot={step === -4 && micDb >= step}></i>{/each}
+      {#each [-48, -36, -24, -12, -4] as step (step)}<i class={{ on: micDb >= step, hot: step === -4 && micDb >= step }}></i>{/each}
     </span>
   {/if}
 
@@ -289,7 +289,7 @@
       {:else if notice}
         <span class="notice" title={noticeText(notice)}>{noticeText(notice)}</span>
       {:else}
-        <span class="state" class:paused>{label}</span>
+        <span class={['state', { paused }]}>{label}</span>
         {#if debugText}<span class="debug tnum">{debugText}</span>{/if}
       {/if}
     </div>

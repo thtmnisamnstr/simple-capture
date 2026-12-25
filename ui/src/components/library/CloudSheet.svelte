@@ -118,7 +118,7 @@
             <Icon name={i.problem ? 'warning' : i.mine ? 'display' : 'devices'} size={16} />
             <div class="what">
               <span class="name" title={i.title}>{i.title}</span>
-              <span class="caption tnum" class:bad={!!i.problem}>{#if asking === i.name}{CLOUD_REMOVE_ASK}{:else}{i.created_at ? `${whenLabel(i.created_at)} · ` : ''}{cloudItemText(i)}{/if}</span>
+              <span class={['caption tnum', { bad: !!i.problem }]}>{#if asking === i.name}{CLOUD_REMOVE_ASK}{:else}{i.created_at ? `${whenLabel(i.created_at)} · ` : ''}{cloudItemText(i)}{/if}</span>
               {#if otherCopyText(i.other) && asking !== i.name}<span class="caption">{otherCopyText(i.other)}</span>{/if}
             </div>
             {#if asking === i.name}

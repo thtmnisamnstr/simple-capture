@@ -564,17 +564,13 @@
 
 {#snippet boxes(lane: Lane, list: Clip[], lst: number[])}
   {#each list as c, i (c.id)}
-    {@const g = ghost && ghost.lane === lane && ghost.index === i ? ghost : null}
-    {@const by = slide && slide.id === c.id ? slide.by : 0}
-    {@const s0 = (g ? g.start : lst[i]) + by}
-    {@const e0 = Math.min((g ? g.end : lst[i + 1]) + by, lane === 'camera' ? Math.max(duration, s0) : Infinity)}
+    {const g = $derived(ghost && ghost.lane === lane && ghost.index === i ? ghost : null)}
+    {const by = $derived(slide && slide.id === c.id ? slide.by : 0)}
+    {const s0 = $derived((g ? g.start : lst[i]) + by)}
+    {const e0 = $derived(Math.min((g ? g.end : lst[i + 1]) + by, lane === 'camera' ? Math.max(duration, s0) : Infinity))}
     {#if e0 > s0}
       <div
-        class="clip"
-        class:gap={c.hidden}
-        class:sel={selected.includes(c.id)}
-        class:muted={c.muted}
-        class:dragging={drag?.kind === 'move' && drag.id === c.id && drag.moved}
+        class={['clip', { gap: c.hidden, sel: selected.includes(c.id), muted: c.muted, dragging: drag?.kind === 'move' && drag.id === c.id && drag.moved }]}
         style:left="{x(s0)}px"
         style:width="{Math.max(2, x(e0) - x(s0))}px"
         role="button"
@@ -616,8 +612,7 @@
     </div>
     {#if cameraClips}
       <button
-        class="link"
-        class:off={!linked}
+        class={['link', { off: !linked }]}
         style:top="{RULER_H + 6 + textLaneH + itemLanesH + 6 + TRACK_H - 8}px"
         aria-pressed={linked}
         aria-label={linked ? 'Screen and camera are linked' : 'Screen and camera are separate'}
@@ -651,10 +646,9 @@
     </div>
     <div class="track text" style:height="{textLaneH}px" role="presentation" onpointerdown={onTrackDown}>
       {#each text as it (it.id)}
-        {@const g = textGhost && textGhost.id === it.id ? textGhost : null}
+        {const g = $derived(textGhost && textGhost.id === it.id ? textGhost : null)}
         <div
-          class="titem"
-          class:sel={selectedText === it.id}
+          class={['titem', { sel: selectedText === it.id }]}
           style:top="{(textStack.row.get(it.id) ?? 0) * TEXT_H + 2}px"
           style:height="{TEXT_H - 4}px"
           style:left="{x(g ? g.start : it.start_tl_ns)}px"
@@ -673,10 +667,9 @@
     {#each itemLanes as l (l.kind)}
       <div class="track text" style:height="{l.h}px" role="presentation" onpointerdown={onTrackDown}>
         {#each l.items as it (it.id)}
-          {@const g = textGhost && textGhost.id === it.id ? textGhost : null}
+          {const g = $derived(textGhost && textGhost.id === it.id ? textGhost : null)}
           <div
-            class="titem item {l.kind}"
-            class:sel={selectedItem === it.item}
+            class={['titem item', l.kind, { sel: selectedItem === it.item }]}
             style:top="{(l.stack.row.get(it.id) ?? 0) * ITEM_H + 2}px"
             style:height="{ITEM_H - 4}px"
             style:left="{x(g ? g.start : it.start_tl_ns)}px"
