@@ -5045,3 +5045,47 @@ they are not a substitute for an M1 run.
   every project in advance (minutes of work most people never need).
 - **Consequences:** nothing on the wire or in the project format changed. TypeScript stays at 6: svelte-check
   works with 7 only through one more package and calls it experimental. Skia, Rust and `ashpd` (ADR-102) stay.
+
+## ADR-119: What the second review of 0.2.0 changed
+
+- **Status:** Accepted (2026-12-25).
+- **Context:** the owner asked to fix every known issue, to remove unused and duplicated code in both
+  repositories and to review the changes again. Most of it only makes the code do what its ADR says. These
+  are rules of their own.
+- **Decision:**
+  - **Added files are in the project or where they came from.** A camera take or voice-over is linked into the
+    project folder, the project is saved with it, and only then does the first name go. A full disk, an error
+    or a crash leaves the take to be added later, never a file no project knows.
+  - **Which copy is newer (ADR-114):** a copy from before the one this was made from is "older" when it was
+    not changed since it was copied itself; it used to count as "both changed" (ADR-118's rule for three
+    devices). When it was changed, that change may be missing here, so it still is "both changed".
+  - **Finder:** double-clicking a `.sc` in the Library opens it in the editor. One from elsewhere is copied in.
+  - **Which key a connection used (ADR-091):** Network.framework doesn't tell a server. In TLS 1.2 a client
+    sends the key's name in the clear (RFC 4279), so a framer below TLS reads it. A `hello` that names no
+    pair key must have connected with the link key and may not say it is a device that has a pair key.
+    Forgetting a device closes exactly its connections.
+  - **Hashing never holds up a request.** A project is listed with `rev` null until its files are hashed, as
+    phones always did, and the Mac asks again after 3, 6, 12, 24 and 48 seconds. One cache, kept in a file,
+    serves both apps.
+  - **Landing:** one thread puts copies, pushes and phone recordings in place, one at a time. Locks are taken
+    in the order landing, opening a project, link state. A push whose sender gave up waiting and commits it
+    again gets the first answer.
+  - **A phone's recording waits for the editor** to close the project or open another, then is merged. One
+    copied whole before a restart is merged without the phone.
+  - **Microphones** with more than two inputs are recorded as one channel, mixed from the inputs that carry a
+    sound. Two inputs stay stereo.
+  - **System audio** follows the default output device, trying again every half second. After two seconds
+    without it a notice says so; the gap is silence.
+  - **The pointer log** leaves out points within a quarter of a point of a straight line, with lines at most
+    40 ms apart, because readers join them only that far. Presses and looks stay exact.
+  - **Helpers:** an export's FFmpeg ends on SIGTERM. A recording's keeps it blocked, because a logout sends it
+    to every process and the track must be finished then.
+  - **gifski's `gifsicle` code** stays, under gifsicle's alternative license (docs/LICENSES.md §3.2).
+  - **A release tag** needs a dated CHANGELOG heading for its version.
+- **Alternatives:** a new `hello` field for the key (older devices wouldn't send it); hashing with a longer
+  time limit (older devices give up after 30 seconds); a microphone's first two inputs only (an interface
+  with the microphone on input 3 records silence).
+- **Consequences:** message bytes and the project format did not change. While a device paired before pair
+  keys is still paired, one that once held this Mac's link key can connect with it under a name without a
+  pair key; that ends with the last such device. If a handshake can't be read at all, a `hello` without a key
+  is still taken, so no older device is locked out.

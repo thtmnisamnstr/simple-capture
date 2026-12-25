@@ -11,8 +11,8 @@ directly on your local network, encrypted, and only after you pair them.
   way from Library › Your Devices. Copies resume after a dropped connection.
 - Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, which goes
   to the Trash. If both changed, both are kept.
-- Paired devices can copy while simple-capture is open, unless you turn off "Let Other Devices Copy with
-  This Mac". macOS asks once for Local Network access.
+- Paired devices can copy while simple-capture is open, unless you turn that off. macOS asks once for
+  Local Network access.
 - Handoff continues a project open in the editor on your other device, and Share… sends one with AirDrop,
   Messages or Mail.
 
@@ -34,7 +34,7 @@ directly on your local network, encrypted, and only after you pair them.
 - Hold a frame (H) while you explain it.
 - Zoom in on part of the screen (Z), or let Zoom to Clicks do it for you.
 - Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
-- More camera takes, each cut and placed like the first, and kept if the app quits while you record.
+- More camera takes, each cut and placed like the first.
 - Space, round corners and a shadow around the screen.
 - In a tall frame, put the screen above the camera, which fills the space below (Frame tab).
 - Turn on "Change the pointer later" before recording, and the Frame tab can make the pointer larger,
@@ -45,11 +45,10 @@ directly on your local network, encrypted, and only after you pair them.
   Markers…, and copy the named ones as chapters for a video description.
 - Export only the part you marked with I and O, or save the frame you are on as a picture (F).
 - Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
-  numbers, access keys and passwords on the screen, and suggests boxes for you to check.
-- When a project is on two devices, simple-capture says which copy was changed later, in Your
-  Devices and when you continue it from another device, and can bring the other copy here next to yours.
+  numbers, keys and passwords on the screen, and suggests boxes for you to check.
+- When a project is on two devices, simple-capture says which copy was changed later, and can bring the
+  other copy here next to yours.
 - Duplicate a project in the Library, and go back to an earlier version of it in the editor.
-- The same tabs and names as the iPhone and iPad app.
 
 ### Library
 - Import Video… turns a video you already have into a project. You can also drag videos and `.sc`
@@ -60,12 +59,10 @@ directly on your local network, encrypted, and only after you pair them.
 
 ### Changed
 - Stop is offered only once a recording has started.
-- Quick export and the "TikTok, Reels & Shorts" export keep the recording's frame rate.
-- System audio goes on when you change the output device while recording.
-- An audio interface with many inputs is heard whichever input your microphone is on.
-- Canceling an export stops it at once.
-- The editor's preview comes back by itself when the system has taken its video decoder away.
-- Sheets and panels work from the keyboard: they take it when they open, close with Escape and give it back.
+- Quick export and the vertical export keep the recording's frame rate.
+- System audio goes on when you change the output device, and any input of an audio interface is heard.
+- Canceling an export stops it at once, and a frozen editor preview recovers by itself.
+- Sheets and panels work from the keyboard.
 
 ### Linux
 - Speaker notes show in a recording of the screen they are on, because Linux can't leave a window out.

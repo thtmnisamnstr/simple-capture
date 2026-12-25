@@ -1363,6 +1363,17 @@ Needs a paired iPhone or iPad with the same version.
 | SD4 | Record without a camera, open the Switch window | Only the microphone can be changed |
 | SD5 | Windows and Linux: SD1 and SD2 | As on the Mac |
 
+## 10ad. What the second review changed (ADR-119)
+
+| # | Do | Expect |
+|---|---|---|
+| SV1 | Play music, record a display with system audio, and after 10 s switch the output from the speakers to headphones (or back). Stop 10 s later | The music is in the whole recording, with at most a short gap at the switch. No notice. On Windows too |
+| SV2 | With an audio interface of three or more inputs, put the microphone on input 3 and record | Your voice is in the recording, in the middle, at a normal level |
+| SV3 | Start exporting a long recording and cancel it | It ends at once; no `ffmpeg` is left in Activity Monitor |
+| SV4 | In the editor open each panel and sheet with the keyboard, move through it with Tab and close it with Escape | It has the keyboard while it is open. Afterwards Space plays and the arrows step again |
+| SV5 | Record with the phone as camera, open the recording in the editor before the phone's video has arrived, wait for the Reload banner, then close the editor instead | The phone's video is merged after the window closes. Opening the recording again shows it |
+| SV6 | While a phone copies several GB to this Mac, open Your Devices, list another device and rename a recording | Everything answers at once, and the copy lands |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

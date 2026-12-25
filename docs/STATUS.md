@@ -37,13 +37,7 @@ export, so in 0.1.1 too); it follows the recording again. Its step 3 predated AD
 an app recording to be the whole display; it now checks the crop, and that a second window opened
 inside it is picked up.
 
-Known and left for later, none of them new data loss in an existing project:
-
-- Double-clicking a Library recording in Finder says "Already on this Mac" instead of opening it.
-- The first listing hashes the whole Library, so a very large one (about 24 GB at the measured
-  rate) can pass the 30 s request limit; a second try works.
-- Landing a large push holds up other link commands until it is done.
-- While an old-style device is still paired, a modified paired client can hide which key it used.
+The four small things left open then are fixed since: see the second review, 2026-12-25, below.
 
 ## After the release review: more for 0.2.0
 
@@ -124,13 +118,31 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   app). None found anything critical. Fixed here with tests where one can be
   written: rules in ADR-118, the rest are fixes to what the ADRs already say.
 - [x] Unused code removed; crates, Vite and the Flatpak's source lists brought up to date.
-- Known and left: if the disk is full when a take from the playhead is added and the app closes
-  before a later save works, the take's file is in the project folder but not in the project;
-  the first list of a large Library reads every project; a large copy that is being put in place holds up
-  other link commands until it is done.
-- For the owner, in files the rules keep closed: check that the AppImage shows up in menus (it may take
-  `NoDisplay=true` from the deb's template, `app/tauri.linux.conf.json`), and that the snap job in
-  `package.yml` can't publish before the version check.
+
+### Second review: every known issue, unused and duplicated code (2026-12-25)
+
+The owner asked on 2026-12-25 to fix every known issue, to clean up both repositories and to review the
+changes again. Six reviews by area looked for bugs, unused and duplicated code and slow paths; rules that
+changed are in ADR-119.
+
+- [x] Known issues: a camera take or voice-over is added as a whole or not at all, also on a full disk; a
+  Library recording opens from Finder; a large Library is listed at once and hashed in the background; a
+  large copy is put in place off the helper's thread; a paired device can't hide which key it used; the
+  AppImage has its own menu entry; nothing is built or published before the version check. Each has a test
+  that fails without the fix, except the last two, which only CI and a tag can show.
+- [x] Recording: silence is written in pieces, system audio follows the output device, any input of an audio
+  interface is heard, a camera that fails to open on Windows is let go, and the pointer, resampling and
+  Linux microphone watching cost less.
+- [x] Editor and Library: the preview comes back after the system took its decoder; undo steps end with the
+  drag or the wheel; panels and sheets take the keyboard and give it back; nothing of the last project stays
+  when another is opened. 88 checks in a headless browser against the mock, not in the app.
+- [x] Licenses: every package carries the notices of its native code and of gifski's crates, and the helper
+  source archive holds those crates.
+- [x] Unused code removed and duplicates merged in the engine, the app, SimpleCaptureKit, the interface, CI
+  and the packaging scripts.
+- One limit stays: while a device paired before pair keys (ADR-091) is still paired, a device that once held
+  this Mac's link key can connect with it, under any name except that of a device with a pair key. It ends
+  when the last such device is forgotten or paired again, which replaces the link key.
 
 ## iPhone and iPad companion
 
