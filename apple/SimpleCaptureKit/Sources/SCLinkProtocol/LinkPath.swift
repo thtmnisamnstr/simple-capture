@@ -36,6 +36,13 @@ public enum LinkPath {
         (try? validateName(name)) != nil
     }
 
+    /// A device or project id that is safe as a file or folder name: 1 to 128 ASCII letters,
+    /// digits, `-` and `_`.
+    public static func isPlainID(_ id: String) -> Bool {
+        (1...128).contains(id.utf8.count)
+            && id.unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
+    }
+
     public static func isValid(_ path: String) -> Bool {
         (try? validate(path)) != nil
     }

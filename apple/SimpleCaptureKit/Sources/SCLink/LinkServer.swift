@@ -823,9 +823,11 @@ actor ServerSession {
                 let landed: LandResult
                 do {
                     if let original = item.replaces {
-                        landed = try await push.receiver.land(back: item.staged, name: item.name, replaces: original, from: client)
+                        landed = try await push.receiver.land(
+                            back: item.staged, name: item.name, replaces: original, rev: item.rev, from: client)
                     } else {
-                        landed = try await push.receiver.land(kind: item.kind, name: item.name, staged: item.staged, from: client)
+                        landed = try await push.receiver.land(
+                            kind: item.kind, name: item.name, staged: item.staged, rev: item.rev, from: client)
                     }
                 } catch {
                     endMoving("push:" + m.token, completed: false)

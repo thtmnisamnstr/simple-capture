@@ -42,7 +42,7 @@ final class LoopbackTests: XCTestCase {
     }
 
     func testListManifestGet() async throws {
-        let provider = DirectoryProjectProvider(root: root)
+        let provider = TestProvider(root: root)
         let (server, port, log) = try await Fixture.server(provider)
         let client = try await Fixture.connect(port)
         let peer = await client.peer
@@ -108,8 +108,8 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(Set(state.verified), Set(m.files.map(\.path)))
 
         try await client.done(project: "p1", rev: m.rev)
-        let doneRevs = await provider.done()
-        XCTAssertEqual(doneRevs, ["p1": m.rev])
+        let marked = provider.marked.get
+        XCTAssertEqual(marked, ["p1": m.rev])
         try await log.wait { $0 == .markedDone(project: "p1", rev: m.rev) }
 
         try await client.ping()

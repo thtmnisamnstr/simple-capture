@@ -3,8 +3,9 @@ import ImageIO
 import SCLinkProtocol
 
 /// Serves every `*.sc` folder directly inside `root`: the fixture's provider, the Mac helper's
-/// provider for its Library (ADR-076), and a reference for the phone app's own. Hashes are cached
-/// by (path, size, modification time), as G.5 asks of the phone.
+/// provider for its Library (ADR-076), and a reference for the phone app's own. A project is
+/// listed with `rev` nil until its files are hashed, which goes on in the background; `cache`
+/// keeps the hashes.
 public actor DirectoryProjectProvider: ProjectProvider {
     public let root: URL
     public static let posterPath = "thumbs/poster.jpg"
@@ -12,48 +13,104 @@ public actor DirectoryProjectProvider: ProjectProvider {
     /// `posterPath`.
     public static let macPosterPath = "thumbs/poster-v1.png"
 
-    private struct CacheKey: Hashable {
-        var path: String
-        var size: Int64
-        var modified: Date
-    }
+    private let cache: LinkHashCache
+    private let listWait: Duration
+    private var hashing: Task<Void, Never>?
+    private var posters: [LinkHashCache.Key: Data] = [:]
+    private var folders: [String: URL] = [:]
 
-    private var hashes: [CacheKey: String] = [:]
-    private var posters: [CacheKey: Data] = [:]
-    private var doneRevs: [String: String] = [:]
-
-    public init(root: URL) {
+    /// A listing waits up to `listWait` for hashes it doesn't have, so a small Library is listed
+    /// complete the first time.
+    public init(root: URL, cache: LinkHashCache = LinkHashCache(url: nil), listWait: Duration = .seconds(2)) {
         self.root = root.standardizedFileURL
+        self.cache = cache
+        self.listWait = listWait
     }
-
-    /// The `rev` each project was last marked done at.
-    public func done() -> [String: String] { doneRevs }
 
     public func projects() async throws -> [ProjectSummary] {
+        // One that can't be read, or is being moved away, must not hide the others.
+        let found = projectFolders().compactMap { folder -> (folder: URL, meta: Meta, state: ProjectState, files: [ProjectFiles.Item])? in
+            guard let meta = Self.readMeta(folder), let files = try? ProjectFiles.scan(folder) else { return nil }
+            return (folder, meta, Self.state(folder, meta), files)
+        }
+        folders = Dictionary(found.map { ($0.meta.id, $0.folder) }, uniquingKeysWith: { first, _ in first })
+        var revs = await revs(found.map { $0.state == .ready ? $0.files : nil })
+        if zip(found, revs).contains(where: { $0.state == .ready && $1 == nil }) {
+            await finishes(hash(), within: listWait)
+            revs = await self.revs(found.map { $0.state == .ready ? $0.files : nil })
+        }
         var out: [ProjectSummary] = []
-        for folder in projectFolders() {
-            guard let meta = Self.readMeta(folder) else { continue }
-            let state = Self.state(folder, meta)
-            // One that can't be read, or is being moved away, must not hide the others.
-            guard let files = try? scan(folder, hashing: state == .ready) else { continue }
+        for (p, rev) in zip(found, revs) {
             var poster: PosterInfo?
-            if let data = posterData(folder) {
+            if let data = posterData(p.folder) {
                 poster = PosterInfo(bytes: Int64(data.count), sha256: FileHash.sha256(of: data))
             }
             out.append(
                 ProjectSummary(
-                    id: meta.id, name: folder.lastPathComponent, title: meta.title, createdAt: meta.createdAt,
-                    durationNs: meta.durationNs, bytes: files.reduce(0) { $0 + $1.bytes },
-                    rev: state == .ready ? Rev.compute(files) : nil, state: state, poster: poster, edited: meta.edited))
+                    id: p.meta.id, name: p.folder.lastPathComponent, title: p.meta.title, createdAt: p.meta.createdAt,
+                    durationNs: p.meta.durationNs, bytes: p.files.reduce(0) { $0 + $1.entry.bytes }, rev: rev, state: p.state,
+                    poster: poster, edited: p.meta.edited))
         }
         return out.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    public func stopHashing() {
+        hashing?.cancel()
+        hashing = nil
+    }
+
+    private func revs(_ files: [[ProjectFiles.Item]?]) async -> [String?] {
+        var out: [String?] = []
+        for f in files {
+            guard let f, let known = await cache.known(f) else {
+                out.append(nil)
+                continue
+            }
+            out.append(Rev.compute(known))
+        }
+        return out
+    }
+
+    private func hash() -> Task<Void, Never> {
+        if let hashing { return hashing }
+        let run = Task(priority: .utility) {
+            var keep = Set<LinkHashCache.Key>()
+            for folder in projectFolders() where !Task.isCancelled {
+                guard let meta = Self.readMeta(folder), let files = try? ProjectFiles.scan(folder) else { continue }
+                keep.formUnion(files.map(\.key))
+                for f in files where Self.state(folder, meta) == .ready && !Task.isCancelled {
+                    _ = try? await cache.hash(f.key, file: f.url)
+                }
+                await cache.save()
+            }
+            guard !Task.isCancelled else { return }
+            await cache.prune(keeping: keep)
+            await cache.save()
+            hashing = nil
+        }
+        hashing = run
+        return run
+    }
+
+    private func finishes(_ run: Task<Void, Never>, within limit: Duration) async {
+        try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+            let once = OneShot(c)
+            Task {
+                await run.value
+                once.resume(.success(()))
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                once.resume(.success(()))
+            }
+        }
     }
 
     public func files(of project: String) async throws -> [FileEntry] {
         let folder = try folder(of: project)
         guard let meta = Self.readMeta(folder) else { throw ProviderError.notFound }
         guard Self.state(folder, meta) == .ready else { throw ProviderError.notReady }
-        return try scan(folder)
+        return try await cache.hashed(ProjectFiles.scan(folder))
     }
 
     public func openFile(project: String, path: String, offset: Int64) async throws -> any ProjectFileReader {
@@ -79,7 +136,7 @@ public actor DirectoryProjectProvider: ProjectProvider {
         guard let v = try? png.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
             v.isRegularFile == true
         else { return nil }
-        let key = CacheKey(path: png.path, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate ?? .distantPast)
+        let key = LinkHashCache.Key(path: png.path, size: Int64(v.fileSize ?? 0), mtime_ns: LinkHashCache.mtimeNs(v.contentModificationDate))
         if let cached = posters[key] { return cached }
         guard let jpeg = Self.jpeg(png, maxWidth: 480) else { return nil }
         posters[key] = jpeg
@@ -102,7 +159,6 @@ public actor DirectoryProjectProvider: ProjectProvider {
 
     public func markDone(project: String, rev: String) async throws {
         _ = try folder(of: project)
-        doneRevs[project] = rev
     }
 
     public func localFolder(of project: String) async -> URL? { try? folder(of: project) }
@@ -163,46 +219,10 @@ public actor DirectoryProjectProvider: ProjectProvider {
     }
 
     private func folder(of project: String) throws -> URL {
-        for folder in projectFolders() where Self.readMeta(folder)?.id == project {
-            return folder
-        }
-        throw ProviderError.notFound
-    }
-
-    /// Every file the link sends, with cached hashes. Symbolic links and paths that fail
-    /// `LinkPath.validate` are left out. Without `hashing` the hashes are empty: a recording in
-    /// progress changes all the time, and only its size is listed.
-    private func scan(_ folder: URL, hashing: Bool = true) throws -> [FileEntry] {
-        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-        guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: base), includingPropertiesForKeys: keys)
-        else { throw ProviderError.io("cannot read \(folder.lastPathComponent)") }
-        var out: [FileEntry] = []
-        for case let url as URL in walker {
-            let values = try url.resourceValues(forKeys: Set(keys))
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let full = url.resolvingSymlinksInPath().path
-            guard full.hasPrefix(base + "/") else { continue }
-            let rel = String(full.dropFirst(base.count + 1))
-            guard LinkPath.isSent(rel), LinkPath.isValid(rel) else { continue }
-            let size = Int64(values.fileSize ?? 0)
-            let key = CacheKey(path: full, size: size, modified: values.contentModificationDate ?? .distantPast)
-            let sha: String
-            if !hashing {
-                sha = ""
-            } else if let cached = hashes[key] {
-                sha = cached
-            } else {
-                do {
-                    sha = try FileHash.sha256(of: url)
-                } catch {
-                    throw ProviderError.io("cannot hash \(rel)")
-                }
-                hashes[key] = sha
-            }
-            out.append(FileEntry(path: rel, bytes: size, sha256: sha))
-        }
-        return LinkPath.transferOrder(out)
+        if let known = folders[project], Self.readMeta(known)?.id == project { return known }
+        guard let folder = projectFolders().first(where: { Self.readMeta($0)?.id == project }) else { throw ProviderError.notFound }
+        folders[project] = folder
+        return folder
     }
 
     private static func isDirectory(_ url: URL) -> Bool {

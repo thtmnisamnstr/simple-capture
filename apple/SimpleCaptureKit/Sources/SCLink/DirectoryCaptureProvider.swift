@@ -303,24 +303,7 @@ public actor DirectoryCaptureProvider: CaptureProvider {
 
     fileprivate func files(session: String) throws -> [FileEntry] {
         guard let dir = folder(session: session) else { throw ProviderError.notReady }
-        let base = dir.standardizedFileURL.resolvingSymlinksInPath().path
-        guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: base), includingPropertiesForKeys: [.isRegularFileKey])
-        else { throw ProviderError.io("cannot read \(session)") }
-        var out: [FileEntry] = []
-        for case let url as URL in walker {
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-            let full = url.resolvingSymlinksInPath().path
-            guard full.hasPrefix(base + "/") else { continue }
-            let rel = String(full.dropFirst(base.count + 1))
-            guard LinkPath.isSent(rel), LinkPath.isValid(rel) else { continue }
-            let size = (try FileManager.default.attributesOfItem(atPath: full)[.size] as? NSNumber)?.int64Value ?? 0
-            do {
-                out.append(FileEntry(path: rel, bytes: size, sha256: try FileHash.sha256(of: url)))
-            } catch {
-                throw ProviderError.io("cannot hash \(rel)")
-            }
-        }
-        return LinkPath.transferOrder(out)
+        return try ProjectFiles.scan(dir, hashing: true).map(\.entry)
     }
 }
 

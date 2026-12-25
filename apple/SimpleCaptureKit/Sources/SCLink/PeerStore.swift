@@ -103,11 +103,14 @@ public struct PeerStore: Sendable {
         try load().first { $0.serviceID == serviceID.lowercased() }
     }
 
+    public func serverKeys() throws -> (pairKeys: [LinkPairKey], acceptsLinkKey: Bool) {
+        Self.serverKeys(of: try load())
+    }
+
     /// The keys a server accepts (ADR-091): every pair key, and whether any peer was paired
     /// before them and may still use this device's link key.
-    public func serverKeys() throws -> (pairKeys: [LinkPairKey], acceptsLinkKey: Bool) {
-        let peers = try load()
-        return (peers.compactMap(\.pairKey), peers.contains { $0.usesLinkKeys })
+    public static func serverKeys(of peers: [Peer]) -> (pairKeys: [LinkPairKey], acceptsLinkKey: Bool) {
+        (peers.compactMap(\.pairKey), peers.contains { $0.usesLinkKeys })
     }
 
     private func write(_ peers: [Peer]) throws {

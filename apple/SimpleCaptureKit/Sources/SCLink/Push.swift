@@ -3,8 +3,8 @@ import SCLinkProtocol
 
 /// Where a push gets each file's SHA-256 (ADR-091) instead of reading the file: `hash(file, path,
 /// size)` with `file` on disk, `path` as the push names it (relative to the project folder, or the
-/// export's name) and its size, answering lowercase hex. A sender with a hash cache (the iPhone
-/// app's `LinkHashCache`) answers from it. A stale answer is caught by the receiver (`put_end`
+/// export's name) and its size, answering lowercase hex. A sender with a `LinkHashCache` answers
+/// from it. A stale answer is caught by the receiver (`put_end`
 /// answers `error io`, the file is sent once more and then the push fails), so a cache must key
 /// on size and modification time.
 public struct PushHashes: Sendable {
@@ -89,14 +89,13 @@ extension LinkClient {
             if hashing {
                 do { sha = try FileHash.sha256(of: source) } catch { throw LinkClientError.io("cannot read \(name)") }
             }
-            return (name, [ProjectFiles.Item(entry: FileEntry(path: name, bytes: size, sha256: sha), url: source)])
+            let key = LinkHashCache.Key(path: name, size: size, mtime_ns: LinkHashCache.mtimeNs(attrs?[.modificationDate] as? Date))
+            return (name, [ProjectFiles.Item(entry: FileEntry(path: name, bytes: size, sha256: sha), url: source, key: key)])
         case .project:
             guard type == .typeDirectory else { throw LinkClientError.io("\(name) is not a folder") }
             let items: [ProjectFiles.Item]
             do { items = try ProjectFiles.scan(source, hashing: hashing) } catch { throw LinkClientError.io("cannot read \(name)") }
-            let order = LinkPath.transferOrder(items.map(\.entry)).map(\.path)
-            let byPath = Dictionary(uniqueKeysWithValues: items.map { ($0.entry.path, $0) })
-            return (name, order.compactMap { byPath[$0] })
+            return (name, items)
         default:
             throw LinkClientError.protocolViolation("unknown kind \(kind)")
         }

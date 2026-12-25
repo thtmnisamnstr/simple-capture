@@ -224,10 +224,12 @@ public actor LinkClient {
 
     // MARK: - Requests
 
+    /// The other device's projects. One whose id isn't a plain name is left out: callers name
+    /// files and folders after it.
     public func list() async throws -> [ProjectSummary] {
         let reply = try await request(timeout: options.requestTimeout) { .list(ListRequest(id: $0)) }
         guard case .listOK(let m) = reply else { throw unexpected(reply) }
-        return m.projects
+        return m.projects.filter { LinkPath.isPlainID($0.id) }
     }
 
     public func manifest(project: String) async throws -> ManifestOK {
@@ -259,8 +261,6 @@ public actor LinkClient {
         if path != LinkConstants.posterPath {
             do { try LinkPath.validate(path) } catch { throw LinkClientError.badPath(path) }
         }
-        await acquire()
-        defer { release() }
         let fm = FileManager.default
         if !fm.fileExists(atPath: destination.path) {
             guard fm.createFile(atPath: destination.path, contents: nil) else {
@@ -278,10 +278,14 @@ public actor LinkClient {
         defer { try? handle.close() }
         var hash = SHA256()
         if offset > 0 {
-            do { try FileHash.update(&hash, with: destination, upTo: offset) } catch { throw LinkClientError.io("cannot hash \(path)") }
+            // Off this actor and before the request, so pings go on: the other device closes a
+            // connection that is quiet for 45 s, and gigabytes can take longer.
+            do { hash = try await Self.hashed(destination, upTo: offset) } catch { throw LinkClientError.io("cannot hash \(path)") }
             bytesHashedFromDisk += offset
         }
 
+        await acquire()
+        defer { release() }
         let id = takeID()
         try await sendMessage(.get(GetRequest(id: id, project: project, rev: rev, path: path, offset: offset)))
         let first = try await receiveReply(id: id, timeout: options.requestTimeout)
@@ -323,6 +327,12 @@ public actor LinkClient {
         return offset
     }
 
+    private nonisolated static func hashed(_ file: URL, upTo count: Int64) async throws -> SHA256 {
+        var hash = SHA256()
+        try FileHash.update(&hash, with: file, upTo: count)
+        return hash
+    }
+
     // MARK: - Exports and push (ADR-074)
 
     /// The phone's exported videos (feature `exports`).
@@ -346,7 +356,7 @@ public actor LinkClient {
             throw LinkClientError.io("cannot create \(folder.lastPathComponent)")
         }
         let needed = Self.withMargin(entry.bytes)
-        if let free = Self.volumeFreeSpace(folder), free < needed { throw LinkClientError.insufficientSpace(needed: needed, available: free) }
+        if let free = DiskSpace.free(at: folder), free < needed { throw LinkClientError.insufficientSpace(needed: needed, available: free) }
 
         let partial = folder.appendingPathComponent(".\(id).sc-part")
         try? fm.removeItem(at: partial)
@@ -786,12 +796,6 @@ public actor LinkClient {
     static func withMargin(_ bytes: Int64) -> Int64 {
         let needed = Double(max(0, bytes)) * 1.1
         return needed < Double(Int64.max) ? Int64(needed) : .max
-    }
-
-    static func volumeFreeSpace(_ url: URL) -> Int64? {
-        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        if let n = v?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
-        return v?.volumeAvailableCapacity.map(Int64.init)
     }
 
     private func receiveFrame(timeout: Duration) async throws -> Frame {

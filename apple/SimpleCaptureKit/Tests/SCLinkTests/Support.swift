@@ -140,6 +140,7 @@ final class Box<T: Sendable>: @unchecked Sendable {
 struct TestProvider: ProjectProvider {
     let inner: DirectoryProjectProvider
     var opens = Counter()
+    let marked = Box<[String: String]>([:])
     var lieAbout: String?
     var pause: (path: String, after: Int64, gate: Gate)?
 
@@ -163,7 +164,10 @@ struct TestProvider: ProjectProvider {
 
     func poster(of project: String) async throws -> Data? { try await inner.poster(of: project) }
 
-    func markDone(project: String, rev: String) async throws { try await inner.markDone(project: project, rev: rev) }
+    func markDone(project: String, rev: String) async throws {
+        try await inner.markDone(project: project, rev: rev)
+        marked.set(marked.get.merging([project: rev]) { _, new in new })
+    }
 }
 
 final class GatedReader: ProjectFileReader, @unchecked Sendable {

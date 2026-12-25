@@ -26,6 +26,7 @@ extension LinkClient {
     public func pull(
         project: String, into partDir: URL, progress: (@Sendable (PullProgress) -> Void)? = nil
     ) async throws -> ManifestOK {
+        guard LinkPath.isPlainID(project) else { throw LinkClientError.badPath(project) }
         var restarted = false
         while true {
             do {
@@ -83,7 +84,7 @@ extension LinkClient {
             $0 + min(Self.size(partDir.appendingPathComponent($1.path)) ?? 0, $1.bytes)
         }
         let needed = Self.withMargin(total - done - partial)
-        if let free = Self.freeSpace(partDir), free < needed {
+        if let free = DiskSpace.free(at: partDir), free < needed {
             throw LinkClientError.insufficientSpace(needed: needed, available: free)
         }
 
@@ -127,11 +128,5 @@ extension LinkClient {
     private static func size(_ url: URL) -> Int64? {
         guard let n = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else { return nil }
         return n.int64Value
-    }
-
-    private static func freeSpace(_ url: URL) -> Int64? {
-        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        if let n = v?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
-        return v?.volumeAvailableCapacity.map(Int64.init)
     }
 }

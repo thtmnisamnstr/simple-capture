@@ -51,14 +51,19 @@ public protocol LinkReceiver: Sendable {
     /// their relative paths) for `project`, or the single file for `export`. Whatever is left at
     /// `staged` afterwards is deleted. Throw `ReceiverError` to refuse.
     func land(kind: PushKind, name: String, staged: URL) async throws -> LandResult
-    /// The same, told who sent it (from its `hello`, ADR-076). The server calls this one; by
-    /// default it calls `land(kind:name:staged:)`.
+    /// The same, told who sent it (from its `hello`, ADR-076). By default it calls
+    /// `land(kind:name:staged:)`.
     func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult
+    /// The same, told the G.5 `rev` of the staged files, known from the hashes they were checked
+    /// against, so a receiver need not read them all again. The server calls this one; by default
+    /// it calls `land(kind:name:staged:from:)`.
+    func land(kind: PushKind, name: String, staged: URL, rev: String, from sender: ConnectedPeer?) async throws -> LandResult
     /// ADR-096: this receiver can put a project in the place of the one it was copied from
     /// (feature `send_back`). False unless a receiver says otherwise.
     var replacesOriginals: Bool { get }
     /// Lands a project sent back to replace the project with id `replaces`.
     func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult
+    func land(back staged: URL, name: String, replaces: String, rev: String, from sender: ConnectedPeer?) async throws -> LandResult
     /// Free space where pushed items land, or nil when unknown; `put_begin` refuses with
     /// `too_large` when `total_bytes × 1.1` does not fit.
     func freeBytes() -> Int64?
@@ -69,10 +74,18 @@ extension LinkReceiver {
         try await land(kind: kind, name: name, staged: staged)
     }
 
+    public func land(kind: PushKind, name: String, staged: URL, rev: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await land(kind: kind, name: name, staged: staged, from: sender)
+    }
+
     public var replacesOriginals: Bool { false }
 
     public func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult {
         try await land(kind: .project, name: name, staged: staged, from: sender)
+    }
+
+    public func land(back staged: URL, name: String, replaces: String, rev: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await land(back: staged, name: name, replaces: replaces, from: sender)
     }
 }
 
@@ -123,11 +136,7 @@ public struct DirectoryLinkReceiver: LinkReceiver {
     }
 
     public func freeBytes() -> Int64? {
-        var url = projects
-        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 { url.deleteLastPathComponent() }
-        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        if let n = v?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
-        return v?.volumeAvailableCapacity.map(Int64.init)
+        DiskSpace.free(at: projects)
     }
 
     /// `name` for 1, then `stem 2.ext`, `stem 3.ext` and so on.
@@ -150,40 +159,6 @@ public struct DirectoryLinkReceiver: LinkReceiver {
 
     /// The files the link would send from a project folder, with their hashes.
     static func contents(of folder: URL) throws -> [String: FileEntry] {
-        Dictionary(uniqueKeysWithValues: try ProjectFiles.scan(folder).map { ($0.entry.path, $0.entry) })
-    }
-}
-
-/// Lists the files the link sends from a project folder: regular files only (no symbolic links),
-/// paths in NFC, without `.lock`, `thumbs/**` and dot segments (G.5).
-enum ProjectFiles {
-    struct Item {
-        var entry: FileEntry
-        var url: URL
-    }
-
-    /// The files the link sends from `folder`, hashed unless `hashing` is off (then `sha256` is
-    /// empty, for a caller that hashes them its own way).
-    static func scan(_ folder: URL, hashing: Bool = true) throws -> [Item] {
-        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-        guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: base), includingPropertiesForKeys: keys) else {
-            throw ReceiverError.io("cannot read \(folder.lastPathComponent)")
-        }
-        var out: [Item] = []
-        for case let url as URL in walker {
-            let values = try url.resourceValues(forKeys: Set(keys))
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let full = url.resolvingSymlinksInPath().path
-            guard full.hasPrefix(base + "/") else { continue }
-            let rel = String(full.dropFirst(base.count + 1)).precomposedStringWithCanonicalMapping
-            guard LinkPath.isSent(rel), LinkPath.isValid(rel) else { continue }
-            var sha = ""
-            if hashing {
-                do { sha = try FileHash.sha256(of: url) } catch { throw ReceiverError.io("cannot hash \(rel)") }
-            }
-            out.append(Item(entry: FileEntry(path: rel, bytes: Int64(values.fileSize ?? 0), sha256: sha), url: url))
-        }
-        return out
+        Dictionary(uniqueKeysWithValues: try ProjectFiles.scan(folder, hashing: true).map { ($0.entry.path, $0.entry) })
     }
 }

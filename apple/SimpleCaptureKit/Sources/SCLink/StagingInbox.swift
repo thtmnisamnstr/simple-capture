@@ -13,6 +13,7 @@ public actor StagingInbox {
     private var streamedHashes: [String: (size: Int64, sha256: String)] = [:]
     /// Bytes read back from disk to hash them (tests show what streaming saves).
     private(set) var bytesHashedFromDisk: Int64 = 0
+    private let resumeHashLimit: Int64
 
     struct State: Codable, Equatable {
         var v = 1
@@ -23,8 +24,11 @@ public actor StagingInbox {
         var replaces: String?
     }
 
-    public init(root: URL) {
+    /// Resuming a file with more than `resumeHashLimit` bytes staged leaves hashing it to
+    /// `finish`: the sender waits 30 s for `put_ok`, but 300 s for `put_end`.
+    public init(root: URL, resumeHashLimit: Int64 = 2 << 30) {
         self.root = root.standardizedFileURL
+        self.resumeHashLimit = resumeHashLimit
     }
 
     /// The same for the same (kind, name, files), whatever order the files come in: 32 lowercase
@@ -155,6 +159,7 @@ public actor StagingInbox {
             let handle = try FileHandle(forWritingTo: url)
             try handle.truncate(atOffset: UInt64(offset))
             try handle.seek(toOffset: UInt64(offset))
+            guard offset <= resumeHashLimit else { return (StagedFileWriter(handle, hash: nil), entry.bytes) }
             var hash = SHA256()
             if offset > 0 {
                 try FileHash.update(&hash, with: url, upTo: offset)
@@ -167,9 +172,9 @@ public actor StagingInbox {
     }
 
     /// A `put` wrote the last byte of `path`: `sha256` is the whole file's, hashed as it was
-    /// written, and `put_end` checks it instead of reading the file again.
-    public func streamed(token: String, path: String, size: Int64, sha256: String) {
-        streamedHashes[token + "/" + path] = (size, sha256)
+    /// written, and `put_end` checks it instead of reading the file again. Nil when it isn't known.
+    public func streamed(token: String, path: String, size: Int64, sha256: String?) {
+        streamedHashes[token + "/" + path] = sha256.map { (size, $0) }
     }
 
     /// Checks the complete staged file against `put_begin`'s hash: the hash its last `put`
@@ -203,8 +208,8 @@ public actor StagingInbox {
     }
 
     /// What to land once every file is verified; throws `notReady` otherwise. `staged` is the
-    /// project folder or the export file.
-    public func ready(token: String) throws -> (kind: PushKind, name: String, staged: URL, replaces: String?) {
+    /// project folder or the export file, `rev` that of the verified files.
+    public func ready(token: String) throws -> (kind: PushKind, name: String, staged: URL, replaces: String?, rev: String) {
         let state = try load(token)
         for f in state.files {
             guard state.verified.contains(f.path), Self.size(dataURL(token: token, path: f.path)) == f.bytes else {
@@ -213,7 +218,7 @@ public actor StagingInbox {
         }
         let data = root.appendingPathComponent(token).appendingPathComponent("data")
         let staged = state.kind == .export ? data.appendingPathComponent(state.name) : data
-        return (state.kind, state.name, staged, state.replaces)
+        return (state.kind, state.name, staged, state.replaces, Rev.compute(state.files))
     }
 
     /// Deletes a push's staging folder; an unknown token is not an error.
@@ -256,10 +261,10 @@ public actor StagingInbox {
 /// were hashed when it was opened).
 public final class StagedFileWriter: @unchecked Sendable {
     private let handle: FileHandle
-    private var hash: SHA256
+    private var hash: SHA256?
     private let lock = NSLock()
 
-    init(_ handle: FileHandle, hash: SHA256 = SHA256()) {
+    init(_ handle: FileHandle, hash: SHA256?) {
         self.handle = handle
         self.hash = hash
     }
@@ -267,13 +272,14 @@ public final class StagedFileWriter: @unchecked Sendable {
     public func write(_ data: Data) throws {
         try lock.withLock {
             try handle.write(contentsOf: data)
-            hash.update(data: data)
+            hash?.update(data: data)
         }
     }
 
-    /// Lowercase hex SHA-256 of the whole file as written so far.
-    public func digest() -> String {
-        lock.withLock { Hex.encode(hash.finalize()) }
+    /// Lowercase hex SHA-256 of the whole file as written so far, nil when it resumed a file
+    /// without hashing what was there.
+    public func digest() -> String? {
+        lock.withLock { hash.map { Hex.encode($0.finalize()) } }
     }
 
     public func close() {
