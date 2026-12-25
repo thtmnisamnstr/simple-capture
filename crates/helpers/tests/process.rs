@@ -204,6 +204,29 @@ fn cancel_with_sigterm_is_quick() {
     assert_gone(pid);
 }
 
+/// The app blocks SIGTERM in every thread (`signals.rs`), and a child starts with its parent's
+/// mask.
+#[cfg(unix)]
+#[test]
+fn cancel_is_quick_too_when_the_app_blocks_sigterm() {
+    let mask = |how| {
+        // SAFETY: a set made here, for this thread only.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            assert_eq!(libc::pthread_sigmask(how, &set, std::ptr::null_mut()), 0);
+        }
+    };
+    mask(libc::SIG_BLOCK);
+    let h = HelperProcess::spawn(spec("term", 3));
+    mask(libc::SIG_UNBLOCK);
+    let h = h.expect("spawn");
+    wait_ready(&h);
+    let r = h.cancel();
+    assert!(!r.escalated_to_kill, "{r:?}");
+}
+
 #[test]
 fn interrupter_unblocks_a_producer_stuck_on_a_hung_helper() {
     let h = HelperProcess::spawn(spec("hang", 2)).expect("spawn");

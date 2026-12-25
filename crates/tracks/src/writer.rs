@@ -166,7 +166,7 @@ impl VideoWriter {
         args.extend(["-y".into(), path.to_string_lossy().into_owned()]);
         std::fs::File::create(path)?;
         let frame_bytes = size.w as usize * size.h as usize * 3 / 2;
-        let proc = HelperProcess::spawn(SpawnSpec {
+        let proc = HelperProcess::spawn_for_track(SpawnSpec {
             program: ffmpeg.to_path_buf(),
             args,
             frame_bytes,
@@ -380,7 +380,7 @@ impl AudioWriter {
         args.extend(encoders::container_args());
         args.extend(["-y".into(), path.to_string_lossy().into_owned()]);
         std::fs::File::create(path)?;
-        let proc = HelperProcess::spawn(SpawnSpec {
+        let proc = HelperProcess::spawn_for_track(SpawnSpec {
             program: ffmpeg.to_path_buf(),
             args,
             frame_bytes: 0,
