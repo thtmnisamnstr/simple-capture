@@ -13,8 +13,6 @@ on:
       - ui/pnpm-lock.yaml
       - third_party/**
       - app/linux/**
-  push:
-    tags: ['v*']
 
 permissions:
   contents: read
@@ -72,15 +70,6 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder \
             org.gnome.Sdk//50 org.gnome.Platform//50 \
             org.freedesktop.Sdk.Extension.node26//25.08 org.freedesktop.Sdk.Extension.llvm21//25.08
-      # One state per set of sources (each is about 4.4 GB of the repository's 10 GB). A failed run
-      # saves its own, so the next one resumes at the module that failed.
-      - name: Restore the builder state
-        id: state
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/fp-state
-          key: flatpak-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}
-          restore-keys: flatpak-${{ matrix.arch }}-
       - name: Build
         run: |
           dbus-run-session flatpak run org.flatpak.Builder --user --disable-rofiles-fuse \
@@ -88,12 +77,6 @@ jobs:
             --repo="$RUNNER_TEMP/fp-repo" "$RUNNER_TEMP/fp-build" "$MANIFEST"
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             "$RUNNER_TEMP/fp-repo" "simple-capture-${{ matrix.arch }}.flatpak" "$ID" stable
-      - name: Save the builder state
-        if: always() && steps.state.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/fp-state
-          key: flatpak-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}${{ job.status != 'success' && format('-partial-{0}', github.run_id) || '' }}
       - name: The Flatpak starts and reaches the desktop portal
         run: |
           sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal \
