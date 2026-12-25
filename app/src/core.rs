@@ -1569,15 +1569,7 @@ impl Core {
         *lock(&self.last_health) = None;
         *lock(&self.last_project) = Some(project_dir.clone());
         let project_dir_for_editor = project_dir.clone();
-        if self.settings.load().auto_zoom
-            && let Err(e) = sc_core::zoom::zoom_new(&project_dir)
-        {
-            tracing::warn!("zooms for a new recording: {e}");
-        }
-        let own: Vec<String> = self.settings.load().shortcuts.into_values().collect();
-        if let Err(e) = sc_core::keys::show_new(&project_dir, &own) {
-            tracing::warn!("shortcuts for a new recording: {e}");
-        }
+        self.fill_in_new(&project_dir);
         let project = sc_core::project::ProjectV1::load(&project_dir).ok();
         let duration = project.as_ref().and_then(|p| p.duration_ns());
         let mut kinds: Vec<&str> = Vec::new();
@@ -1600,6 +1592,32 @@ impl Core {
         self.hide_window("bar");
         self.after_recording(project_dir_for_editor);
         self.refresh_tray();
+    }
+
+    /// The zooms and shortcuts a new recording starts with.
+    fn fill_in_new(&self, project_dir: &Path) {
+        let settings = self.settings.load();
+        if settings.auto_zoom
+            && let Err(e) = sc_core::zoom::zoom_new(project_dir)
+        {
+            tracing::warn!("zooms for a new recording: {e}");
+        }
+        let own = crate::shortcuts::merged(&settings.shortcuts);
+        let own: Vec<String> = own.into_values().collect();
+        if let Err(e) = sc_core::keys::show_new(project_dir, &own) {
+            tracing::warn!("shortcuts for a new recording: {e}");
+        }
+    }
+
+    /// An iPhone's part of the recording in `dir` is not in it yet.
+    fn still_collecting(&self, dir: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        return !self.captures_waiting(dir).is_empty();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = dir;
+            false
+        }
     }
 
     /// What happens when a recording is saved: the editor opens with it, unless the
@@ -1626,7 +1644,10 @@ impl Core {
                 }
                 std::thread::spawn(move || {
                     #[cfg(target_os = "macos")]
-                    core.auto_caption(&project_dir);
+                    {
+                        core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+                        core.auto_caption(&project_dir);
+                    }
                     if let Err(e) = core.export_with_last_settings(&project_dir) {
                         tracing::warn!("export after recording: {e}");
                         core.emit("notice", json!({ "kind": "export_failed", "error": e }));
@@ -1874,6 +1895,7 @@ impl Core {
             if let (ExportState::Done { .. }, Some(dir)) = (s, dir)
                 && self.settings.load().delete_raw_after_export
                 && self.editor_dir().as_deref() != Some(dir.as_path())
+                && !self.still_collecting(&dir)
             {
                 match self.platform.desktop().trash(&dir) {
                     Ok(()) => {
@@ -1908,6 +1930,9 @@ impl Core {
                 Ok(r) => {
                     for rep in &r {
                         tracing::info!(dir = %rep.dir.display(), outcome = ?rep.outcome, "recovery");
+                        if rep.outcome == sc_record::recovery::Outcome::Recovered {
+                            self.fill_in_new(&rep.dir);
+                        }
                     }
                     *lock(&self.recovery) = r;
                 }

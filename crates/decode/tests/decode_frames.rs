@@ -298,6 +298,94 @@ fn errors_name_the_segment() {
     }
 }
 
+/// Counts how the camera's file is opened and how many frames are read from it.
+#[derive(Default)]
+struct Counting(
+    std::sync::Mutex<Vec<i64>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+struct Counted(
+    Box<dyn sc_platform::VideoReader>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+impl sc_platform::VideoReader for Counted {
+    fn size(&self) -> SizePx {
+        self.0.size()
+    }
+    fn next_frame(&mut self) -> sc_platform::Result<Option<sc_platform::DecodedFrame>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.next_frame()
+    }
+}
+
+impl Counting {
+    fn counted(&self, at: i64, r: Box<dyn sc_platform::VideoReader>) -> Box<Counted> {
+        self.0.lock().expect("lock").push(at);
+        Box::new(Counted(r, self.1.clone()))
+    }
+}
+
+impl sc_platform::Decoder for Counting {
+    fn open_video(
+        &self,
+        path: &std::path::Path,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        Ok(self.counted(0, SctrkDecoder.open_video(path)?))
+    }
+    fn open_video_at(
+        &self,
+        path: &std::path::Path,
+        from: i64,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        Ok(self.counted(from, SctrkDecoder.open_video_at(path, from)?))
+    }
+    fn open_audio(
+        &self,
+        path: &std::path::Path,
+        rate: u32,
+        channels: u16,
+    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &std::path::Path) -> sc_platform::Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
+}
+
+#[test]
+fn a_camera_first_shown_late_is_not_read_from_its_start() {
+    let dir = TempDir::new("late-camera");
+    let mut p = project();
+    let spec = SegSpec::new(0, 0, 60_000, every(100, 0, 60_000));
+    write_segments(dir.path(), &mut p, &[spec]);
+    let id = p.recording.tracks[0].id.clone();
+    let dec = Arc::new(Counting::default());
+    let open = || {
+        sc_decode::TrackFrameSource::open(&p, dir.path(), dec.clone(), &id)
+            .unwrap()
+            .unwrap()
+    };
+    let shown = |src: &mut sc_decode::TrackFrameSource, ms: i64| {
+        let f = src.frame_at(ms * MS).unwrap().expect("a frame");
+        identify(&f).1
+    };
+    let reads = || dec.1.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let mut src = open();
+    assert_eq!(shown(&mut src, 50_050), 50_000);
+    assert!(reads() < 30);
+    let opened = dec.0.lock().unwrap().len();
+    assert_eq!(shown(&mut src, 50_080), 50_000);
+    assert_eq!(shown(&mut src, 50_060), 50_000, "a step back in one frame");
+    assert_eq!(dec.0.lock().unwrap().len(), opened, "opens nothing");
+    assert_eq!(shown(&mut src, 49_950), 49_900);
+    reads();
+    let mut src = open();
+    assert_eq!(shown(&mut src, 75_000), 59_900, "the last one is held");
+    assert!(reads() < 500);
+}
+
 #[test]
 fn random_access_matches_the_frame_rule() {
     let dir = TempDir::new("random-access");

@@ -120,6 +120,22 @@ fn it_is_drawn_with_its_hot_spot_where_the_pointer_was() {
 }
 
 #[test]
+fn a_compositor_that_outlives_the_project_never_mixes_up_two_pointers() {
+    let (dir, p, doc) = setup();
+    let key = |dir: &TempDir| at(dir, &p, &doc, 600).pointer.expect("a pointer").key;
+    let red = key(&dir);
+    assert_eq!(key(&dir), red);
+    let blue = RgbaImage {
+        size: SizePx { w: 80, h: 80 },
+        stride: 320,
+        data: [0, 0, 255, 255].repeat(80 * 80),
+    };
+    let png = sc_text::encode_png(&blue).expect("png");
+    std::fs::write(dir.path().join(LOOKS_DIR).join("0.png"), png).expect("look");
+    assert_ne!(key(&dir), red);
+}
+
+#[test]
 fn a_hidden_pointer_a_hidden_clip_and_a_recording_with_its_own_draw_none() {
     let (dir, mut p, mut doc) = setup();
     assert!(at(&dir, &p, &doc, 950).pointer.is_none());

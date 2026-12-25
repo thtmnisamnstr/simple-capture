@@ -422,14 +422,15 @@ impl Core {
         loop {
             let (src, cancel, waiting) = {
                 let mut q = lock(&QUEUE);
-                let Some(cancel) = q.running.clone() else {
-                    return;
-                };
                 match q.waiting.pop_front() {
-                    Some(src) if !cancel.load(Ordering::SeqCst) => (src, cancel, q.waiting.len()),
-                    _ => {
+                    // Cancel emptied the queue, so this one was asked for since.
+                    Some(src) => {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        q.running = Some(cancel.clone());
+                        (src, cancel, q.waiting.len())
+                    }
+                    None => {
                         q.running = None;
-                        q.waiting.clear();
                         drop(q);
                         self.emit("video-import", json!({ "state": "idle" }));
                         return;

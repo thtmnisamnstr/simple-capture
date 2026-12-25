@@ -126,6 +126,15 @@ public actor StagingInbox {
         return (token, have)
     }
 
+    /// What a push still needs room for: not what an earlier try staged, nor what `begin` clones.
+    public func missingBytes(kind: PushKind, name: String, files: [FileEntry], local: [FileEntry: URL] = [:]) -> Int64 {
+        let token = Self.token(kind: kind, name: name, files: files)
+        return files.reduce(0) { sum, f in
+            let have = local[f] != nil ? f.bytes : min(Self.size(dataURL(token: token, path: f.path)) ?? 0, f.bytes)
+            return sum + f.bytes - have
+        }
+    }
+
     /// Opens a staged file for writing at `offset` (cutting anything after it) and returns it with
     /// the file's full size from `put_begin`. The writer hashes what it writes; when resuming, the
     /// bytes already staged are hashed once first (ADR-091).

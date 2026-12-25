@@ -202,10 +202,10 @@ pub fn pull_error(code: &str, message: String) -> PullError {
     }
 }
 
-type Preference = (bool, u8, bool, std::cmp::Reverse<String>);
+type Preference = (u8, u8, bool, std::cmp::Reverse<String>);
 
-/// The copy with the same last change; else the project with this `project_id`, else a copy made from it (`imported_from.project_id`);
-/// among equals the folder with the advertised name, else the newest folder name.
+/// The copy with the same last change, else one made from it; else the project with this
+/// `project_id`, else a copy made from it (`imported_from.project_id`); among equals the folder with the advertised name, else the newest folder name.
 pub fn find_local(library: &Path, act: &Activity) -> Option<PathBuf> {
     let rd = std::fs::read_dir(library).ok()?;
     let mut best: Option<(Preference, PathBuf)> = None;
@@ -232,10 +232,14 @@ pub fn find_local(library: &Path, act: &Activity) -> Option<PathBuf> {
             continue;
         };
         let named = act.folder.as_deref() == Some(name.as_str());
-        let same = act.edited.is_some_and(|there| {
-            sc_core::edited::read(&dir).is_some_and(|here| here.at == there.at)
-        });
-        let key = (!same, rank, !named, std::cmp::Reverse(name));
+        let near = act
+            .edited
+            .map_or(2, |there| match sc_core::edited::read(&dir) {
+                Some(here) if here.at == there.at => 0,
+                Some(here) if here.base == Some(there.at) => 1,
+                _ => 2,
+            });
+        let key = (near, rank, !named, std::cmp::Reverse(name));
         if best.as_ref().is_none_or(|(k, _)| key < *k) {
             best = Some((key, dir));
         }
@@ -462,7 +466,13 @@ mod mac {
                     return;
                 };
                 if let Some(act) = Activity::for_project(&dir, &project, &id, &name) {
-                    *lock(&ADVERTISED) = Some((dir, act.clone()));
+                    {
+                        let mut advertised = lock(&ADVERTISED);
+                        if GENERATION.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
+                        *advertised = Some((dir, act.clone()));
+                    }
                     core.handoff_set(generation, Some(act));
                 }
             });
@@ -785,6 +795,29 @@ mod tests {
             "2026-12-04 Bike ride.sc",
             &project("phone-take-1", "x", None),
         );
+        let mut act = act;
+        let taken = |at, base: i64| {
+            let mut p = project("mac-copy-4", "Bike ride", Some("phone-take-1"));
+            p.extra["imported_from"]["edited_at"] = base.into();
+            let dir = save(&lib.0, "2026-10-01 Bike ride.sc", &p);
+            let file = dir.join("project.json");
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            v["edited"]["at"] = serde_json::json!(at);
+            std::fs::write(&file, v.to_string()).unwrap();
+            dir
+        };
+        let copy = taken(9_000, 5_000);
+        act.edited = Some(sc_core::edited::Edit {
+            at: 5_000,
+            base: None,
+        });
+        assert_eq!(
+            find_local(&lib.0, &act),
+            Some(copy),
+            "the copy taken from this very version, edited here since"
+        );
+        act.edited = None;
         assert_eq!(
             find_local(&lib.0, &act),
             Some(same),

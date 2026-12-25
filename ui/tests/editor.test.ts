@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, isStacked, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip, type ProjectCanvas } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, isStacked, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, perFrame, undoSteps, type Clip, type ProjectCanvas } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -76,6 +76,23 @@ test('a seal waits for the edit sent before it, even when that edit is slow', as
   finish();
   await Promise.all([slow, sealed]);
   assert.deepEqual(log, ['edit', 'seal']);
+});
+
+test('a drag sends its latest value once a frame and nothing after flush', () => {
+  const sent: number[] = [];
+  const frames: (() => void)[] = [];
+  const drag = perFrame<number>((v) => void sent.push(v), (f) => frames.push(f));
+  drag.push(1);
+  drag.push(2);
+  assert.equal(frames.length, 1);
+  frames.shift()!();
+  assert.deepEqual(sent, [2]);
+  drag.push(3);
+  drag.flush();
+  assert.deepEqual(sent, [2, 3]);
+  frames.shift()!();
+  drag.flush();
+  assert.deepEqual(sent, [2, 3]);
 });
 
 test('a failed edit or seal does not stop later seals', async () => {

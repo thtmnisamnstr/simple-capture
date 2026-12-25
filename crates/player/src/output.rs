@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use sc_core::edit::Doc;
-use sc_core::project::ProjectV1;
+use sc_core::project::{ProjectV1, SoundFix};
 use sc_platform::Decoder;
 
 use crate::audio::{CHANNELS, TimelineAudio};
@@ -220,6 +220,25 @@ fn fill_device(s: &Shared, data: &mut [f32], channels: usize, info: &cpal::Outpu
     data[silent * channels..].fill(0.0);
 }
 
+/// After a new document: what is heard next comes from it.
+fn go_on(audio: &mut TimelineAudio, shared: &Shared) {
+    if !shared.playing.load(Ordering::SeqCst) {
+        return;
+    }
+    let now = now_tl(shared);
+    audio.seek(now);
+    let mut c = lock(&shared.clock);
+    c.base_tl = now;
+    c.heard_frames = 0;
+    c.heard_at = None;
+    c.wall_start = Instant::now();
+    drop(c);
+    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut ring = lock(&shared.ring);
+    ring.0 = generation;
+    ring.1.clear();
+}
+
 fn run(
     rx: Receiver<Cmd>,
     shared: Arc<Shared>,
@@ -231,7 +250,12 @@ fn run(
     let stream = open_stream(&shared);
     shared.device.store(stream.is_some(), Ordering::SeqCst);
     let rate = shared.rate.load(Ordering::SeqCst) as u32;
-    let mut audio = TimelineAudio::new(project, dir, decoder, doc, rate);
+    let plain = Doc {
+        sound_fix: SoundFix::default(),
+        ..doc.clone()
+    };
+    let mut audio = TimelineAudio::new(project, dir, decoder, plain, rate);
+    audio.set_doc_now(doc);
     let mut block = vec![0f32; BLOCK_FRAMES * usize::from(CHANNELS)];
     let ahead = (AHEAD.as_secs_f64() * f64::from(rate)) as usize * usize::from(CHANNELS);
     loop {
@@ -240,7 +264,11 @@ fn run(
         } else {
             Duration::from_millis(200)
         };
-        match rx.recv_timeout(wait) {
+        let cmd = rx.recv_timeout(wait);
+        if audio.measured() {
+            go_on(&mut audio, &shared);
+        }
+        match cmd {
             Ok(Cmd::Play(from)) => {
                 audio.seek(from);
                 let mut ring = lock(&shared.ring);
@@ -249,21 +277,8 @@ fn run(
             }
             Ok(Cmd::Pause) => lock(&shared.ring).1.clear(),
             Ok(Cmd::SetDoc(d)) => {
-                audio.set_doc(*d);
-                if shared.playing.load(Ordering::SeqCst) {
-                    let now = now_tl(&shared);
-                    audio.seek(now);
-                    let mut c = lock(&shared.clock);
-                    c.base_tl = now;
-                    c.heard_frames = 0;
-                    c.heard_at = None;
-                    c.wall_start = Instant::now();
-                    drop(c);
-                    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-                    let mut ring = lock(&shared.ring);
-                    ring.0 = generation;
-                    ring.1.clear();
-                }
+                audio.set_doc_now(*d);
+                go_on(&mut audio, &shared);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

@@ -93,6 +93,8 @@ struct State {
     /// The camera the preview shows, and the one a recording is moving away from or to.
     open: Option<Open>,
     beside: Option<Open>,
+    /// The next camera is being opened, without the lock: a recording can stop meanwhile.
+    changing: bool,
     preview: Option<String>,
     next_sink: u64,
 }
@@ -385,10 +387,22 @@ impl CameraSource for SharedCamera {
             show(open.as_ref(), beside.as_ref());
             return self.attach(&mut st, sink);
         }
-        if st.beside.is_some() {
+        if st.beside.is_some() || st.changing {
             return Err(Error::Busy("the camera is already being changed".into()));
         }
-        let next = self.open(device_id, limit)?;
+        let from = st.open.as_ref().map(|o| Arc::as_ptr(&o.fan));
+        st.changing = true;
+        drop(st);
+        let next = self.open(device_id, limit);
+        let mut st = lock(&self.state);
+        st.changing = false;
+        let next = next?;
+        if !st.recording() || st.open.as_ref().map(|o| Arc::as_ptr(&o.fan)) != from {
+            next.fan.shown.store(false, Ordering::Relaxed);
+            drop(st);
+            stop(next);
+            return Err(Error::Other("the recording has ended".into()));
+        }
         show(Some(&next), st.open.as_ref());
         st.beside = st.open.replace(next);
         self.attach(&mut st, sink)

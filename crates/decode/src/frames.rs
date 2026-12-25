@@ -46,7 +46,7 @@ impl Seg {
 struct Active {
     seg: usize,
     reader: Option<Box<dyn VideoReader>>,
-    current: Option<FrameBuffer>,
+    current: Option<DecodedFrame>,
     pending: Option<DecodedFrame>,
 }
 
@@ -77,7 +77,7 @@ impl Active {
                 self.pending = Some(next);
                 return Ok(());
             }
-            self.current = Some(next.frame);
+            self.current = Some(next);
         }
     }
 }
@@ -131,9 +131,7 @@ impl SegmentFrameSource {
     /// at `t` (a gap, before its first frame, a dropped segment); the id and sizes are those of
     /// the segment the frame came from.
     pub fn frame_at(&mut self, t_rec_ns: i64) -> Result<Option<SegmentFrame>> {
-        let jump = self
-            .last_t
-            .is_none_or(|l| t_rec_ns < l || t_rec_ns - l > SEEK_AHEAD_NS);
+        let last = self.last_t;
         self.last_t = Some(t_rec_ns);
         let k = self.segs.partition_point(|s| s.start <= t_rec_ns);
         let Some(k) = k.checked_sub(1) else {
@@ -141,6 +139,11 @@ impl SegmentFrameSource {
         };
         let rel = t_rec_ns - self.segs[k].start;
         let same = self.active.as_ref().is_some_and(|a| a.seg == k);
+        let showing = || {
+            let active = self.active.as_ref().filter(|a| a.seg == k)?;
+            Some(active.current.as_ref()?.file_ns)
+        };
+        let jump = jumps(last, t_rec_ns, showing(), rel);
         if jump {
             self.seek_to(k, rel)?;
         } else if !same {
@@ -152,7 +155,7 @@ impl SegmentFrameSource {
         };
         active.advance(rel, seg)?;
         let past_end = seg.end.is_some_and(|e| t_rec_ns >= e);
-        if let Some(f) = active.current.clone() {
+        if let Some(f) = active.current.as_ref().map(|c| c.frame.clone()) {
             return Ok(Some(self.shown(k, f, past_end)));
         }
         if !self.carry_known {
@@ -181,7 +184,7 @@ impl SegmentFrameSource {
                 prev.advance(i64::MAX, &self.segs[j])?;
             }
             if let Some(f) = prev.current {
-                self.carry = Some((j, f));
+                self.carry = Some((j, f.frame));
                 break;
             }
         }
@@ -204,7 +207,7 @@ impl SegmentFrameSource {
             Some(mut a) if a.seg + 1 == k => {
                 a.advance(i64::MAX, &self.segs[a.seg])?;
                 if let Some(f) = a.current {
-                    self.carry = Some((a.seg, f));
+                    self.carry = Some((a.seg, f.frame));
                 }
                 self.carry_known = self.carry.is_some();
             }
@@ -245,15 +248,25 @@ impl SegmentFrameSource {
     }
 }
 
+/// Whether the frame at `t` needs the file opened again there. A step back that stays within the
+/// frame `showing` (as after a held frame) does not.
+fn jumps(last: Option<i64>, t: i64, showing: Option<i64>, rel: i64) -> bool {
+    match last {
+        None => true,
+        Some(l) if t < l => showing.is_none_or(|from| rel < from),
+        Some(l) => t - l > SEEK_AHEAD_NS,
+    }
+}
+
 /// Sequential frames of one continuous video track (the camera), at recording time
 /// `first_sample_offset_ns + file time`. Holds the newest frame at or before the requested time;
-/// a request earlier than the previous one reopens the file.
+/// a request before that frame, or far ahead, reopens the file there.
 pub struct TrackFrameSource {
     decoder: Arc<dyn Decoder>,
     path: PathBuf,
     offset: i64,
     reader: Option<Box<dyn VideoReader>>,
-    current: Option<FrameBuffer>,
+    current: Option<DecodedFrame>,
     pending: Option<DecodedFrame>,
     last_t: Option<i64>,
 }
@@ -284,19 +297,35 @@ impl TrackFrameSource {
 
     pub fn frame_at(&mut self, t_rec_ns: i64) -> Result<Option<FrameBuffer>> {
         let rel = t_rec_ns - self.offset;
-        if self
-            .last_t
-            .is_some_and(|l| t_rec_ns < l || t_rec_ns - l > SEEK_AHEAD_NS)
-        {
-            self.reader = Some(if rel > 0 {
-                self.decoder.open_video_at(&self.path, rel)?
-            } else {
-                self.decoder.open_video(&self.path)?
-            });
-            self.current = None;
-            self.pending = None;
+        let showing = self.current.as_ref().map(|c| c.file_ns);
+        let first_near = self.last_t.is_none() && rel <= SEEK_AHEAD_NS;
+        if !first_near && jumps(self.last_t, t_rec_ns, showing, rel) {
+            let mut from = rel;
+            let mut back = SEEK_AHEAD_NS;
+            loop {
+                self.reader = Some(if from > 0 {
+                    self.decoder.open_video_at(&self.path, from)?
+                } else {
+                    self.decoder.open_video(&self.path)?
+                });
+                self.current = None;
+                self.pending = None;
+                self.advance(rel)?;
+                // Past the last frame, which is held.
+                if from <= 0 || self.current.is_some() || self.pending.is_some() {
+                    break;
+                }
+                from = rel - back;
+                back = back.saturating_mul(4);
+            }
         }
         self.last_t = Some(t_rec_ns);
+        self.advance(rel)?;
+        let shown = self.current.as_ref().or(self.pending.as_ref());
+        Ok(shown.map(|f| f.frame.clone()))
+    }
+
+    fn advance(&mut self, rel: i64) -> Result<()> {
         loop {
             let next = match self.pending.take() {
                 Some(f) => f,
@@ -305,22 +334,18 @@ impl TrackFrameSource {
                         Some(f) => f,
                         None => {
                             self.reader = None;
-                            break;
+                            return Ok(());
                         }
                     },
-                    None => break,
+                    None => return Ok(()),
                 },
             };
             if next.file_ns > rel {
                 self.pending = Some(next);
-                break;
+                return Ok(());
             }
-            self.current = Some(next.frame);
+            self.current = Some(next);
         }
-        Ok(self
-            .current
-            .clone()
-            .or_else(|| self.pending.as_ref().map(|p| p.frame.clone())))
     }
 }
 

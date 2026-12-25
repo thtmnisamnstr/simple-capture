@@ -146,6 +146,41 @@ fn boxes_beyond_the_limit_join_their_neighbours() {
         };
         assert!(d.redactions.iter().any(hidden), "{} is covered", i.id);
     }
+    let late = |i: usize| Redaction {
+        start_rec_ns: 5 * S,
+        end_rec_ns: 9 * S,
+        ..item(i)
+    };
+    let mut p4 = p.clone();
+    p4.redactions = (0..4).map(late).collect();
+    let long = |i: usize| Redaction {
+        id: format!("new{i}"),
+        end_rec_ns: 10 * S,
+        ..item(i)
+    };
+    let op = EditOp::AddRedactions {
+        items: (4..9).map(long).collect(),
+    };
+    let d = apply(&Doc::of(&p4), &op, &lim).expect("boxes already there start later");
+    assert_eq!(d.redactions.len(), MAX_REDACTIONS);
+    let brief = |start, end| Redaction {
+        start_rec_ns: start,
+        end_rec_ns: end,
+        ..item(1)
+    };
+    for (start, end, want) in [
+        (S, S + 10_000, (S, S + 100_000_000)),
+        (10 * S - 10_000, 10 * S, (10 * S - 100_000_000, 10 * S)),
+    ] {
+        let op = EditOp::AddRedactions {
+            items: vec![brief(start, end)],
+        };
+        let d = apply(&Doc::of(&p), &op, &lim).expect("a short one is widened");
+        assert_eq!(
+            (d.redactions[0].start_rec_ns, d.redactions[0].end_rec_ns),
+            want
+        );
+    }
     let one = EditOp::AddRedactions {
         items: vec![item(20)],
     };

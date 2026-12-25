@@ -8,7 +8,6 @@ use sc_geometry::{Aspect, PointF, Ratio, RectPt, RectPx, SizePx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::time::{HostTime, PauseSpan, RecClock};
 use crate::{ClockKind, Error, Result};
 
 pub type Extra = Map<String, Value>;
@@ -1118,22 +1117,6 @@ impl ProjectV1 {
         let mut bytes = serde_json::to_vec_pretty(&p)?;
         bytes.push(b'\n');
         crate::fsio::atomic_write(&dir.join(Self::FILE_NAME), &bytes)
-    }
-
-    /// The recording's clock (start and pauses) as a [`RecClock`].
-    pub fn rec_clock(&self) -> RecClock {
-        RecClock {
-            start: HostTime(self.recording.start_host_ns),
-            pauses: self
-                .recording
-                .pauses
-                .iter()
-                .map(|p| PauseSpan {
-                    start: HostTime(p.start_host_ns),
-                    end: Some(HostTime(p.end_host_ns)),
-                })
-                .collect(),
-        }
     }
 
     /// Recording length in RecTime: `stop − start` once stopped, otherwise the latest closed

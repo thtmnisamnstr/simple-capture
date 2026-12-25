@@ -55,13 +55,10 @@ pub(crate) fn mix_to_wav_cancelable(
     if !has_audio(project) {
         return Ok(false);
     }
-    let mut tl = TimelineAudio::new(
-        Arc::new(project.clone()),
-        dir,
-        decoder,
-        sc_player::timeline_doc(project),
-        MIX_RATE,
-    );
+    let doc = sc_player::timeline_doc(project);
+    let canceled = || cancel.load(Ordering::Relaxed);
+    sc_player::voice::prepare_unless(project, dir, &decoder, &doc, &canceled)?;
+    let mut tl = TimelineAudio::new(Arc::new(project.clone()), dir, decoder, doc, MIX_RATE);
     tl.seek(start_ns);
     let mut w = WavWriter::create(wav, MIX_RATE, MIX_CHANNELS, WavFormat::F32)
         .map_err(|e| Error::Other(format!("sc_export: mix wav: {e}")))?;

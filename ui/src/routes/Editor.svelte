@@ -35,6 +35,7 @@
     HOLD_DEFAULT_NS,
     starts,
     undoSteps,
+    perFrame,
     markerJump,
     type TimelineMarker,
     type Suggestion,
@@ -210,10 +211,14 @@
   const pct = $derived(exportProgress && exportProgress.frames_total > 0 ? Math.round((exportProgress.frames_done / exportProgress.frames_total) * 100) : 0);
 
   function absorb(u: DocUpdate) {
-    if (u.doc) doc = u.doc;
-    if (u.markers) markers = u.markers;
-    if (u.chapters) chapters = u.chapters;
-    if (u.revision !== undefined) revision = Math.max(revision, u.revision);
+    if (u.revision !== undefined && u.revision < revision) return;
+    // An edit's answer and its event bring the same document.
+    if (!doc || u.revision === undefined || u.revision > revision) {
+      if (u.doc) doc = u.doc;
+      if (u.markers) markers = u.markers;
+      if (u.chapters) chapters = u.chapters;
+    }
+    if (u.revision !== undefined) revision = u.revision;
     if (u.can_undo !== undefined) canUndo = u.can_undo;
     if (u.can_redo !== undefined) canRedo = u.can_redo;
     if (u.playhead_tl_ns !== undefined && !playing) playhead = u.playhead_tl_ns;
@@ -337,7 +342,18 @@
         if (v.camera_thumbs) cameraThumbs = merge(cameraThumbs, v.camera_thumbs);
         if (v.take_thumbs) takeThumbs = { ...takeThumbs, [v.take_thumbs.take]: merge(takeThumbs[v.take_thumbs.take] ?? null, v.take_thumbs) };
       }),
-      onEvent('editor-open', isObject, () => void load()),
+      onEvent('editor-open', isObject, (o) => {
+        revision = -1;
+        if (o.project_dir !== st?.project_dir) {
+          panel = null;
+          looked = null;
+          newMarker = null;
+          silenceMarks = [];
+          exportSheet = false;
+          autoCaptions = null;
+        }
+        void load();
+      }),
       onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
       onEvent('captions-auto', isObject, (c) => {
         const a = c as unknown as CaptionsAuto;
@@ -352,7 +368,7 @@
       onEvent('editor-export-sheet', isObject, () => (exportSheet = true)),
       onEvent('editor-command', isObject, (p) => {
         const cmd = menuCommand(p);
-        if (cmd) commands[cmd]();
+        if (cmd && !exportSheet) commands[cmd]();
       }),
       onEvent('export-progress', isExportProgress, (p) => {
         if (p.id === exportJob) exportProgress = p;
@@ -761,7 +777,7 @@
     tdrag = null;
     guides = { x: null, y: null };
     if (textSel) rememberStyle($state.snapshot(textSel.style) as TextStyle);
-    void editor.seal();
+    void steps.seal();
   }
 
   function typing(e: KeyboardEvent): boolean {
@@ -770,7 +786,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (typing(e) && e.key !== 'Escape') return;
+    if (exportSheet || (typing(e) && e.key !== 'Escape')) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
     const handled = () => {
@@ -854,18 +870,9 @@
     camDrag = { corner, x: e.clientX, y: e.clientY, start: $state.snapshot(camKey) as CameraKey };
   }
 
-  let camQueued: CameraKey | null = null;
-  function camSend(k: CameraKey) {
-    if (!overlay) return;
-    const first = camQueued === null;
-    camQueued = k;
-    if (first)
-      requestAnimationFrame(() => {
-        const next = camQueued;
-        camQueued = null;
-        if (next) void edit({ op: 'set_camera_key', overlay_id: overlay.id, key: next }, 'cam-drag');
-      });
-  }
+  const camFrames = perFrame<CameraKey>((key) => {
+    if (overlay) void edit({ op: 'set_camera_key', overlay_id: overlay.id, key }, 'cam-drag');
+  });
 
   function camMove(e: PointerEvent) {
     if (!camDrag || !frame) return;
@@ -879,17 +886,18 @@
       const [sx, sy] = camDrag.corner;
       const { w: w0, h: h0 } = shapeSize(Math.min(css.w, css.h) * s.size_norm, aspect);
       const size = Math.min(Math.max(s.size_norm * Math.max(1 + (dx * sx) / w0 + (dy * sy) / h0, 0.05), CAMERA_SIZE_MIN), CAMERA_SIZE_MAX);
-      camSend({ ...s, size_norm: size, center_norm: clampCenter(canvasPx, aspect, size, s.center_norm) });
+      camFrames.push({ ...s, size_norm: size, center_norm: clampCenter(canvasPx, aspect, size, s.center_norm) });
       return;
     }
     const c = { x: s.center_norm.x + dx / css.w, y: s.center_norm.y + dy / css.h };
-    camSend({ ...s, center_norm: snapCenter(canvasPx, aspect, s.size_norm, c, (12 * canvasPx.w) / css.w) });
+    camFrames.push({ ...s, center_norm: snapCenter(canvasPx, aspect, s.size_norm, c, (12 * canvasPx.w) / css.w) });
   }
 
   function camUp() {
     if (!camDrag) return;
     camDrag = null;
-    void editor.seal();
+    camFrames.flush();
+    void steps.seal();
   }
 
   function camWheel(e: WheelEvent) {
@@ -1026,7 +1034,7 @@
   });
 
   let panDrag: { x: number; y: number; start: Zoom } | null = null;
-  let panQueued: Zoom | null = null;
+  const panFrames = perFrame<Zoom>((z) => changeZoom(z, 'zoom-pan'));
 
   function panDown(e: PointerEvent) {
     if (e.button !== 0 || !zoomSel) return;
@@ -1041,19 +1049,13 @@
   function panMove(e: PointerEvent) {
     const sc = frame?.screen;
     if (!panDrag || !sc || sc.w <= 0 || sc.h <= 0) return;
-    const first = panQueued === null;
-    panQueued = panZoom(panDrag.start, (e.clientX - panDrag.x) / sc.w, (e.clientY - panDrag.y) / sc.h);
-    if (first)
-      requestAnimationFrame(() => {
-        const next = panQueued;
-        panQueued = null;
-        if (next) changeZoom(next, 'zoom-pan');
-      });
+    panFrames.push(panZoom(panDrag.start, (e.clientX - panDrag.x) / sc.w, (e.clientY - panDrag.y) / sc.h));
   }
 
   function panUp() {
     if (!panDrag) return;
     panDrag = null;
+    panFrames.flush();
     void steps.seal();
   }
 
@@ -1153,26 +1155,20 @@
     blurDrag = { id: b.id, corner, x: e.clientX, y: e.clientY, start: $state.snapshot(b) as Redaction };
   }
 
-  let blurQueued: Redaction | null = null;
+  const blurFrames = perFrame<Redaction>((item) => void edit({ op: 'upsert_redaction', item }, `blur-${item.id}`));
   function blurMove(e: PointerEvent) {
     const sc = frame?.screen;
     if (!blurDrag || !sc || sc.w <= 0 || sc.h <= 0) return;
     const s = blurDrag.start;
     const rect = dragRect(s.rect_norm, (e.clientX - blurDrag.x) / sc.w, (e.clientY - blurDrag.y) / sc.h, blurDrag.corner);
-    const first = blurQueued === null;
-    blurQueued = { ...s, rect_norm: rect };
-    if (first)
-      requestAnimationFrame(() => {
-        const next = blurQueued;
-        blurQueued = null;
-        if (next) void edit({ op: 'upsert_redaction', item: next }, `blur-${next.id}`);
-      });
+    blurFrames.push({ ...s, rect_norm: rect });
   }
 
   function blurUp() {
     if (!blurDrag) return;
     blurDrag = null;
-    void editor.seal();
+    blurFrames.flush();
+    void steps.seal();
   }
 
   function focusOnMount(node: HTMLTextAreaElement) {

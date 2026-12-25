@@ -34,7 +34,8 @@ public actor DirectoryProjectProvider: ProjectProvider {
         for folder in projectFolders() {
             guard let meta = Self.readMeta(folder) else { continue }
             let state = Self.state(folder, meta)
-            let files = try scan(folder, hashing: state == .ready)
+            // One that can't be read, or is being moved away, must not hide the others.
+            guard let files = try? scan(folder, hashing: state == .ready) else { continue }
             var poster: PosterInfo?
             if let data = posterData(folder) {
                 poster = PosterInfo(bytes: Int64(data.count), sha256: FileHash.sha256(of: data))

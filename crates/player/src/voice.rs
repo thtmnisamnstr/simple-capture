@@ -10,7 +10,7 @@ use sc_core::project::{ProjectV1, Track, TrackKind};
 use sc_decode::TrackAudio;
 use sc_platform::{Decoder, Error, Result};
 
-use crate::audio::CHANNELS;
+use crate::audio::{CHANNELS, in_use};
 
 const CH: usize = CHANNELS as usize;
 const RATE: u32 = 48_000;
@@ -62,7 +62,7 @@ pub fn fixed_tracks(project: &ProjectV1, doc: &Doc) -> Vec<String> {
         .recording
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Mic)
+        .filter(|t| t.kind == TrackKind::Mic && in_use(t, doc))
         .chain(
             project
                 .sound_tracks
@@ -76,7 +76,7 @@ pub fn fixed_tracks(project: &ProjectV1, doc: &Doc) -> Vec<String> {
         return voices;
     }
     let all = project.recording.tracks.iter();
-    all.filter(|t| t.kind.is_audio())
+    all.filter(|t| t.kind.is_audio() && in_use(t, doc))
         .filter(heard)
         .map(|t| t.id.clone())
         .collect()
@@ -90,8 +90,19 @@ pub fn prepare(
     decoder: &Arc<dyn Decoder>,
     doc: &Doc,
 ) -> Result<()> {
+    prepare_unless(project, dir, decoder, doc, &|| false)
+}
+
+/// [`prepare`] that ends with an error soon after `canceled`.
+pub fn prepare_unless(
+    project: &ProjectV1,
+    dir: &Path,
+    decoder: &Arc<dyn Decoder>,
+    doc: &Doc,
+    canceled: &dyn Fn() -> bool,
+) -> Result<()> {
     for id in fixed_tracks(project, doc) {
-        measured(project, dir, &id, decoder)?;
+        measured(project, dir, &id, decoder, canceled)?;
     }
     Ok(())
 }
@@ -120,6 +131,21 @@ impl Tracks {
         }
     }
 
+    /// Whether playing `doc` needs no measuring first.
+    pub fn ready(&self, doc: &Doc) -> bool {
+        let known = self.voices.lock().unwrap_or_else(PoisonError::into_inner);
+        fixed_tracks(&self.project, doc).iter().all(|id| {
+            known.contains_key(id) || cache_path(&self.dir, id).is_some_and(|c| c.exists())
+        })
+    }
+
+    pub fn measure(&self, doc: &Doc, canceled: &dyn Fn() -> bool) -> Result<()> {
+        for id in fixed_tracks(&self.project, doc) {
+            self.voice(&id, canceled)?;
+        }
+        Ok(())
+    }
+
     /// `track` from its own time `from_ns` on, the way `doc` wants it heard.
     pub fn open(&self, doc: &Doc, track: &str, from_ns: i64) -> Result<Reader> {
         let open_at = |ns| {
@@ -140,7 +166,7 @@ impl Tracks {
                 level: None,
             });
         }
-        let voice = self.voice(track)?;
+        let voice = self.voice(track, &|| false)?;
         let clean = (doc.sound_fix.less_noise && !voice.noise.is_empty())
             .then(|| Cleaner::new(&voice.noise, self.rate));
         let warm_up_ns = clean.as_ref().map_or(0, |_| Cleaner::WARM_UP_NS);
@@ -155,17 +181,17 @@ impl Tracks {
         })
     }
 
-    fn voice(&self, track: &str) -> Result<Arc<Voice>> {
-        let mut known = self.voices.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(v) = known.get(track) {
+    fn voice(&self, track: &str, canceled: &dyn Fn() -> bool) -> Result<Arc<Voice>> {
+        let known = || self.voices.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = known().get(track) {
             return Ok(v.clone());
         }
-        let m = measured(&self.project, &self.dir, track, &self.decoder)?;
+        let m = measured(&self.project, &self.dir, track, &self.decoder, canceled)?;
         let v = Arc::new(Voice {
             gains_db: gains_db(&m.blocks),
             noise: m.noise,
         });
-        known.insert(track.to_string(), v.clone());
+        known().insert(track.to_string(), v.clone());
         Ok(v)
     }
 }
@@ -322,7 +348,7 @@ impl KWeight {
     }
 }
 
-fn measure(audio: &mut TrackAudio) -> Result<Measured> {
+fn measure(audio: &mut TrackAudio, canceled: &dyn Fn() -> bool) -> Result<Measured> {
     let mut buf = vec![0f32; BLOCK * CH];
     let mut weight: [KWeight; CH] = Default::default();
     let mut out = Vec::new();
@@ -330,6 +356,9 @@ fn measure(audio: &mut TrackAudio) -> Result<Measured> {
     let mut spectrum = Spectrum::new(N);
     let mut sounding = 0usize;
     while !audio.ended() && out.len() < MAX_BLOCKS {
+        if canceled() {
+            return Err(Error::Other("sc_player: measuring canceled".into()));
+        }
         audio.read(&mut buf)?;
         let (mut loud, mut power, mut peak) = (0f64, 0f64, 0f32);
         for f in buf.as_chunks::<CH>().0 {
@@ -382,6 +411,7 @@ fn measured(
     dir: &Path,
     id: &str,
     decoder: &Arc<dyn Decoder>,
+    canceled: &dyn Fn() -> bool,
 ) -> Result<Measured> {
     let track = project
         .recording
@@ -399,7 +429,7 @@ fn measured(
         return Ok(m);
     }
     let mut audio = TrackAudio::open(project, dir, id, decoder.clone(), RATE, CHANNELS)?;
-    let m = measure(&mut audio)?;
+    let m = measure(&mut audio, canceled)?;
     if let Some(c) = cache {
         let kept = c.parent().map_or(Ok(()), std::fs::create_dir_all).is_ok()
             && sc_core::fsio::atomic_write(&c, &to_bytes(&m, media)).is_ok();

@@ -447,10 +447,6 @@ pub fn palette_use_args(st: &ExportSettings, palette: &Path, out: &Path) -> Vec<
     a
 }
 
-pub fn uses_gifski(st: &ExportSettings) -> bool {
-    st.format == Format::Gif && st.gif.mode == GifMode::Gifski
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

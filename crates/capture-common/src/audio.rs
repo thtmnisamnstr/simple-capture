@@ -112,6 +112,12 @@ fn to_f32(data: &Data) -> Option<Arc<[f32]>> {
     })
 }
 
+/// Reports from a stream that keeps running: a moment of sound was lost at most.
+fn goes_on(e: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+    matches!(e, Xrun | DeviceChanged | RealtimeDenied)
+}
+
 struct Running {
     stop: mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -174,7 +180,13 @@ fn run(
                                 data: AudioData::F32Interleaved(samples),
                             });
                         },
-                        move |e| on_error(e.to_string()),
+                        move |e| {
+                            if goes_on(e.kind()) {
+                                tracing::warn!("{label}: {e}");
+                            } else {
+                                on_error(e.to_string());
+                            }
+                        },
                         None,
                     )
                     .map_err(|e| Error::Other(format!("{label}: open stream: {e}")))?;

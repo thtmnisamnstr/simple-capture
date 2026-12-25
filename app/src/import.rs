@@ -38,52 +38,21 @@ pub fn project_bytes(dir: &Path) -> Result<u64, String> {
         .sum())
 }
 
-/// [`land`]'s duplicate keys for every Library project, read once: `imported_from.project_id`
-/// with its `rev`, and the project's own `id` (no `rev`) when that differs.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn library_copies(root: &Path) -> std::collections::HashMap<String, Vec<Option<String>>> {
-    let mut out: std::collections::HashMap<String, Vec<Option<String>>> =
-        std::collections::HashMap::new();
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for p in rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n != INCOMING))
-        .filter(|p| sc_core::folder::is_project_dir(p))
-        .filter_map(|p| ProjectV1::load(&p).ok())
-    {
-        let from = p.extra.get("imported_from");
-        let from_id = from
-            .and_then(|f| f.get("project_id"))
-            .and_then(|v| v.as_str());
-        let from_rev = from.and_then(|f| f.get("rev")).and_then(|v| v.as_str());
-        if let Some(id) = from_id {
-            out.entry(id.to_owned())
-                .or_default()
-                .push(from_rev.map(str::to_owned));
-        }
-        if from_id != Some(p.id.as_str()) {
-            out.entry(p.id.clone()).or_default().push(None);
-        }
-    }
-    out
-}
-
 /// `"same"` when [`land`] would answer [`ALREADY_HERE`] by `rev`, `"other"` when it would land a
 /// new copy or find the same content under another `rev` (ADR-084).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn on_mac(
-    copies: &std::collections::HashMap<String, Vec<Option<String>>>,
+    copies: &sc_core::edited::Copies,
     id: &str,
     rev: Option<&str>,
 ) -> Option<&'static str> {
-    let here = copies.get(id)?;
-    if rev.is_some_and(|r| here.iter().any(|h| h.as_deref() == Some(r))) {
+    let from = |c: &sc_core::edited::Copy| c.from.as_deref() == Some(id);
+    if rev.is_some() && copies.0.iter().any(|c| from(c) && c.rev.as_deref() == rev) {
         Some("same")
-    } else {
+    } else if copies.0.iter().any(|c| from(c) || c.id == id) {
         Some("other")
+    } else {
+        None
     }
 }
 
@@ -303,7 +272,7 @@ mod tests {
             &origin("r9"),
         )
         .expect("copy of own");
-        let copies = library_copies(&root.0);
+        let copies = sc_core::edited::Copies::of(&root.0);
         assert_eq!(on_mac(&copies, "p5", Some("r1")), Some("same"));
         assert_eq!(on_mac(&copies, "p5", Some("r2")), Some("other"));
         assert_eq!(on_mac(&copies, "p5", None), Some("other"));

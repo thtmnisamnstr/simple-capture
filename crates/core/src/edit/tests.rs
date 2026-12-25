@@ -221,6 +221,37 @@ fn move_clip_reorders() {
 }
 
 #[test]
+fn trimming_a_clip_shorter_than_the_shortest_does_not_panic() {
+    let short = 3_000_000;
+    let d = doc(vec![clip(0, short), clip(60 * S - short, 60 * S)]);
+    let trim = |i: usize, edge, rec_ns| {
+        let op = EditOp::Trim {
+            clip_id: d.edl.clips[i].id.clone(),
+            edge,
+            rec_ns,
+        };
+        ranges(&apply(&d, &op, &LIM).unwrap())[i]
+    };
+    assert_eq!(trim(0, Edge::Start, 1_000_000), (0, short));
+    assert_eq!(trim(1, Edge::End, 60 * S).0, 60 * S - short);
+}
+
+#[test]
+fn a_mix_change_keeps_what_a_later_version_wrote() {
+    let mut d = doc(vec![clip(0, S)]);
+    let mut entry: AudioMixEntry =
+        serde_json::from_str(r#"{"gain_db":0.0,"muted":false,"pan":0.5}"#).unwrap();
+    d.audio_mix.insert("mic".into(), entry.clone());
+    let op = EditOp::SetTrackMix {
+        track_id: "mic".into(),
+        gain_db: -3.0,
+        muted: true,
+    };
+    (entry.gain_db, entry.muted) = (-3.0, true);
+    assert_eq!(apply(&d, &op, &LIM).unwrap().audio_mix["mic"], entry);
+}
+
+#[test]
 fn trim_start_and_end_ripple_text() {
     let mut d = doc(vec![clip(2 * S, 8 * S), clip(20 * S, 22 * S)]);
     d.text = vec![TextItem::new(7 * S, 8 * S, "late")];

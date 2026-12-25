@@ -43,10 +43,32 @@ pub(crate) fn keep(dir: &Path, json: &[u8], at: i64, now: i64) {
     let kept = times(dir);
     let due = match kept.last() {
         None => true,
-        Some(last) => at > *last && (now - at >= APART_MS || at - last >= APART_MS),
+        Some(last) => {
+            at > *last
+                && (now - at >= APART_MS || at - last >= APART_MS || written_long_ago(dir, *last))
+        }
     };
     if due {
         let _ = add(dir, json, at, &kept);
+    }
+}
+
+/// For projects changed on a device whose clock is ahead: their times hardly move here.
+fn written_long_ago(dir: &Path, at: i64) -> bool {
+    std::fs::metadata(file(dir, at))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|d| d.as_millis() as i64 >= APART_MS)
+}
+
+/// Gives `to`, which takes the place of `from`, the versions of `from` and what `from` is now.
+pub(crate) fn carry(from: &Path, to: &Path) {
+    let _ = keep_saved(from);
+    if std::fs::create_dir_all(to.join(DIR)).is_ok() {
+        for at in times(from) {
+            let _ = std::fs::copy(file(from, at), file(to, at));
+        }
     }
 }
 
@@ -171,6 +193,23 @@ mod tests {
         p.state = ProjectState::Finalized;
         p.save(&t.0).unwrap();
         assert!(list(&t.0).is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_ran_ahead_elsewhere_does_not_stop_versions() {
+        let t = Tmp::new();
+        let ahead = 1 << 50;
+        keep(&t.0, b"{}", ahead, ahead + 1);
+        keep(&t.0, b"{}", ahead + 1, ahead + 2);
+        assert_eq!(times(&t.0), [ahead]);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(file(&t.0, ahead))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        keep(&t.0, b"{}", ahead + 1, ahead + 2);
+        assert_eq!(times(&t.0), [ahead, ahead + 1]);
     }
 
     #[test]

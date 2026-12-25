@@ -649,14 +649,15 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             gain_db,
             muted,
         } => {
-            d.audio_mix.insert(
-                track_id.clone(),
-                AudioMixEntry {
-                    gain_db: gain_db.clamp(-60.0, 12.0),
+            let gain_db = gain_db.clamp(-60.0, 12.0);
+            d.audio_mix
+                .entry(track_id.clone())
+                .and_modify(|m| (m.gain_db, m.muted) = (gain_db, *muted))
+                .or_insert_with(|| AudioMixEntry {
+                    gain_db,
                     muted: *muted,
                     extra: Extra::new(),
-                },
-            );
+                });
         }
         EditOp::SetPointer { style } => d.pointer = style.checked(),
         EditOp::SetSoundFix {
@@ -1048,7 +1049,7 @@ fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<
     let c = d.edl.clips[i].clone();
     match edge {
         Edge::Start => {
-            let new_in = rec_ns.clamp(0, c.src_out_rec_ns - MIN_CLIP_NS);
+            let new_in = rec_ns.clamp(0, (c.src_out_rec_ns - MIN_CLIP_NS).max(0));
             let delta_tl = tl_of(new_in - c.src_in_rec_ns, c.speed);
             d.edl.clips[i].src_in_rec_ns = new_in;
             if delta_tl > 0 {
@@ -1058,7 +1059,8 @@ fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<
             }
         }
         Edge::End => {
-            let new_out = rec_ns.clamp(c.src_in_rec_ns + MIN_CLIP_NS, lim.rec_len_ns);
+            let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
+            let new_out = rec_ns.clamp(shortest, lim.rec_len_ns.max(shortest));
             let new_len = tl_of(new_out - c.src_in_rec_ns, c.speed);
             let end = st[i + 1];
             d.edl.clips[i].src_out_rec_ns = new_out;

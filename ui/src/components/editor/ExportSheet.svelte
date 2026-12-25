@@ -186,6 +186,9 @@
 
   const sizes = $derived(sizeOptions(isAnim, opts?.reference ?? null, st.size));
 
+  let sheet: HTMLDivElement | undefined = $state();
+  $effect(() => sheet?.focus());
+
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -195,7 +198,7 @@
 </script>
 
 <div class="scrim" role="presentation" onpointerdown={onclose}></div>
-<div class="sheet" role="dialog" aria-label="Export" tabindex="-1" {onkeydown}>
+<div class="sheet" role="dialog" aria-label="Export" tabindex="-1" bind:this={sheet} {onkeydown}>
   <header>
     <h1>Export</h1>
     {#if opts?.store.presets.length}
@@ -473,6 +476,7 @@
     z-index: 20;
   }
   .sheet {
+    outline: none;
     position: fixed;
     top: 52px;
     left: 50%;

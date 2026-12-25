@@ -271,16 +271,17 @@ fn a_project_whose_only_sound_is_a_take_still_has_sound() {
     let mut p = project();
     mic(&dir, &mut p, "mic-2", 0.2, 100, Some("camera-2"));
     assert!(sc_player::audio::audio_track_ids(&p).is_empty());
-    assert!(sc_player::audio::has_audio(&p));
-    let mut doc = Doc::of(&p);
-    doc.edl.clips = vec![clip(0, 100)];
-    doc.camera_edl = Some(Edl {
+    p.edl.clips = vec![clip(0, 100)];
+    assert!(!sc_player::audio::has_audio(&p), "the take is not used");
+    p.camera_edl = Some(Edl {
         clips: vec![Clip {
             source: Some("camera-2".into()),
             ..clip(0, 100)
         }],
         extra: Extra::new(),
     });
+    assert!(sc_player::audio::has_audio(&p));
+    let doc = Doc::of(&p);
     let mut a = TimelineAudio::new(Arc::new(p), dir.path(), Arc::new(SctrkDecoder), doc, RATE);
     let out = heard(&mut a, 100);
     assert!((out[48 * 50] - (0.2 + 50.0 * 48.0 / 1e6)).abs() < 1e-4);

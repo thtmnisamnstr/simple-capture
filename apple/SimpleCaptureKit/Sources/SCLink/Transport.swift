@@ -113,9 +113,11 @@ func withTimeout<T: Sendable>(
 final class FramedConnection: Sendable {
     let connection: NWConnection
     private let queue: DispatchQueue
+    private let sendTimeout: DispatchTimeInterval
 
-    init(_ connection: NWConnection) {
+    init(_ connection: NWConnection, sendTimeout: DispatchTimeInterval = .seconds(Int(LinkConstants.requestTimeout.components.seconds))) {
         self.connection = connection
+        self.sendTimeout = sendTimeout
         queue = DispatchQueue(label: "sclink.connection")
     }
 
@@ -143,8 +145,13 @@ final class FramedConnection: Sendable {
         }
     }
 
+    /// Ends the connection when the other device stops reading. The bytes are handed over before
+    /// this suspends, which keeps the order of the calls.
     func send(_ frame: Frame) async throws {
         let bytes = frame.encoded()
+        let stuck = DispatchWorkItem { [connection] in connection.cancel() }
+        queue.asyncAfter(deadline: .now() + sendTimeout, execute: stuck)
+        defer { stuck.cancel() }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
             connection.send(
                 content: bytes,

@@ -168,6 +168,32 @@ final class CaptureLinkTests: XCTestCase {
         await server.stop()
     }
 
+    func testACancelReachesAPhoneThatWasAwayWhenItsLinkWasClosed() async throws {
+        let captures = DirectoryCaptureProvider(
+            template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: nil,
+            freeBytes: 100_000_000_000)
+        let (first, port) = try await phoneServer(captures)
+        let c = companion(port: port)
+        await c.start()
+        let device = JSONValue.string(Self.phone.deviceID)
+        await send(c, ["cmd": "cap_arm", "device": device, "session": .string(Self.session), "mic": true, "camera": .null])
+        _ = try await state { $0["state"] == "armed" }
+        await first.stop()
+        _ = try await state { $0["connected"] == false }
+
+        await send(c, ["cmd": "cap_cancel", "device": device, "session": .string(Self.session)])
+        await send(c, ["cmd": "cap_close", "device": device])
+        let peer = ConnectedPeer(role: "mac", app: "test")
+        let before = try await captures.status(from: peer).state
+        XCTAssertEqual(before, CaptureState.armed)
+        let (server, _) = try await phoneServer(captures, port: port)
+        for _ in 0..<100 where try await captures.status(from: peer).state == .armed { try await Task.sleep(for: .milliseconds(100)) }
+        let after = try await captures.status(from: peer).state
+        XCTAssertNotEqual(after, CaptureState.armed, "the phone stopped waiting for this Mac")
+        await c.shutdown()
+        await server.stop()
+    }
+
     // MARK: - The camera preview (ADR-088)
 
     func testPreviewFramesReachTheAppAndStopWhenAsked() async throws {

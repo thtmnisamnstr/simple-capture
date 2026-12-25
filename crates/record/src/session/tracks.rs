@@ -187,14 +187,12 @@ impl Worker {
             .filler
             .get_or_insert_with(|| GapFiller::new(a.sample_rate, threshold))
             .plan(a.pts.0, a.frames);
-        if step.silence_frames > 0 {
-            if !self.write("append silence", |w| {
-                w.append_silence(step.silence_file_ns, step.silence_frames)
-            }) {
+        for (file_ns, frames) in step.silence(a.sample_rate) {
+            if !self.write("append silence", |w| w.append_silence(file_ns, frames)) {
                 return;
             }
             if let Some(g) = self.filler.as_mut() {
-                g.commit_silence(&step);
+                g.commit_silence(frames);
             }
         }
         let written = step.drop
@@ -219,15 +217,10 @@ impl Worker {
         }
         let switched = std::mem::take(&mut self.just_switched);
         let Some(gap) = step.gap else { return };
-        if switched {
-            return;
-        }
         let resumes = self.c.sh.resumes.load(Ordering::Acquire);
-        if resumes != self.seen_resumes {
-            self.seen_resumes = resumes;
-            if gap.kind == GapKind::Gap {
-                return;
-            }
+        let resumed = std::mem::replace(&mut self.seen_resumes, resumes) != resumes;
+        if switched || (resumed && gap.kind == GapKind::Gap) {
+            return;
         }
         let at_rec_ns = gap.at_host_ns - start;
         self.c.sh.rec.journal(&JournalEvent::AudioGap {

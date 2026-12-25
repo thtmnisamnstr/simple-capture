@@ -51,6 +51,7 @@ export interface CaptionsReady {
   ok: boolean;
   locale: string;
   track?: string;
+  project_dir?: string;
   words?: number;
   error?: string;
 }
@@ -67,7 +68,8 @@ export const captionsApi = {
   locales: () => call<CaptionsLocales>('captions_locales'),
   download: (locale: string) => call<CaptionsReady>('captions_download', { locale }),
   generate: (locale: string) => call<CaptionsReady>('captions_generate', { locale }),
-  apply: (locale: string, track?: string) => call<CaptionsApplied>('captions_apply', { locale, track: track ?? null }),
+  apply: (locale: string, track?: string, projectDir?: string) =>
+    call<CaptionsApplied>('captions_apply', { locale, track: track ?? null, project_dir: projectDir ?? null }),
   remove: () => call<CaptionsRemoved>('captions_remove'),
   auto: (locale: string | null) => call<void>('captions_auto', { locale }),
 };
@@ -143,7 +145,7 @@ export function captionsError(e: unknown, locale: string): string {
 /** Runs to the end even when the panel closes meanwhile. */
 export async function generateAndApply(locale: string): Promise<CaptionsApplied> {
   const r = await captionsApi.generate(locale);
-  return captionsApi.apply(r.locale, r.track);
+  return captionsApi.apply(r.locale, r.track, r.project_dir);
 }
 
 /** Recognizes again only when no transcript is saved for the language. */

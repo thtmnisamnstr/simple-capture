@@ -194,4 +194,3 @@ export interface RecoveryReportDto {
 export interface PickedDto { purpose: Purpose; source: SourceSpecDto; via: Via }
 export interface RegionSelectedDto { purpose: Purpose; display_id: string; region_pt: RectPt }
 
-export interface PreviewStateDto { shown: boolean; key: CameraKey | null; frame: number; camera_open: string | null }

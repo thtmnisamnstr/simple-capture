@@ -86,6 +86,16 @@ struct Saved {
     at: Option<i64>,
 }
 
+impl Saved {
+    fn edit(&self) -> Option<Edit> {
+        let from = self.p.extra.get(IMPORTED_FROM);
+        Some(Edit {
+            at: self.at?,
+            base: from.and_then(|f| f[COPIED_AT].as_i64()),
+        })
+    }
+}
+
 fn on_disk(dir: &Path) -> Option<Saved> {
     let bytes = std::fs::read(dir.join(ProjectV1::FILE_NAME)).ok()?;
     let p: ProjectV1 = serde_json::from_slice(&bytes).ok()?;
@@ -143,12 +153,7 @@ pub(crate) fn stamp(p: &ProjectV1, dir: &Path) -> Option<Value> {
 /// The [`Edit`] of the project in `dir`; `None` when it was last saved by a version that doesn't
 /// say.
 pub fn read(dir: &Path) -> Option<Edit> {
-    let saved = on_disk(dir)?;
-    let from = saved.p.extra.get(IMPORTED_FROM);
-    Some(Edit {
-        at: saved.at?,
-        base: from.and_then(|f| f[COPIED_AT].as_i64()),
-    })
+    on_disk(dir)?.edit()
 }
 
 pub fn compare(here: Edit, there: Edit) -> Other {
@@ -167,7 +172,9 @@ pub fn compare(here: Edit, there: Edit) -> Other {
             .is_some_and(|b| e.at != e.base.unwrap_or(b))
     };
     let apart = here.base.is_some() && there.base.is_some() && here.base != there.base;
-    if changed(here) && (changed(there) || apart) {
+    // `here` was copied after `there` was changed, and doesn't come from that change.
+    let missed = apart && changed(there) && here.base > Some(there.at);
+    if changed(here) && (changed(there) || apart) || missed {
         Other::Both
     } else if there.at > here.at {
         Other::Newer
@@ -176,9 +183,17 @@ pub fn compare(here: Edit, there: Edit) -> Other {
     }
 }
 
-/// The Library's copies of projects, read once: the id each goes by on the device it came from,
-/// its own id, and its [`Edit`].
-pub struct Copies(Vec<(Option<String>, String, Edit)>);
+/// One project in the Library.
+pub struct Copy {
+    pub id: String,
+    /// The project it was copied from on another device, and the `rev` it had.
+    pub from: Option<String>,
+    pub rev: Option<String>,
+    pub edit: Option<Edit>,
+}
+
+/// Every project in the Library, read once.
+pub struct Copies(pub Vec<Copy>);
 
 impl Copies {
     pub fn of(library: &Path) -> Copies {
@@ -191,13 +206,15 @@ impl Copies {
                 .filter(|p| p.file_name().is_some_and(|n| n != crate::landing::INCOMING))
                 .filter(|p| crate::folder::is_project_dir(p))
                 .filter_map(|dir| {
-                    let p = ProjectV1::load(&dir).ok()?;
-                    let from = p
-                        .extra
-                        .get(IMPORTED_FROM)
-                        .and_then(|f| f["project_id"].as_str())
-                        .map(str::to_owned);
-                    Some((from, p.id, read(&dir)?))
+                    let saved = on_disk(&dir)?;
+                    let from = saved.p.extra.get(IMPORTED_FROM);
+                    let text = |k: &str| from.and_then(|f| f[k].as_str()).map(str::to_owned);
+                    Some(Copy {
+                        from: text("project_id"),
+                        rev: text("rev"),
+                        edit: saved.edit(),
+                        id: saved.p.id,
+                    })
                 })
                 .collect(),
         )
@@ -208,8 +225,8 @@ impl Copies {
     pub fn compare(&self, project: &str, there: Edit) -> Option<Other> {
         self.0
             .iter()
-            .filter(|(from, id, _)| from.as_deref() == Some(project) || id == project)
-            .map(|(_, _, here)| *here)
+            .filter(|c| c.from.as_deref() == Some(project) || c.id == project)
+            .filter_map(|c| c.edit)
             .max_by_key(|here| (here.at == there.at, here.at))
             .map(|here| compare(here, there))
     }

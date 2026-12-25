@@ -391,6 +391,9 @@ fn sending_back_replaces_an_unchanged_original_and_keeps_it_in_the_bin() {
         std::fs::read(kept.join("project.json")).expect("read"),
         before
     );
+    let versions = crate::versions::list(&dir);
+    assert!(!versions.is_empty(), "the Mac's own versions stay with it");
+    assert_eq!(versions, crate::versions::list(&kept));
 }
 
 #[test]

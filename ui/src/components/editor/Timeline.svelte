@@ -149,12 +149,17 @@
   const MIN_TEXT_NS = 100_000_000;
 
   type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number; wave?: string };
+  const waves = new WeakMap<Uint8Array, Map<string, string>>();
   /** The sound of a voice-over as bars, in a box 100 high and one unit wide for each 10 ms. */
   function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns: number; peaks: Uint8Array | null }): string {
     if (!b.peaks) return '';
     const from = Math.floor(b.src_in_ns / 1e7);
     const n = Math.ceil((b.end_tl_ns - b.start_tl_ns) / 1e7);
     const step = Math.max(1, Math.round(200 / pxPerSec));
+    const known = waves.get(b.peaks) ?? new Map<string, string>();
+    const key = `${from} ${n} ${step}`;
+    const had = known.get(key);
+    if (had !== undefined) return had;
     let d = '';
     for (let i = 0; i < n; i += step) {
       let m = 0;
@@ -162,6 +167,9 @@
       const h = Math.max(4, (m / 255) * 100);
       d += `M${i} ${100 - h}V100`;
     }
+    if (known.size >= 32) known.clear();
+    known.set(key, d);
+    waves.set(b.peaks, known);
     return d;
   }
   const itemLanes = $derived(

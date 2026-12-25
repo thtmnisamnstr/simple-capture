@@ -107,22 +107,6 @@ impl MacOverlays {
     pub fn panel_class_name() -> &'static str {
         "SCCaptureOverlayPanel"
     }
-
-    /// Puts back the window's original class (also done by `close`) and unregisters it.
-    ///
-    /// # Safety
-    /// `raw_window` must be a live window passed to `configure`; main thread only.
-    pub unsafe fn unconfigure(&self, raw_window: *mut c_void) {
-        if let Some(obj) = unsafe { raw_window.cast::<AnyObject>().as_ref() } {
-            restore_class(obj);
-            let n: isize = unsafe { objc2::msg_send![obj, windowNumber] };
-            if let Ok(n) = u32::try_from(n)
-                && let Ok(mut r) = REGISTERED.lock()
-            {
-                r.retain(|w| w.0 != n);
-            }
-        }
-    }
 }
 
 /// Without a window-server window an unshown NSWindow has `windowNumber <= 0` and cannot be

@@ -37,7 +37,7 @@ local network only when you copy it there.
 | Screen | ScreenCaptureKit | Windows.Graphics.Capture | Portal ScreenCast + PipeWire |
 | Camera | AVFoundation (and iPhone/iPad over USB) | Media Foundation | V4L2 (NV12, YUYV, MJPEG) |
 | Mic / system audio | AVFoundation / ScreenCaptureKit | WASAPI / loopback | PipeWire |
-| Recording encode | VideoToolbox HEVC | GPU encoder or Media Foundation through the helper, else x264 | x264 through the helper |
+| Recording encode | VideoToolbox HEVC | GPU encoder or Media Foundation through the helper, else x264 | GStreamer (VA-API, NVENC or OpenH264), else x264 through the helper |
 | Export H.264, HEVC, GIF | VideoToolbox, VideoToolbox, FFmpeg palette | x264, x265, gifski (or the Fast encoders) | x264, x265, gifski (or the Fast encoders) |
 | Our windows in the video | excluded | excluded | hidden while recording |
 | Captions | SpeechAnalyzer on macOS 26+ (on the Mac) | not available (captions made elsewhere still show) | not available (captions made elsewhere still show) |
@@ -75,15 +75,16 @@ x86_64 and arm64, on Wayland or X11. Tested on GNOME, and on KDE Plasma in a hea
 picker (the xdg-desktop-portal), remembers the last screen or window you shared, and takes its
 global shortcuts through the portal on Wayland.
 
-- **Debian 13, Ubuntu 24.04 and newer:** from the first Linux release, the signed apt repository at
-  https://thtmnisamnstr.github.io/simple-capture (instructions there), or the `.deb` from Releases.
-- **Fedora:** the signed dnf repository at the same address, or the `.rpm` from Releases.
-- **Arch Linux:** `simple-capture-bin` in the AUR (from the first Linux release).
-- **Any distro:** the `.AppImage` from Releases; the Snap is coming to the Snap Store. A Flatpak
-  on Flathub waits until the Linux build is no longer experimental.
+- **Debian 13, Ubuntu 24.04 and newer:** the `.deb` from Releases.
+- **Fedora:** the `.rpm` from Releases.
+- **Any distro:** the `.AppImage` from Releases.
+- **Coming:** signed apt and dnf repositories at https://thtmnisamnstr.github.io/simple-capture,
+  `simple-capture-bin` in the AUR, and the Snap Store. A Flatpak on Flathub waits until the Linux
+  build is no longer experimental.
 
 Linux builds the screen track with GStreamer (VA-API, NVENC or OpenH264), so install your
-distro's GStreamer "bad" plugins for hardware encoding; the packages recommend them.
+distro's GStreamer "bad" plugins for hardware encoding; the packages recommend them. The AppImage
+records through the FFmpeg helper instead.
 
 ## Build from source
 

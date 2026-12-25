@@ -32,10 +32,17 @@
   let at = $state(0);
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
+  let canceling = $state(false);
+  let attempt = 0;
 
   $effect(() => {
     onbusy(phase !== 'setup');
     return () => onbusy(false);
+  });
+
+  $effect(() => () => {
+    attempt += 1;
+    canceling = true;
   });
 
   $effect(() => {
@@ -79,27 +86,30 @@
   async function start() {
     error = null;
     note = null;
+    canceling = false;
+    const mine = ++attempt;
     phase = 'starting';
     try {
       const r = voice ? await editor.voiceStart(mic || null) : await editor.takeStart(camera || null, mic);
       at = r.at_tl_ns;
     } catch (e) {
-      error = errorText(e);
+      if (!canceling) error = errorText(e);
       phase = 'setup';
       return;
     }
+    if (canceling) return drop();
     phase = 'countdown';
     for (const n of [3, 2, 1]) {
       count = n;
       await wait(1000);
-      if (phase !== 'countdown') return;
+      if (phase !== 'countdown' || mine !== attempt) return;
     }
     try {
       await editor.takeRoll(sound);
       phase = 'recording';
     } catch (e) {
       error = errorText(e);
-      await cancel();
+      await drop();
     }
   }
 
@@ -113,7 +123,13 @@
     }
   }
 
+  /** While the camera opens there is nothing to stop yet: `start` drops it once it is open. */
   async function cancel() {
+    if (phase === 'starting') canceling = true;
+    else await drop();
+  }
+
+  async function drop() {
     try {
       await editor.takeCancel();
     } finally {
@@ -171,7 +187,7 @@
   {:else}
     <p class="caption summary tnum" role="status" aria-live="assertive">
       {#if phase === 'starting'}
-        {voice ? 'Starting the microphone…' : 'Starting the camera…'}
+        {canceling ? 'Canceling…' : voice ? 'Starting the microphone…' : 'Starting the camera…'}
       {:else if phase === 'countdown'}
         <span class="count">{count}</span> Recording starts…
       {:else if phase === 'recording'}
@@ -190,7 +206,7 @@
     {:else if phase === 'recording'}
       <button class="primary" onclick={() => void stop()}>Stop</button>
     {:else if phase !== 'saving'}
-      <button onclick={() => void cancel()}>Cancel</button>
+      <button disabled={canceling} onclick={() => void cancel()}>Cancel</button>
     {/if}
   </div>
 </div>

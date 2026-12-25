@@ -244,34 +244,13 @@ fn copies(outbox: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn in_library(root: &Path) -> Vec<(String, Option<String>, Option<String>)> {
-    std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| crate::folder::is_project_dir(p))
-        .filter_map(|p| ProjectV1::load(&p).ok())
-        .map(|p| {
-            let from = p.extra.get(crate::landing::IMPORTED_FROM);
-            let text = |k: &str| {
-                from.and_then(|f| f.get(k))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned)
-            };
-            let (project, rev) = (text("project_id"), text("rev"));
-            (p.id, project, rev)
-        })
-        .collect()
-}
-
 /// Every copy whose list has arrived, newest first.
 pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<Entry>, String> {
     let dirs = copies(&outbox(drive)?);
-    let (have, edits) = if dirs.is_empty() {
-        (Vec::new(), None)
+    let have = if dirs.is_empty() {
+        Copies(Vec::new())
     } else {
-        (in_library(library), Some(Copies::of(library)))
+        Copies::of(library)
     };
     let mut out = Vec::new();
     for dir in dirs {
@@ -312,9 +291,10 @@ pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<En
                 problem = problem.or(s.problem);
             }
         }
-        let in_library = have.iter().any(|(id, from, rev)| {
-            (mine && *id == item.project_id)
-                || (from.as_deref() == Some(&item.project_id) && rev.as_deref() == Some(&item.rev))
+        let in_library = have.0.iter().any(|c| {
+            (mine && c.id == item.project_id)
+                || (c.from.as_deref() == Some(&item.project_id)
+                    && c.rev.as_deref() == Some(&item.rev))
         });
         out.push(Entry {
             name,
@@ -328,9 +308,7 @@ pub fn list(drive: &dyn Drive, device: &Device, library: &Path) -> Result<Vec<En
             here_bytes,
             sent_bytes,
             in_library,
-            other: item
-                .edited
-                .and_then(|e| edits.as_ref()?.compare(&item.project_id, e)),
+            other: item.edited.and_then(|e| have.compare(&item.project_id, e)),
             usable: bad.is_none(),
             problem: bad.or(problem),
         });

@@ -158,8 +158,8 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-deny
             ~/.cargo/bin/cargo-about
-          key: cargo-tools-${{ runner.os }}-deny-0.22.1-about-0.9.3
-      - name: Install cargo-deny 0.22.1 and cargo-about 0.9.3
+          key: cargo-tools-${{ runner.os }}-deny-0.22.3-about-0.9.3
+      - name: Install cargo-deny 0.22.3 and cargo-about 0.9.3
         if: steps.tools.outputs.cache-hit != 'true'
         run: |
           cargo install --locked cargo-deny@0.22.3

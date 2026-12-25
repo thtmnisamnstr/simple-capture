@@ -46,6 +46,9 @@ actor CaptureLink {
     private var connection: (any LinkConnection)?
     private var queue: [JSONValue] = []
     private var open = true
+    /// Closed with a `cap_cancel` the phone doesn't have yet: until when to keep trying. After ten
+    /// minutes without this Mac the phone ends its recording by itself.
+    private var cancelBy: ContinuousClock.Instant?
     private var wake: CheckedContinuation<Void, Never>?
     private var loop: Task<Void, Never>?
 
@@ -90,28 +93,40 @@ actor CaptureLink {
     /// `cap_close`: ends the connection and the loop.
     func close() async {
         open = false
+        queue = queue.filter { $0["cmd"]?.string == "cap_cancel" }
+        if !queue.isEmpty { cancelBy = .now + Self.cancelWithin }
         poke()
-        if let c = connection {
-            connection = nil
-            await c.close(reason: .done)
-        }
+        if !going { await disconnect() }
+    }
+
+    private static let cancelWithin: Duration = .seconds(600)
+
+    private var going: Bool {
+        open || (cancelBy.map { .now < $0 } ?? false) && !queue.isEmpty
+    }
+
+    private func disconnect() async {
+        guard let c = connection else { return }
+        connection = nil
+        await c.close(reason: .done)
     }
 
     // MARK: - The loop
 
     private func run() async {
-        while open {
+        while going {
             if connection == nil {
                 do {
                     let c = try await connect()
                     connection = c
+                    guard going else { break }
                     lastPoll = nil
                     connected = true
                     await poll()
                 } catch {
                     connected = false
                     publish()
-                    await sleep(for: timing.reconnect, wakeOnCommand: false)
+                    await sleep(for: timing.reconnect)
                     continue
                 }
             }
@@ -132,8 +147,9 @@ actor CaptureLink {
             let nextPoll = (lastPoll ?? now) + timing.poll
             await sleep(until: nextPoll)
         }
+        await disconnect()
         connected = false
-        publish()
+        if cancelBy == nil { publish() }
     }
 
     private func poke() {
@@ -144,7 +160,7 @@ actor CaptureLink {
     private func sleep(until deadline: ContinuousClock.Instant) async {
         guard queue.isEmpty, open else { return }
         let timer = Task { [weak self] in
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             await self?.poke()
         }
         await withCheckedContinuation { wake = $0 }
@@ -152,16 +168,15 @@ actor CaptureLink {
     }
 
     /// Waits out a reconnect pause; only `cap_close` cuts it short.
-    private func sleep(for d: Duration, wakeOnCommand: Bool) async {
+    private func sleep(for d: Duration) async {
         let deadline = ContinuousClock.now + d
-        while open, ContinuousClock.now < deadline {
+        while going, ContinuousClock.now < deadline {
             let timer = Task { [weak self] in
-                try? await Task.sleep(until: deadline, clock: .continuous)
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 await self?.poke()
             }
             await withCheckedContinuation { wake = $0 }
             timer.cancel()
-            if wakeOnCommand { return }
         }
     }
 
@@ -346,7 +361,8 @@ actor CaptureLink {
             }
         } catch {
             if Self.isTransport(error) {
-                queue.insert(cmd, at: 0)
+                if open || name == "cap_cancel" { queue.insert(cmd, at: 0) }
+                if !open, !queue.isEmpty, cancelBy == nil { cancelBy = .now + Self.cancelWithin }
                 return await lost(error)
             }
             failed(name, s, error)

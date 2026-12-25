@@ -68,14 +68,6 @@ impl ProbeV1 {
             .find(|(n, _)| n == name)
             .map(|(_, ok)| *ok)
     }
-
-    /// `None` when that size was not tried.
-    pub fn vt_h264_opens_at(&self, size: SizePx) -> Option<bool> {
-        self.vt_h264_opens
-            .iter()
-            .find(|(s, _)| *s == size)
-            .map(|(_, ok)| *ok)
-    }
 }
 
 pub fn one_x_px(d: &DisplayInfo) -> SizePx {

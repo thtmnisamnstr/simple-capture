@@ -461,12 +461,6 @@ public actor LinkClient {
         return m
     }
 
-    /// `put_cancel`: the phone deletes what it staged for `token`.
-    public func putCancel(token: String) async throws {
-        let reply = try await request(timeout: options.requestTimeout) { .putCancel(PutCancel(id: $0, token: token)) }
-        guard case .putCancelOK = reply else { throw unexpected(reply) }
-    }
-
     // MARK: - Feature "remote" (ADR-085)
 
     /// `remote_state`: the Mac's recorder state once its `seq` is past `since`, or the current

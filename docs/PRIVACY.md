@@ -35,7 +35,7 @@ simple-capture saves these files on your computer, and only there:
   files are copied into that recording's folder after you stop.
 - **Exports.** Saved next to the recordings, or in a folder you choose. Videos you copy to the
   Mac from your other devices are saved next to the recordings too.
-- **Settings and logs.** Your settings, export presets, a record of which encoders work on your
+- **Settings and logs.** Your settings, your speaker notes, export presets, a record of which encoders work on your
   computer, and the app's logs. They are in this folder:
   - macOS (Mac App Store and GitHub alike):
     `~/Library/Containers/com.simplecapture.desktop/Data/Library/Application Support/com.simplecapture.desktop`
@@ -58,8 +58,8 @@ never contain link keys or pairing codes, and they are never sent anywhere by th
 
 ## Permissions and why they are used
 
-macOS asks for each permission only when you press Continue in simple-capture's
-Permissions window, and only for what you use:
+macOS asks for Screen Recording, Camera and Microphone only when you press Continue in
+simple-capture's Permissions window. Every permission is only for what you use:
 
 - **Screen Recording**: to list your windows and apps, and to record the screen and system
   audio while you are recording.

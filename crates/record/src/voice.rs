@@ -129,7 +129,7 @@ impl Writing {
             }) {
                 return;
             }
-            o.fill.commit_silence(&step);
+            o.fill.commit_silence(step.silence_frames);
         }
         if step.drop || write(|| o.w.append_audio(a, step.buffer_file_ns, step.skip_frames)) {
             o.fill.commit_buffer(&step);

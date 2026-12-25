@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::edit::{Doc, Limits, MAX_REDACTIONS, upsert_redaction};
+use crate::edit::{Doc, Limits, MAX_REDACTIONS, MIN_TEXT_NS, upsert_redaction};
 use crate::project::{RectNorm, Redaction};
 use crate::{Error, Result};
 
@@ -355,14 +355,27 @@ impl Follow {
 /// closest together become one.
 pub(crate) fn add_all(d: &mut Doc, items: &[Redaction], lim: &Limits) -> Result<()> {
     let mut new = items.to_vec();
+    for r in &mut new {
+        // What shows for less than a box may last is still hidden.
+        r.end_rec_ns = r
+            .end_rec_ns
+            .max(r.start_rec_ns + MIN_TEXT_NS)
+            .min(lim.rec_len_ns);
+        r.start_rec_ns = r.start_rec_ns.min(r.end_rec_ns - MIN_TEXT_NS).max(0);
+    }
     let at = |r: &Redaction, t: i64| r.start_rec_ns <= t && t < r.end_rec_ns;
-    while let Some(t) = new.iter().map(|r| r.start_rec_ns).find(|t| {
-        d.redactions
-            .iter()
-            .chain(&new)
-            .filter(|r| at(r, *t))
-            .count()
-            > MAX_REDACTIONS
+    let starts = |d: &Doc, new: &[Redaction]| -> Vec<i64> {
+        let all = d.redactions.iter().chain(new);
+        all.map(|r| r.start_rec_ns).collect()
+    };
+    while let Some(t) = starts(d, &new).into_iter().find(|t| {
+        new.iter().any(|r| at(r, *t))
+            && d.redactions
+                .iter()
+                .chain(&new)
+                .filter(|r| at(r, *t))
+                .count()
+                > MAX_REDACTIONS
     }) {
         let there: Vec<usize> = (0..new.len()).filter(|i| at(&new[*i], t)).collect();
         let mut best: Option<(f64, usize, usize)> = None;

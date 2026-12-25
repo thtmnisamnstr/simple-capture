@@ -42,23 +42,31 @@ pub fn end(stream: StreamTag) {
     live().retain(|s| s.stream != stream);
 }
 
-/// Takes up what a buffer says of the pointer; its picture is `picture` big, `corner` into it.
-pub fn note(stream: StreamTag, corner: (u32, u32), picture: SizePx, cursor: Option<&MetaCursor>) {
+/// Takes up what a buffer says of the pointer; its picture is `picture` big, `corner` into it, and
+/// is recorded `out` big.
+pub fn note(
+    stream: StreamTag,
+    corner: (u32, u32),
+    picture: SizePx,
+    out: SizePx,
+    cursor: Option<&MetaCursor>,
+) {
     let Some(cursor) = cursor else { return };
     let mut all = live();
     let Some(seen) = all.iter_mut().find(|s| s.stream == stream) else {
         return;
     };
-    seen.picture = picture;
+    seen.picture = out;
     if !cursor.is_valid() {
         seen.at = None;
         return;
     }
     let p = cursor.position();
-    seen.at = Some(PointF {
+    let at = PointF {
         x: f64::from(p.x) - f64::from(corner.0),
         y: f64::from(p.y) - f64::from(corner.1),
-    });
+    };
+    seen.at = Some(fitted(at, picture, out));
     let Some(bitmap) = cursor.bitmap() else {
         return;
     };
@@ -75,8 +83,18 @@ pub fn note(stream: StreamTag, corner: (u32, u32), picture: SizePx, cursor: Opti
         .bitmap_data()
         .zip(order(bitmap.format()))
         .and_then(|(data, order)| rgba(data, stride.unsigned_abs() as usize, size, order));
-    if let Some(image) = image {
-        seen.look = Some(look(image, (hot.x, hot.y)));
+    // A bitmap without data means the app hides the pointer.
+    seen.look = image.map(|i| look(i, (hot.x, hot.y)));
+}
+
+/// Where `fit_packed` puts a point: a window that was resized is recorded at its first size.
+fn fitted(p: PointF, picture: SizePx, out: SizePx) -> PointF {
+    let size = |s: SizePx| (f64::from(s.w.max(1)), f64::from(s.h.max(1)));
+    let ((w, h), (ow, oh)) = (size(picture), size(out));
+    let k = (ow / w).min(oh / h);
+    PointF {
+        x: p.x * k + (ow - w * k) / 2.0,
+        y: p.y * k + (oh - h * k) / 2.0,
     }
 }
 
@@ -162,6 +180,20 @@ mod tests {
         assert_eq!(i.data, [1, 2, 3, 4, 10, 20, 30, 40]);
         assert!(rgba(&data[..9], 8, size, bgra).is_none(), "cut short");
         assert!(order(VideoFormat::NV12).is_none());
+    }
+
+    #[test]
+    fn the_pointer_follows_a_resized_window() {
+        let (first, bigger) = (SizePx { w: 1000, h: 800 }, SizePx { w: 2000, h: 1600 });
+        let at = |x, y, picture| {
+            let p = fitted(PointF { x, y }, picture, first);
+            (p.x, p.y)
+        };
+        assert_eq!(at(300.0, 200.0, first), (300.0, 200.0));
+        assert_eq!(at(1000.0, 800.0, bigger), (500.0, 400.0));
+        let wide = SizePx { w: 2000, h: 800 };
+        assert_eq!(at(1000.0, 400.0, wide), (500.0, 400.0));
+        assert_eq!(at(0.0, 0.0, wide), (0.0, 200.0));
     }
 
     #[test]

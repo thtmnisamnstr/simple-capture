@@ -118,6 +118,19 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   The Library and the panel looked at in a headless browser. Not run in the app: MANUAL_TEST DV1 to DV5.
 - [x] Change the pointer after recording (ADR-116). Tests: `core/pointer/tests.rs`, `player/tests/pointer.rs`, `a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks`, `the_log_follows_a_window_that_moves`. Not run on real Windows or Linux.
 - [x] Another microphone or camera while recording (ADR-117). Tests: `another_microphone_and_camera_carry_on_in_the_same_files`, `a_recording_moves_to_another_camera_and_the_preview_follows`, `another_microphones_format_carries_on_in_the_same_file`. Not run with real devices.
+### Review of the whole pull request (2026-12-24)
+
+- [x] Seven reviews by area (core, player and export, recording, device link, UI, packaging and docs, the phone
+  app). None found anything critical. Fixed here with tests where one can be
+  written: rules in ADR-118, the rest are fixes to what the ADRs already say.
+- [x] Unused code removed; crates, Vite and the Flatpak's source lists brought up to date.
+- Known and left: if the disk is full when a take from the playhead is added and the app closes
+  before a later save works, the take's file is in the project folder but not in the project;
+  the first list of a large Library reads every project; a large copy that is being put in place holds up
+  other link commands until it is done.
+- For the owner, in files the rules keep closed: check that the AppImage shows up in menus (it may take
+  `NoDisplay=true` from the deb's template, `app/tauri.linux.conf.json`), and that the snap job in
+  `package.yml` can't publish before the version check.
 
 ## iPhone and iPad companion
 

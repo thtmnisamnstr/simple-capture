@@ -88,6 +88,8 @@ pub struct Resampler {
     received: i64,
     given: i64,
     next_pts: i64,
+    /// The microphone's channels that have carried a sound, for one that is made of several.
+    heard: Vec<bool>,
 }
 
 impl Resampler {
@@ -101,6 +103,7 @@ impl Resampler {
             received: 0,
             given: 0,
             next_pts: 0,
+            heard: Vec::new(),
         }
     }
 
@@ -168,11 +171,24 @@ impl Resampler {
         }
     }
 
-    fn mix(&self, samples: &[f32], from: usize) -> Vec<f32> {
+    fn mix(&mut self, samples: &[f32], from: usize) -> Vec<f32> {
+        // An audio interface gives all its inputs, most of them with nothing plugged in.
+        const SOUND: f32 = 0.003;
+        if self.channels == 1 {
+            self.heard.resize(from, false);
+            for f in samples.chunks_exact(from) {
+                for (h, v) in self.heard.iter_mut().zip(f) {
+                    *h |= v.abs() > SOUND;
+                }
+            }
+        }
+        let some = self.heard.contains(&true);
+        let count = self.heard.iter().filter(|h| **h || !some).count().max(1);
         let mut out = Vec::with_capacity(samples.len() / from * self.channels);
         for f in samples.chunks_exact(from) {
             if self.channels == 1 {
-                out.push(f.iter().sum::<f32>() / from as f32);
+                let used = f.iter().zip(&self.heard).filter(|(_, h)| **h || !some);
+                out.push(used.map(|(v, _)| v).sum::<f32>() / count as f32);
             } else {
                 out.extend((0..self.channels).map(|c| f[c.min(from - 1)]));
             }
@@ -195,6 +211,25 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_inputs_do_not_make_the_voice_quieter() {
+        let mut r = Resampler::new(48_000, 1);
+        let mut say = |frame: [f32; 4]| {
+            let a = AudioBuffer {
+                pts: HostTime(0),
+                sample_rate: 48_000,
+                channels: 4,
+                frames: 10,
+                data: AudioData::F32Interleaved(frame.repeat(10).into()),
+            };
+            let out = r.convert(&a).unwrap().unwrap();
+            out.data.samples().unwrap()[0]
+        };
+        assert_eq!(say([0.0, 0.5, 0.0001, 0.0]), 0.5);
+        assert_eq!(say([0.0, 0.25, 0.0, 0.0]), 0.25);
+        assert_eq!(say([0.0, 0.5, 0.0, 0.25]), 0.375);
+    }
 
     fn tone(rate: u32, channels: u16, at: usize, frames: usize) -> AudioBuffer {
         let data: Vec<f32> = (at..at + frames)

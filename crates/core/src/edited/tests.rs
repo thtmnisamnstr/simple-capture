@@ -62,6 +62,19 @@ fn only_a_change_moves_the_time() {
 }
 
 #[test]
+fn numbers_worked_out_here_read_back_the_same() {
+    let t = Tmp::new();
+    let mut p = project(&t.0);
+    p.title = "Computed".into();
+    p.extra
+        .insert("computed".into(), json!([0.42917262500000003, 0.1 + 0.2]));
+    p.save(&t.0).unwrap();
+    let at = read(&t.0).expect("the time is still known").at;
+    p.save(&t.0).unwrap();
+    assert_eq!(read(&t.0).map(|e| e.at), Some(at));
+}
+
+#[test]
 fn a_change_by_a_version_that_does_not_know_the_time_makes_it_unknown() {
     let t = Tmp::new();
     let p = project(&t.0);
@@ -119,6 +132,8 @@ fn which_copy_is_newer() {
         (e(10, Some(10)), e(25, Some(25)), Other::Newer),
         (e(20, Some(10)), e(25, Some(25)), Other::Both),
         (e(20, Some(10)), e(25, Some(20)), Other::Newer),
+        (e(25, Some(25)), e(20, Some(10)), Other::Both),
+        (e(25, Some(25)), e(20, Some(20)), Other::Older),
         (e(10, None), e(20, None), Other::Newer),
         (e(10, None), e(10, Some(5)), Other::Same),
     ] {

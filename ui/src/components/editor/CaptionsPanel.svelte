@@ -51,6 +51,8 @@
   let error = $state<string | null>(null);
   let last = $state<string | null>(null);
 
+  let acting = false;
+
   const busy = $derived(step !== null);
   const available = $derived(status?.available !== false && supported);
   const hasSound = $derived(!!status?.track);
@@ -96,8 +98,9 @@
         step = stageText(v);
         fraction = v.stage === 'downloading' ? (v.fraction ?? 0) : null;
       }),
-      onEvent('captions-ready', isObject, () => {
-        fraction = null;
+      onEvent('captions-ready', isObject, () => ended()),
+      onEvent('captions-auto', isObject, (c) => {
+        if (c.state !== 'making') ended();
       }),
     ];
     return () => offs.forEach((off) => off());
@@ -108,8 +111,17 @@
     if (!busy) void refreshStatus();
   });
 
+  /** Something this panel only watched has ended. */
+  function ended() {
+    fraction = null;
+    if (acting) return;
+    step = null;
+    void refreshStatus();
+  }
+
   async function act(first: string, work: () => Promise<string | null>) {
     error = null;
+    acting = true;
     step = first;
     try {
       const said = await work();
@@ -117,6 +129,7 @@
     } catch (e) {
       error = captionsError(e, locale);
     } finally {
+      acting = false;
       step = null;
       fraction = null;
       await refreshStatus();

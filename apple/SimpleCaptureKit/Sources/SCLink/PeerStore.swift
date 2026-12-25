@@ -98,11 +98,6 @@ public struct PeerStore: Sendable {
         return true
     }
 
-    /// Forgets every peer.
-    public func removeAll() throws {
-        try write([])
-    }
-
     /// The peer whose `device_id` starts with a service's TXT `id`.
     public func peer(serviceID: String) throws -> Peer? {
         try load().first { $0.serviceID == serviceID.lowercased() }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # cargo-deny (licenses, bans, advisories, sources) plus graph checks cargo-deny cannot express.
-# docs/LICENSES.md §2.1, M1 plan wp-ci. Needs cargo-deny 0.22.1 (`cargo install --locked
+# docs/LICENSES.md §2.1, M1 plan wp-ci. Needs cargo-deny 0.22.3 (`cargo install --locked
 # cargo-deny@0.22.3`). Advisories need network for the RustSec DB unless SC_DENY_OFFLINE=1.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

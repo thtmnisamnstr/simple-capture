@@ -499,6 +499,30 @@ export function undoSteps(seal: () => Promise<unknown>) {
   };
 }
 
+/** Sends a drag's latest value once a frame. `flush` sends what waits now, so that nothing of the
+ *  drag comes after the step is sealed. */
+export function perFrame<T>(send: (v: T) => void, frame: (f: () => void) => unknown = requestAnimationFrame) {
+  let waiting: { v: T } | null = null;
+  let asked = false;
+  const flush = () => {
+    const w = waiting;
+    waiting = null;
+    if (w) send(w.v);
+  };
+  return {
+    push(v: T) {
+      waiting = { v };
+      if (asked) return;
+      asked = true;
+      frame(() => {
+        asked = false;
+        flush();
+      });
+    },
+    flush,
+  };
+}
+
 export const editor = {
   open: (projectDir: string) => call<EditorState>('open', { project_dir: projectDir }),
   state: () => call<EditorState>('state'),

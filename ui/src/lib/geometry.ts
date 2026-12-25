@@ -61,14 +61,6 @@ export function containFit(canvas: Size, content: Size): RectPx {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-export function coverSrcRect(image: Size, dst: Size, focus: PointF): RectPt {
-  const s = Math.max(dst.w / image.w, dst.h / image.h);
-  const w = dst.w / s;
-  const h = dst.h / s;
-  const clampTo = (v: number, hi: number) => Math.min(Math.max(v, 0), Math.max(hi, 0));
-  return { x: clampTo(focus.x * image.w - w / 2, image.w - w), y: clampTo(focus.y * image.h - h / 2, image.h - h), w, h };
-}
-
 export function naturalCanvas(r: Ratio, content: Size): [number, number] {
   const a = ratioF(r);
   return content.w / content.h >= a ? [content.w, content.w / a] : [content.h * a, content.h];
@@ -102,22 +94,12 @@ export function referenceCanvasSize(aspect: GeoAspect, r: Ratio, segments: Size[
   return { w: evenRound(w), h: evenRound(h) };
 }
 
-export function presetSize(cls: SizeClass, r: Ratio, gif: boolean): Size {
-  const [w, h] = sidesFromShort(cls, ratioF(r));
-  const round = gif ? roundHalfAway : evenRound;
-  return { w: round(w), h: round(h) };
-}
-
 export function ptToPx(r: RectPt, scale: number): RectPx {
   const x0 = roundHalfAway(r.x * scale);
   const y0 = roundHalfAway(r.y * scale);
   const x1 = roundHalfAway((r.x + r.w) * scale);
   const y1 = roundHalfAway((r.y + r.h) * scale);
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-export function flipY(r: RectPt, containerHPt: number): RectPt {
-  return { x: r.x, y: containerHPt - r.y - r.h, w: r.w, h: r.h };
 }
 
 export function snapRegionEvenPx(r: RectPt, scale: number): RectPt {
@@ -238,13 +220,6 @@ export function fitRatioInside(r: RectPt, lock: Ratio): RectPt {
   let h = w / a;
   if (h > r.h) (h = r.h), (w = h * a);
   return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
-}
-
-/** The largest box with `shape`'s aspect that fits inside a `max`×`max` square. */
-export function fitBox(shape: Size, max: number): Size {
-  if (!(shape.w > 0 && shape.h > 0)) return { w: max, h: max };
-  const k = max / Math.max(shape.w, shape.h);
-  return { w: Math.max(1, Math.round(shape.w * k)), h: Math.max(1, Math.round(shape.h * k)) };
 }
 
 export function smallContent(canvas: Size, content: Size): boolean {

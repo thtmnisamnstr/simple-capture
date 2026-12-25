@@ -701,7 +701,7 @@ fn screen_stream(
             let size = f.size;
             if pointer {
                 let (x, y, picture) = content_of(&buffer, size);
-                super::cursor::note(tag, (x, y), picture, buffer.find_meta());
+                super::cursor::note(tag, (x, y), picture, out, buffer.find_meta());
             }
             if has_snap(&snaps, node) {
                 with_packed(&mut buffer, size, |src, stride, content| {

@@ -19,11 +19,10 @@ directly on your local network, encrypted, and only after you pair them.
 ### Record (Mac)
 - Your iPhone as a remote: start, pause, stop, switch the source and add markers.
 - Your iPhone or iPad as the camera or microphone, kept in sync, with a live picture in the preview.
-- Speaker notes, on every system: a window to read from that scrolls by itself. It is not in the recording
-  (on Linux it is, if it's on the screen you record).
-- Show keyboard shortcuts (macOS and Windows, off by default): the shortcuts you press appear in the
-  video as text you can change. What you type is never noted. macOS asks for Input Monitoring.
-- Change the microphone or camera while you record, on every system, from the Switch button. If one is
+- Speaker notes: a window to read from that scrolls by itself and is not in the recording.
+- Show keyboard shortcuts, off by default: the shortcuts you press appear in the video as text you can
+  change. What you type is never noted. macOS asks for Input Monitoring when you turn it on.
+- Change the microphone or camera while you record, from the Switch button. If one is
   unplugged, choose another and the recording goes on.
 
 ### Edit
@@ -46,8 +45,8 @@ directly on your local network, encrypted, and only after you pair them.
   Markers…, and copy the named ones as chapters for a video description.
 - Export only the part you marked with I and O, or save the frame you are on as a picture (F).
 - Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
-  numbers, access keys and passwords on the screen, and suggests boxes for you to check (macOS and Windows).
-- When a project is on two devices, simple-capture says which copy was changed later, in iCloud, in Your
+  numbers, access keys and passwords on the screen, and suggests boxes for you to check.
+- When a project is on two devices, simple-capture says which copy was changed later, in Your
   Devices and when you continue it from another device, and can bring the other copy here next to yours.
 - Duplicate a project in the Library, and go back to an earlier version of it in the editor.
 - The same tabs and names as the iPhone and iPad app.
@@ -63,6 +62,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Quick export and the "TikTok, Reels & Shorts" export keep the recording's frame rate.
 
 ### Linux
+- Speaker notes show in a recording of the screen they are on, because Linux can't leave a window out.
+  Show keyboard shortcuts and Find Text to Hide are not available.
 - With "Change the pointer later" on, zooms can go to where the pointer stops.
 - The last screen or window you shared is remembered: Record, the tray and the record shortcut
   start on it without the share dialog, even after a relaunch.

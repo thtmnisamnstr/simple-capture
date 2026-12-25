@@ -1199,11 +1199,7 @@ impl Gpu {
                     },
                 ],
             });
-            enc.copy_texture_to_texture(
-                target.tex.as_image_copy(),
-                under.tex.as_image_copy(),
-                extent(canvas.w, canvas.h),
-            );
+            copy_region(enc, target, under, plan.region);
             let [x0, y0, x1, y1] = plan.region;
             let mut p = pass(enc, &[&target.view], true);
             p.set_pipeline(&self.text);
@@ -1371,7 +1367,7 @@ impl Gpu {
             } else {
                 &self.pre_red
             };
-            self.encode_shape(enc, canvas, framed, &self.framed_ubuf, tex_of(pre)?)?;
+            self.encode_shape(enc, framed, &self.framed_ubuf, tex_of(pre)?)?;
         } else {
             let [x0, y0, x1, y1] = plan.clip;
             let mut p = pass(enc, &[&tex_of(&self.target)?.view], true);
@@ -1514,7 +1510,7 @@ impl Gpu {
             p.set_bind_group(0, &pre_bind, &[]);
             p.draw(0..3, 0..1);
         }
-        self.encode_shape(enc, canvas, plan, &self.cam_ubuf, cam_pre)
+        self.encode_shape(enc, plan, &self.cam_ubuf, cam_pre)
     }
 
     fn ensure_under(&mut self, canvas: SizePx) {
@@ -1532,7 +1528,6 @@ impl Gpu {
     fn encode_shape(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        canvas: SizePx,
         plan: &CameraPlan,
         ubuf: &wgpu::Buffer,
         pre: &Tex,
@@ -1573,11 +1568,7 @@ impl Gpu {
                 },
             ],
         });
-        enc.copy_texture_to_texture(
-            target.tex.as_image_copy(),
-            under.tex.as_image_copy(),
-            extent(canvas.w, canvas.h),
-        );
+        copy_region(enc, target, under, plan.region);
         let [x0, y0, x1, y1] = plan.region;
         let mut p = pass(enc, &[&target.view], true);
         p.set_pipeline(&self.camera);
@@ -1763,6 +1754,23 @@ struct Plane {
     bpr: u32,
     row: u32,
     rows: u32,
+}
+
+/// Copies the part of `from` that is about to be drawn over: the shaders read nothing else of it.
+fn copy_region(enc: &mut wgpu::CommandEncoder, from: &Tex, to: &Tex, region: [i32; 4]) {
+    let [x0, y0, x1, y1] = region.map(|v| v as u32);
+    let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+    enc.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..from.tex.as_image_copy()
+        },
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..to.tex.as_image_copy()
+        },
+        extent(x1 - x0, y1 - y0),
+    );
 }
 
 fn extent(w: u32, h: u32) -> wgpu::Extent3d {

@@ -277,6 +277,7 @@ impl crate::core::Core {
                 "captions_apply" => self.captions_apply(
                     &arg::<String>(args, "locale")?,
                     opt::<String>(args, "track")?.as_deref(),
+                    opt::<PathBuf>(args, "project_dir")?.as_deref(),
                 ),
                 "captions_remove" => self.captions_remove(),
                 other => Err(format!("unknown editor action {other:?}")),
@@ -330,7 +331,7 @@ impl crate::core::Core {
         let v = match &done {
             Ok(t) => json!({
                 "kind": "generate", "ok": true, "locale": t.locale, "track": track_name(track),
-                "words": t.words.len(),
+                "words": t.words.len(), "project_dir": dir,
             }),
             Err(e) => json!({ "kind": "generate", "ok": false, "locale": locale, "error": e }),
         };
@@ -339,8 +340,16 @@ impl crate::core::Core {
     }
 
     #[cfg(target_os = "macos")]
-    fn captions_apply(&self, locale: &str, track: Option<&str>) -> crate::core::Reply {
+    fn captions_apply(
+        &self,
+        locale: &str,
+        track: Option<&str>,
+        made_for: Option<&Path>,
+    ) -> crate::core::Reply {
         self.with_session(|s| {
+            if made_for.is_some_and(|d| d != s.dir) {
+                return Err("The captions are ready. Open that recording again and choose Generate Again to add them.".into());
+            }
             let track = resolve_track(&s.project, track)?;
             let dir = s.dir.clone();
             let (count, changed) = apply_cached(&mut s.history, &s.limits, &dir, track, locale)?;

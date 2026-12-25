@@ -352,10 +352,10 @@
           </span>
         {/if}
       </div>
+    {/each}
     {#if shared}
       <p class="caption share">In and out overlap on this {lenS.toFixed(1)} s clip, so they share it: in {shared.in.toFixed(2)} s, then out {shared.out.toFixed(2)} s.</p>
     {/if}
-    {/each}
     <div class="grow stack">
       <span class="row">
         <span class="glabel">Loop</span>

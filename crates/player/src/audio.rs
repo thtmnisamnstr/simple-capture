@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 
 use sc_core::edit::{Doc, starts};
-use sc_core::project::{Clip, Edl, ProjectV1, TrackKind};
+use sc_core::project::{Clip, Edl, ProjectV1, SoundFix, Track, TrackKind};
 use sc_platform::{Decoder, Result};
 use signalsmith_stretch::Stretch;
 
@@ -28,10 +30,27 @@ pub fn audio_track_ids(project: &ProjectV1) -> Vec<String> {
         .collect()
 }
 
-/// Whether any audio at all can play: the recording's own, a camera take's microphone or a
-/// voice-over.
+/// Whether any audio at all can play: the recording's own, or the microphone of a camera take or
+/// a voice-over that is on the timeline.
 pub fn has_audio(project: &ProjectV1) -> bool {
-    !project.sound_tracks.is_empty() || project.recording.tracks.iter().any(|t| t.kind.is_audio())
+    let doc = sc_core::takes::timeline_doc(project);
+    let tracks = &project.recording.tracks;
+    tracks.iter().any(|t| t.kind.is_audio() && in_use(t, &doc))
+        || project
+            .sound_tracks
+            .iter()
+            .any(|t| doc.sounds.iter().any(|s| s.track_id == t.id))
+}
+
+/// Not a track of a camera take that is no longer on the timeline.
+pub(crate) fn in_use(t: &Track, doc: &Doc) -> bool {
+    t.take.as_deref().is_none_or(|take| {
+        let clips = doc.camera_clips();
+        clips
+            .clips
+            .iter()
+            .any(|c| !c.hidden && c.source.as_deref() == Some(take))
+    })
 }
 
 fn db_to_gain(db: f64) -> f32 {
@@ -95,6 +114,33 @@ pub struct TimelineAudio {
     lanes: Vec<Lane>,
     sounds: SoundLane,
     buf: Vec<f32>,
+    measuring: Option<Measuring>,
+}
+
+/// Measures what `doc` needs before it can be heard with its sound fixes.
+struct Measuring {
+    doc: Doc,
+    stop: Arc<AtomicBool>,
+    job: JoinHandle<Result<()>>,
+}
+
+impl Measuring {
+    fn start(tracks: Arc<Tracks>, doc: Doc) -> Option<Measuring> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (canceled, wanted) = (stop.clone(), doc.clone());
+        let job = std::thread::Builder::new()
+            .name("sc-measure".into())
+            .spawn(move || tracks.measure(&wanted, &|| canceled.load(Ordering::Relaxed)))
+            .inspect_err(|e| tracing::warn!("measuring thread: {e}"))
+            .ok()?;
+        Some(Measuring { doc, stop, job })
+    }
+}
+
+impl Drop for TimelineAudio {
+    fn drop(&mut self) {
+        self.stop_measuring();
+    }
 }
 
 impl TimelineAudio {
@@ -111,6 +157,7 @@ impl TimelineAudio {
             lanes: Vec::new(),
             sounds: SoundLane::default(),
             buf: Vec::new(),
+            measuring: None,
         };
         a.set_doc(doc);
         a
@@ -143,10 +190,6 @@ impl TimelineAudio {
         (i128::from(tl_ns.max(0)) * i128::from(self.rate) / 1_000_000_000) as u64
     }
 
-    pub fn ns_of(&self, frame: u64) -> i64 {
-        (i128::from(frame) * 1_000_000_000 / i128::from(self.rate)) as i64
-    }
-
     pub fn len_frames(&self) -> u64 {
         self.lanes.first().map_or(0, Lane::len_frames)
     }
@@ -172,6 +215,47 @@ impl TimelineAudio {
         }
         for l in &mut self.lanes {
             l.set_doc(doc.clone());
+        }
+    }
+
+    /// [`TimelineAudio::set_doc`] that never waits: `doc` plays without its sound fixes until
+    /// [`TimelineAudio::measured`] says so.
+    pub fn set_doc_now(&mut self, doc: Doc) {
+        if self.tracks.ready(&doc) {
+            self.stop_measuring();
+            return self.set_doc(doc);
+        }
+        self.set_doc(Doc {
+            sound_fix: SoundFix::default(),
+            ..doc.clone()
+        });
+        match &mut self.measuring {
+            Some(m) => m.doc = doc,
+            None => self.measuring = Measuring::start(self.tracks.clone(), doc),
+        }
+    }
+
+    /// True once after measuring ended and the document took its sound fixes.
+    pub fn measured(&mut self) -> bool {
+        let Some(m) = self.measuring.take_if(|m| m.job.is_finished()) else {
+            return false;
+        };
+        match m.job.join() {
+            Ok(Ok(())) => {
+                self.set_doc_now(m.doc);
+                true
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("measure the sound: {e}");
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn stop_measuring(&mut self) {
+        if let Some(m) = self.measuring.take() {
+            m.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -223,12 +307,14 @@ struct SoundItem {
     src_in_ns: i64,
     gain: f32,
     fixes: (bool, bool),
+    /// The same recording goes on without a cut before and after.
+    joined: (bool, bool),
 }
 
 impl SoundLane {
     fn set_doc(&mut self, doc: &Doc, rate: u32) {
         let frame = |ns: i64| (i128::from(ns.max(0)) * i128::from(rate) / 1_000_000_000) as u64;
-        let items: Vec<SoundItem> = doc
+        let mut items: Vec<SoundItem> = doc
             .sounds
             .iter()
             .map(|s| SoundItem {
@@ -238,8 +324,20 @@ impl SoundLane {
                 src_in_ns: s.src_in_ns,
                 gain: mix_gain(doc, &s.track_id),
                 fixes: (doc.sound_fix.even_loudness, doc.sound_fix.less_noise),
+                joined: (false, false),
             })
             .collect();
+        for (i, s) in doc.sounds.iter().enumerate() {
+            let next = doc.sounds.iter().position(|n| {
+                n.track_id == s.track_id
+                    && n.start_tl_ns == s.end_tl_ns()
+                    && n.src_in_ns == s.src_in_ns + (s.end_tl_ns() - s.start_tl_ns)
+            });
+            if let Some(n) = next {
+                items[i].joined.1 = true;
+                items[n].joined.0 = true;
+            }
+        }
         self.rate = rate;
         self.doc = Some(doc.clone());
         if items != self.items {
@@ -275,7 +373,17 @@ impl SoundLane {
                 .chunks_exact_mut(ch)
                 .zip(self.buf.chunks_exact(ch));
             for (k, (o, v)) in (a..b).zip(frames) {
-                let edge = ((k - s.start) as f64 + 0.5).min((s.end - k) as f64 - 0.5);
+                let from_start = if s.joined.0 {
+                    f64::MAX
+                } else {
+                    (k - s.start) as f64 + 0.5
+                };
+                let to_end = if s.joined.1 {
+                    f64::MAX
+                } else {
+                    (s.end - k) as f64 - 0.5
+                };
+                let edge = from_start.min(to_end);
                 let g = s.gain * (edge / fade).min(1.0) as f32;
                 for (o, v) in o.iter_mut().zip(v) {
                     *o = (*o + v * g).clamp(-1.0, 1.0);
@@ -567,4 +675,5 @@ fn continues(a: &Clip, b: &Clip) -> bool {
         && a.speed.is_one()
         && a.source == b.source
         && a.hidden == b.hidden
+        && a.muted == b.muted
 }

@@ -25,7 +25,13 @@
   let style = $state<RedactStyle>('pixelate');
   let adding = $state(false);
 
-  const count = $derived(chosen.filter(Boolean).length);
+  const shown = $derived((found ?? []).map((s, i) => ({ s, i, at: spanOf(s)?.[0] ?? 0 })).filter(({ s }) => spanOf(s)));
+  const count = $derived(shown.filter(({ i }) => chosen[i]).length);
+
+  function spanOf(s: Suggestion): [number, number] | null {
+    const p = s.places.find((p) => firstSpan(clips, p));
+    return p ? firstSpan(clips, p) : null;
+  }
 
   async function look() {
     looking = true;
@@ -34,8 +40,8 @@
     try {
       const all = await editor.sensitiveFind();
       if (all === null) return onclose();
-      found = all.filter((s) => s.places.some((p) => firstSpan(clips, p)));
-      chosen = found.map(() => true);
+      found = all;
+      chosen = all.map(() => true);
     } catch (e) {
       error = String(e);
     } finally {
@@ -59,9 +65,9 @@
   }
 
   async function add() {
-    if (!found) return;
+    if (!count) return;
     adding = true;
-    const ok = await onadd(boxesFor(found.filter((_, i) => chosen[i]), style));
+    const ok = await onadd(boxesFor(shown.filter(({ i }) => chosen[i]).map(({ s }) => s), style));
     adding = false;
     if (ok) onclose();
   }
@@ -82,14 +88,14 @@
     <p class="caption" role="status">
       {fraction === 0 ? 'Getting ready. The first time takes a minute.' : 'Looking for email addresses, card numbers, access keys and passwords.'}
     </p>
-  {:else if found?.length}
+  {:else if shown.length}
     <ul>
-      {#each found as s, i (i)}
+      {#each shown as { s, i, at } (i)}
         <li>
           <input type="checkbox" bind:checked={chosen[i]} aria-label="Hide {s.text}" />
           <button class="plain what" title="Show it on the preview" onclick={() => show(s)}>
             <span class="ell">{s.text}</span>
-            <span class="caption muted">{sensitiveLabel(s.kind)} · {formatTime(firstSpan(clips, s.places.find((p) => firstSpan(clips, p))!)![0])}{s.places.length > 1 ? ` · ${s.places.length} places` : ''}</span>
+            <span class="caption muted">{sensitiveLabel(s.kind)} · {formatTime(at)}{s.places.length > 1 ? ` · ${s.places.length} places` : ''}</span>
           </button>
         </li>
       {/each}
@@ -106,9 +112,9 @@
   {/if}
   {#if error}<p class="caption err" role="alert">{error}</p>{/if}
   <div class="actions">
-    <button onclick={onclose}>{found && !found.length ? 'Done' : 'Cancel'}</button>
-    {#if found?.length}
-      <button class="primary" disabled={!count || adding} onclick={add}>Hide {count === found.length ? 'All' : count}</button>
+    <button onclick={onclose}>{found && !shown.length ? 'Done' : 'Cancel'}</button>
+    {#if shown.length}
+      <button class="primary" disabled={!count || adding} onclick={add}>Hide {count === shown.length ? 'All' : count}</button>
     {/if}
   </div>
 </div>

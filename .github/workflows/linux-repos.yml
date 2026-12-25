@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -34,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || { echo "not a version tag: $TAG" >&2; exit 1; }
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a plain version tag: $TAG" >&2; exit 1; }
           gh release download "$TAG" -D dist -p '*.deb' -p '*.rpm'
           ls -l dist
       - name: Repository tools
@@ -52,7 +53,7 @@ jobs:
           rm -rf "$GNUPGHOME"
       - name: Install from them on Ubuntu, Debian and Fedora
         run: scripts/linux-repos/verify.sh site
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 

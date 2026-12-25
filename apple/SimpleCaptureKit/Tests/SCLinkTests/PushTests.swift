@@ -368,6 +368,43 @@ final class PushTests: XCTestCase {
         await server.stop()
     }
 
+    func testAPushThatStoppedNeedsRoomOnlyForTheRest() async throws {
+        let (server, port, _) = try await server(receiver: TinyReceiver(inner: DirectoryLinkReceiver(projects: phoneProjects, exports: phoneExports)))
+        let data = try Fixture.bytes(1500, seed: 1)
+        let files = [FileEntry(path: "Big.mp4", bytes: 1500, sha256: FileHash.sha256(of: data))]
+        let token = StagingInbox.token(kind: .export, name: "Big.mp4", files: files)
+        let staged = staging.appendingPathComponent(token).appendingPathComponent("data")
+        let conn = try await raw(port)
+        let begin = Message.putBegin(PutBegin(id: 2, kind: .export, name: "Big.mp4", totalBytes: 1500, files: files))
+        try await conn.send(begin)
+        guard case .error(let e) = try await reply(conn) else { return XCTFail("no room for all of it") }
+        XCTAssertEqual(e.code, .tooLarge)
+
+        let inbox = StagingInbox(root: staging)
+        _ = try await inbox.begin(kind: .export, name: "Big.mp4", totalBytes: 1500, files: files)
+        try data.prefix(1000).write(to: staged.appendingPathComponent("Big.mp4"))
+        try await conn.send(begin)
+        guard case .putBeginOK(let ok) = try await reply(conn) else { return XCTFail("550 bytes fit in 1000") }
+        XCTAssertEqual(ok.have, [PutHave(path: "Big.mp4", bytes: 1000)])
+        conn.cancel()
+        await server.stop()
+    }
+
+    func testADeviceThatStopsReadingEndsTheSend() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { $0.start(queue: .global()) }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        while listener.port == nil || listener.port == .any { try await Task.sleep(for: .milliseconds(10)) }
+        let conn = FramedConnection(NWConnection(host: "127.0.0.1", port: listener.port!, using: .tcp), sendTimeout: .milliseconds(300))
+        try await conn.start(timeout: .seconds(5))
+        let chunk = Data(count: 1 << 20)
+        do {
+            for _ in 0..<200 { try await conn.send(.data(chunk)) }
+            XCTFail("nothing reads 200 MB")
+        } catch {}
+    }
+
     func testBadPushesAreRejected() async throws {
         let (server, port, _) = try await server()
         let conn = try await raw(port)

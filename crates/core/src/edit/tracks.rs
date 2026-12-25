@@ -226,7 +226,7 @@ pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits)
     let c = &mut p.clip;
     match edge {
         Edge::Start => {
-            let mut new_in = rec_ns.clamp(0, c.src_out_rec_ns - MIN_CLIP_NS);
+            let mut new_in = rec_ns.clamp(0, (c.src_out_rec_ns - MIN_CLIP_NS).max(0));
             let earliest = c.src_in_rec_ns - src_of(p.at - prev_end, c.speed);
             new_in = new_in.max(earliest);
             p.at += tl_of(new_in - c.src_in_rec_ns, c.speed);
@@ -234,7 +234,8 @@ pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits)
         }
         Edge::End => {
             let src_len = lim.src_len(c.source.as_deref());
-            let mut new_out = rec_ns.clamp(c.src_in_rec_ns + MIN_CLIP_NS, src_len);
+            let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
+            let mut new_out = rec_ns.clamp(shortest, src_len.max(shortest));
             if next_start != i64::MAX {
                 new_out = new_out.min(c.src_in_rec_ns + src_of(next_start - p.at, c.speed));
             }

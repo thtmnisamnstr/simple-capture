@@ -25,6 +25,19 @@ pub struct Step {
     advance: u64,
 }
 
+impl Step {
+    /// The silence in pieces of a few seconds, each with its file time: a microphone can be gone
+    /// for hours.
+    pub fn silence(&self, rate: u32) -> impl Iterator<Item = (i64, u32)> + use<> {
+        let (at, all) = (self.silence_file_ns, self.silence_frames);
+        let piece = rate.max(1).saturating_mul(4);
+        (0..all).step_by(piece as usize).map(move |i| {
+            let file_ns = at + frames_to_ns(u64::from(i), rate);
+            (file_ns, piece.min(all - i))
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GapFiller {
     rate: u32,
@@ -135,8 +148,8 @@ impl GapFiller {
         s
     }
 
-    pub fn commit_silence(&mut self, s: &Step) {
-        self.written += u64::from(s.silence_frames);
+    pub fn commit_silence(&mut self, frames: u32) {
+        self.written += u64::from(frames);
     }
 
     /// Also for a buffer that `plan` dropped.
@@ -151,7 +164,7 @@ impl GapFiller {
 
     pub fn feed(&mut self, pts_ns: i64, frames: u32) -> Step {
         let s = self.plan(pts_ns, frames);
-        self.commit_silence(&s);
+        self.commit_silence(s.silence_frames);
         self.commit_buffer(&s);
         s
     }

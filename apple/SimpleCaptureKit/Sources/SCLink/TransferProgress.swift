@@ -73,11 +73,4 @@ public struct TransferRate: Sendable {
         guard seconds > 0 else { return 0 }
         return Int64(Double(max(0, lastBytes - startBytes)) / seconds)
     }
-
-    /// Seconds left for `totalBytes` at the current pace; nil while the pace is unknown.
-    public func secondsLeft(totalBytes: Int64) -> Double? {
-        let bps = bytesPerSecond
-        guard bps > 0 else { return nil }
-        return Double(max(0, totalBytes - lastBytes)) / Double(bps)
-    }
 }

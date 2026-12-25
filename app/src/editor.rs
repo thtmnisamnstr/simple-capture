@@ -204,7 +204,7 @@ impl Core {
                     | "restore_version"
             )
         {
-            return Err("Stop recording the camera first.".into());
+            return Err("Stop recording first.".into());
         }
         match action {
             "pause" if self.take_active() => self.editor_take("take_stop", args),
@@ -361,8 +361,11 @@ impl Core {
 
     pub fn editor_state(&self) -> Reply {
         let recording = self.take_active();
+        let (dir, project) = self.with_session(|s| Ok((s.dir.clone(), s.project.clone())))?;
+        let kept = sc_core::takes::kept_take(&dir).filter(|_| !recording);
+        let has_clicks = sc_core::pointer::has_log(&project, &dir);
+        let knows_clicks = sc_core::pointer::knows_clicks(&dir);
         self.with_session(|s| {
-            let kept = sc_core::takes::kept_take(&s.dir).filter(|_| !recording);
             Ok(json!({
                 "project_dir": s.dir,
                 "title": s.project.title,
@@ -380,8 +383,8 @@ impl Core {
                     "voice": k.voice.is_some(),
                 })),
                 "finds_text": self.platform.text_reader().is_some(),
-                "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
-                "knows_clicks": sc_core::pointer::knows_clicks(&s.dir),
+                "has_clicks": has_clicks,
+                "knows_clicks": knows_clicks,
                 "pointer_apart": sc_core::pointer::is_apart(&s.project),
                 "newer": sc_core::uses::newer_notice(&s.project),
                 "offer": lock(&self.editor.offer).as_ref().filter(|o| o.dir == s.dir).map(|o| o.text()),

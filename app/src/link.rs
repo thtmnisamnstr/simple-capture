@@ -277,6 +277,23 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Moves `from` to `to`, also to another volume, where only a whole copy gets the name.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::copy(from, &part)
+        .and_then(|_| std::fs::rename(&part, to))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
 /// Moves the video `src` into `folder` under its own name, or `<stem> 2.<ext>` and so on when
 /// taken; a file there with identical content means it is already there, and `src` is deleted
 /// (ADR-078). Never overwrites. Returns where it is and whether it was already there.
@@ -310,10 +327,7 @@ pub fn land_video(src: &Path, folder: &Path) -> Result<(PathBuf, bool), String> 
                 }
             }
             Err(_) => {
-                if std::fs::rename(src, &to).is_err() {
-                    std::fs::copy(src, &to).map_err(|e| format!("save {name}: {e}"))?;
-                    let _ = std::fs::remove_file(src);
-                }
+                move_file(src, &to).map_err(|e| format!("save {name}: {e}"))?;
                 return Ok((to, false));
             }
         }
@@ -489,6 +503,7 @@ mod mac {
     /// A paused copy is tried again this long after it paused or was last tried, while its
     /// device is listed as online (ADR-082).
     const RETRY_AFTER: Duration = Duration::from_secs(3);
+    const ASK_AGAIN_AFTER: Duration = Duration::from_secs(15);
     /// A helper that dies this many times in a row is not started again by itself.
     const RESTARTS: u32 = 5;
     /// Exits further apart than this are not in a row.
@@ -624,6 +639,9 @@ mod mac {
         /// The phone was unreachable since its first command: replay the log when it is back.
         lost: bool,
         ended: Option<String>,
+        /// The phone said it is recording: refusing the arm or start again, sent once more after a
+        /// lost connection, changes nothing.
+        began: bool,
         /// A copy that failed in a way that may pass: when to try again, and since when it fails.
         retry_at: Option<Instant>,
         failing_since: Option<Instant>,
@@ -641,6 +659,7 @@ mod mac {
                 stage: Stage::Arming,
                 lost: false,
                 ended: None,
+                began: false,
                 retry_at: None,
                 failing_since: None,
                 done_bytes: 0,
@@ -848,6 +867,8 @@ mod mac {
         phones: BTreeMap<String, Value>,
         /// Devices asked for their captures since the helper started.
         pending_asked: BTreeSet<String>,
+        /// When to ask again a device that could not answer.
+        ask_again: Option<Instant>,
         /// Phones whose camera the Preview window shows (ADR-088): the helper asks them for a
         /// picture. Kept across helper restarts and sent again.
         preview_want: BTreeSet<String>,
@@ -1027,6 +1048,7 @@ mod mac {
             st.waiters.clear();
             st.phones.clear();
             st.pending_asked.clear();
+            st.ask_again = None;
             st.picture_none.clear();
         }
 
@@ -1369,7 +1391,11 @@ mod mac {
             if item.as_ref().is_some_and(|i| i["on_mac"] == "same") {
                 return Err(import::ALREADY_HERE.into());
             }
-            self.fits(root, item.as_ref().and_then(|i| i["bytes"].as_u64()))?;
+            let left = item.as_ref().and_then(|i| i["bytes"].as_u64()).map(|all| {
+                // A copy that stopped goes on from what it has.
+                all.saturating_sub(sc_core::library::folder_bytes(&part))
+            });
+            self.fits(root, left)?;
             import::sweep(root);
             if let Some(incoming) = part.parent() {
                 std::fs::create_dir_all(incoming)
@@ -1436,8 +1462,7 @@ mod mac {
         /// which reaches ~/Movies and the container but not a file granted at run time
         /// (sandbox.rs).
         pub fn push_video(&self, device: &str, src: &Path) -> Reply {
-            let mut st = lock(&self.state);
-            Self::idle(&st)?;
+            Self::idle(&lock(&self.state))?;
             let name = src
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1460,6 +1485,8 @@ mod mac {
                 .and_then(|()| std::fs::copy(src, &staged))
                 .map_err(|e| format!("copy {name}: {e}"))
                 .and_then(|_| {
+                    let mut st = lock(&self.state);
+                    Self::idle(&st)?;
                     self.begin(&mut st, Transfer::new(op, device, name.clone(), command))
                 });
             if r.is_err() {
@@ -1562,10 +1589,7 @@ mod mac {
             }
             let name = crate::link::file_name(&file);
             let to = crate::link::free_name(folder, &name);
-            if std::fs::rename(&file, &to).is_err() {
-                std::fs::copy(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
-                let _ = std::fs::remove_file(&file);
-            }
+            crate::link::move_file(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
             if downloaded && let Some(dir) = file.parent() {
                 remove_dir(dir);
             }
@@ -2019,7 +2043,9 @@ mod mac {
                         {
                             c.stage = Stage::Armed;
                         }
+                        c.began |= ours && matches!(phone, "recording" | "paused");
                         if ours && let Some(e) = v["ended"].as_str() {
+                            c.began = true;
                             c.ended = Some(e.to_owned());
                         }
                     }
@@ -2085,9 +2111,21 @@ mod mac {
                         "no_space" => format!("{} is out of space.", c.spec.name),
                         _ => format!("{} could not record: {message}", c.spec.name),
                     };
-                    if matches!(v["op"].as_str(), Some("cap_arm" | "cap_start" | "cap_stop")) {
+                    let ends = match v["op"].as_str() {
+                        Some("cap_arm" | "cap_start") => !c.began,
+                        op => op == Some("cap_stop"),
+                    };
+                    if ends {
                         c.stage = Stage::Failed(refused);
                     }
+                }
+                "cap_list" if v["error"].is_object() => {
+                    let never = ["unknown_type", "forbidden", "unpaired"];
+                    if !never.iter().any(|c| v["error"]["code"] == *c) {
+                        st.pending_asked.remove(&device);
+                        st.ask_again = Some(Instant::now() + ASK_AGAIN_AFTER);
+                    }
+                    return;
                 }
                 "cap_list" => {
                     let listed = v["captures"].as_array().cloned().unwrap_or_default();
@@ -2101,6 +2139,7 @@ mod mac {
                             .iter()
                             .find(|x| x["session"] == c.spec.session.as_str())
                         else {
+                            c.stage = Stage::Failed(format!("{} lost its recording.", c.spec.name));
                             continue;
                         };
                         match found["state"].as_str().unwrap_or("") {
@@ -2640,14 +2679,13 @@ mod mac {
             let device = v["device"].as_str().unwrap_or("").to_owned();
             let mut items = v[ev].as_array().cloned().unwrap_or_default();
             if ev == "projects" {
-                let copies = import::library_copies(&self.cfg.library);
-                let edits = sc_core::edited::Copies::of(&self.cfg.library);
+                let copies = sc_core::edited::Copies::of(&self.cfg.library);
                 for i in &mut items {
                     let id = i["id"].as_str().unwrap_or("");
                     let on_mac = import::on_mac(&copies, id, i["rev"].as_str());
                     let other = serde_json::from_value(i["edited"].clone())
                         .ok()
-                        .and_then(|e| edits.compare(id, e));
+                        .and_then(|e| copies.compare(id, e));
                     i["on_mac"] = json!(on_mac);
                     i["other"] = json!(other);
                 }
@@ -2756,6 +2794,9 @@ mod mac {
             let mut st = lock(&self.state);
             if st.epoch != epoch {
                 return;
+            }
+            if st.ask_again.take_if(|t| *t <= Instant::now()).is_some() {
+                Self::ask_pending(&mut st);
             }
             let expired = st
                 .transfer
@@ -3341,6 +3382,57 @@ mod mac {
             }
             t.link.tick(0);
             assert_eq!(names(&sent(&t.rx)), ["pull"]);
+        }
+
+        #[test]
+        fn a_reconnect_after_the_phone_ended_its_take_still_collects_it() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            state(
+                &t,
+                json!({ "connected": true, "ready": true, "state": "finished",
+                "session": SESSION, "ended": "interrupted" }),
+            );
+            state(&t, json!({ "connected": false }));
+            state(&t, json!({ "connected": true, "state": "idle" }));
+            sent(&t.rx);
+            for op in ["cap_arm", "cap_start"] {
+                t.link.on_event(
+                    0,
+                    json!({ "ev": "cap_failed", "device": DEV, "op": op, "session": SESSION,
+                        "code": "not_ready", "message": "open the camera" }),
+                );
+            }
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            assert_eq!(names(&sent(&t.rx)), ["cap_stop"]);
+        }
+
+        #[test]
+        fn a_device_that_could_not_list_its_captures_is_asked_again() {
+            let t = link();
+            let pending = PendingCapture {
+                spec: spec(false),
+                project_dir: t.lib.0.join("Library/rec.sc"),
+                stop_ns: Some(9_000),
+            };
+            t.link.capture_pending(vec![pending]);
+            assert_eq!(names(&sent(&t.rx)), ["cap_list"]);
+            let answer = |error: Value| {
+                t.link.on_event(
+                    0,
+                    json!({ "ev": "cap_list", "device": DEV, "captures": [], "error": error }),
+                );
+            };
+            answer(json!({ "code": "offline", "message": "no answer" }));
+            t.link.tick(0);
+            assert!(sent(&t.rx).is_empty(), "not at once");
+            lock(&t.link.state).ask_again = Some(Instant::now());
+            t.link.tick(0);
+            assert_eq!(names(&sent(&t.rx)), ["cap_list"]);
+            answer(Value::Null);
+            let left = t.link.captures()["captures"].clone();
+            assert_eq!(left[0]["stage"], "failed", "it has none: {left}");
         }
 
         #[test]

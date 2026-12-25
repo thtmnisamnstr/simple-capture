@@ -25,58 +25,6 @@ pub struct HostTime(pub i64);
 #[serde(transparent)]
 pub struct RecTime(pub i64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PauseSpan {
-    pub start: HostTime,
-    pub end: Option<HostTime>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecClock {
-    pub start: HostTime,
-    pub pauses: Vec<PauseSpan>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToRec {
-    BeforeStart,
-    Paused,
-    At(RecTime),
-}
-
-impl RecClock {
-    /// `host − start − (pause time before host)`. A pause covers `[start, end)`; an open pause
-    /// (`end: None`) covers everything from its start on.
-    pub fn to_rec(&self, h: HostTime) -> ToRec {
-        if h < self.start {
-            return ToRec::BeforeStart;
-        }
-        let paused = self
-            .pauses
-            .iter()
-            .any(|p| p.start <= h && p.end.is_none_or(|e| h < e));
-        if paused {
-            return ToRec::Paused;
-        }
-        ToRec::At(RecTime(
-            h.0.saturating_sub(self.start.0)
-                .saturating_sub(self.pause_total_before(h)),
-        ))
-    }
-
-    /// Total paused nanoseconds in `[start, h)`. Pause parts before `start` are not counted.
-    pub fn pause_total_before(&self, h: HostTime) -> i64 {
-        self.pauses
-            .iter()
-            .map(|p| {
-                let from = p.start.max(self.start);
-                let to = p.end.map_or(h, |e| e.min(h));
-                to.0.saturating_sub(from.0).max(0)
-            })
-            .fold(0i64, i64::saturating_add)
-    }
-}
-
 /// Host clock now in nanoseconds, on the same timeline as the capture backends
 /// (`mach_absolute_time` on macOS, `CLOCK_MONOTONIC` on Linux, QPC on Windows).
 pub(crate) fn host_now_ns() -> i64 {

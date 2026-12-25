@@ -7,7 +7,7 @@ use std::time::Duration;
 use sc_core::keys::{Held, Shortcut};
 use sc_platform::{Error, Result};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW,
+    GetAsyncKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ToUnicode,
 };
 
 const EVERY: Duration = Duration::from_millis(10);
@@ -44,8 +44,9 @@ pub(super) fn watch(on: Box<dyn Fn(Shortcut) + Send>) -> Result<Box<dyn Any + Se
                     let now = down(*vk);
                     if now
                         && !std::mem::replace(was, now)
-                        && let Some(s) =
-                            held(down).and_then(|h| Shortcut::new(h, code, typed(*vk), false))
+                        && let Some(h) = held(down)
+                        && !(h.control && h.alt && !h.meta && types(*vk, h.shift))
+                        && let Some(s) = Shortcut::new(h, code, typed(*vk), false)
                     {
                         on(s);
                     }
@@ -75,6 +76,19 @@ fn held(down: impl Fn(u16) -> bool) -> Option<Held> {
         meta: WIN.into_iter().any(&down),
     };
     (!(h.control && down(RIGHT_ALT))).then_some(h)
+}
+
+/// Whether Ctrl+Alt and this key type a character, as AltGr does: `@` on a German keyboard.
+fn types(vk: u16, shift: bool) -> bool {
+    const KEEP_STATE: u32 = 4;
+    let mut state = [0u8; 256];
+    state[usize::from(CONTROL)] = 0x80;
+    state[usize::from(ALT)] = 0x80;
+    state[usize::from(SHIFT)] = if shift { 0x80 } else { 0 };
+    let mut out = [0u16; 8];
+    // SAFETY: a lookup in the keyboard layout; the flag leaves pending dead keys as they are.
+    let n = unsafe { ToUnicode(u32::from(vk), 0, Some(&state), &mut out, KEEP_STATE) };
+    n < 0 || (n > 0 && out[0] >= 0x20)
 }
 
 fn typed(vk: u16) -> Option<char> {
@@ -134,5 +148,6 @@ mod tests {
         assert!(with(&[WIN[1]]).is_some_and(|h| h.meta));
         assert!(keys().iter().any(|k| *k == (0x7B, "F12".to_string())));
         assert_eq!(typed(u16::from(b'1')), Some('1'));
+        assert!(!types(0x74, false), "F5 types nothing");
     }
 }

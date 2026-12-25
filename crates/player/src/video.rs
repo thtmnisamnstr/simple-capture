@@ -489,7 +489,7 @@ struct Looks {
     dir: PathBuf,
     spans: Vec<(i64, i64)>,
     /// By number: the picture, then its halves, down to a few pixels.
-    read: std::collections::HashMap<u32, Vec<Arc<RgbaImage>>>,
+    read: std::collections::HashMap<u32, (u64, Vec<Arc<RgbaImage>>)>,
 }
 
 impl Looks {
@@ -504,15 +504,15 @@ impl Looks {
     /// The picture to draw `width` canvas pixels wide without shrinking it past half, and its key.
     fn image(&mut self, look: &Look, width: f64) -> Option<(u64, Arc<RgbaImage>)> {
         let dir = &self.dir;
-        let sizes = self.read.entry(look.n).or_insert_with(|| {
+        let (key, sizes) = self.read.entry(look.n).or_insert_with(|| {
             let read = std::fs::read(dir.join(format!("{}.png", look.n)))
                 .map_err(|e| e.to_string())
                 .and_then(|b| sc_text::decode_image(&b).map_err(|e| e.to_string()));
             match read {
-                Ok(i) => halves_of(i),
+                Ok(i) => (look_key(&i), halves_of(i)),
                 Err(e) => {
                     tracing::warn!("sc_player: pointer {}: {e}", look.n);
-                    Vec::new()
+                    (0, Vec::new())
                 }
             }
         });
@@ -520,8 +520,7 @@ impl Looks {
             .iter()
             .rposition(|i| f64::from(i.size.w) >= width)
             .unwrap_or(0);
-        let key = LOOK_KEY + u64::from(look.n) * 16 + i as u64;
-        Some((key, sizes.get(i)?.clone()))
+        Some((key.wrapping_add(i as u64), sizes.get(i)?.clone()))
     }
 }
 
@@ -548,7 +547,13 @@ fn halves_of(image: RgbaImage) -> Vec<Arc<RgbaImage>> {
     out
 }
 
-const LOOK_KEY: u64 = 0x5c_9014_7e40_0000;
+/// By what it looks like: a compositor outlives the project, and every project numbers its own.
+fn look_key(i: &RgbaImage) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("pointer", i.size.w, i.size.h, i.stride).hash(&mut h);
+    i.data.hash(&mut h);
+    h.finish()
+}
 
 const MARK_FADE_NS: i64 = 150_000_000;
 

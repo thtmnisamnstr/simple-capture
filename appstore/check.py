@@ -25,6 +25,9 @@ FORBIDDEN = re.compile(
     re.IGNORECASE,
 )
 PLATFORMS = re.compile(r"\b(Windows|Linux|Android|iOS)\b")
+# "Windows" by itself also means the ones on the screen.
+WHATS_NEW_PLATFORMS = re.compile(
+    r"\b(?:Linux|Android|iOS)\b|\b(?:on|for|and|or) Windows\b|\bWindows (?:and|or|PC)\b")
 MARKDOWN = re.compile(r"(^#|\*\*|__|^\s*[-*] |\[[^\]]+\]\()", re.MULTILINE)
 NETWORK_CLAIM = re.compile(r"\bno network(?:ing)?\b", re.IGNORECASE)
 INTERNET_PROMISE = "never connects to the internet"
@@ -142,6 +145,7 @@ def whats_new_problems(t: str) -> list[str]:
     if len(t) > WHATS_NEW_LIMIT:
         problems.append(f"{len(t)} characters as plain text, limit {WHATS_NEW_LIMIT}")
     bad = sorted({m.group(0) for rule in (FORBIDDEN, NETWORK_CLAIM) for m in rule.finditer(t)})
+    bad += sorted({m.group(0) for m in WHATS_NEW_PLATFORMS.finditer(t)})
     if bad:
         problems.append(f"contains {', '.join(map(repr, bad))}, which the store listing must not")
     return problems

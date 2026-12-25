@@ -32,7 +32,7 @@ pub struct ProjectSummary {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-fn folder_bytes(dir: &Path) -> u64 {
+pub fn folder_bytes(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

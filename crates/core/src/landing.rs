@@ -543,9 +543,13 @@ fn swap(
         staged.join(crate::takes::TAKES_DIR),
     );
     let carried = std::fs::rename(&theirs, &ours).is_ok();
+    crate::versions::carry(&original.dir, staged);
     let retired = retire(&original.dir);
-    if carried && original.dir.exists() {
-        let _ = std::fs::rename(&ours, &theirs);
+    if original.dir.exists() {
+        if carried {
+            let _ = std::fs::rename(&ours, &theirs);
+        }
+        let _ = std::fs::remove_dir_all(staged.join(crate::versions::DIR));
     }
     retired?;
     if original.dir.exists() {

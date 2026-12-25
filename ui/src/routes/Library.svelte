@@ -44,6 +44,7 @@
 
   let lib = $state<LibraryData | null>(null);
   let error: string | null = $state(null);
+  let loadError: string | null = $state(null);
   let query = $state('');
   let selected = $state<string[]>([]);
   let anchor: string | null = null;
@@ -115,9 +116,9 @@
       lib = await appApi.library();
       const dirs = new Set(lib.items.map((i) => i.dir));
       selected = selected.filter((d) => dirs.has(d));
-      error = null;
+      loadError = null;
     } catch (e) {
-      error = errorText(e);
+      loadError = errorText(e);
     }
   }
 
@@ -280,7 +281,8 @@
       if (list.length) confirming = list;
     }
     if (!current) return;
-    if (e.key === 'Enter' && editable(current)) run(() => editor.open(current!.dir));
+    const onControl = !!(e.target as HTMLElement | null)?.closest('button, select, [role="dialog"]');
+    if (e.key === 'Enter' && !onControl && editable(current)) run(() => editor.open(current!.dir));
     if (e.key === 'F2') startRename(current);
   }
 </script>
@@ -302,7 +304,7 @@
     <button onclick={() => lib && api.reveal(lib.root)} title={revealLabel()}><Icon name="folder" size={14} />Open Folder</button>
   </header>
 
-  {#if error}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>{/if}
+  {#if error ?? loadError}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error ?? loadError}</span></p>{/if}
 
   {#if lib && !lib.items.length}
     <div class="empty">

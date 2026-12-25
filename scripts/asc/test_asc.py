@@ -604,7 +604,8 @@ class ListingRules(Tmp):
                                   "disk space is low. Windows from another Space record."), [])
         for text, word in (("Now free for everyone.", "'free'"), ("Free of charge.", "'Free'"),
                            ("Fixes from the beta.", "'beta'"), ("Prices drop.", "'Prices'"),
-                           ("Only $5.", "'$5'"), ("It needs no network access.", "'no network'")):
+                           ("Only $5.", "'$5'"), ("Speaker notes (macOS and Windows).", "'and Windows'"),
+                           ("Packages for Linux.", "'Linux'"), ("It needs no network access.", "'no network'")):
             self.assertEqual(len(problems(text)), 1, text)
             self.assertIn(word, problems(text)[0])
         self.assertIn("4001 characters", problems("x" * 4001)[0])

@@ -747,13 +747,17 @@ actor ServerSession {
             guard try await normalMode(m.id), let push = try await pushFeature(m.id, message.t) else { return }
             do {
                 try StagingInbox.validate(kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files)
-                if let free = push.receiver.freeBytes(), Double(m.totalBytes) * 1.1 > Double(free) {
-                    return try await fail(m.id, .tooLarge, "not enough free space on this device")
+                let replaces = m.kind == .project && push.receiver.replacesOriginals ? m.replaces : nil
+                let local = await localFiles(replaces)
+                if let free = push.receiver.freeBytes() {
+                    let missing = await push.inbox.missingBytes(kind: m.kind, name: m.name, files: m.files, local: local)
+                    if Double(missing) * 1.1 > Double(free) {
+                        return try await fail(m.id, .tooLarge, "not enough free space on this device")
+                    }
                 }
                 guard try await claim("push:" + StagingInbox.token(kind: m.kind, name: m.name, files: m.files), m.id) else { return }
-                let replaces = m.kind == .project && push.receiver.replacesOriginals ? m.replaces : nil
                 let (token, have) = try await push.inbox.begin(
-                    kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files, replaces: replaces, local: await localFiles(replaces))
+                    kind: m.kind, name: m.name, totalBytes: m.totalBytes, files: m.files, replaces: replaces, local: local)
                 var staged: [String: Int64] = [:]
                 for h in have { staged[h.path] = h.bytes }
                 beginMoving(

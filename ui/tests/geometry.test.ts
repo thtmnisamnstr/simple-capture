@@ -1,16 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  fitBox,
   appBoundsPt,
   aspectLockedResize,
   aspectRatio,
   containFit,
-  coverSrcRect,
   evenRound,
-  flipY,
   HANDLES,
-  presetSize,
   ptToPx,
   ratio,
   ratioF,
@@ -44,27 +40,6 @@ test('Original with several segments caps the long side at 8192', () => {
   assert.ok(Math.max(s.w, s.h) <= 8192);
   assert.equal(s.w % 2, 0);
   assert.equal(s.h % 2, 0);
-});
-
-test('preset table (ARCHITECTURE §10)', () => {
-  const table: Record<number, string[]> = {
-    2160: ['3840×2160', '2880×2160', '2160×2160', '2160×3840', '2160×2700'],
-    1440: ['2560×1440', '1920×1440', '1440×1440', '1440×2560', '1440×1800'],
-    1080: ['1920×1080', '1440×1080', '1080×1080', '1080×1920', '1080×1350'],
-    720: ['1280×720', '960×720', '720×720', '720×1280', '720×900'],
-    480: ['854×480', '640×480', '480×480', '480×854', '480×600'],
-    360: ['640×360', '480×360', '360×360', '360×640', '360×450'],
-    240: ['427×240', '320×240', '240×240', '240×427', '240×300'],
-  };
-  const aspects: GeoAspect[] = ['16:9', '4:3', '1:1', '9:16', '4:5'];
-  for (const [cls, row] of Object.entries(table)) {
-    const gif = Number(cls) <= 360;
-    aspects.forEach((a, i) => {
-      const s = presetSize(Number(cls) as SizeClass, aspectRatio(a)!, gif);
-      assert.equal(`${s.w}×${s.h}`, row[i], `${cls} ${a}`);
-    });
-  }
-  assert.deepEqual(presetSize(240, ratio(16, 9), false), { w: 426, h: 240 });
 });
 
 test('even rounding', () => {
@@ -110,19 +85,12 @@ test('small content rule', () => {
   assert.equal(smallContent({ w: 1920, h: 1080 }, { w: 100, h: 4000 }), true);
 });
 
-test('points, pixels and flips', () => {
+test('points and pixels', () => {
   assert.deepEqual(ptToPx({ x: 10.25, y: 0, w: 100.5, h: 50 }, 2), { x: 21, y: 0, w: 201, h: 100 });
-  assert.deepEqual(flipY({ x: 0, y: 10, w: 5, h: 20 }, 100), { x: 0, y: 70, w: 5, h: 20 });
   const s = snapRegionEvenPx({ x: 10.3, y: 4.1, w: 100.7, h: 33.3 }, 2);
   assert.equal((s.w * 2) % 2, 0);
   assert.equal((s.h * 2) % 2, 0);
   assert.ok(Number.isInteger(s.x * 2) && Number.isInteger(s.y * 2));
-});
-
-test('cover source rect stays inside the image and keeps the dst ratio', () => {
-  const r = coverSrcRect({ w: 4000, h: 3000 }, { w: 1920, h: 1080 }, { x: 0.9, y: 0.5 });
-  assert.ok(r.x >= 0 && r.x + r.w <= 4000 + 1e-9 && r.y >= 0 && r.y + r.h <= 3000 + 1e-9);
-  assert.ok(Math.abs(r.w / r.h - 1920 / 1080) < 1e-9);
 });
 
 test('aspect-locked region resize keeps the ratio and stays in bounds', () => {
@@ -177,11 +145,4 @@ test('snapped region size matches the capture (edges rounded, floored to even)',
   assert.deepEqual(snappedRegionSizePx({ x: 100, y: 50, w: 800, h: 600 }, 2), { w: 1600, h: 1200 });
   assert.deepEqual(snappedRegionSizePx({ x: 10.25, y: 20, w: 300.5, h: 201 }, 2), { w: 600, h: 402 });
   assert.deepEqual(snappedRegionSizePx({ x: 0, y: 0, w: 0.2, h: 0.2 }, 2), { w: 2, h: 2 });
-});
-
-test('fitBox keeps the frame shape inside the preview square', () => {
-  assert.deepEqual(fitBox({ w: 2160, h: 3840 }, 112), { w: 63, h: 112 }, '9:16 is tall, not squashed');
-  assert.deepEqual(fitBox({ w: 3840, h: 2160 }, 112), { w: 112, h: 63 });
-  assert.deepEqual(fitBox({ w: 2160, h: 2160 }, 112), { w: 112, h: 112 });
-  assert.deepEqual(fitBox({ w: 0, h: 0 }, 112), { w: 112, h: 112 });
 });

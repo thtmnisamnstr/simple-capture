@@ -5018,3 +5018,27 @@ they are not a substitute for an M1 run.
   and older versions show the wrong camera); stopping and joining two recordings.
 - **Consequences:** a sharper camera is scaled to the first one's size. Adding a microphone or camera to a
   recording that started without one isn't possible. Phones that record their own files aren't in the list.
+
+## ADR-118: What the review of 0.2.0 changed
+
+- **Status:** Accepted (2026-12-24).
+- **Context:** the owner asked for a review of the whole pull request: bugs, dependencies, unused code and
+  speed. Most fixes only make the code do what its ADR says. These few are rules of their own.
+- **Decision:**
+  - Which copy is newer (ADR-114): with three devices, a copy taken after the other side was changed, but not
+    from that change, now counts as "both changed". It used to count as newer, and taking it lost the change.
+  - Earlier versions (ADR-115): a project that is replaced by one sent back hands over its versions, and
+    what it was becomes one more.
+  - Even loudness and less noise (ADR-107): a document that needs a track measured plays at once without
+    them and takes them when the measuring is done. Before, muting the microphone could stop playback for
+    seconds.
+  - A copy over the link that goes on after a stop needs room only for the bytes that are missing.
+  - A device that stops reading ends the connection after 30 seconds, like one that stops answering.
+  - Canceling a phone's recording while the phone is away keeps trying for ten minutes, after which the phone
+    ends its recording by itself.
+  - Handoff opens the copy with the same last change, then one made from it, before it looks at names.
+  - A new search for text to hide ends the one before.
+- **Alternatives:** asking which copy to keep more often (a question for every copy); measuring every track of
+  every project in advance (minutes of work most people never need).
+- **Consequences:** nothing on the wire or in the project format changed. TypeScript stays at 6: svelte-check
+  works with 7 only through one more package and calls it experimental. Skia, Rust and `ashpd` (ADR-102) stay.
