@@ -21,6 +21,8 @@ pub struct ExportRequest {
     pub out_path: Option<PathBuf>,
     /// Overrides the size the settings ask for (the quick export's capped reference size).
     pub canvas: Option<SizePx>,
+    /// The part of the timeline to export, start and end; all of it otherwise.
+    pub range: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +32,7 @@ pub struct Plan {
     pub settings: ExportSettings,
     pub canvas: SizePx,
     pub fps: u32,
+    pub start_ns: i64,
     pub duration_ns: i64,
     pub frames: u64,
     pub out_path: PathBuf,
@@ -241,14 +244,16 @@ fn fit_to_bitrate(
 
 pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Result<Plan> {
     let st = req.settings.clone().normalized();
-    let duration_ns = Some(sc_player::timeline_doc(project).duration())
-        .filter(|d| *d > 0)
-        .ok_or_else(|| {
-            Error::Other(format!(
-                "sc_export: {} has nothing to export",
-                req.project_dir.display()
-            ))
-        })?;
+    let whole = sc_player::timeline_doc(project).duration();
+    let (start_ns, end_ns) = req
+        .range
+        .map_or((0, whole), |(a, b)| (a.clamp(0, whole), b.clamp(0, whole)));
+    let duration_ns = Some(end_ns - start_ns).filter(|d| *d > 0).ok_or_else(|| {
+        Error::Other(format!(
+            "sc_export: {} has nothing to export",
+            req.project_dir.display()
+        ))
+    })?;
     let fps = st.effective_fps(f64::from(project.recording.screen.fps_requested.max(1)));
     let frames = cfr_frame_times(duration_ns, fps).count() as u64;
     if frames == 0 {
@@ -302,6 +307,7 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
         settings: st,
         canvas,
         fps,
+        start_ns,
         duration_ns,
         frames,
         out_path,

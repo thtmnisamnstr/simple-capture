@@ -36,6 +36,7 @@
     ["zoom_out", "Zoom Out", "CmdOrCtrl+Minus"],
     ["snapping", "Snapping", "N"],
     "-",
+    ["save_frame", "Save Frame as Picture", "F"],
     ["export", "Export…", "CmdOrCtrl+E"]
   ]
 }

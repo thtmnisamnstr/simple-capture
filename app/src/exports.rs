@@ -6,16 +6,18 @@ use std::sync::Arc;
 
 use sc_export::ExportJob;
 use sc_export::plan::ExportRequest;
-use sc_export::settings::ExportSettings;
+use sc_export::poster::save_frame;
+use sc_export::settings::{ExportSettings, Format};
 pub use sc_export::store::load;
 #[cfg(target_os = "macos")]
 pub use sc_export::store::save;
 use sc_export::store::{
-    availability, delete_preset, estimate, named_encoder_ok, options, remember, save_preset,
+    availability, delete_preset, estimate, format_key, named_encoder_ok, options, remember,
+    save_preset,
 };
 use serde_json::{Value, json};
 
-use crate::commands::arg;
+use crate::commands::{arg, opt_arg as opt};
 use crate::core::{Core, Reply};
 
 impl Core {
@@ -60,6 +62,7 @@ impl Core {
                     &project,
                     &dir,
                     &settings,
+                    opt(args, "range")?,
                     None,
                     self.platform.local_now(),
                     None,
@@ -78,6 +81,7 @@ impl Core {
                 let stage = crate::sandbox::export_stage(&self.data_dir, &settings, &dir)?;
                 #[cfg(not(target_os = "macos"))]
                 let stage = None;
+                let range = opt(args, "range")?;
                 let platform = self.platform.clone();
                 let d = dir.clone();
                 self.run_export(&dir.to_string_lossy(), move |obs| {
@@ -88,11 +92,31 @@ impl Core {
                             settings,
                             out_path: None,
                             canvas: None,
+                            range,
                         },
                         stage,
                         obs,
                     )
                 })
+            }
+            "export_frame" => {
+                let at: i64 = arg(args, "tl_ns")?;
+                let dir = self
+                    .editor_dir()
+                    .ok_or("no project is open in the editor")?;
+                self.editor_save_now();
+                let store = load(&self.data_dir);
+                let last = store.last_format.unwrap_or(Format::Mp4);
+                let settings = store
+                    .per_format
+                    .get(&format_key(last))
+                    .cloned()
+                    .unwrap_or_default();
+                #[cfg(target_os = "macos")]
+                crate::sandbox::export_stage(&self.data_dir, &settings, &dir)?;
+                let out = settings.out_dir.as_deref();
+                let file = save_frame(&dir, self.platform.decoder(), at, out)?;
+                Ok(json!(file))
             }
             "export_preset_save" => {
                 let name: String = arg(args, "name")?;

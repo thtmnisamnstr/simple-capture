@@ -118,6 +118,7 @@ pub const TIMELINE: &[Row] = &[
     Some(("zoom_out", "Zoom Out", "CmdOrCtrl+Minus")),
     Some(("snapping", "Snapping", "N")),
     None,
+    Some(("save_frame", "Save Frame as Picture", "F")),
     Some(("export", "Export…", "CmdOrCtrl+E")),
 ];
 
@@ -258,6 +259,7 @@ mod tests {
                 "Zoom In",
                 "Zoom Out",
                 "Snapping",
+                "Save Frame as Picture",
                 "Export…",
             ]
         );

@@ -27,6 +27,7 @@ export const EDITOR_COMMANDS = [
   'zoom_in',
   'zoom_out',
   'snapping',
+  'save_frame',
   'export',
 ] as const;
 
@@ -47,6 +48,7 @@ const PLAIN: Record<string, EditorCommand> = {
   end: 'end',
   s: 'split',
   h: 'hold',
+  f: 'save_frame',
   delete: 'delete',
   backspace: 'delete',
   i: 'mark_in',

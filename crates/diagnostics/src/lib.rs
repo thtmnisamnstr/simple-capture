@@ -376,6 +376,7 @@ fn export(
             settings,
             out_path: Some(out),
             canvas: None,
+            range: None,
         },
         Arc::new(Quiet),
     )

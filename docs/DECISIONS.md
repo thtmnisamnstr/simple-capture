@@ -4891,3 +4891,17 @@ they are not a substitute for an M1 run.
   them); a separate list of timeline markers (two kinds of the same thing).
 - **Consequences:** a marker needs a place in the recording, so none can sit in a gap where only the
   camera shows.
+
+## ADR-112: Export a part, and save a frame as a picture
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Export a part of a project, and save a frame".
+- **Context:** a clip for a post, or a cover picture, meant cutting the project down and undoing it.
+- **Decision:**
+  - `ExportRequest.range` exports from one timeline time to another. Every frame and sample is the one
+    the whole export has at that time, so text, zooms and loudness don't start again at the edge.
+  - The part is the range already selected with I and O. The export sheet offers it next to Whole Video,
+    which stays the default, and it isn't remembered with the other settings.
+  - F, or the picture button beside Export, saves the frame at the playhead as a PNG at the project's full
+    size, in the folder of the last export settings.
+- **Alternatives:** cutting a copy of the project down to the range (fades and loudness would differ);
+  exporting the range by default when one is selected (the same selection is used for deleting).

@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use sc_export::poster::{poster, poster_path};
+use sc_export::poster::{poster, poster_path, save_frame};
 use sc_platform::synthetic::SctrkDecoder;
 
 fn png_size(b: &[u8]) -> (u32, u32) {
@@ -40,4 +40,26 @@ fn a_folder_without_a_project_has_no_poster() {
     std::fs::create_dir_all(&dir).expect("dir");
     assert!(poster(&dir, Arc::new(SctrkDecoder)).is_err());
     assert!(!poster_path(&dir).exists());
+}
+
+#[test]
+fn a_saved_frame_is_full_size_and_shows_that_moment() {
+    let tmp = TempDir::new("save-frame");
+    let mut proj = new_project(tmp.path(), "Frame", 3_000);
+    proj.segment(Seg::new(0, 3_000, 1280, 720));
+    let dir = proj.save();
+    let save = |ms: i64, out| {
+        save_frame(&dir, Arc::new(SctrkDecoder), ms * MS, out).expect("save the frame")
+    };
+    let a = save(0, None);
+    assert_eq!(a, tmp.path().join("Frame at 0.00.0.png"));
+    let again = save(0, None);
+    assert_eq!(again, tmp.path().join("Frame at 0.00.0 2.png"));
+    let elsewhere = tmp.path().join("Pictures");
+    let late = save(99_000, Some(&elsewhere));
+    assert_eq!(late, elsewhere.join("Frame at 0.02.9.png"));
+    let read = |f| std::fs::read(f).expect("read");
+    assert_eq!(png_size(&read(&a)), (1280, 720));
+    assert!(read(&a) == read(&again));
+    assert!(read(&a) != read(&late));
 }

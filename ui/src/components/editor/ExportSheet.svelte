@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { editor } from '../../lib/editor.ts';
+  import { editor, formatTime } from '../../lib/editor.ts';
   import { formatBytes } from '../../lib/format.ts';
   import {
     AUDIO_LABELS,
@@ -25,11 +25,14 @@
     onstarted,
     frame = 'original',
     onframe,
+    range = null,
   }: {
     onclose: () => void;
     onstarted: (job: string) => void;
     frame?: FrameShape;
     onframe?: (shape: FrameShape) => Promise<void>;
+    /** The part of the timeline selected with I and O. */
+    range?: [number, number] | null;
   } = $props();
 
   let opts = $state<ExportOptions | null>(null);
@@ -37,6 +40,8 @@
   let est = $state<ExportEstimate | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let onlyPart = $state(false);
+  const part = $derived(onlyPart && range ? range : null);
   let presetName = $state('');
   let customW = $state(0);
   let customH = $state(0);
@@ -100,10 +105,11 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     const snap = JSON.stringify(st);
+    const wanted = part;
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
-        est = (await editor.exportEstimate(JSON.parse(snap))) as ExportEstimate;
+        est = (await editor.exportEstimate(JSON.parse(snap), wanted)) as ExportEstimate;
         error = null;
         if (st.size.kind !== 'width' && st.size.kind !== 'height') {
           customW = est.canvas.w;
@@ -163,7 +169,7 @@
   async function start() {
     busy = true;
     try {
-      const job = await editor.exportStart($state.snapshot(st));
+      const job = await editor.exportStart($state.snapshot(st), part);
       onstarted(job);
       onclose();
     } catch (e) {
@@ -406,6 +412,16 @@
 
     <div class="group">
       <div class="grow">
+        <span class="glabel">Export</span>
+        <span class="gcontrol">
+          <span class="segmented" role="radiogroup" aria-label="How much to export">
+            <button role="radio" aria-checked={!part} onclick={() => (onlyPart = false)}>Whole Video</button>
+            <button role="radio" aria-checked={!!part} disabled={!range} title={range ? undefined : 'Mark a part on the timeline with I and O first'} onclick={() => (onlyPart = true)}
+              >{range ? `${formatTime(range[0])} to ${formatTime(range[1])}` : 'Selected Part'}</button>
+          </span>
+        </span>
+      </div>
+      <div class="grow">
         <span class="glabel">Save to</span>
         <span class="gcontrol path">
           <span class="ell muted">{st.out_dir ?? opts?.default_dir ?? 'Next to the recording'}</span>
@@ -423,7 +439,7 @@
 
     <div class="estimate" aria-live="polite">
       {#if est}
-        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
+        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {formatTime(est.duration_ns)} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
         <span class="caption ell">{est.file}</span>
         {#if est.less_compatible}<span class="warn small">{est.less_compatible}</span>{/if}
         {#if est.too_large_for_fast}<span class="warn small">The hardware H.264 encoder stops at 4096 pixels; choose a smaller size, HEVC, or Best Quality.</span>{/if}

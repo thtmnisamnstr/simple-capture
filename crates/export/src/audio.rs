@@ -37,19 +37,18 @@ pub fn mix_to_wav(
         project,
         dir,
         decoder,
-        fps,
-        frames,
+        (0, mix_samples(fps, frames)),
         wav,
         &AtomicBool::new(false),
     )
 }
 
+/// `samples` of the mix from timeline time `start_ns`.
 pub(crate) fn mix_to_wav_cancelable(
     project: &ProjectV1,
     dir: &Path,
     decoder: Arc<dyn Decoder>,
-    fps: u32,
-    frames: u64,
+    (start_ns, samples): (i64, u64),
     wav: &Path,
     cancel: &AtomicBool,
 ) -> Result<bool> {
@@ -63,11 +62,12 @@ pub(crate) fn mix_to_wav_cancelable(
         sc_player::timeline_doc(project),
         MIX_RATE,
     );
+    tl.seek(start_ns);
     let mut w = WavWriter::create(wav, MIX_RATE, MIX_CHANNELS, WavFormat::F32)
         .map_err(|e| Error::Other(format!("sc_export: mix wav: {e}")))?;
     let ch = usize::from(MIX_CHANNELS);
     let mut mix = vec![0f32; BLOCK_FRAMES * ch];
-    let mut left = mix_samples(fps, frames);
+    let mut left = samples;
     while left > 0 {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Other("sc_export: audio mix canceled".into()));

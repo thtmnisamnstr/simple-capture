@@ -1,9 +1,11 @@
-//! The Library's poster: a small picture of the composed video.
+//! Pictures of the composed video: the Library's poster and a frame saved from the editor.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sc_core::folder::sanitize_title;
 use sc_core::project::ProjectV1;
+use sc_geometry::SizePx;
 use sc_platform::Decoder;
 
 /// The cached poster's path in a project folder.
@@ -22,25 +24,65 @@ pub fn poster(dir: &Path, decoder: Arc<dyn Decoder>) -> Result<PathBuf, String> 
     let (_, ratio) = crate::plan::reference(&project);
     let w = 480u32;
     let h = ((f64::from(w) / ratio.as_f64()).round() as u32).max(2) & !1;
-    let mut r = crate::recipe::FrameRenderer::new(
+    let len = sc_player::timeline_doc(&project).duration();
+    let at = (len / 3).clamp(0, 1_000_000_000);
+    let png = frame_png(&project, dir, decoder, at, SizePx { w, h })?;
+    std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
+    sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Saves the edited video's picture at timeline time `at_ns` as a full-size PNG in `out_dir`, or
+/// next to the project, and returns its path.
+pub fn save_frame(
+    dir: &Path,
+    decoder: Arc<dyn Decoder>,
+    at_ns: i64,
+    out_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
+    let len = sc_player::timeline_doc(&project).duration();
+    let at = at_ns.clamp(0, (len - 1).max(0));
+    let png = frame_png(
         &project,
         dir,
         decoder,
-        sc_geometry::SizePx { w, h },
+        at,
+        crate::plan::reference(&project).0,
+    )?;
+    let out = out_dir
+        .or(dir.parent())
+        .ok_or("the project has no folder")?;
+    let title = sc_core::folder::titled_stem(dir, &project.title);
+    let (s, tenths) = (at / 1_000_000_000, at / 100_000_000 % 10);
+    let stem = sanitize_title(&format!("{title} at {}.{:02}.{tenths}", s / 60, s % 60));
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let file = crate::plan::free_path(out, &stem, "png").map_err(|e| e.to_string())?;
+    sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+fn frame_png(
+    project: &ProjectV1,
+    dir: &Path,
+    decoder: Arc<dyn Decoder>,
+    at_ns: i64,
+    size: SizePx,
+) -> Result<Vec<u8>, String> {
+    let mut r = crate::recipe::FrameRenderer::new(
+        project,
+        dir,
+        decoder,
+        size,
         sc_render::Backend::Auto,
         sc_render::OutputFormat::Rgba8,
     )
     .map_err(|e| e.to_string())?;
-    let len = sc_player::timeline_doc(&project).duration();
-    let at = (len / 3).clamp(0, 1_000_000_000);
-    let frame = r.render(at).map_err(|e| e.to_string())?.0;
-    let png = sc_text::encode_png(&sc_core::image::RgbaImage {
+    let frame = r.render(at_ns).map_err(|e| e.to_string())?.0;
+    sc_text::encode_png(&sc_core::image::RgbaImage {
         size: frame.size,
         stride: frame.size.w as usize * 4,
         data: frame.data,
     })
-    .map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
-    sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
-    Ok(file)
+    .map_err(|e| e.to_string())
 }

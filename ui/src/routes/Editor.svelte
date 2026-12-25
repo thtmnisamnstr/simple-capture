@@ -509,6 +509,19 @@
     if (marker) void edit({ op: 'upsert_marker', marker: { ...marker, label } });
   }
 
+  const exportRange = $derived.by<[number, number] | null>(() => {
+    if (!range) return null;
+    const [a, b] = [Math.round(Math.min(...range)), Math.round(Math.max(...range))];
+    return b > a ? [a, b] : null;
+  });
+
+  async function saveFrame() {
+    if (!doc) return;
+    if (playing) void editor.pause();
+    const file = await run(editor.exportFrame(Math.round(playhead)));
+    if (file) toast = file;
+  }
+
   const selection = () =>
     range && Math.abs(range[1] - range[0]) > 0
       ? { a_tl_ns: Math.min(...range), b_tl_ns: Math.max(...range) }
@@ -815,6 +828,7 @@
     zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
     zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
     snapping: () => toggleSnapping(),
+    save_frame: () => void saveFrame(),
     export: () => (exportSheet = true),
   };
 
@@ -1177,6 +1191,7 @@
   <ExportSheet
     frame={doc?.output.canvas.aspect ?? 'original'}
     onframe={(shape) => edit({ op: 'set_canvas', canvas: { ...doc!.output.canvas, aspect: shape } })}
+    range={exportRange}
     onclose={() => (exportSheet = false)}
     onstarted={(job) => {
       exportProgress = null;
@@ -1219,6 +1234,7 @@
     <div class="right">
       <button class="plain icon tool" disabled={!canUndo} onclick={undo} title={`Undo (${kbd('⌘Z')})`} aria-label="Undo"><Icon name="undo" size={15} /></button>
       <button class="plain icon tool" disabled={!canRedo} onclick={redo} title={`Redo (${kbd('⇧⌘Z')})`} aria-label="Redo"><Icon name="redo" size={15} /></button>
+      <button class="plain icon tool" disabled={!doc} onclick={() => void saveFrame()} title="Save this frame as a picture (F)" aria-label="Save this frame as a picture"><Icon name="picture" size={15} /></button>
       {#if exporting}
         <div class="progress" title="Exporting {pct}%">
           <span class="bar"><span style:width="{pct}%"></span></span>

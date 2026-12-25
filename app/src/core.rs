@@ -1751,6 +1751,7 @@ impl Core {
                     settings,
                     out_path: None,
                     canvas: None,
+                    range: None,
                 },
                 stage,
                 obs,

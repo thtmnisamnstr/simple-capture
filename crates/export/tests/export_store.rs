@@ -128,6 +128,7 @@ fn options_and_the_estimate_for_a_project() {
         &proj.project,
         &dir,
         &st,
+        None,
         Some(out.clone()),
         LocalDateTime::now(),
         None,
@@ -149,6 +150,7 @@ fn options_and_the_estimate_for_a_project() {
             &dir,
             &st,
             None,
+            None,
             LocalDateTime::now(),
             Some(&mp4_only)
         )
@@ -160,6 +162,7 @@ fn options_and_the_estimate_for_a_project() {
             &proj.project,
             &dir,
             &gif,
+            None,
             None,
             LocalDateTime::now(),
             Some(&mp4_only)

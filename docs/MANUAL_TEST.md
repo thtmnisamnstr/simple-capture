@@ -1300,6 +1300,15 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | MC3 | Copy Chapters, paste into a text editor | One line per named marker, the first at 0:00 |
 | MC4 | Reopen the project | The names are still there |
 
+## 10x. Export a part, save a frame (ADR-112)
+
+| # | Do | Expect |
+|---|---|---|
+| EP1 | Mark a part with I and O, ⌘E, choose the part, Export | The file starts and ends where you marked, with sound |
+| EP2 | Do it with a GIF | The same part |
+| EP3 | Press F | A bar names the PNG, with Show in Finder, Share, Copy and Open; the picture is what the preview shows, full size |
+| EP4 | App Store build, a folder outside Movies chosen in the export sheet, press F | The picture is saved there |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

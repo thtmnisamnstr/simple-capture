@@ -163,6 +163,7 @@ pub fn estimate(
     project: &ProjectV1,
     project_dir: &Path,
     settings: &ExportSettings,
+    range: Option<(i64, i64)>,
     out_path: Option<PathBuf>,
     now: LocalDateTime,
     allowed: Option<Allowed<'_>>,
@@ -175,6 +176,7 @@ pub fn estimate(
         settings: settings.clone(),
         out_path,
         canvas: None,
+        range,
     };
     let p = plan(project, &req, now).map_err(|e| e.to_string())?;
     let e = estimate_plan(&p);

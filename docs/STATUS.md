@@ -104,6 +104,9 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 - [x] Markers that can be added and named, and a chapter list (ADR-111). Tests in `markers.rs`,
   `edit/tests.rs` and `app/src/editor.rs`; the panel looked at in a headless browser. In the app:
   MANUAL_TEST MC1 to MC4.
+- [x] Export a part, and save a frame (ADR-112). Tests: `export_formats.rs` compares the part with the same
+  part of the whole, picture and sound, through the real FFmpeg; `export_poster.rs`. The sheet and the bar
+  looked at in a headless browser. In the app: MANUAL_TEST EP1 to EP4.
 
 ## iPhone and iPad companion
 
