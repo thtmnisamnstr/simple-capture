@@ -193,6 +193,9 @@ final class ServeAndEnterTests: XCTestCase {
         let refused = Task { try await client.push(kind: .project, source: mine) }
         let second = try await out.wait("received", count: 2, timeout: .seconds(10))
         XCTAssertEqual(second["kind"], "project")
+        XCTAssertNil(received["rev"])
+        let mineRev = Rev.compute(try ProjectFiles.scan(mine, hashing: true).map(\.entry))
+        XCTAssertEqual(second["rev"]?.string, mineRev, "the app need not hash what was just checked")
         await send(c, [
             "cmd": "received_done", "id": try XCTUnwrap(second["id"]), "code": "bad_request", "message": "This recording is missing files",
         ])
@@ -209,6 +212,7 @@ final class ServeAndEnterTests: XCTestCase {
         let third = try await out.wait("received", count: 3, timeout: .seconds(10))
         XCTAssertNil(second["replaces"])
         XCTAssertEqual(third["replaces"], "mac1")
+        XCTAssertEqual(third["rev"]?.string, mineRev)
         await send(c, [
             "cmd": "received_done", "id": try XCTUnwrap(third["id"]), "code": "not_ready", "message": "It is open on this Mac.",
         ])
@@ -497,13 +501,18 @@ final class ServeAndEnterTests: XCTestCase {
         XCTAssertEqual(try store.load().first?.model, "iPhone18,1")
         await client.close()
 
-        // The old-way phone claims to be the iPad: the iPad keeps its name.
+        // The old-way phone claims to be the iPad, which has a pair key: refused, and the iPad
+        // keeps its name.
         var posing = options
         posing.identity = DeviceInfo(deviceID: ipadID, deviceName: "Not an iPad", model: "iPad16,3", app: "x")
-        let liar = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: posing)
-        _ = try await out.wait("peer", count: 3, timeout: .seconds(10))
+        do {
+            let liar = try await LinkClient.connect(to: .hostPort("127.0.0.1", port), key: macKey, options: posing)
+            await liar.close()
+            XCTFail("welcomed as the iPad")
+        } catch LinkClientError.remote(let code, _) {
+            XCTAssertEqual(code, .badRequest)
+        }
         XCTAssertEqual(try store.load().last?.deviceName, "iPad")
-        await liar.close()
 
         // The iPad itself, proving its key, renames it.
         let macID = try String(contentsOf: stateDir.appendingPathComponent("device_id"), encoding: .utf8)

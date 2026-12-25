@@ -49,7 +49,7 @@ public protocol LinkConnection: Sendable {
     // Feature "capture" (ADR-086): this Mac records with a phone's camera or microphone.
     func syncPing() async throws -> SyncSample
     func capHello() async throws -> CapHelloOK
-    func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws -> [CaptureTrackInfo]
+    func capArm(session: String, mic: Bool, camera: CaptureLens?) async throws -> [CaptureTrackInfo]
     func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws -> CaptureState
     func capStart(session: String, startMacNs: Int64) async throws -> CaptureState
     func capPause(session: String, atMacNs: Int64) async throws -> CaptureState
@@ -69,7 +69,7 @@ extension LinkConnection {
     private var noCapture: LinkClientError { .remote(.unknownType, "this device does not record for a Mac") }
     public func syncPing() async throws -> SyncSample { throw noCapture }
     public func capHello() async throws -> CapHelloOK { throw noCapture }
-    public func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws
+    public func capArm(session: String, mic: Bool, camera: CaptureLens?) async throws
         -> [CaptureTrackInfo]
     { throw noCapture }
     public func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws
@@ -175,10 +175,10 @@ struct ClientConnection: LinkConnection {
 
     func syncPing() async throws -> SyncSample { try await client.syncPing() }
     func capHello() async throws -> CapHelloOK { try await client.capHello() }
-    func capArm(session: String, mic: Bool, camera: CaptureLens?, title: String?, macProjectID: String?) async throws
+    func capArm(session: String, mic: Bool, camera: CaptureLens?) async throws
         -> [CaptureTrackInfo]
     {
-        try await client.capArm(session: session, mic: mic, camera: camera, title: title, macProjectID: macProjectID)
+        try await client.capArm(session: session, mic: mic, camera: camera)
     }
     func capSync(session: String, anchorMacNs: Int64, offsetNs: Int64, skewPpm: Double, rttNs: Int64) async throws -> CaptureState {
         try await client.capSync(session: session, anchorMacNs: anchorMacNs, offsetNs: offsetNs, skewPpm: skewPpm, rttNs: rttNs)

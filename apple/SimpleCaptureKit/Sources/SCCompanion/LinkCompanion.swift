@@ -35,6 +35,9 @@ public actor LinkCompanion {
         public var remoteTimeout: Duration = .seconds(5)
         /// Polls, reconnects and clock-sync bursts of a phone recording for this Mac (ADR-086).
         public var capture = CaptureTiming()
+        /// A device lists a project without `rev` while it still hashes it: ask again after each
+        /// of these, until it has them all.
+        public var relistAfter: [Duration] = [.seconds(3), .seconds(6), .seconds(12), .seconds(24), .seconds(48)]
         /// `hello.app` and `hello_ok.app`.
         public var app = "sc-companion 1"
         /// Keeps the Mac from idle sleep while a copy runs or a device is connected (ADR-082):
@@ -73,17 +76,20 @@ public actor LinkCompanion {
     private var pairServer: LinkServer?
     /// Serving this Mac's Library and videos (`serve_start`, ADR-076).
     private var server: LinkServer?
+    private var serving: DirectoryProjectProvider?
     /// Pushes waiting for the app's `received_done`, by id.
     private var landings: [String: CheckedContinuation<LandResult, any Error>] = [:]
     /// Devices with a `list` or `exports` running, and who waits for each (ADR-082): one at a
     /// time per device, so opening a device does not take several connections at once.
     private var asking: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var listings: [String: Int] = [:]
     /// Let go of when the last device that connected to this Mac's server leaves.
     private var servingAwake: (@Sendable () -> Void)?
     /// The pace of each item other devices copy with this Mac's server, by its id (ADR-091).
     private var servedRates: [String: TransferRate] = [:]
     /// Phones recording for this Mac, by device (`cap_open` to `cap_close`, ADR-086).
     private var captures: [String: CaptureLink] = [:]
+    private var closing: [CaptureLink] = []
     /// The Mac's preview of a phone's camera, by device (`cap_preview`, ADR-088).
     private var previews: [String: CapturePreview] = [:]
 
@@ -146,7 +152,7 @@ public actor LinkCompanion {
             receivedDone(id: id, cmd)
         case "list":
             guard let device = cmd["device"]?.string else { return log("list without device") }
-            Task { await self.list(device: device) }
+            Task { await self.listUntilHashed(device: device) }
         case "pull":
             guard let device = cmd["device"]?.string, let project = cmd["project"]?.string, let dest = cmd["dest"]?.string else {
                 return log("pull without device, project or dest")
@@ -175,7 +181,7 @@ public actor LinkCompanion {
         case "cap_close":
             guard let device = cmd["device"]?.string else { return log("cap_close without device") }
             await previews.removeValue(forKey: device)?.stop()
-            await captures.removeValue(forKey: device)?.close()
+            if let link = captures.removeValue(forKey: device) { await captureClose(link) }
         case "cap_preview":
             guard let device = cmd["device"]?.string, let on = cmd["on"]?.boolValue else { return log("cap_preview without device or on") }
             await capturePreview(device: device, on: on)
@@ -197,12 +203,16 @@ public actor LinkCompanion {
         await pairServer?.stop()
         pairServer = nil
         await serveStop()
+        listings = [:]
         if let c = pull?.connection { await c.close(reason: .user) }
         pull?.task.cancel()
         for (_, p) in previews { await p.stop() }
         previews = [:]
-        for (_, c) in captures { await c.close() }
+        for (_, c) in captures { await captureClose(c) }
         captures = [:]
+        // A phone that is there takes a cancel at once; the app gives this process half a second.
+        let deadline = ContinuousClock.now + .milliseconds(300)
+        while !closing.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     /// This Mac's name as people see it, for example "Ada's MacBook Air".
@@ -391,6 +401,15 @@ public actor LinkCompanion {
         return link
     }
 
+    private func captureClose(_ link: CaptureLink) async {
+        closing.append(link)
+        await link.close()
+        Task {
+            await link.finished()
+            closing.removeAll { $0 === link }
+        }
+    }
+
     /// Starts or stops asking `device` for its camera picture (ADR-088).
     private func capturePreview(device: String, on: Bool) async {
         guard on else {
@@ -443,19 +462,36 @@ public actor LinkCompanion {
         config.cacheDir.appendingPathComponent("posters").appendingPathComponent(Self.safeName(device) ?? "unknown")
     }
 
-    private func list(device: String) async {
+    private func listUntilHashed(device: String) async {
+        let mine = (listings[device] ?? 0) + 1
+        listings[device] = mine
+        var shown = await list(device: device, after: nil)
+        for wait in config.relistAfter {
+            guard let list = shown, list.contains(where: { $0.state == .ready && $0.rev == nil }) else { return }
+            try? await Task.sleep(for: wait)
+            guard listings[device] == mine else { return }
+            shown = await self.list(device: device, after: list)
+        }
+    }
+
+    private func list(device: String, after shown: [ProjectSummary]?) async -> [ProjectSummary]? {
         await waitTurn(device)
         defer { endTurn(device) }
         let dir = posterDir(device)
-        func failed(_ code: String, _ message: String) {
-            emit([
-                "ev": "projects", "device": .string(device), "projects": [], "poster_dir": .string(dir.path),
-                "error": ["code": .string(code), "message": .string(message)],
-            ])
+        func failed(_ code: String, _ message: String) -> [ProjectSummary]? {
+            if shown == nil {
+                emit([
+                    "ev": "projects", "device": .string(device), "projects": [], "poster_dir": .string(dir.path),
+                    "error": ["code": .string(code), "message": .string(message)],
+                ])
+            }
+            return nil
         }
-        guard case .found(let endpoint, let credential) = route(device) else {
-            if case .failed(let code, let message) = route(device) { failed(code, message) }
-            return
+        let endpoint: LinkEndpoint
+        let credential: LinkCredential
+        switch route(device) {
+        case .found(let e, let c): (endpoint, credential) = (e, c)
+        case .failed(let code, let message): return failed(code, message)
         }
         let connection: any LinkConnection
         do { connection = try await connect(device, endpoint, credential) } catch {
@@ -477,11 +513,14 @@ public actor LinkCompanion {
                 }
             }
             await connection.close(reason: .done)
-            emit(["ev": "projects", "device": .string(device), "projects": try JSONValue.from(projects), "poster_dir": .string(dir.path)])
+            if projects != shown {
+                emit(["ev": "projects", "device": .string(device), "projects": try JSONValue.from(projects), "poster_dir": .string(dir.path)])
+            }
+            return projects
         } catch {
             await connection.close(reason: nil)
             let f = Self.failure(error)
-            failed(f.code, f.message)
+            return failed(f.code, f.message)
         }
     }
 
@@ -723,11 +762,7 @@ public actor LinkCompanion {
     }
 
     /// A device or project id safe to use as a file name.
-    static func safeName(_ id: String) -> String? {
-        let ok = !id.isEmpty && id.count <= 128
-            && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_" }
-        return ok ? id : nil
-    }
+    static func safeName(_ id: String) -> String? { LinkPath.isPlainID(id) ? id : nil }
 
     // MARK: - Pairing
 
@@ -924,16 +959,18 @@ public actor LinkCompanion {
         do {
             let me = try LocalDevice.info(stateDir: config.stateDir, name: String(name.prefix(64)), app: config.app)
             let key = try LocalDevice.linkKey(stateDir: config.stateDir)
-            let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, sender, replaces in
-                try await self.receive(kind: kind, name: name, staged: staged, from: sender, replaces: replaces)
+            let receiver = CompanionReceiver(volume: libraryURL) { kind, name, staged, rev, sender, replaces in
+                try await self.receive(kind: kind, name: name, staged: staged, rev: rev, from: sender, replaces: replaces)
             }
+            let projects = DirectoryProjectProvider(root: libraryURL, cache: LinkHashCache(url: config.cacheDir.appendingPathComponent("hashes.json")))
             let keys = (try? peers.serverKeys()) ?? (pairKeys: [], acceptsLinkKey: true)
             server = LinkServer(
-                provider: DirectoryProjectProvider(root: libraryURL), exports: DirectoryExportProvider(folder: URL(fileURLWithPath: exports)),
+                provider: projects, exports: DirectoryExportProvider(folder: URL(fileURLWithPath: exports)),
                 receiver: receiver, remote: remote, stagingRoot: URL(fileURLWithPath: staging), device: me,
                 configuration: .init(
                     mode: .normal, linkKey: key, port: config.servePort, advertise: !config.loopback, loopbackOnly: config.loopback,
                     pairKeys: keys.pairKeys, acceptsLinkKey: keys.acceptsLinkKey))
+            serving = projects
         } catch {
             return emit(["ev": "serve_failed", "code": "internal", "message": "this Mac's link identity could not be made"])
         }
@@ -959,6 +996,8 @@ public actor LinkCompanion {
         server = nil
         servingAwake?()
         servingAwake = nil
+        await serving?.stopHashing()
+        serving = nil
         await s.stop()
         await remote.stop()
         for (_, c) in landings { c.resume(throwing: ReceiverError.io("this Mac stopped sharing")) }
@@ -1021,12 +1060,15 @@ public actor LinkCompanion {
 
     /// A push arrived complete: the app lands it (projects with `import::land`, videos into its
     /// downloads) and answers `received_done`, whose result goes back to the sender.
-    private func receive(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?, replaces: String?) async throws -> LandResult {
+    private func receive(
+        kind: PushKind, name: String, staged: URL, rev: String?, from sender: ConnectedPeer?, replaces: String?
+    ) async throws -> LandResult {
         let id = UUID().uuidString.lowercased()
         var v: JSONValue = ["ev": "received", "id": .string(id), "kind": .string(kind.rawValue), "name": .string(name), "staged": .string(staged.path)]
         if let d = sender?.deviceID, Self.safeName(d) != nil { v["device"] = .string(d) }
         if let n = sender?.deviceName { v["device_name"] = .string(n) }
         if let replaces { v["replaces"] = .string(replaces) }
+        if kind == .project, let rev { v["rev"] = .string(rev) }
         let timeout = config.landTimeout
         return try await withCheckedThrowingContinuation { c in
             landings[id] = c
@@ -1072,29 +1114,31 @@ private struct EmptyProvider: ProjectProvider {
 
 /// Hands each complete push to the app (`received`) and waits for its `received_done`.
 struct CompanionReceiver: LinkReceiver {
+    typealias Handler = @Sendable (PushKind, String, URL, _ rev: String?, ConnectedPeer?, _ replaces: String?) async throws -> LandResult
+
     let volume: URL
     let replacesOriginals = true
-    let handler: @Sendable (PushKind, String, URL, ConnectedPeer?, _ replaces: String?) async throws -> LandResult
+    let handler: Handler
 
-    init(volume: URL, handler: @escaping @Sendable (PushKind, String, URL, ConnectedPeer?, _ replaces: String?) async throws -> LandResult) {
+    init(volume: URL, handler: @escaping Handler) {
         self.volume = volume
         self.handler = handler
     }
 
     func land(kind: PushKind, name: String, staged: URL) async throws -> LandResult {
-        try await handler(kind, name, staged, nil, nil)
+        try await handler(kind, name, staged, nil, nil, nil)
     }
 
-    func land(kind: PushKind, name: String, staged: URL, from sender: ConnectedPeer?) async throws -> LandResult {
-        try await handler(kind, name, staged, sender, nil)
+    func land(kind: PushKind, name: String, staged: URL, rev: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await handler(kind, name, staged, rev, sender, nil)
     }
 
-    func land(back staged: URL, name: String, replaces: String, from sender: ConnectedPeer?) async throws -> LandResult {
-        try await handler(.project, name, staged, sender, replaces)
+    func land(back staged: URL, name: String, replaces: String, rev: String, from sender: ConnectedPeer?) async throws -> LandResult {
+        try await handler(.project, name, staged, rev, sender, replaces)
     }
 
     func freeBytes() -> Int64? {
-        DirectoryLinkReceiver(projects: volume, exports: volume).freeBytes()
+        DiskSpace.free(at: volume)
     }
 }
 

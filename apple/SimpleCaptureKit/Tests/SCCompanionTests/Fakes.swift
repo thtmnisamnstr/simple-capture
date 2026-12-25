@@ -162,6 +162,8 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
     let pairAttempts = Locked<[UInt16]>([])
     /// What each pairing offered of the Mac itself (ADR-076).
     let pairOffers = Locked<[(identity: DeviceInfo?, key: Data?)]>([])
+    let beforeConnect = Locked<(@Sendable (Int) async -> Void)?>(nil)
+    private let connects = Locked(0)
 
     func browse(_ onUpdate: @escaping @Sendable (BrowseUpdate) -> Void) -> any BrowseHandle {
         updates.mutate { $0 = onUpdate }
@@ -177,6 +179,11 @@ final class FakeTransport: LinkTransport, @unchecked Sendable {
     }
 
     func connect(to endpoint: LinkEndpoint, credential: LinkCredential) async throws -> any LinkConnection {
+        let earlier = connects.mutate { n in
+            defer { n += 1 }
+            return n
+        }
+        await beforeConnect.get?(earlier)
         guard let phone = phones.get[Self.port(endpoint)] else { throw LinkClientError.transport(.connectFailed("refused")) }
         phone.connects.mutate { $0 += 1 }
         guard credential == .linkKey(phone.key) else { throw LinkClientError.transport(.connectFailed("-9820: bad MAC")) }

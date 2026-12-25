@@ -196,6 +196,23 @@ final class CaptureLinkTests: XCTestCase {
 
     // MARK: - The camera preview (ADR-088)
 
+    func testACancelGoesOutBeforeTheHelperEnds() async throws {
+        let captures = DirectoryCaptureProvider(
+            template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: nil)
+        let (server, port) = try await phoneServer(captures)
+        let c = companion(port: port)
+        await c.start()
+        let device = JSONValue.string(Self.phone.deviceID)
+        await send(c, ["cmd": "cap_arm", "device": device, "session": .string(Self.session), "mic": true, "camera": .null])
+        _ = try await state { $0["state"] == "armed" }
+        await send(c, ["cmd": "cap_cancel", "device": device, "session": .string(Self.session)])
+        await send(c, ["cmd": "cap_close", "device": device])
+        await c.shutdown()
+        let log = await captures.log
+        XCTAssertTrue(log.contains { $0.hasPrefix("cap_cancel") }, "\(log)")
+        await server.stop()
+    }
+
     func testPreviewFramesReachTheAppAndStopWhenAsked() async throws {
         let captures = DirectoryCaptureProvider(
             template: try template(), root: dir.appendingPathComponent("phone/.sc-captures"), device: Self.phone, camera: .front)

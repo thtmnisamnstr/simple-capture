@@ -209,6 +209,60 @@ final class LinkCompanionTests: XCTestCase {
         XCTAssertEqual(phone.closeReasons.get, [.done])
     }
 
+    func testAListIsAskedForAgainUntilEveryProjectIsHashed() async throws {
+        let phone = try pairedPhone(port: 10)
+        let hashed = T.summary("p1")
+        var waiting = hashed
+        waiting.rev = nil
+        phone.projects = [waiting]
+        let c = await companion { $0.relistAfter = [.milliseconds(50), .milliseconds(50), .milliseconds(50), .milliseconds(50)] }
+        await send(c, ["cmd": "browse_start"])
+        announce(phone, port: 10)
+        try await out.wait("devices")
+        await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
+        _ = try await out.wait("projects")
+        while phone.connects.get < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(out.named("projects").count, 1, "the same list again is no news")
+        phone.projects = [hashed]
+        let second = try await out.wait("projects", count: 2)
+        XCTAssertEqual(second["projects"], try JSONValue.from([hashed]))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(out.named("projects").count, 2)
+
+        phone.projects = [waiting]
+        await send(c, ["cmd": "list", "device": .string(phone.hello.deviceID)])
+        _ = try await out.wait("projects", count: 3)
+        transport.phones.mutate { $0 = [:] }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(out.named("projects").count, 3)
+        await c.shutdown()
+    }
+
+    func testAClosedCaptureLinkDoesNotSpeakForTheNextOne() async throws {
+        let phone = try pairedPhone(port: 10)
+        let c = await companion()
+        await send(c, ["cmd": "browse_start"])
+        announce(phone, port: 10)
+        try await out.wait("devices")
+        let release = Locked(false)
+        transport.beforeConnect.mutate {
+            $0 = { earlier in
+                while earlier == 0, !release.get { try? await Task.sleep(for: .milliseconds(5)) }
+            }
+        }
+        let device = JSONValue.string(phone.hello.deviceID)
+        await send(c, ["cmd": "cap_open", "device": device])
+        try await Task.sleep(for: .milliseconds(50))
+        await send(c, ["cmd": "cap_close", "device": device])
+        await send(c, ["cmd": "cap_open", "device": device])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while out.named("cap_state").last?["connected"] != true, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        release.mutate { $0 = true }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(out.named("cap_state").last?["connected"], true, out.lines)
+        await c.shutdown()
+    }
+
     func testListFailures() async throws {
         let phone = try pairedPhone(port: 12)
         let c = await companion()

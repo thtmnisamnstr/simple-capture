@@ -49,6 +49,7 @@ actor CaptureLink {
     /// Closed with a `cap_cancel` the phone doesn't have yet: until when to keep trying. After ten
     /// minutes without this Mac the phone ends its recording by itself.
     private var cancelBy: ContinuousClock.Instant?
+    private var cancelling = false
     private var wake: CheckedContinuation<Void, Never>?
     private var loop: Task<Void, Never>?
 
@@ -90,19 +91,28 @@ actor CaptureLink {
         poke()
     }
 
-    /// `cap_close`: ends the connection and the loop.
+    /// `cap_close`: ends the connection and the loop. This says the last `cap_state`: a later one
+    /// could come after that of a new link to the same phone.
     func close() async {
-        open = false
+        guard open else { return }
         queue = queue.filter { $0["cmd"]?.string == "cap_cancel" }
-        if !queue.isEmpty { cancelBy = .now + Self.cancelWithin }
+        if queue.isEmpty, !cancelling {
+            connected = false
+            publish()
+        } else {
+            cancelBy = .now + Self.cancelWithin
+        }
+        open = false
         poke()
         if !going { await disconnect() }
     }
 
+    func finished() async { await loop?.value }
+
     private static let cancelWithin: Duration = .seconds(600)
 
     private var going: Bool {
-        open || (cancelBy.map { .now < $0 } ?? false) && !queue.isEmpty
+        open || (cancelBy.map { .now < $0 } ?? false) && (!queue.isEmpty || cancelling)
     }
 
     private func disconnect() async {
@@ -132,7 +142,9 @@ actor CaptureLink {
             }
             if !queue.isEmpty {
                 let cmd = queue.removeFirst()
+                cancelling = cmd["cmd"]?.string == "cap_cancel"
                 await run(cmd)
+                cancelling = false
                 continue
             }
             let now = ContinuousClock.now
@@ -148,8 +160,6 @@ actor CaptureLink {
             await sleep(until: nextPoll)
         }
         await disconnect()
-        connected = false
-        if cancelBy == nil { publish() }
     }
 
     private func poke() {
@@ -238,6 +248,7 @@ actor CaptureLink {
     }
 
     private func publish() {
+        guard open else { return }
         var v: JSONValue = ["ev": "cap_state", "device": .string(device), "connected": .bool(connected == true)]
         if connected == true {
             v["ready"] = .bool(ready)
@@ -311,9 +322,7 @@ actor CaptureLink {
             switch name {
             case "cap_arm":
                 guard let s, let m = cmd["mic"]?.boolValue else { return log("cap_arm without session or mic") }
-                _ = try await c.capArm(
-                    session: s, mic: m, camera: Self.lens(cmd["camera"]), title: cmd["title"]?.string,
-                    macProjectID: cmd["mac_project_id"]?.string)
+                _ = try await c.capArm(session: s, mic: m, camera: Self.lens(cmd["camera"]))
                 session = s
                 state = .armed
                 ended = nil
