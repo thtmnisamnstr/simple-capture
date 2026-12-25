@@ -190,3 +190,24 @@ fn an_unlinked_mic_follows_the_camera_clips() {
         "the camera gap is silent"
     );
 }
+
+#[test]
+fn a_held_frame_is_silent_and_the_sound_goes_on_after_it() {
+    let (dir, p) = setup(4000);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 4000)];
+    let op = sc_core::edit::EditOp::Hold {
+        at_tl_ns: 1000 * MS,
+        len_ns: 2000 * MS,
+    };
+    let lim = sc_core::edit::Limits {
+        rec_len_ns: 4000 * MS,
+        ..Default::default()
+    };
+    let doc = sc_core::edit::apply(&doc, &op, &lim).unwrap();
+    let mut a = timeline(&dir, &p, doc.edl.clips);
+    let out = read(&mut a, 6 * RATE as usize);
+    assert!(out[48_000..144_000].iter().all(|v| *v == 0.0));
+    assert_eq!(src_index(out[24_000]), 24_000);
+    assert_eq!(src_index(out[168_000]), 72_000);
+}

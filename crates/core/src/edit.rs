@@ -196,13 +196,20 @@ pub struct TimelineMarker {
 /// shows inside every clip that isn't hidden and whose source range holds its time, both ends
 /// included (a marker placed while paused sits on the cut the pause left), at `start_tl +
 /// (t_rec − src_in) / speed`; one in a cut-out range doesn't show, and one in a duplicated clip
-/// shows once per copy. The same id at the same time shows once.
+/// shows once per copy. The same id at the same time shows once. On a held frame it shows where the
+/// frame starts, and not again where the recording goes on.
 pub fn markers_on_timeline(edl: &Edl, markers: &[Marker]) -> Vec<TimelineMarker> {
     let st = starts(edl);
     let mut out: Vec<TimelineMarker> = Vec::new();
     for m in markers {
+        let mut held_here = false;
         for (c, start) in edl.clips.iter().zip(&st) {
+            let after_hold = std::mem::take(&mut held_here);
             if c.hidden || c.source.is_some() {
+                continue;
+            }
+            held_here = c.is_hold() && c.src_in_rec_ns == m.t_rec_ns;
+            if (c.is_hold() && !held_here) || (after_hold && c.src_in_rec_ns == m.t_rec_ns) {
                 continue;
             }
             if (c.src_in_rec_ns..=c.src_out_rec_ns).contains(&m.t_rec_ns) {
@@ -326,6 +333,15 @@ pub enum EditOp {
     SetMuted {
         ids: Vec<String>,
         muted: bool,
+    },
+    /// Keeps the picture still at the time for `len_ns` (ADR-105).
+    Hold {
+        at_tl_ns: i64,
+        len_ns: i64,
+    },
+    SetHoldLength {
+        id: String,
+        len_ns: i64,
     },
     SetCameraKey {
         overlay_id: String,
@@ -485,6 +501,13 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                 split_at(cam, *at_tl_ns);
             }
         }
+        EditOp::Hold { at_tl_ns, len_ns } => hold::hold(&mut d, *at_tl_ns, *len_ns)?,
+        EditOp::SetHoldLength { id, len_ns } => hold::set_len(&mut d, id, *len_ns)?,
+        EditOp::Trim { clip_id, .. } if hold::is_hold(&d, clip_id) => {
+            return Err(Error::Invalid(
+                "a held frame has a length, not an in and out point".into(),
+            ));
+        }
         EditOp::Trim {
             clip_id,
             edge,
@@ -526,10 +549,16 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             let to = (*to_index).min(edl.clips.len());
             edl.clips.insert(to, c);
         }
-        EditOp::SetSpeed { ids, speed } if !d.linked() => tracks::set_speed(&mut d, ids, *speed)?,
-        EditOp::SetSpeed { ids, speed } => set_speed(&mut d, ids, *speed)?,
+        EditOp::SetSpeed { ids, speed } => {
+            let ids = hold::without_holds(&d, ids);
+            if d.linked() {
+                set_speed(&mut d, &ids, *speed)?;
+            } else {
+                tracks::set_speed(&mut d, &ids, *speed)?;
+            }
+        }
         EditOp::SetMuted { ids, muted } => {
-            for id in ids {
+            for id in &hold::without_holds(&d, ids) {
                 let edl = tracks::edl_mut(&mut d, tracks::track_of(doc, id)?);
                 let i = index_of(edl, id)?;
                 edl.clips[i].muted = *muted;
@@ -706,11 +735,8 @@ pub fn split_at(edl: &mut Edl, tl: i64) -> usize {
     if e - tl < MIN_CLIP_NS {
         return i + 1;
     }
-    let c = edl.clips[i].clone();
-    let cut = c.rec_at(tl - s);
-    let mut right = c.fresh();
-    right.src_in_rec_ns = cut;
-    edl.clips[i].src_out_rec_ns = cut;
+    let (left, right) = edl.clips[i].cut(tl - s);
+    edl.clips[i] = left;
     edl.clips.insert(i + 1, right);
     i + 1
 }
@@ -1144,6 +1170,8 @@ impl History {
     }
 }
 
+mod hold;
+pub use hold::{HOLD_SRC_NS, MAX_HOLD_NS, MIN_HOLD_NS};
 mod tracks;
 
 #[cfg(test)]

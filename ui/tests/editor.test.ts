@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, undoSteps, type Clip } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -186,4 +186,36 @@ test('drawings: a click draws nothing, and moving or reshaping stays on the pict
   const corner = reshape(a, 0.125, 0.125, 'from_to');
   assert.deepEqual([corner.from_norm, corner.to_norm], [{ x: 0.375, y: 0.25 }, { x: 0.5, y: 0.875 }]);
   assert.equal(reshape(a, 0.25, 0, 'from'), a, 'never flattened to nothing');
+});
+
+const heldAt = (rec: number, lenNs: number): Clip =>
+  ({ id: 'h', src_in_rec_ns: rec, src_out_rec_ns: rec + 10_000, speed: { num: 1, den: lenNs / 10_000 }, muted: true, hidden: false }) as Clip;
+const plainClip = (a: number, b: number): Clip =>
+  ({ id: `${a}`, src_in_rec_ns: a, src_out_rec_ns: b, speed: { num: 1, den: 1 }, muted: false, hidden: false }) as Clip;
+
+test('a held frame is told apart from a slowed-down clip', () => {
+  const S = 1e9;
+  assert.equal(isHold(heldAt(4 * S, 2 * S)), true);
+  assert.equal(tlLen(heldAt(4 * S, 2 * S)), 2 * S);
+  assert.equal(isHold({ ...plainClip(0, S), speed: { num: 1, den: 2 } }), false);
+});
+
+test('a box over a held frame is one bar, and moving its end keeps the recording span', () => {
+  const S = 1e9;
+  const clips = [plainClip(0, 4 * S), heldAt(4 * S, 2 * S), plainClip(4 * S, 10 * S)];
+  const box = { start_rec_ns: 3 * S, end_rec_ns: 8 * S };
+  assert.deepEqual(onTimeline(clips, box), [[3 * S, 10 * S]]);
+  assert.deepEqual(recSpan(clips, 3 * S, 10 * S), [3 * S, 8 * S]);
+  assert.deepEqual(recSpan(clips, 4 * S, 9 * S), [4 * S, 7 * S]);
+  assert.deepEqual(recSpan(clips, 4 * S, 5 * S), [4 * S, 4 * S + 1e8]);
+  assert.deepEqual(onTimeline(clips, { start_rec_ns: S, end_rec_ns: 4 * S }), [[S, 4 * S]]);
+  assert.deepEqual(recToTl(clips, starts(clips), 4 * S), [4 * S]);
+});
+
+test('something new on a held frame covers the recording around it', () => {
+  const S = 1e9;
+  const clips = [plainClip(0, 4 * S), heldAt(4 * S, 2 * S), plainClip(4 * S, 10 * S)];
+  assert.equal(spanClip(clips, 1, 4 * S), clips[2]);
+  assert.equal(spanClip(clips, 0, S), clips[0]);
+  assert.equal(spanClip([heldAt(4 * S, S)], 0, 4 * S).src_out_rec_ns, 7 * S);
 });

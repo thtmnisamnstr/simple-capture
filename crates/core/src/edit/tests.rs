@@ -1181,3 +1181,173 @@ fn annotations_are_checked_replaced_and_kept_through_cuts() {
     let gone = apply(&e, &EditOp::DeleteAnnotations { ids }, &LIM).expect("delete");
     assert!(gone.annotations.is_empty());
 }
+
+fn held(d: &Doc) -> Vec<(i64, i64)> {
+    let st = starts(&d.edl);
+    (0..d.edl.clips.len())
+        .filter(|&i| d.edl.clips[i].is_hold())
+        .map(|i| (st[i], st[i + 1]))
+        .collect()
+}
+
+fn hold(d: &Doc, at: i64, len: i64) -> Doc {
+    apply(
+        d,
+        &EditOp::Hold {
+            at_tl_ns: at,
+            len_ns: len,
+        },
+        &LIM,
+    )
+    .expect("hold")
+}
+
+#[test]
+fn a_held_frame_shows_one_moment_and_moves_the_rest_along() {
+    let d = hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 2 * S);
+    assert_eq!(d.duration(), 12 * S);
+    assert_eq!(held(&d), [(4 * S, 6 * S)]);
+    for tl in [4 * S, 5 * S, 6 * S - 1] {
+        let rec = locate(&d.edl, tl).unwrap().rec_ns;
+        assert!((4 * S..=4 * S + HOLD_SRC_NS).contains(&rec), "{rec}");
+    }
+    assert_eq!(locate(&d.edl, 6 * S).unwrap().rec_ns, 4 * S);
+    assert!(d.edl.clips[1].muted);
+}
+
+#[test]
+fn a_frame_can_be_held_at_both_ends_and_on_a_cut() {
+    let two = doc(vec![clip(0, 5 * S), clip(20 * S, 25 * S)]);
+    for (at, rec) in [
+        (0, 0),
+        (5 * S, 20 * S),
+        (10 * S, 25 * S - HOLD_SRC_NS),
+        (99 * S, 25 * S - HOLD_SRC_NS),
+    ] {
+        let d = hold(&two, at, S);
+        let i = d.edl.clips.iter().position(Clip::is_hold).unwrap();
+        assert_eq!(d.edl.clips[i].src_in_rec_ns, rec, "at {at}");
+        assert_eq!((d.edl.clips.len(), d.duration()), (3, 11 * S));
+    }
+}
+
+#[test]
+fn holding_a_held_frame_makes_it_longer() {
+    let d = hold(
+        &hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 2 * S),
+        5 * S,
+        3 * S,
+    );
+    assert_eq!(held(&d), [(4 * S, 9 * S)]);
+}
+
+#[test]
+fn the_length_of_a_held_frame_changes_what_comes_after_it() {
+    let d = hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 2 * S);
+    let id = d.edl.clips[1].id.clone();
+    for (want, got) in [(5 * S, 5 * S), (S / 2, S / 2), (0, MIN_HOLD_NS)] {
+        let op = EditOp::SetHoldLength {
+            id: id.clone(),
+            len_ns: want,
+        };
+        let d = apply(&d, &op, &LIM).unwrap();
+        assert_eq!(held(&d), [(4 * S, 4 * S + got)]);
+        assert_eq!(d.duration(), 10 * S + got);
+    }
+    let op = EditOp::SetHoldLength {
+        id: d.edl.clips[0].id.clone(),
+        len_ns: S,
+    };
+    assert!(apply(&d, &op, &LIM).is_err());
+}
+
+#[test]
+fn cutting_a_held_frame_keeps_its_length_and_its_moment() {
+    let d = hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 60 * S);
+    let at = 4 * S + 12_345_678_901;
+    let op = EditOp::Split {
+        at_tl_ns: at,
+        track: None,
+    };
+    let d = apply(&d, &op, &LIM).unwrap();
+    let h = held(&d);
+    assert_eq!((h.len(), h[0].0, h[1].1), (2, 4 * S, 64 * S));
+    assert!((h[0].1 - at).abs() < HOLD_SRC_NS);
+    assert_eq!(d.duration(), 70 * S);
+    let op = EditOp::DeleteRange {
+        a_tl_ns: 10 * S,
+        b_tl_ns: 20 * S,
+    };
+    assert_eq!(apply(&d, &op, &LIM).unwrap().duration(), 60 * S);
+}
+
+#[test]
+fn speed_and_mute_leave_a_held_frame_alone() {
+    let d = hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 2 * S);
+    let ids: Vec<String> = d.edl.clips.iter().map(|c| c.id.clone()).collect();
+    let op = EditOp::SetSpeed {
+        ids: ids.clone(),
+        speed: Speed { num: 2, den: 1 },
+    };
+    assert_eq!(held(&apply(&d, &op, &LIM).unwrap()), [(2 * S, 4 * S)]);
+    let op = EditOp::SetMuted { ids, muted: false };
+    assert!(apply(&d, &op, &LIM).unwrap().edl.clips[1].muted);
+    let op = EditOp::Trim {
+        clip_id: d.edl.clips[1].id.clone(),
+        edge: Edge::End,
+        rec_ns: 9 * S,
+    };
+    assert!(apply(&d, &op, &LIM).is_err());
+}
+
+#[test]
+fn an_unlinked_camera_is_held_with_the_screen_and_stays_in_step() {
+    let base = apply(
+        &doc(vec![clip(0, 10 * S)]),
+        &EditOp::SetLinked { linked: false },
+        &LIM,
+    )
+    .unwrap();
+    let d = hold(&base, 4 * S, 2 * S);
+    let cam = d.camera_clips();
+    assert_eq!(duration(cam), d.duration());
+    assert!(cam.clips[1].is_hold());
+    let op = EditOp::SetHoldLength {
+        id: d.edl.clips[1].id.clone(),
+        len_ns: 5 * S,
+    };
+    let longer = apply(&d, &op, &LIM).unwrap();
+    assert_eq!(starts(longer.camera_clips()), starts(&longer.edl));
+
+    let cut = EditOp::DeleteClips {
+        ids: vec![cam.clips[1].id.clone()],
+    };
+    let gap = apply(&d, &cut, &LIM).unwrap();
+    for len in [5 * S, S] {
+        let op = EditOp::SetHoldLength {
+            id: gap.edl.clips[1].id.clone(),
+            len_ns: len,
+        };
+        let d = apply(&gap, &op, &LIM).unwrap();
+        assert_eq!(duration(d.camera_clips()), d.duration());
+        let tail = d.camera_clips().clips.last().unwrap();
+        assert_eq!((tail.src_in_rec_ns, tail.src_out_rec_ns), (4 * S, 10 * S));
+    }
+}
+
+#[test]
+fn a_marker_on_a_held_frame_shows_once() {
+    let d = hold(&doc(vec![clip(0, 10 * S)]), 4 * S, 2 * S);
+    let m = Marker {
+        id: "m".into(),
+        t_rec_ns: 4 * S,
+        label: None,
+        source_device_id: None,
+        extra: Extra::new(),
+    };
+    let at: Vec<i64> = markers_on_timeline(&d.edl, &[m])
+        .iter()
+        .map(|m| m.tl_ns)
+        .collect();
+    assert_eq!(at, [4 * S]);
+}

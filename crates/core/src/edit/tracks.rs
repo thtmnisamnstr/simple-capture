@@ -38,7 +38,7 @@ pub(super) fn cut(edl: &mut Edl, a: i64, b: i64) {
     edl.clips.drain(i..j);
 }
 
-fn gap(len: i64) -> Clip {
+pub(super) fn gap(len: i64) -> Clip {
     Clip {
         id: crate::ids::new_id(),
         src_in_rec_ns: 0,
@@ -422,13 +422,11 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
             continue;
         }
         if a - s >= MIN_CLIP_NS {
-            let mut left = p.clip.clone();
-            left.src_out_rec_ns = p.clip.rec_at(a - s);
+            let (left, _) = p.clip.cut(a - s);
             items.push(Placed { at: s, clip: left });
         }
         if e - b >= MIN_CLIP_NS {
-            let mut right = p.clip.fresh();
-            right.src_in_rec_ns = p.clip.rec_at(b - s);
+            let (_, right) = p.clip.cut(b - s);
             items.push(Placed { at: b, clip: right });
         }
     }

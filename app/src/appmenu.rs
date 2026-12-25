@@ -101,6 +101,7 @@ pub const PLAYBACK: &[Row] = &[
 
 pub const TIMELINE: &[Row] = &[
     Some(("split", "Split at Playhead", "S")),
+    Some(("hold", "Hold Frame", "H")),
     Some(("delete", "Delete", "Backspace")),
     None,
     Some(("mark_in", "Mark In", "I")),
@@ -243,6 +244,7 @@ mod tests {
             titles(TIMELINE),
             [
                 "Split at Playhead",
+                "Hold Frame",
                 "Delete",
                 "Mark In",
                 "Mark Out",

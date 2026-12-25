@@ -81,6 +81,13 @@ The owner asked on 2026-12-23 for more features in the same pull request, withou
   limit, and both now use it. `ClientRawTests.testCloseEndsAPushToADeviceThatStoppedReading` fails without
   the fix.
 
+## 0.2.0: "Explain it" and "Polish and safety"
+
+The owner asked on 2026-12-24 for these two groups of the roadmap in the same pull request, in that order.
+
+- [x] Hold a frame (ADR-105). Tests in `edit/tests.rs`, `timeline_audio.rs`, `export_hold.rs` and
+  `ui/tests/editor.test.ts`. By hand: MANUAL_TEST HF1 to HF6.
+
 ## iPhone and iPad companion
 
 The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one

@@ -25,6 +25,9 @@
     overlayAt,
     takeIds,
     recSpan,
+    spanClip,
+    isHold,
+    HOLD_DEFAULT_NS,
     starts,
     undoSteps,
     markerJump,
@@ -522,6 +525,19 @@
     void edit({ op: 'split', at_tl_ns: Math.round(playhead), track });
   }
 
+  async function hold() {
+    if (!doc) return;
+    if (playing) void editor.pause();
+    const at = Math.round(Math.min(Math.max(0, playhead), duration));
+    await edit({ op: 'hold', at_tl_ns: at, len_ns: HOLD_DEFAULT_NS });
+    if (error) return;
+    const held = locate(clips, st0, Math.min(at, duration - 1));
+    if (held && isHold(clips[held.index])) {
+      selected = [clips[held.index].id];
+      tab = 'clip';
+    }
+  }
+
   async function setLinked(next: boolean) {
     await edit({ op: 'set_linked', linked: next });
     if (!error) toast = next ? `Linked: the camera follows the screen again (${kbd('⌘Z')} to undo)` : 'Screen and camera can now be edited separately';
@@ -724,6 +740,7 @@
     start: () => seek(0, true),
     end: () => seek(duration, true),
     split: () => split(),
+    hold: () => void hold(),
     delete: () => {
       if (selectedBlur && !selected.length && !range) deleteBlur();
       else if (selectedZoom && !selected.length && !range) deleteZoom();
@@ -860,7 +877,7 @@
     if (playing) void editor.pause();
     const at = locate(clips, st0, Math.min(Math.max(0, playhead), duration - 1));
     if (!at) return;
-    const b = newRedaction(crypto.randomUUID(), at.rec_ns, clips[at.index].src_out_rec_ns, rect);
+    const b = newRedaction(crypto.randomUUID(), at.rec_ns, spanClip(clips, at.index, at.rec_ns).src_out_rec_ns, rect);
     void edit({ op: 'upsert_redaction', item: b });
     selectItem('blur', b.id);
   }
@@ -875,7 +892,7 @@
       selectItem('zoom', here.id);
       return;
     }
-    const z = newZoom(crypto.randomUUID(), at.rec_ns, clips[at.index], zooms);
+    const z = newZoom(crypto.randomUUID(), at.rec_ns, spanClip(clips, at.index, at.rec_ns), zooms);
     if (!z) {
       error = 'There is no room for a zoom here.';
       return;
@@ -962,7 +979,7 @@
     if (!shape || !at) return;
     drawing = null;
     const id = crypto.randomUUID();
-    const item = { id, ...newSpan(at.rec_ns, clips[at.index].src_out_rec_ns), kind, ...shape, ...$state.snapshot(drawStyle[kind]) };
+    const item = { id, ...newSpan(at.rec_ns, spanClip(clips, at.index, at.rec_ns).src_out_rec_ns), kind, ...shape, ...$state.snapshot(drawStyle[kind]) };
     void edit({ op: 'upsert_annotation', item });
     selectItem('draw', id);
   }
@@ -1430,6 +1447,7 @@
     {/if}
     <div class="tlbar">
       <button class="plain" onclick={split} title="Split at playhead (S)"><Icon name="scissors" size={14} /> Split</button>
+      <button class="plain" onclick={() => void hold()} disabled={!doc} title="Keep the picture still at the playhead (H)"><Icon name="pause" size={14} /> Hold</button>
       <button class="plain" onclick={() => void deleteSelection()} disabled={!selected.length && !range} title="Delete selection (⌫)"><Icon name="trash" size={14} /> Delete</button>
       <button class="plain" onclick={() => void copy(true)} disabled={!selected.length && !range} title={`Cut (${kbd('⌘X')})`}>Cut</button>
       <button class="plain" onclick={() => void copy(false)} disabled={!selected.length && !range} title={`Copy (${kbd('⌘C')})`}>Copy</button>
@@ -1498,6 +1516,7 @@
             if (ids.length) tab = 'clip';
           }}
           onrange={(r) => (range = r)}
+          onholdlength={(id, len) => void edit({ op: 'set_hold_length', id, len_ns: len })}
           ontrim={(id, edge, rec) => void edit({ op: 'trim', clip_id: id, edge, rec_ns: rec })}
           onmove={(id, to) => void edit({ op: 'move_clip', id, to_index: to })}
           {selectedText}

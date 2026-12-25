@@ -126,6 +126,8 @@ export type EditOp =
   | { op: 'move_clip'; id: string; to_index: number }
   | { op: 'set_speed'; ids: string[]; speed: Speed }
   | { op: 'set_muted'; ids: string[]; muted: boolean }
+  | { op: 'hold'; at_tl_ns: number; len_ns: number }
+  | { op: 'set_hold_length'; id: string; len_ns: number }
   | { op: 'set_camera_key'; overlay_id: string; key: CameraKey }
   | { op: 'delete_camera_key'; overlay_id: string; t_rec_ns: number }
   | { op: 'set_camera_static'; overlay_id: string; key: CameraKey }
@@ -319,7 +321,8 @@ export function blurRows(clips: Clip[], boxes: Redaction[]): { box: Redaction; l
     .map((box) => ({ box, label: blurLabel(box.style), at: firstSpan(clips, box)?.[0] ?? null }));
 }
 
-/** Where a blur box's recording span shows on the timeline: once per clip that plays it. */
+/** Where a blur box's recording span shows on the timeline: once per clip that plays it, with a
+ *  held frame joined to what is played around it. */
 export function onTimeline(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'end_rec_ns'>): [number, number][] {
   const st = starts(clips);
   const out: [number, number][] = [];
@@ -328,21 +331,36 @@ export function onTimeline(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'e
     const hi = Math.min(b.end_rec_ns, c.src_out_rec_ns);
     if (hi <= lo) return;
     const tl = (r: number) => st[i] + Math.floor(((r - c.src_in_rec_ns) * c.speed.den) / c.speed.num);
-    out.push([tl(lo), tl(hi)]);
+    const last = out[out.length - 1];
+    const joins = i > 0 && (isHold(c) || isHold(clips[i - 1]));
+    if (last && joins && last[1] === st[i] && lo === c.src_in_rec_ns) last[1] = tl(hi);
+    else out.push([tl(lo), tl(hi)]);
   });
   return out;
 }
 
 /** A box's recording span after its timeline appearance was moved or trimmed to `[s, e)`:
- *  measured in the clip under `s`, and kept inside it. */
+ *  measured in the clip under `s`, across held frames, and kept inside it. */
 export function recSpan(clips: Clip[], s: number, e: number): [number, number] | null {
   const st = starts(clips);
   const at = locate(clips, st, s);
   if (!at) return null;
-  const c = clips[at.index];
   const start = at.rec_ns;
-  const len = Math.round(((e - s) * c.speed.num) / c.speed.den);
-  return [start, Math.min(c.src_out_rec_ns, start + Math.max(len, 100_000_000))];
+  let i = at.index;
+  let rec = start;
+  let from = s;
+  while (i + 1 < clips.length && e > st[i + 1]) {
+    const next = clips[i + 1];
+    const joined = isHold(clips[i]) || isHold(next);
+    if (!joined || next.hidden || Math.abs(next.src_in_rec_ns - clips[i].src_out_rec_ns) > HOLD_SRC_NS) break;
+    i += 1;
+    rec = next.src_in_rec_ns;
+    from = st[i];
+  }
+  const c = clips[i];
+  const len = Math.round(((e - from) * c.speed.num) / c.speed.den);
+  const end = isHold(c) ? c.src_out_rec_ns : Math.min(c.src_out_rec_ns, rec + len);
+  return [start, Math.max(end, Math.min(start + 100_000_000, spanClip(clips, at.index, start).src_out_rec_ns))];
 }
 
 /** `r` moved by `dx, dy` or, with `corner`, resized from that corner; kept inside the picture. */
@@ -506,6 +524,26 @@ export const sameSpeed = (a: Speed, b: Speed): boolean => a.num * b.den === b.nu
 export const speedLabel = (s: Speed): string =>
   SPEEDS.find((x) => sameSpeed(x.speed, s))?.label ?? `${(s.num / s.den).toFixed(2)}×`;
 
+const HOLD_SRC_NS = 10_000;
+export const HOLD_DEFAULT_NS = 2 * NS;
+export const HOLD_MIN_NS = 100_000_000;
+export const HOLD_MAX_NS = 600 * NS;
+
+export const isHold = (c: Clip): boolean =>
+  !c.hidden && c.src_out_rec_ns - c.src_in_rec_ns === HOLD_SRC_NS && c.speed.num === 1 && c.speed.den > 1;
+
+export function spanClip(clips: Clip[], index: number, rec: number): Pick<Clip, 'src_in_rec_ns' | 'src_out_rec_ns'> {
+  const c = clips[index];
+  if (!isHold(c)) return c;
+  const around = [...clips.slice(index + 1), ...clips.slice(0, index).reverse()];
+  return (
+    around.find((x) => !x.hidden && !x.source && !isHold(x) && x.src_in_rec_ns <= rec && rec < x.src_out_rec_ns) ?? {
+      src_in_rec_ns: Math.max(0, rec - 3 * NS),
+      src_out_rec_ns: rec + 3 * NS,
+    }
+  );
+}
+
 export function tlLen(c: Clip): number {
   return Math.floor(((c.src_out_rec_ns - c.src_in_rec_ns) * c.speed.den) / c.speed.num);
 }
@@ -541,7 +579,8 @@ export function locate(clips: Clip[], st: number[], tl: number): Located | null 
 export function recToTl(clips: Clip[], st: number[], rec: number): number[] {
   const out: number[] = [];
   clips.forEach((c, i) => {
-    if (rec >= c.src_in_rec_ns && rec < c.src_out_rec_ns) {
+    const held = i > 0 && isHold(clips[i - 1]) && clips[i - 1].src_in_rec_ns === rec && c.src_in_rec_ns === rec;
+    if (!held && rec >= c.src_in_rec_ns && rec < c.src_out_rec_ns) {
       out.push(st[i] + Math.floor(((rec - c.src_in_rec_ns) * c.speed.den) / c.speed.num));
     }
   });

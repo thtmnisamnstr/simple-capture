@@ -4732,3 +4732,30 @@ they are not a substitute for an M1 run.
   is being shown, or the lines shrink to 12 characters); above y 840 (the middle of the picture).
 - **Consequences:** captions are a little left of centre when a vertical video is watched elsewhere.
   They can be dragged like any text. A line in capitals can still reach the buttons.
+
+## ADR-105: A held frame is a clip played very slowly
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Hold a frame".
+- **Context:** keeping the picture still while someone explains it needs timeline time that uses up
+  no recording time. Clips have only an in point, an out point and a speed, and every version of both
+  apps has to show the result the same way.
+- **Evidence:** `crates/export/tests/export_hold.rs` renders the same picture for the whole hold and
+  the recording two seconds later after it. `crates/player/tests/timeline_audio.rs` hears silence, then
+  the sound going on; that test also passes with this version's special case taken out of the player,
+  which is how 0.1.x plays one.
+- **Decision:**
+  - A held frame is a muted clip of 10 µs of the recording at speed 1/n, so it lasts n × 10 µs. The
+    length is 0.1 s to 10 minutes, 2 s to begin with. `Clip::is_hold` recognises it by that shape;
+    there is no new field and no `uses` entry (ADR-103).
+  - Hold Frame (H) puts one at the playhead and moves everything after it along. On a held frame it
+    makes that one longer. An unlinked camera is held for as long as the screen.
+  - It has a length and nothing else: speed and mute skip it and it cannot be trimmed. Cutting it gives
+    two held frames.
+  - Zooms, drawings and blur boxes belong to recording time, so they stay as they are at that moment.
+    Their bars on the timeline run across the hold as one bar.
+- **Alternatives:** a `hold_ns` field on clips (0.1.x would play 10 µs and every later clip, title and
+  caption would be early there); a still picture as a new source (needs the picture and music work,
+  and would lose blur boxes and zooms).
+- **Consequences:** 0.1.x shows and exports a held frame correctly, labelled "0.00×". Dragging its edge
+  there makes a very long clip, because that version lets no clip be shorter than 10 ms of recording;
+  undo brings it back.

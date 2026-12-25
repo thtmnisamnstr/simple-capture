@@ -35,7 +35,6 @@ Sound and narration:
 - **Sound you can rely on.** Say so when the microphone delivers nothing, pick it up again when it
   comes back, and say why a recording ended if you did not stop it.
 - **Voice-over.** Record narration in the editor without a camera.
-- **Hold a frame.** Keep the picture still while you explain it.
 - **Even loudness, then less noise.** One switch for each. The original sound is kept.
 
 Export:

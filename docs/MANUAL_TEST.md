@@ -1145,9 +1145,9 @@ Text tab).
 | UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
 | UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
 | UX5 | Library with a damaged project (killtest) | Its badge is red "Damaged"; Recovered stays orange, Recording red, Can't Open grey |
-| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Draw on the Screen (D), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
+| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Hold Frame (H), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Draw on the Screen (D), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
 | UX7 | Choose a few items from the menus (Play or Pause, Split at Playhead, Add Text, Zoom In, Export…) | Each does what its key does |
-| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, I, O, T, B, Z, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
+| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, H, I, O, T, B, Z, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
 | UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
 | UX10 | Bring the Library or the recorder panel to the front; open Playback | Its items are greyed out |
 
@@ -1219,6 +1219,17 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | IC7 | On the iPhone turn iCloud on and copy a recording; on the Mac open iCloud… on another network | It appears with the iPhone's name; Copy Here downloads it with progress, and it opens and plays |
 | IC8 | The other way: copy from the Mac, add on the iPhone | The same; the copy leaves iCloud on both |
 | IC9 | Do IC7 with the DMG build and with the App Store build; sign out of iCloud and open iCloud… | Both see the same copies; signed out, it says so and offers nothing else |
+
+## 10p. Hold a frame (ADR-105)
+
+| # | Do | Expect |
+|---|---|---|
+| HF1 | Put the playhead in a moving part and press H | A "Held" clip of 2 seconds appears, selected; the picture stays still and silent for 2 seconds, then the recording goes on from the same place |
+| HF2 | Drag its right edge; type another length in the Clip tab | It gets longer or shorter and everything after it moves along; text after it stays with its picture |
+| HF3 | Press H again on it | It lasts 2 seconds longer; there is still one held frame |
+| HF4 | Unlink the camera, then press H somewhere else | Screen and camera stand still together and stay in step after it |
+| HF5 | Add a blur box and a zoom across a held frame | Each shows as one bar across it and covers the still picture |
+| HF6 | Export and watch it | Same as the preview |
 
 ## 11. Results log
 

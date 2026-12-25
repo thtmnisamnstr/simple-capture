@@ -19,6 +19,7 @@
   ],
   "Timeline": [
     ["split", "Split at Playhead", "S"],
+    ["hold", "Hold Frame", "H"],
     ["delete", "Delete", "Backspace"],
     "-",
     ["mark_in", "Mark In", "I"],

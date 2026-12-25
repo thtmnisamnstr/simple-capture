@@ -348,7 +348,7 @@ impl Lane {
             readers,
             stretch: None,
         };
-        if !clip.speed.is_one() {
+        if !clip.speed.is_one() && !clip.is_hold() {
             let mut s = Stretch::preset_default(u32::from(CHANNELS), self.rate);
             let ratio = clip.speed.factor();
             let mut pre_in = vec![0f32; s.input_latency() * usize::from(CHANNELS)];
@@ -367,7 +367,7 @@ impl Lane {
 
     /// Readers for the tracks `clip` plays: the recording's own, or its take's microphone.
     fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(TrackAudio, f32)>> {
-        if clip.hidden {
+        if clip.hidden || clip.is_hold() {
             return Ok(Vec::new());
         }
         self.tracks

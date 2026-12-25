@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SPEEDS, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -128,6 +128,8 @@
   const picked = $derived([...doc.edl.clips, ...(doc.camera_edl?.clips ?? [])].filter((c) => selected.includes(c.id)));
   const chosen = $derived(picked.filter((c) => !c.hidden));
   const gaps = $derived(picked.length - chosen.length);
+  const held = $derived(chosen.length === 1 && isHold(chosen[0]) ? chosen[0] : null);
+  const playable = $derived(chosen.filter((c) => !isHold(c)));
   const overlay = $derived(cameraOverlay === undefined ? (doc.camera_layout.overlays[0] ?? null) : cameraOverlay);
   const overlayTake = $derived(overlay && tracks.some((t) => t.id === overlay.track_id && t.take === t.id) ? takeLabel(tracks, overlay.track_id) : null);
   const key = $derived(overlay ? keyAt(overlay.keyframes, recNs) : null);
@@ -198,6 +200,32 @@
           <div class="grow"><span class="glabel">Clips</span><span class="gcontrol muted tnum">{doc.edl.clips.length}</span></div>
           <div class="grow"><span class="glabel">Length</span><span class="gcontrol muted tnum">{formatTime(doc.edl.clips.reduce((n, c) => n + tlLen(c), 0))}</span></div>
         </div>
+      {:else if held}
+        <h2>Held frame</h2>
+        <div class="group">
+          <div class="grow">
+            <span class="glabel">Length</span>
+            <span class="gcontrol"
+              ><input
+                type="number"
+                min={HOLD_MIN_NS / 1e9}
+                max={HOLD_MAX_NS / 1e9}
+                step="0.5"
+                value={Math.round(tlLen(held) / 1e7) / 100}
+                aria-label="Seconds"
+                onchange={(e) => {
+                  const s = Number(e.currentTarget.value);
+                  if (Number.isFinite(s) && s > 0) onedit({ op: 'set_hold_length', id: held.id, len_ns: Math.round(s * 1e9) });
+                }}
+              /> seconds</span
+            >
+          </div>
+        </div>
+        <p class="empty">The picture stays still here with no sound. You can also drag its right edge on the timeline.</p>
+        <div class="actions">
+          <button onclick={onduplicate}>Duplicate</button>
+          <button class="destructive" onclick={ondelete}>Delete</button>
+        </div>
       {:else}
         <h2>{chosen.length === 1 ? (onCamera(chosen[0].id) ? 'Camera clip' : doc.camera_edl ? 'Screen clip' : 'Clip') : `${chosen.length} clips`}</h2>
         <div class="group">
@@ -207,8 +235,8 @@
               {#each SPEEDS as s (s.label)}
                 <button
                   role="radio"
-                  aria-checked={chosen.every((c) => sameSpeed(c.speed, s.speed))}
-                  onclick={() => onedit({ op: 'set_speed', ids: chosen.map((c) => c.id), speed: s.speed })}>{s.label}</button
+                  aria-checked={playable.every((c) => sameSpeed(c.speed, s.speed))}
+                  onclick={() => onedit({ op: 'set_speed', ids: playable.map((c) => c.id), speed: s.speed })}>{s.label}</button
                 >
               {/each}
             </div>
@@ -220,8 +248,8 @@
               ><input
                 type="checkbox"
                 class="switch"
-                checked={chosen.every((c) => c.muted)}
-                onchange={(e) => onedit({ op: 'set_muted', ids: chosen.map((c) => c.id), muted: e.currentTarget.checked })}
+                checked={playable.every((c) => c.muted)}
+                onchange={(e) => onedit({ op: 'set_muted', ids: playable.map((c) => c.id), muted: e.currentTarget.checked })}
               /></span
             >
           </div>

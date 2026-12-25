@@ -4,6 +4,9 @@
     formatTime,
     locate,
     recToTl,
+    isHold,
+    HOLD_MIN_NS,
+    HOLD_MAX_NS,
     snapTo,
     stackRows,
     speedLabel,
@@ -43,6 +46,7 @@
     onselect,
     onrange,
     ontrim,
+    onholdlength,
     onmove,
     onselecttext,
     ontextmove,
@@ -98,6 +102,7 @@
     onseek: (t: number, done: boolean) => void;
     onselect: (ids: string[]) => void;
     onrange: (r: [number, number] | null) => void;
+    onholdlength: (id: string, lenNs: number) => void;
     ontrim: (id: string, edge: 'start' | 'end', recNs: number) => void;
     onmove: (id: string, toIndex: number) => void;
     onselecttext?: (id: string) => void;
@@ -307,6 +312,12 @@
     return Math.round(Math.max(rec, c.src_in_rec_ns + MIN_CLIP_NS));
   }
 
+  function heldLen(index: number, dxPx: number, lane: Lane): number {
+    const st = laneSt(lane);
+    const end = snapped(st[index + 1] + (dxPx / pxPerSec) * NS);
+    return Math.round(Math.min(Math.max(end - st[index], HOLD_MIN_NS), HOLD_MAX_NS));
+  }
+
   function onMove(e: PointerEvent) {
     if (!drag || !scroller) return;
     pointerX = localX(e);
@@ -317,6 +328,10 @@
       const { lane, index } = drag;
       const c = laneClips(lane)[index];
       const lst = laneSt(lane);
+      if (isHold(c)) {
+        ghost = { lane, index, start: lst[index], end: lst[index] + heldLen(index, e.clientX - drag.startX, lane) };
+        return;
+      }
       const rec = trimRec(c, index, drag.edge, e.clientX - drag.startX, lane);
       const len = (r0: number, r1: number) => ((r1 - r0) * c.speed.den) / c.speed.num;
       ghost =
@@ -379,7 +394,8 @@
       const c = laneClips(d.lane)[d.index];
       const dx = e.clientX - d.startX;
       ghost = null;
-      if (Math.abs(dx) >= 1) ontrim(c.id, d.edge, trimRec(c, d.index, d.edge, dx, d.lane));
+      if (Math.abs(dx) >= 1 && isHold(c)) onholdlength(c.id, heldLen(d.index, dx, d.lane));
+      else if (Math.abs(dx) >= 1) ontrim(c.id, d.edge, trimRec(c, d.index, d.edge, dx, d.lane));
     } else if (d.kind === 'move') {
       const target = dropAt;
       const slid = slide;
@@ -535,7 +551,7 @@
         style:width="{Math.max(2, x(e0) - x(s0))}px"
         role="button"
         tabindex="-1"
-        aria-label={c.hidden ? 'Gap' : c.source ? `Camera ${takeName(c.source)} clip ${i + 1}` : `${lane === 'camera' ? 'Camera' : 'Screen'} clip ${i + 1}`}
+        aria-label={c.hidden ? 'Gap' : isHold(c) ? `Held ${lane === 'camera' ? 'camera ' : ''}frame ${i + 1}` : c.source ? `Camera ${takeName(c.source)} clip ${i + 1}` : `${lane === 'camera' ? 'Camera' : 'Screen'} clip ${i + 1}`}
         title={c.hidden ? 'Gap: nothing plays here. Delete it to close it up.' : undefined}
         onpointerdown={(e) => onClipDown(e, c, i, lane)}
       >
@@ -543,9 +559,13 @@
           <span class="gaplabel">Gap</span>
         {:else}
           {#if c.source}<span class="badge chip take">{takeName(c.source)}</span>{/if}
-          {#if c.speed.num !== c.speed.den}<span class="badge chip">{speedLabel(c.speed)}</span>{/if}
-          {#if c.muted}<span class="badge chip">Muted</span>{/if}
-          <span class="edge l" role="presentation" onpointerdown={(e) => onEdgeDown(e, c, i, 'start', lane)}></span>
+          {#if isHold(c)}
+            <span class="badge chip">Held</span>
+          {:else}
+            {#if c.speed.num !== c.speed.den}<span class="badge chip">{speedLabel(c.speed)}</span>{/if}
+            {#if c.muted}<span class="badge chip">Muted</span>{/if}
+            <span class="edge l" role="presentation" onpointerdown={(e) => onEdgeDown(e, c, i, 'start', lane)}></span>
+          {/if}
           <span class="edge r" role="presentation" onpointerdown={(e) => onEdgeDown(e, c, i, 'end', lane)}></span>
         {/if}
       </div>

@@ -63,7 +63,7 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
             found.push((st[k], st[k + 1]));
             continue;
         }
-        if c.source.is_some() {
+        if c.source.is_some() || c.is_hold() {
             continue;
         }
         for &(a, b) in spans {
