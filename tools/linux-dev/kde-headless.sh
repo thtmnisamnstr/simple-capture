@@ -8,7 +8,6 @@
 # Needs kwin-wayland, xdg-desktop-portal-kde, kglobalacceld, the Qt QML modules Kirigami needs,
 # pipewire, wireplumber, at-spi2-core. Paths to KDE's helpers are found under the libexec folders.
 set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"
 find_exe() {
   local name=$1
   for d in ${KDE_PREFIX:-} /usr ; do
@@ -102,7 +101,7 @@ for name in org.kde.kglobalaccel org.freedesktop.impl.portal.desktop.kde; do
 done
 # KWin's early portal call may have started the frontend before the backend could run; restart it.
 for p in $(pgrep -f "^$XDP( |$)" 2>/dev/null); do
-  tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q "^XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR$" && kill "$p"
+  tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep "^XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR$" >/dev/null && kill "$p"
 done
 sleep 0.3
 gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \

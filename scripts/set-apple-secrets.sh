@@ -15,9 +15,9 @@ read -r -s -p "Password you gave the .p12 export: " P12_PASSWORD
 echo
 export P12_PASSWORD
 openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys -legacy 2>/dev/null |
-  grep -q "Developer ID Application" ||
+  grep "Developer ID Application" >/dev/null ||
   openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys 2>/dev/null |
-  grep -q "Developer ID Application" ||
+  grep "Developer ID Application" >/dev/null ||
   { echo "That .p12 does not open with this password, or holds no Developer ID Application certificate." >&2; exit 1; }
 
 KEY_ID_GUESS=$(basename "$P8" .p8 | sed -n 's/^AuthKey_//p')
