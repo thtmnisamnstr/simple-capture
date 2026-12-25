@@ -21,7 +21,7 @@ const isStr = (v: unknown): v is string => typeof v === 'string';
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 
 
-export const isRectPt = (v: unknown): v is RectPt =>
+const isRectPt = (v: unknown): v is RectPt =>
   isObj(v) && isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) && v.w >= 0 && v.h >= 0;
 
 export function isSourceSpec(v: unknown): v is SourceSpecDto {

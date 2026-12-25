@@ -4,7 +4,7 @@
 
 import type { LinkCapture, LinkCaptures, LinkPhone } from './appinfo.ts';
 
-export type PhoneRole = 'mic' | 'camera';
+type PhoneRole = 'mic' | 'camera';
 
 /** A paired phone waiting in "Record for this Mac" (Bonjour TXT `cap`). */
 export interface CapturePhone {
@@ -16,12 +16,12 @@ export interface CapturePhone {
 }
 
 /** The menu value of a phone: `phone:<id>`. */
-export const PHONE_PREFIX = 'phone:';
+const PHONE_PREFIX = 'phone:';
 export const phoneValue = (id: string) => PHONE_PREFIX + id;
 export const phoneOf = (value: string | null | undefined) =>
   value && value.startsWith(PHONE_PREFIX) ? value.slice(PHONE_PREFIX.length) : null;
 
-export const phoneLabel = (name: string) => `${name} (simple-capture)`;
+const phoneLabel = (name: string) => `${name} (simple-capture)`;
 
 const offers = (p: CapturePhone, role: PhoneRole) => p.online && (p.capture ?? '').includes(role === 'mic' ? 'm' : 'c');
 
@@ -42,7 +42,7 @@ export function phoneStatus(phone: LinkPhone | null | undefined, name: string, r
   return { ready: false, text: `Open simple-capture on ${name} and choose ${ROLE_TEXT[role]}` };
 }
 
-export type ChipTone = 'ok' | 'away' | 'stopped';
+type ChipTone = 'ok' | 'away' | 'stopped';
 
 const LIVE = new Set(['arming', 'armed', 'recording', 'stopping']);
 

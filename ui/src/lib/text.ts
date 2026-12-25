@@ -3,7 +3,7 @@
 
 import type { PointF, Rgba } from './types.ts';
 
-export type TextFill = { solid: Rgba } | { linear: { stops: [Rgba, Rgba]; angle_deg: number } };
+type TextFill = { solid: Rgba } | { linear: { stops: [Rgba, Rgba]; angle_deg: number } };
 export interface TextStyle {
   font_family: string;
   size_1080: number;
@@ -20,7 +20,7 @@ export interface TextStyle {
   glow?: { radius_1080: number; color: Rgba } | null;
   background?: { kind: 'per_line' | 'merged' | 'inverted'; color: Rgba; radius_1080: number; padding_1080: PointF } | null;
 }
-export interface Anim { kind: string; duration_s: number; easing: string }
+interface Anim { kind: string; duration_s: number; easing: string }
 
 /** Seconds the in and out animations run on an item `len_s` long; mirrors sc_text::anim::durations_ns. */
 export function animDurations(anim: { in?: Anim | null; out?: Anim | null }, len_s: number): { in: number; out: number } {
@@ -29,7 +29,7 @@ export function animDurations(anim: { in?: Anim | null; out?: Anim | null }, len
   const k = i + o > len_s && len_s > 0 ? len_s / (i + o) : 1;
   return { in: i * k, out: o * k };
 }
-export interface TextAnim {
+interface TextAnim {
   in?: Anim | null;
   out?: Anim | null;
   emphasis?: { kind: 'pulse' | 'wiggle' | 'float'; period_s: number } | null;
@@ -67,7 +67,7 @@ export function fontFaceCss(fonts: FontInfo[], base: string): string {
     .join('\n');
 }
 
-export const DEFAULT_TEXT_NS = 3_000_000_000;
+const DEFAULT_TEXT_NS = 3_000_000_000;
 
 const WHITE: Rgba = [1, 1, 1, 1];
 const BLACK: Rgba = [0, 0, 0, 1];

@@ -13,7 +13,7 @@ export interface SizePx { w: number; h: number }
 export interface RectPt { x: number; y: number; w: number; h: number }
 export interface PointF { x: number; y: number }
 
-export interface AppRef { pid: number; bundle_id: string | null }
+interface AppRef { pid: number; bundle_id: string | null }
 export interface DisplayInfo {
   id: string;
   name: string;
@@ -33,7 +33,7 @@ export interface WindowInfo {
   layer: number;
   z_index: number;
 }
-export interface AppInfo { app: AppRef; name: string }
+interface AppInfo { app: AppRef; name: string }
 export interface SourceList { displays: DisplayInfo[]; windows: WindowInfo[]; apps: AppInfo[] }
 
 export interface CaptureDevice {
@@ -46,7 +46,7 @@ export interface CaptureDevice {
 }
 export interface DevicesDto { cameras: CaptureDevice[]; mics: CaptureDevice[]; screens?: CaptureDevice[] }
 
-export type ExclusionKind = 'per_window' | 'auto_hide' | 'none';
+type ExclusionKind = 'per_window' | 'auto_hide' | 'none';
 export interface DisplayProbeDto { display_id: string; can_60fps_native: boolean; can_60fps_1x: boolean }
 export interface CapabilitiesDto {
   system_picker: boolean;
@@ -150,7 +150,7 @@ export type RecordingState =
   | { state: 'finalized'; project_dir: string; duration_ns?: number | null; tracks?: string[] }
   | { state: 'failed'; error: string };
 
-export interface TrackHealthDto {
+interface TrackHealthDto {
   track_id: string;
   frames: number;
   dropped: number;
@@ -182,7 +182,7 @@ export type ExportStateDto =
   | { id: string; state: 'done'; path: string }
   | { id: string; state: 'failed'; error: string };
 
-export type RecoveryOutcome = 'recovered' | 'damaged' | 'already_final' | 'locked' | 'not_a_project';
+type RecoveryOutcome = 'recovered' | 'damaged' | 'already_final' | 'locked' | 'not_a_project';
 export interface RecoveryReportDto {
   dir: string;
   outcome: RecoveryOutcome;

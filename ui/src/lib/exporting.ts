@@ -1,11 +1,11 @@
 export type Format = 'mp4' | 'webm' | 'gif' | 'mov' | 'webp';
-export type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
-export type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
+type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
+type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
 export type Quality =
   | { tier: 'small' | 'balanced' | 'high' }
   | { tier: 'custom'; crf: number | null; kbps: number | null }
   | { tier: 'target_size'; mb: number };
-export type SizeChoice =
+type SizeChoice =
   | { kind: 'original' }
   | { kind: 'class' | 'width' | 'height' | 'long'; value: number };
 export type Loop = { kind: 'forever' | 'once' } | { kind: 'times'; times: number };

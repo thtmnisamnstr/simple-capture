@@ -26,7 +26,7 @@ export function basename(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-export type HostOs = 'macos' | 'windows' | 'linux';
+type HostOs = 'macos' | 'windows' | 'linux';
 
 export function hostOs(ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): HostOs {
   if (/Windows/i.test(ua)) return 'windows';
