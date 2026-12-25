@@ -1213,8 +1213,11 @@ impl Control {
             if !self.apart && self.sh.platform.screen().pointer_apart(&sw.spec, false) {
                 self.apart = true;
                 keep_apart(&mut self.project, &self.req);
-                if let Some(log) = &self.pointer {
-                    log.note_looks();
+                match &self.pointer {
+                    Some(log) => log.note_looks(),
+                    None => {
+                        self.pointer = super::pointer::PointerLog::spawn(self.sh.clone(), true);
+                    }
                 }
             }
             self.cur = Some(Cur {

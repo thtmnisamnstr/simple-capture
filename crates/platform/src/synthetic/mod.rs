@@ -270,6 +270,7 @@ pub struct Scenario {
     permissions: [PermissionStatus; 3],
     disk: DiskScript,
     events: Vec<(i64, ScriptedEvent)>,
+    pointer_apart: bool,
 }
 
 impl Default for Scenario {
@@ -293,6 +294,7 @@ impl Scenario {
             permissions: [PermissionStatus::Granted; 3],
             disk: DiskScript::Constant(u64::MAX / 2),
             events: Vec::new(),
+            pointer_apart: false,
         }
     }
 
@@ -305,6 +307,12 @@ impl Scenario {
     /// Unknown names are created on demand.
     pub fn screen(mut self, name: &str, s: ScreenScript) -> Self {
         self.screens.push((name.to_string(), s));
+        self
+    }
+
+    /// The pointer is never in the picture, whatever is asked, like a Linux screen picked so.
+    pub fn pointer_apart(mut self) -> Self {
+        self.pointer_apart = true;
         self
     }
 

@@ -2455,6 +2455,30 @@ fn a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks() {
     assert_eq!(files, ["0.png", "1.png"]);
 }
 
+/// A Linux screen picked with its pointer beside it, while the pointer is on another monitor.
+#[test]
+fn a_pointer_that_comes_later_is_logged_when_it_is_not_in_the_picture() {
+    let dir = tmp("pointer-later");
+    let screen = ScreenScript {
+        size: size(320, 180),
+        ..Default::default()
+    };
+    let p = platform(Scenario::new().screen("main", screen).pointer_apart());
+    let mut req = request(&dir, display_spec("main", None));
+    req.log_pointer = true;
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    p.set_pointer(PointF { x: 10.0, y: 20.0 }, 0);
+    p.set_pointer_look(Some(([255, 0, 0], 24)));
+    sleep_host(&*p, 300 * MS);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert!(sc_core::pointer::is_apart(&proj));
+    let log = sc_core::pointer::Log::read(&pdir);
+    assert!(!log.is_empty() && log.look(i64::MAX).is_some());
+}
+
 #[test]
 fn the_pointer_stays_in_the_picture_unless_it_can_be_kept_apart_and_is_wanted() {
     let recorded = |name: &str, apart: bool, seen: bool, cursor: bool| {

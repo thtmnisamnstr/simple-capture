@@ -81,7 +81,7 @@ pub struct Log {
 const SMOOTH_NS: i64 = 180_000_000;
 const SMOOTH_STEPS: i32 = 8;
 /// The log has a line at least this often while the pointer moves; a longer gap is a rest.
-const MOVING_NS: i64 = 40_000_000;
+pub const MOVING_NS: i64 = 40_000_000;
 /// A still pointer fades out after this long.
 pub const STILL_NS: i64 = 2_000_000_000;
 const STILL_FADE_NS: i64 = 300_000_000;

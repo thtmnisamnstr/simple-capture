@@ -931,6 +931,10 @@ impl SystemAudioStream for SynthSystemAudioStream {
 pub(super) struct HubRef(pub(super) Arc<Hub>);
 
 impl ScreenSource for HubRef {
+    fn pointer_apart(&self, _spec: &SourceSpec, asked: bool) -> bool {
+        asked || self.0.scenario.pointer_apart
+    }
+
     fn window_rect(&self, _id: WindowId) -> Result<sc_geometry::RectPt> {
         lock(&self.0.windows_at).ok_or(Error::Unsupported("synthetic: follow a window"))
     }
