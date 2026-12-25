@@ -172,6 +172,9 @@ public actor LinkServer {
     private var transfers: [String: (session: ServerSession, device: String?)] = [:]
     private var pairingConsumed = false
     private var failedHandshakes = 0
+    private var stopped = false
+    private var opening = false
+    private var waitingToOpen: [CheckedContinuation<Void, Never>] = []
 
     /// `exports` turns on feature `exports` and `receiver` feature `push` (ADR-074), `remote`
     /// feature `remote` while it is enabled (ADR-085), `capture` features `capture` and `clock`
@@ -202,6 +205,9 @@ public actor LinkServer {
     /// Starts listening and returns the port.
     public func start() async throws -> UInt16 {
         precondition(listener == nil, "LinkServer.start called twice")
+        await takeTurn()
+        defer { endTurn() }
+        guard !stopped else { throw LinkTransportError.closed }
         let bound = try await listen(on: config.port)
         boundPort = bound
         emit(.listening(port: bound))
@@ -227,6 +233,8 @@ public actor LinkServer {
     private func listen(on portNumber: UInt16) async throws -> UInt16 {
         let params = LinkTLS.parameters(psks: psks())
         params.allowLocalEndpointReuse = true
+        let handshakes = HandshakeKeys()
+        if case .normal = config.mode { handshakes.watch(params) }
         let port = NWEndpoint.Port(rawValue: portNumber) ?? .any
         if config.loopbackOnly {
             params.requiredInterfaceType = .loopback
@@ -235,7 +243,7 @@ public actor LinkServer {
         let listener = config.loopbackOnly ? try NWListener(using: params) : try NWListener(using: params, on: port)
         if config.advertise { listener.service = service() }
         listener.newConnectionHandler = { [weak self] conn in
-            Task { await self?.accept(conn) }
+            Task { await self?.accept(conn, handshakes) }
         }
         self.listener = listener
         let queue = queue
@@ -268,19 +276,18 @@ public actor LinkServer {
     /// connection as well as the next one. `linkKey` replaces this device's link key when given.
     public func setKeys(pairKeys: [LinkPairKey], acceptsLinkKey: Bool, linkKey: Data? = nil) async throws {
         if let linkKey { config.linkKey = linkKey }
+        let kept = Set(pairKeys.map(\.id))
+        let removed = self.pairKeys.contains { !kept.contains($0.id) }
         self.pairKeys = pairKeys
         self.acceptsLinkKey = acceptsLinkKey
         guard case .normal = config.mode else { return }
-        let kept = Set(pairKeys.map(\.id))
-        for s in sessions {
-            let bound = await s.boundKey()
-            let revoked = bound.keyID.map { !kept.contains($0) } ?? (bound.identified && !acceptsLinkKey)
-            if revoked { await s.abort() }
-        }
-        guard let old = listener else { return }
-        old.newConnectionHandler = nil
-        old.stateUpdateHandler = nil
-        old.cancel()
+        for s in sessions where await s.isRevoked(kept: kept, acceptsLinkKey: acceptsLinkKey, removed: removed) { await s.abort() }
+        await takeTurn()
+        defer { endTurn() }
+        guard !stopped, boundPort != 0 else { return }
+        listener?.newConnectionHandler = nil
+        listener?.stateUpdateHandler = nil
+        listener?.cancel()
         listener = nil
         var lastError: (any Error)?
         for attempt in 0..<20 {
@@ -288,14 +295,25 @@ public actor LinkServer {
                 _ = try await listen(on: boundPort)
                 return
             } catch {
+                guard !stopped else { return }
                 lastError = error
                 listener?.cancel()
                 listener = nil
                 try? await Task.sleep(for: .milliseconds(attempt < 5 ? 20 : 100))
+                guard !stopped else { return }
             }
         }
         emit(.failed("cannot listen again with the new keys: \(lastError.map { "\($0)" } ?? "unknown")"))
         throw lastError ?? LinkTransportError.closed
+    }
+
+    private func takeTurn() async {
+        if opening { await withCheckedContinuation { waitingToOpen.append($0) } }
+        opening = true
+    }
+
+    private func endTurn() {
+        if waitingToOpen.isEmpty { opening = false } else { waitingToOpen.removeFirst().resume() }
     }
 
     /// The Bonjour TXT record the server advertises (or would, with `advertise` off).
@@ -323,13 +341,14 @@ public actor LinkServer {
             name: device.deviceName, type: LinkConstants.serviceType, domain: LinkConstants.serviceDomain, txtRecord: record)
     }
 
-    /// Says `bye{reason}` on every open connection and closes them; keeps listening.
-    public func disconnect(reason: ByeReason) async {
+    /// Says `bye{reason}` on every open connection and closes them; keeps listening (tests).
+    func disconnect(reason: ByeReason) async {
         for s in sessions { await s.close(reason: reason) }
     }
 
     /// Says `bye{reason}` on every open connection and stops listening.
     public func stop(reason: ByeReason = .user) async {
+        stopped = true
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
@@ -347,21 +366,22 @@ public actor LinkServer {
 
     /// A connection takes the session slot only once its TLS handshake has finished, so a Mac
     /// with a wrong key never blocks the right one.
-    private func accept(_ nw: NWConnection) async {
+    private func accept(_ nw: NWConnection, _ handshakes: HandshakeKeys) async {
         let conn = FramedConnection(nw)
         Task {
             do {
                 try await conn.start(timeout: .seconds(10))
             } catch {
                 conn.cancel()
+                _ = handshakes.take(nw.endpoint)
                 self.handshakeFailed()
                 return
             }
-            await self.attach(conn)
+            await self.attach(conn, handshakes.take(nw.endpoint))
         }
     }
 
-    private func attach(_ conn: FramedConnection) async {
+    private func attach(_ conn: FramedConnection, _ handshake: HandshakeKey?) async {
         guard sessions.count < sessionLimit, listener != nil else {
             Task.detached {
                 try? await conn.send(.error(ErrorMessage(re: nil, code: .busy, message: "too many devices are connected")))
@@ -373,8 +393,8 @@ public actor LinkServer {
         // (a transfer's progress before its end).
         let sink = eventSink
         let s = ServerSession(
-            conn: conn, provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture, inbox: inbox,
-            device: device, mode: config.mode, clock: config.clock,
+            conn: conn, handshake: handshake, provider: provider, exports: exports, receiver: receiver, remote: remote, capture: capture,
+            inbox: inbox, device: device, mode: config.mode, clock: config.clock,
             linkKey: config.linkKey,
             maxChunk: config.maxChunk, idleTimeout: config.idleTimeout, progressInterval: config.progressInterval,
             offersPairKeys: config.offersPairKeys,
@@ -445,6 +465,7 @@ public actor LinkServer {
 /// One Mac's connection: reads requests and answers them, one at a time.
 actor ServerSession {
     private let conn: FramedConnection
+    private let handshake: HandshakeKey?
     private let provider: any ProjectProvider
     private let exports: (any ExportProvider)?
     private let receiver: (any LinkReceiver)?
@@ -489,7 +510,8 @@ actor ServerSession {
     }
 
     init(
-        conn: FramedConnection, provider: any ProjectProvider, exports: (any ExportProvider)?, receiver: (any LinkReceiver)?,
+        conn: FramedConnection, handshake: HandshakeKey? = nil, provider: any ProjectProvider, exports: (any ExportProvider)?,
+        receiver: (any LinkReceiver)?,
         remote: (any RemoteControlProvider)? = nil, capture: (any CaptureProvider)? = nil, inbox: StagingInbox?, device: DeviceInfo,
         mode: LinkServer.Mode, clock: @escaping @Sendable () -> Int64 = HostClock.nowNs, linkKey: Data, maxChunk: Int,
         idleTimeout: Duration, progressInterval: Duration = .milliseconds(250), offersPairKeys: Bool = true,
@@ -500,6 +522,7 @@ actor ServerSession {
         onEvent: @escaping @Sendable (LinkServerEvent) -> Void
     ) {
         self.conn = conn
+        self.handshake = handshake
         self.provider = provider
         self.exports = exports
         self.receiver = receiver
@@ -596,8 +619,16 @@ actor ServerSession {
         await conn.close(saying: reason)
     }
 
-    /// The pair key this connection proved, and whether it has said `hello`.
-    func boundKey() -> (keyID: String?, identified: Bool) { (boundKeyID, helloDone) }
+    /// Whether this connection was made with a key the server no longer accepts. One whose key
+    /// is not known goes with any pair key that is `removed`: it may be that key's.
+    func isRevoked(kept: Set<String>, acceptsLinkKey: Bool, removed: Bool) -> Bool {
+        if let boundKeyID { return !kept.contains(boundKeyID) }
+        switch handshake {
+        case .named(LinkConstants.linkIdentity): return !acceptsLinkKey
+        case .named(let identity): return !kept.contains { LinkConstants.pairKeyIdentityPrefix + $0 == identity }
+        case .unnamed, nil: return helloDone && (removed || !acceptsLinkKey)
+        }
+    }
 
     /// Closes without a word: the device has replaced this connection with a new one, or the
     /// key it connected with was revoked.
@@ -855,14 +886,14 @@ actor ServerSession {
     }
 
     /// ADR-091: a `hello` naming a pair key must prove it on this TLS session, and then the
-    /// connection is that pair's device whatever else `hello` says. Without one the connection
-    /// was made with the link key, which is refused once this server no longer accepts it (it
-    /// may have been dropped since the handshake). `ok` is false after refusing; `deviceID` is
-    /// the pair's device.
+    /// connection is that pair's device whatever else `hello` says. One that names none must have
+    /// connected with the link key, while this server accepts it, and may not say it is a device
+    /// that has a pair key. `ok` is false after refusing; `deviceID` is the pair's device.
     private func bindKey(_ m: Hello) async -> (ok: Bool, deviceID: String?) {
         let accepted = await keys()
         guard let keyID = m.keyID else {
-            guard accepted.acceptsLinkKey else {
+            let withLinkKey = handshake == nil || handshake == .named(LinkConstants.linkIdentity)
+            guard withLinkKey, accepted.acceptsLinkKey, !accepted.pairKeys.contains(where: { $0.deviceID == m.deviceID }) else {
                 try? await fail(m.id, .badRequest, "this device needs to pair again")
                 return (false, nil)
             }

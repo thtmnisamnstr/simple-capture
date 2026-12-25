@@ -365,4 +365,171 @@ final class PairKeyTests: XCTestCase {
         conn.cancel()
         await phone.stop()
     }
+
+    static let pairA = LinkPairKey(id: "aaaaaaaaaaaaaaaa", secret: Data(repeating: 1, count: 32), deviceID: mac.deviceID)
+
+    func rawLink(_ port: UInt16, _ hello: Hello) async throws -> FramedConnection {
+        let nw = NWConnection(
+            to: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
+            using: LinkTLS.parameters(identity: LinkConstants.linkIdentity, key: Self.phoneKey))
+        let conn = FramedConnection(nw)
+        try await conn.start(timeout: .seconds(5))
+        try await conn.send(.hello(hello))
+        return conn
+    }
+
+    func testAPairKeyConnectionCannotPassForADevicePairedTheOldWay() async throws {
+        let (phone, port, _) = try await server(Self.phone, pairKeys: [Self.pairA], acceptsLinkKey: true)
+        for claimed in [Self.ipad.deviceID, nil] {
+            let conn = try await raw(port, Self.pairA)
+            try await conn.send(.hello(Hello(id: 1, app: "raw", deviceID: claimed)))
+            guard case .error(let e) = try await reply(conn) else { return XCTFail("welcomed as \(claimed ?? "nobody")") }
+            XCTAssertEqual(e.code, .badRequest)
+            conn.cancel()
+        }
+        await phone.stop()
+    }
+
+    /// Old peers: a device paired the old way still connects with the link key, and so does a G.5
+    /// Mac, which says no id. Neither may say it is a device that has a pair key.
+    func testTheLinkKeyOpensTheServerForOldDevicesOnly() async throws {
+        let (phone, port, _) = try await server(Self.phone, pairKeys: [Self.pairA], acceptsLinkKey: true)
+        for hello in [Hello(id: 1, app: "old", deviceID: Self.ipad.deviceID), Hello(id: 1, app: "g5")] {
+            let conn = try await rawLink(port, hello)
+            guard case .helloOK = try await reply(conn) else { return XCTFail("an old device is welcome") }
+            conn.cancel()
+        }
+        let liar = try await rawLink(port, Hello(id: 1, app: "raw", deviceID: Self.mac.deviceID))
+        guard case .error(let e) = try await reply(liar) else { return XCTFail("the Mac has a pair key and would use it") }
+        XCTAssertEqual(e.code, .badRequest)
+        liar.cancel()
+        await phone.stop()
+    }
+
+    func testForgettingADeviceClosesAConnectionThatHasNotSaidHello() async throws {
+        let (phone, port, log) = try await server(Self.phone, pairKeys: [Self.pairA], acceptsLinkKey: true)
+        let old = try await connect(port, .linkKey(Self.phoneKey), as: Self.ipad)
+        _ = try await old.list()
+        let quiet = try await raw(port, Self.pairA)
+        try await Task.sleep(for: .milliseconds(200))
+
+        try await phone.setKeys(pairKeys: [], acceptsLinkKey: true)
+        do {
+            _ = try await quiet.receiveFrame(maxChunk: 1 << 20, timeout: .seconds(3))
+            XCTFail("nothing to read")
+        } catch let e as LinkTransportError {
+            XCTAssertNotEqual(e, .timeout, "the forgotten device's connection is still open")
+        }
+        let still = try await old.list().map(\.id)
+        XCTAssertEqual(still, ["p1"])
+        let gone = await log.count { $0 == .disconnected }
+        XCTAssertEqual(gone, 0)
+        await old.close()
+        await phone.stop()
+    }
+
+    func testTheHandshakeNamesTheKeyOverIPv4AndIPv6() async throws {
+        for host in [NWEndpoint.Host.ipv4(.loopback), .ipv6(.loopback)] {
+            let keys = HandshakeKeys()
+            let params = LinkTLS.parameters(psks: [(LinkConstants.linkIdentity, Self.phoneKey), (Self.pairA.pskIdentity, Self.pairA.secret)])
+            keys.watch(params)
+            params.requiredInterfaceType = .loopback
+            params.requiredLocalEndpoint = .hostPort(host: host, port: .any)
+            let listener = try NWListener(using: params)
+            let seen = Box<[HandshakeKey?]>([])
+            listener.newConnectionHandler = { nw in
+                let conn = FramedConnection(nw)
+                Task {
+                    try? await conn.start(timeout: .seconds(5))
+                    seen.set(seen.get + [keys.take(nw.endpoint)])
+                    try? await conn.send(.ping(Ping(id: 1)))
+                }
+            }
+            let port: UInt16 = try await withCheckedThrowingContinuation { c in
+                let once = OneShot(c)
+                listener.stateUpdateHandler = { [weak listener] state in
+                    if case .ready = state { once.resume(.success(listener?.port?.rawValue ?? 0)) }
+                    if case .failed(let e) = state { once.resume(.failure(e)) }
+                }
+                listener.start(queue: .global())
+            }
+            for (identity, key) in [(Self.pairA.pskIdentity, Self.pairA.secret), (LinkConstants.linkIdentity, Self.phoneKey)] {
+                let conn = FramedConnection(
+                    NWConnection(
+                        to: .hostPort(host: host, port: NWEndpoint.Port(rawValue: port)!), using: LinkTLS.parameters(identity: identity, key: key)))
+                try await conn.start(timeout: .seconds(5))
+                _ = try await conn.receiveFrame(maxChunk: 1 << 20, timeout: .seconds(5))
+                conn.cancel()
+            }
+            XCTAssertEqual(seen.get, [.named(Self.pairA.pskIdentity), .named(LinkConstants.linkIdentity)], "\(host)")
+            listener.cancel()
+        }
+    }
+
+    func testReadingTheKeyFromAHandshake() {
+        func record(_ type: UInt8, _ body: [UInt8]) -> [UInt8] { [type, 3, 3, UInt8(body.count >> 8), UInt8(body.count & 0xff)] + body }
+        func message(_ type: UInt8, _ body: [UInt8]) -> [UInt8] { [type, 0, UInt8(body.count >> 8), UInt8(body.count & 0xff)] + body }
+        let hello = message(1, [UInt8](repeating: 7, count: 300))
+        let exchange = message(16, [0, 9] + Array("sc-link-1".utf8))
+
+        var whole = ClientHandshake()
+        XCTAssertNil(whole.read(Data(record(22, hello))))
+        XCTAssertEqual(whole.read(Data(record(22, exchange) + record(20, [1]))), .named("sc-link-1"))
+
+        var pieces = ClientHandshake()
+        let split = record(22, hello) + record(21, [1, 90]) + record(22, Array(exchange.prefix(6))) + record(22, Array(exchange.dropFirst(6)))
+        var found: [HandshakeKey] = []
+        for byte in split { if let key = pieces.read(Data([byte])) { found.append(key) } }
+        XCTAssertEqual(found, [.named("sc-link-1")])
+
+        var none = ClientHandshake()
+        XCTAssertEqual(none.read(Data(record(22, hello) + record(20, [1]))), .unnamed)
+        var wrong = ClientHandshake()
+        XCTAssertEqual(wrong.read(Data(record(22, message(16, [0, 200, 1])))), .unnamed)
+        var endless = ClientHandshake()
+        var last: HandshakeKey?
+        for _ in 0..<20 where last == nil { last = endless.read(Data(record(22, [1, 0xff, 0xff, 0xff] + [UInt8](repeating: 0, count: 8000)))) }
+        XCTAssertEqual(last, .unnamed)
+    }
+
+    func testKeyChangesAtTheSameTimeAllFinish() async throws {
+        let (phone, port, _) = try await server(Self.phone, pairKeys: [], acceptsLinkKey: true)
+        let changes = 8
+        let finished = Counter()
+        for _ in 0..<changes {
+            Task {
+                do { try await phone.setKeys(pairKeys: [], acceptsLinkKey: true) } catch { XCTFail("\(error)") }
+                await finished.add(1)
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await finished.values.count < changes, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let count = await finished.values.count
+        XCTAssertEqual(count, changes, "a key change never finished")
+
+        try await phone.setKeys(pairKeys: [Self.pairA], acceptsLinkKey: false)
+        var key = Self.pairA
+        key.deviceID = Self.phone.deviceID
+        let client = try await connect(port, .pairKey(key))
+        let listed = try await client.list().map(\.id)
+        XCTAssertEqual(listed, ["p1"])
+        await client.close()
+        await phone.stop()
+    }
+
+    func testStoppingWhileKeysChangeStaysStopped() async throws {
+        for _ in 0..<5 {
+            let (phone, port, _) = try await server(Self.phone, pairKeys: [], acceptsLinkKey: true)
+            let change = Task { try await phone.setKeys(pairKeys: [], acceptsLinkKey: true) }
+            await Task.yield()
+            await phone.stop()
+            try? await change.value
+            try await Task.sleep(for: .milliseconds(100))
+            do {
+                let client = try await connect(port, .linkKey(Self.phoneKey))
+                await client.close()
+                return XCTFail("the stopped server listens again")
+            } catch LinkClientError.transport {}
+        }
+    }
 }
