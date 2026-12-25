@@ -347,6 +347,8 @@ impl Core {
             loudness: None,
         });
         drop(opening);
+        #[cfg(target_os = "macos")]
+        self.captures_let_go();
         self.editor.poke();
         self.emit("editor-open", json!({ "project_dir": dir }));
         self.handoff_advertise(dir, &project);
@@ -715,11 +717,17 @@ impl Core {
         if let Some(p) = lock(&self.editor.playback).take() {
             p.pause();
         }
+        let opening = lock(&self.opening);
         let closed = lock(&self.editor.session).take();
         self.handoff_stop();
         self.editor.poke();
         if let Some(s) = closed.filter(|_| settle) {
             self.settle_folder(s);
+        }
+        drop(opening);
+        #[cfg(target_os = "macos")]
+        if settle {
+            self.captures_let_go();
         }
         self.hide_window("editor");
         Ok(Value::Null)

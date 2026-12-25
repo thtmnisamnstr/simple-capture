@@ -218,6 +218,18 @@ impl Core {
             .unwrap_or_default()
     }
 
+    pub(crate) fn captures_let_go(&self) {
+        if let Some(link) = self.started_link() {
+            link.captures_let_go();
+        }
+    }
+
+    pub(crate) fn captures_moved(&self, from: &Path, to: &Path) {
+        if let Some(link) = self.started_link() {
+            link.project_moved(from, to);
+        }
+    }
+
     /// Waits up to `wait` for the phones of `project_dir` to land; true when none is left.
     pub(crate) fn capture_wait_merged(&self, project_dir: &Path, wait: Duration) -> bool {
         let deadline = std::time::Instant::now() + wait;

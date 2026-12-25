@@ -946,6 +946,8 @@ impl Core {
             {
                 *project_dir = to.to_path_buf();
             }
+            #[cfg(target_os = "macos")]
+            self.captures_moved(from, to);
         }
         self.emit(
             "project-renamed",

@@ -483,6 +483,21 @@ pub fn is_capture_session(s: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn copied_whole(part: &Path) -> bool {
+    use sc_core::remote_capture::{CAPTURE_FILE, CaptureManifest};
+    let state = std::fs::read(part.join(sc_core::landing::MANIFEST))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or(Value::Null);
+    let has = |file: &str| {
+        let verified = state["verified"].as_array();
+        verified.is_some_and(|v| v.iter().any(|f| f == file)) && part.join(file).is_file()
+    };
+    has(CAPTURE_FILE)
+        && CaptureManifest::load(part).is_ok_and(|m| m.tracks.iter().all(|t| has(&t.file)))
+}
+
+#[cfg(target_os = "macos")]
 mod mac {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
@@ -598,6 +613,7 @@ mod mac {
             total: u64,
         },
         Pulling,
+        Merging,
         /// Copied, waiting for the editor to let go of the project (its Reload banner).
         Pulled,
         Merged,
@@ -614,6 +630,7 @@ mod mac {
                 Stage::Stopping => "stopping",
                 Stage::Stopped { .. } => "stopped",
                 Stage::Pulling => "pulling",
+                Stage::Merging => "merging",
                 Stage::Pulled => "pulled",
                 Stage::Merged => "merged",
                 Stage::Failed(_) => "failed",
@@ -743,6 +760,7 @@ mod mac {
         },
     }
 
+    #[derive(Clone)]
     struct Pause {
         /// When the copy first paused; kept across tries, so [`RESUME_FOR`] counts from here.
         since: Instant,
@@ -751,6 +769,7 @@ mod mac {
         seen_offline: bool,
     }
 
+    #[derive(Clone)]
     struct Transfer {
         op: Op,
         device: String,
@@ -763,6 +782,8 @@ mod mac {
         /// `background` or `offline` failure pauses it again from that time; progress past those
         /// bytes forgets it.
         retry: Option<(Instant, u64)>,
+        /// Copied: only [`Link::land`] may end it now, not the helper.
+        landing: bool,
     }
 
     impl Transfer {
@@ -776,6 +797,7 @@ mod mac {
                 total_bytes: 0,
                 paused: None,
                 retry: None,
+                landing: false,
             }
         }
 
@@ -821,6 +843,14 @@ mod mac {
         }
     }
 
+    /// What [`Link::land`] puts in its place, on its own thread: checking and moving big files
+    /// takes a while, and the helper's lines have to go on meanwhile.
+    enum Landing {
+        Copied(Box<Transfer>, Value),
+        Received(u64, Value),
+        Capture(String),
+    }
+
     struct Waiter {
         ev: &'static str,
         device: String,
@@ -840,6 +870,11 @@ mod mac {
         exports: BTreeMap<String, Value>,
         transfer: Option<Transfer>,
         result: Option<Value>,
+        last_pull: Option<Value>,
+        staging: usize,
+        /// The last pushes taken: where each was staged, its `received_done` and its result. A
+        /// sender that gave up waiting commits the same one again.
+        taken: Vec<(Value, Value, Value)>,
         waiters: Vec<Waiter>,
         /// "Let other devices copy with this Mac" (off until turned on; kept until the app quits).
         share: bool,
@@ -892,6 +927,10 @@ mod mac {
         pushing: Mutex<()>,
         /// Wakes the thread that pushes the recorder's state; started by the first poke.
         poke: Mutex<Option<Sender<()>>>,
+        lander: Mutex<Option<Sender<Landing>>>,
+        /// One landing at a time: each looks at the Library before it changes it. Taken before
+        /// `opening` (`LinkConfig::alone`) and `state`.
+        landing: Mutex<()>,
     }
 
     fn remove_dir(dir: &Path) {
@@ -945,6 +984,8 @@ mod mac {
                 }),
                 pushing: Mutex::new(()),
                 poke: Mutex::new(None),
+                lander: Mutex::new(None),
+                landing: Mutex::new(()),
             })
         }
 
@@ -1064,7 +1105,7 @@ mod mac {
             st.open = true;
             if st.helper.is_none() {
                 sweep(&self.exports_dir(), DOWNLOADS_KEPT);
-                if st.transfer.is_none() {
+                if st.transfer.is_none() && st.staging == 0 {
                     sweep(&self.outbox_dir(), Duration::ZERO);
                 }
             }
@@ -1371,26 +1412,38 @@ mod mac {
         fn begin(&self, st: &mut State, t: Transfer) -> Reply {
             self.ensure_helper(st)?;
             Self::send(st, t.command.clone())?;
+            if matches!(t.op, Op::Pull { .. }) {
+                st.last_pull = None;
+            }
             st.transfer = Some(t);
             st.result = None;
             self.changed(st);
             Ok(Value::Null)
         }
 
+        fn ended(st: &mut State, t: &Transfer, result: Value) {
+            if matches!(t.op, Op::Pull { .. }) {
+                st.last_pull = Some(result.clone());
+            }
+            st.result = Some(result);
+        }
+
         pub fn pull(&self, device: &str, project: &str) -> Reply {
+            let listed = Self::listed(&lock(&self.state).projects, device, project);
+            if listed.is_some_and(|i| i["on_mac"] == "same") {
+                return Err(import::ALREADY_HERE.into());
+            }
             self.pull_as(device, project, None)
         }
 
-        /// A pull titled `title` when the device's listing has not given one (Handoff).
+        /// A pull titled `title` when the device's listing has not given one (Handoff). The
+        /// project may have changed there since it was listed, so this always asks for it.
         pub fn pull_as(&self, device: &str, project: &str, title: Option<&str>) -> Reply {
             let mut st = lock(&self.state);
             Self::idle(&st)?;
             let root = &self.cfg.library;
             let part = import::part_dir(root, project).ok_or("not a project id")?;
             let item = Self::listed(&st.projects, device, project);
-            if item.as_ref().is_some_and(|i| i["on_mac"] == "same") {
-                return Err(import::ALREADY_HERE.into());
-            }
             let left = item.as_ref().and_then(|i| i["bytes"].as_u64()).map(|all| {
                 // A copy that stopped goes on from what it has.
                 all.saturating_sub(sc_core::library::folder_bytes(&part))
@@ -1462,7 +1515,6 @@ mod mac {
         /// which reaches ~/Movies and the container but not a file granted at run time
         /// (sandbox.rs).
         pub fn push_video(&self, device: &str, src: &Path) -> Reply {
-            Self::idle(&lock(&self.state))?;
             let name = src
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1481,6 +1533,11 @@ mod mac {
                 path: staged.clone(),
                 staged: Some(staged_dir.clone()),
             };
+            {
+                let mut st = lock(&self.state);
+                Self::idle(&st)?;
+                st.staging += 1;
+            }
             let r = std::fs::create_dir_all(&staged_dir)
                 .and_then(|()| std::fs::copy(src, &staged))
                 .map_err(|e| format!("copy {name}: {e}"))
@@ -1489,6 +1546,7 @@ mod mac {
                     Self::idle(&st)?;
                     self.begin(&mut st, Transfer::new(op, device, name.clone(), command))
                 });
+            lock(&self.state).staging -= 1;
             if r.is_err() {
                 remove_dir(&staged_dir);
             }
@@ -1541,8 +1599,8 @@ mod mac {
                         |t| matches!(&t.op, Op::Pull { project: p, .. } if p == project),
                     );
                     if !running {
-                        let r = st.result.clone().unwrap_or(Value::Null);
-                        if r["op"] != "pull" || r["id"] != project {
+                        let r = st.last_pull.clone().unwrap_or(Value::Null);
+                        if r["id"] != project {
                             return Err(stopped());
                         }
                         if r["ok"] == true {
@@ -1563,11 +1621,12 @@ mod mac {
             if paused {
                 if let Some(t) = st.transfer.take() {
                     clean_up(&t, true);
-                    st.result = Some(t.failed("canceled", &json!("canceled"), true));
+                    let result = t.failed("canceled", &json!("canceled"), true);
+                    Self::ended(&mut st, &t, result);
                 }
                 Self::maybe_stop(&mut st);
                 self.changed(&st);
-            } else if st.transfer.is_some() {
+            } else if st.transfer.as_ref().is_some_and(|t| !t.landing) {
                 Self::send(&st, json!({ "cmd": "cancel" }))?;
             }
             Ok(Value::Null)
@@ -1891,47 +1950,102 @@ mod mac {
 
         /// Merges what was copied for `project_dir` and waits for the editor: its Reload.
         pub fn capture_merge_now(&self, project_dir: &Path) -> Reply {
-            let ready: Vec<usize> = {
+            let ready: Vec<String> = {
                 let st = lock(&self.state);
                 st.captures
                     .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        c.project_dir.as_deref() == Some(project_dir) && c.stage == Stage::Pulled
+                    .filter(|c| {
+                        c.project_dir.as_deref() == Some(project_dir)
+                            && matches!(c.stage, Stage::Pulled | Stage::Merging)
                     })
-                    .map(|(i, _)| i)
+                    .map(|c| c.spec.session.clone())
                     .collect()
             };
-            for i in ready {
-                self.merge(i, true);
+            for session in ready {
+                self.merge(&session, true);
             }
             Ok(Value::Null)
         }
 
-        /// Captures Library projects still wait for (the launch scan): each device is asked
-        /// for its list once it is online.
-        pub fn capture_pending(&self, pending: Vec<PendingCapture>) {
-            let mut st = lock(&self.state);
-            if let Err(e) = self.ensure_helper(&mut st) {
-                tracing::warn!("captures to collect: {e}");
-                return;
-            }
-            for p in pending {
-                if st.captures.iter().any(|c| c.spec.session == p.spec.session) {
+        pub fn captures_let_go(&self) {
+            let waiting: Vec<(String, PathBuf)> = lock(&self.state)
+                .captures
+                .iter()
+                .filter(|c| c.stage == Stage::Pulled)
+                .filter_map(|c| Some((c.spec.session.clone(), c.project_dir.clone()?)))
+                .collect();
+            for (session, dir) in waiting {
+                if (self.cfg.editing)(&dir) {
                     continue;
                 }
+                if let Some(c) = lock(&self.state)
+                    .captures
+                    .iter_mut()
+                    .find(|c| c.spec.session == session && c.stage == Stage::Pulled)
+                {
+                    c.stage = Stage::Merging;
+                }
+                self.land_later(Landing::Capture(session));
+            }
+        }
+
+        pub fn project_moved(&self, from: &Path, to: &Path) {
+            let mut st = lock(&self.state);
+            let mut pulling = false;
+            for c in &mut st.captures {
+                if c.project_dir.as_deref() == Some(from) {
+                    c.project_dir = Some(to.to_path_buf());
+                    pulling |= c.stage == Stage::Pulling;
+                }
+            }
+            // It writes to the old folder; canceled, it is tried again and goes on in the new one.
+            if pulling {
+                let _ = Self::send(&st, json!({ "cmd": "cancel" }));
+            }
+        }
+
+        /// Captures Library projects still wait for (the launch scan).
+        pub fn capture_pending(&self, pending: Vec<PendingCapture>) {
+            let found = pending.into_iter().map(|p| {
                 let mut c = Capture::new(p.spec);
                 c.project_dir = Some(p.project_dir);
-                c.stage = Stage::Stopping;
+                let whole = c.part().is_some_and(|p| crate::link::copied_whole(&p));
+                c.stage = if whole {
+                    Stage::Merging
+                } else {
+                    Stage::Stopping
+                };
+                (c, p.stop_ns)
+            });
+            let mut found: Vec<(Capture, Option<i64>)> = found.collect();
+            let mut st = lock(&self.state);
+            if found.iter().any(|(c, _)| c.stage == Stage::Stopping)
+                && let Err(e) = self.ensure_helper(&mut st)
+            {
+                tracing::warn!("captures to collect: {e}");
+                found.retain(|(c, _)| c.stage == Stage::Merging);
+            }
+            let mut whole = Vec::new();
+            for (mut c, stop_ns) in found {
+                if st.captures.iter().any(|x| x.spec.session == c.spec.session) {
+                    continue;
+                }
+                if c.stage == Stage::Merging {
+                    whole.push(c.spec.session.clone());
+                }
                 c.samples = c
                     .sync_file()
                     .map(|f| crate::link::read_samples(&f))
                     .unwrap_or_default();
                 c.fit = sc_core::clocksync::fit(&c.samples);
-                c.log = vec![json!({ "pending": true, "stop_ns": p.stop_ns })];
+                c.log = vec![json!({ "pending": true, "stop_ns": stop_ns })];
                 st.captures.push(c);
             }
             Self::ask_pending(&mut st);
+            drop(st);
+            for session in whole {
+                self.land_later(Landing::Capture(session));
+            }
         }
 
         /// A device with captures found by the launch scan is online: ask for its list once.
@@ -2053,7 +2167,7 @@ mod mac {
                         let c = &st.captures[i];
                         if matches!(
                             c.stage,
-                            Stage::Pulled | Stage::Pulling | Stage::Stopped { .. }
+                            Stage::Pulled | Stage::Merging | Stage::Pulling | Stage::Stopped { .. }
                         ) {
                             continue;
                         }
@@ -2239,12 +2353,11 @@ mod mac {
             else {
                 return;
             };
-            let i = {
+            {
                 let mut st = lock(&self.state);
-                let Some(i) = st.captures.iter().position(|c| &c.spec.session == session) else {
+                let Some(c) = st.captures.iter_mut().find(|c| &c.spec.session == session) else {
                     return;
                 };
-                let c = &mut st.captures[i];
                 if !ok {
                     let code = v["code"].as_str().unwrap_or("internal");
                     let resumable = v["resumable"].as_bool().unwrap_or(false);
@@ -2265,33 +2378,50 @@ mod mac {
                     return;
                 }
                 c.failing_since = None;
-                c.stage = Stage::Pulled;
-                i
-            };
-            self.merge(i, false);
+                c.stage = Stage::Merging;
+            }
+            self.land_later(Landing::Capture(session.clone()));
         }
 
-        /// Merges capture `i` into its project; with `force` even while the editor has the
+        /// Merges a copied capture into its project; with `force` even while the editor has the
         /// project open (its Reload saved the editor first).
-        fn merge(&self, i: usize, force: bool) {
-            let (dir, part, fit, name) = {
-                let st = lock(&self.state);
-                let Some(c) = st.captures.get(i) else {
-                    return;
-                };
-                let (Some(dir), Some(part)) = (c.project_dir.clone(), c.part()) else {
-                    return;
-                };
-                (dir, part, c.fit, c.spec.name.clone())
+        fn merge(&self, session: &str, force: bool) {
+            let _one = lock(&self.landing);
+            let copied = |st: &State| {
+                let c = st.captures.iter().find(|c| c.spec.session == session)?;
+                let copied = matches!(c.stage, Stage::Merging | Stage::Pulled);
+                copied.then_some((
+                    c.project_dir.clone()?,
+                    c.part()?,
+                    c.fit,
+                    c.spec.name.clone(),
+                ))
             };
-            if !force && (self.cfg.editing)(&dir) {
-                (self.cfg.emit)("capture-ready", json!({ "project_dir": dir, "name": name }));
-                self.captures_changed(&lock(&self.state));
+            let (mut found, mut merged) = (None, None);
+            // While nothing can open the project: an editor that read it just before the merge
+            // would save it without the phone's tracks.
+            (self.cfg.alone)(&mut || {
+                found = copied(&lock(&self.state));
+                if let Some((dir, part, fit, _)) = &found
+                    && (force || !(self.cfg.editing)(dir))
+                {
+                    merged = Some((self.cfg.merge)(dir, part, fit.as_ref()));
+                }
+            });
+            let Some((dir, part, _, name)) = found else {
                 return;
-            }
-            let r = (self.cfg.merge)(&dir, &part, fit.as_ref());
+            };
             let mut st = lock(&self.state);
-            if let Some(c) = st.captures.get_mut(i) {
+            let c = st.captures.iter_mut().find(|c| c.spec.session == session);
+            let Some(r) = merged else {
+                if let Some(c) = c {
+                    c.stage = Stage::Pulled;
+                }
+                (self.cfg.emit)("capture-ready", json!({ "project_dir": dir, "name": name }));
+                self.captures_changed(&st);
+                return;
+            };
+            if let Some(c) = c {
                 match &r {
                     Ok(_) => {
                         remove_dir(&part);
@@ -2313,6 +2443,103 @@ mod mac {
                 (self.cfg.emit)("library-changed", json!({}));
             }
             self.captures_changed(&st);
+        }
+
+        fn land_later(&self, l: Landing) {
+            let mut lander = lock(&self.lander);
+            let l = match lander.as_ref() {
+                Some(tx) => match tx.send(l) {
+                    Ok(()) => return,
+                    Err(back) => back.0,
+                },
+                None => l,
+            };
+            let (tx, rx) = mpsc::channel::<Landing>();
+            let me = self.me.clone();
+            let started = std::thread::Builder::new()
+                .name("link-land".into())
+                .spawn(move || {
+                    while let Ok(l) = rx.recv() {
+                        let Some(link) = me.upgrade() else {
+                            return;
+                        };
+                        link.land(l);
+                    }
+                });
+            match started {
+                Ok(_) => {
+                    let _ = tx.send(l);
+                    *lander = Some(tx);
+                }
+                Err(e) => {
+                    tracing::warn!("link landing thread: {e}");
+                    drop(lander);
+                    self.land(l);
+                }
+            }
+        }
+
+        fn land(&self, l: Landing) {
+            match l {
+                Landing::Copied(t, v) => {
+                    let result = {
+                        let _one = lock(&self.landing);
+                        self.done(&t, &v)
+                    };
+                    let mut st = lock(&self.state);
+                    st.transfer = None;
+                    Self::ended(&mut st, &t, result);
+                    self.next_capture_pull(&mut st);
+                    Self::maybe_stop(&mut st);
+                    self.changed(&st);
+                }
+                Landing::Received(epoch, v) => {
+                    let (reply, result) = {
+                        let _one = lock(&self.landing);
+                        // The sender has lost its connection; what it sent stays staged for its
+                        // next try.
+                        if lock(&self.state).epoch != epoch {
+                            return;
+                        }
+                        self.take(&v)
+                    };
+                    let mut st = lock(&self.state);
+                    if st.epoch == epoch {
+                        let _ = Self::send(&st, reply);
+                    }
+                    st.result = Some(result);
+                    self.changed(&st);
+                }
+                Landing::Capture(session) => {
+                    self.merge(&session, false);
+                    let mut st = lock(&self.state);
+                    Self::maybe_stop(&mut st);
+                    self.changed(&st);
+                }
+            }
+        }
+
+        fn take(&self, v: &Value) -> (Value, Value) {
+            let staged = &v["staged"];
+            let there = staged.as_str().is_some_and(|p| Path::new(p).exists());
+            if !there {
+                let st = lock(&self.state);
+                if let Some((_, reply, result)) = st.taken.iter().rfind(|t| &t.0 == staged) {
+                    let mut reply = reply.clone();
+                    reply["id"] = v["id"].clone();
+                    return (reply, result.clone());
+                }
+            }
+            let (reply, result) = self.received(v);
+            if result["ok"] == true {
+                let mut st = lock(&self.state);
+                if st.taken.len() >= 8 {
+                    st.taken.remove(0);
+                }
+                st.taken
+                    .push((staged.clone(), reply.clone(), result.clone()));
+            }
+            (reply, result)
         }
 
         fn on_event(&self, epoch: u64, v: Value) {
@@ -2433,14 +2660,7 @@ mod mac {
                 }
                 "received" => {
                     drop(st);
-                    let (reply, result) = self.received(&v);
-                    let mut st = lock(&self.state);
-                    if st.epoch != epoch {
-                        return;
-                    }
-                    let _ = Self::send(&st, reply);
-                    st.result = Some(result);
-                    self.changed(&st);
+                    self.land_later(Landing::Received(epoch, v));
                 }
                 "paired" => {
                     st.pairing = None;
@@ -2454,7 +2674,13 @@ mod mac {
                     self.changed(&st);
                 }
                 "projects" | "exports" => {
-                    self.listing(&mut st, &ev, &v);
+                    drop(st);
+                    let answer = self.listing(&ev, &v);
+                    let mut st = lock(&self.state);
+                    if st.epoch != epoch {
+                        return;
+                    }
+                    Self::answer(&mut st, &ev, answer);
                     self.changed(&st);
                 }
                 "progress" => {
@@ -2470,27 +2696,28 @@ mod mac {
                     }
                 }
                 "pull_done" | "push_done" => {
-                    let Some(t) = st.transfer.take() else {
-                        return;
-                    };
-                    drop(st);
-                    if matches!(t.op, Op::PullCapture { .. }) {
+                    let capture = |t: &mut Transfer| matches!(t.op, Op::PullCapture { .. });
+                    if let Some(t) = st.transfer.take_if(capture) {
+                        drop(st);
                         self.capture_copied(&t, true, &v);
                         let mut st = lock(&self.state);
                         self.next_capture_pull(&mut st);
-                        Self::maybe_stop(&mut st);
                         self.changed(&st);
                         return;
                     }
-                    let result = self.done(&t, &v);
-                    let mut st = lock(&self.state);
-                    st.result = Some(result);
-                    Self::maybe_stop(&mut st);
-                    self.changed(&st);
+                    let Some(t) = st.transfer.as_mut().filter(|t| !t.landing) else {
+                        return;
+                    };
+                    t.landing = true;
+                    t.paused = None;
+                    let t = Box::new(t.clone());
+                    drop(st);
+                    self.land_later(Landing::Copied(t, v));
                 }
                 "pull_failed" | "push_failed" => {
                     let code = v["code"].as_str().unwrap_or("internal").to_owned();
                     if let Some(t) = st.transfer.as_mut()
+                        && !t.landing
                         && (code == "background" || (code == "offline" && t.retry.is_some()))
                     {
                         let now = Instant::now();
@@ -2502,7 +2729,7 @@ mod mac {
                         self.changed(&st);
                         return;
                     }
-                    let Some(t) = st.transfer.take() else {
+                    let Some(t) = st.transfer.take_if(|t| !t.landing) else {
                         return;
                     };
                     let resumable = v["resumable"].as_bool().unwrap_or(false);
@@ -2515,7 +2742,8 @@ mod mac {
                         return;
                     }
                     clean_up(&t, resumable && matches!(t.op, Op::Pull { .. }));
-                    st.result = Some(t.failed(&code, &v["message"], resumable));
+                    let result = t.failed(&code, &v["message"], resumable);
+                    Self::ended(&mut st, &t, result);
                     Self::maybe_stop(&mut st);
                     self.changed(&st);
                 }
@@ -2555,7 +2783,10 @@ mod mac {
                 "project" => {
                     let origin = import::Origin {
                         device_id: device,
-                        rev: import::rev(&staged).unwrap_or_default(),
+                        rev: match v["rev"].as_str() {
+                            Some(rev) => rev.to_owned(),
+                            None => import::rev(&staged).unwrap_or_default(),
+                        },
                     };
                     if let Ok(p) = sc_core::project::ProjectV1::load(&staged) {
                         result["title"] = json!(p.title);
@@ -2675,8 +2906,7 @@ mod mac {
             }
         }
 
-        fn listing(&self, st: &mut State, ev: &str, v: &Value) {
-            let device = v["device"].as_str().unwrap_or("").to_owned();
+        fn listing(&self, ev: &str, v: &Value) -> Value {
             let mut items = v[ev].as_array().cloned().unwrap_or_default();
             if ev == "projects" {
                 let copies = sc_core::edited::Copies::of(&self.cfg.library);
@@ -2690,7 +2920,12 @@ mod mac {
                     i["other"] = json!(other);
                 }
             }
-            let answer = json!({ "device": device, "items": items, "error": v.get("error") });
+            json!({ "device": v["device"].as_str().unwrap_or(""), "items": items,
+                "error": v.get("error") })
+        }
+
+        fn answer(st: &mut State, ev: &str, answer: Value) {
+            let device = answer["device"].as_str().unwrap_or("").to_owned();
             let list = if ev == "projects" {
                 &mut st.projects
             } else {
@@ -2816,7 +3051,8 @@ mod mac {
             if expired && let Some(t) = st.transfer.take() {
                 clean_up(&t, true);
                 let message = json!("open simple-capture on your iPhone or iPad");
-                st.result = Some(t.failed("background", &message, true));
+                let result = t.failed("background", &message, true);
+                Self::ended(&mut st, &t, result);
                 Self::maybe_stop(&mut st);
                 self.changed(&st);
                 return;
@@ -2845,9 +3081,10 @@ mod mac {
                 self.capture_copied(&t, false, &gone);
                 st = lock(&self.state);
             }
-            if let Some(t) = st.transfer.take() {
+            if let Some(t) = st.transfer.take_if(|t| !t.landing) {
                 clean_up(&t, true);
-                st.result = Some(t.failed("internal", &json!("the link helper stopped"), true));
+                let result = t.failed("internal", &json!("the link helper stopped"), true);
+                Self::ended(&mut st, &t, result);
             }
             self.restart_later(&mut st);
             self.changed(&st);
@@ -2982,6 +3219,8 @@ mod mac {
             let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (seen_in, merged_in, editing_in) = (seen.clone(), merged.clone(), editing.clone());
             let in_use_in = editing.clone();
+            let alone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let alone_in = alone.clone();
             let bin = lib.0.join("Trash");
             let link = Link::new(LinkConfig {
                 library: lib.0.join("Library"),
@@ -2994,6 +3233,9 @@ mod mac {
                 remote: Box::new(|_| json!({ "ok": true, "pending": false })),
                 remote_state: Box::new(|| json!({ "phase": "idle" })),
                 merge: Box::new(move |dir, part, fit| {
+                    if !alone_in.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err("the editor could open it now".into());
+                    }
                     lock(&merged_in).push((dir.to_path_buf(), part.to_path_buf(), fit.copied()));
                     Ok(json!({ "tracks": [], "warnings": [] }))
                 }),
@@ -3004,7 +3246,11 @@ mod mac {
                     std::fs::rename(d, bin.join(d.file_name().expect("name")))
                         .map_err(|e| e.to_string())
                 }),
-                alone: Box::new(|f| f()),
+                alone: Box::new(move |f| {
+                    alone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    f();
+                    alone.store(false, std::sync::atomic::Ordering::SeqCst);
+                }),
             });
             let (tx, rx) = mpsc::channel();
             {
@@ -3075,6 +3321,277 @@ mod mac {
             assert_eq!(reply["kept"], "changed", "{reply}");
             assert_eq!(result["kept"], "changed");
             assert!(dir.is_dir(), "the project here is left alone");
+        }
+
+        fn wait_for(what: &str, ok: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ok() {
+                assert!(Instant::now() < deadline, "waiting for {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn landed(t: &T) {
+            wait_for("the landing", || {
+                let st = lock(&t.link.state);
+                !st.transfer.as_ref().is_some_and(|t| t.landing)
+                    && st.captures.iter().all(|c| c.stage != Stage::Merging)
+            });
+        }
+
+        fn listed(t: &T, rev: Value) -> Value {
+            t.link.on_event(
+                0,
+                json!({ "ev": "projects", "device": DEV,
+                    "projects": [{ "id": "p1", "title": "Talk", "bytes": 10, "rev": rev }] }),
+            );
+            t.link.state()["projects"][DEV]["items"][0]["on_mac"].clone()
+        }
+
+        #[test]
+        fn a_copy_handoff_asks_for_is_made_whatever_was_listed() {
+            let t = link();
+            let dir = t.lib.0.join("Library/Talk.sc");
+            crate::link::loopback::phone_project(&dir, "copy");
+            let mut p = sc_core::project::ProjectV1::load(&dir).expect("load");
+            p.extra.insert(
+                "imported_from".into(),
+                json!({ "device_id": DEV, "project_id": "p1", "rev": "r1" }),
+            );
+            p.save(&dir).expect("save");
+            assert_eq!(listed(&t, Value::Null), "other", "not hashed there yet");
+            assert_eq!(listed(&t, json!("r1")), "same", "listed again");
+            assert_eq!(
+                t.link.pull(DEV, "p1"),
+                Err(crate::import::ALREADY_HERE.into())
+            );
+            assert!(sent(&t.rx).is_empty());
+            t.link.pull_as(DEV, "p1", Some("Talk")).expect("handoff");
+            assert_eq!(names(&sent(&t.rx)), ["pull"]);
+        }
+
+        #[test]
+        fn a_landing_holds_up_nothing_and_its_result_reaches_who_waits() {
+            let t = link();
+            let rec = t.lib.0.join("Library/rec.sc");
+            recording(&t, &rec, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.pull_as(DEV, "p1", Some("Talk")).expect("pull");
+            let part = crate::import::part_dir(&t.lib.0.join("Library"), "p1").expect("part");
+            crate::link::loopback::phone_project(&part, "p1");
+            sent(&t.rx);
+
+            let slow = lock(&t.link.landing);
+            let done = json!({ "ev": "pull_done", "project": "p1", "rev": "r1", "dest": part });
+            t.link.on_event(0, done.clone());
+            t.link.on_event(0, done);
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            assert_eq!(t.link.state()["transfer"]["op"], "pull", "still going");
+            assert!(t.link.push_project(DEV, &rec).is_err(), "one at a time");
+            t.link.cancel().expect("cancel");
+            assert!(sent(&t.rx).is_empty(), "nothing left to cancel");
+            let link = t.link.clone();
+            let waiting = std::thread::spawn(move || link.wait_pull("p1"));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!waiting.is_finished(), "the copy has not landed");
+
+            drop(slow);
+            let dir = waiting.join().expect("thread").expect("landed");
+            assert!(dir.join("project.json").is_file());
+            assert_eq!(names(&sent(&t.rx)), ["pull"], "then the phone's recording");
+            assert_eq!(t.link.state()["transfer"]["op"], "pull_capture");
+        }
+
+        #[test]
+        fn a_copy_still_lands_when_the_helper_dies_meanwhile() {
+            let t = link();
+            t.link.pull_as(DEV, "p1", Some("Talk")).expect("pull");
+            let part = crate::import::part_dir(&t.lib.0.join("Library"), "p1").expect("part");
+            crate::link::loopback::phone_project(&part, "p1");
+            let slow = lock(&t.link.landing);
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_done", "project": "p1", "rev": "r1" }),
+            );
+            t.link.on_exit(0);
+            drop(slow);
+            landed(&t);
+            assert!(t.link.wait_pull("p1").is_ok());
+        }
+
+        #[test]
+        fn a_push_is_taken_off_the_helpers_thread_and_answered_again_when_asked_again() {
+            let t = link();
+            let library = t.lib.0.join("Library");
+            let staged =
+                crate::link::push_staging(&library).join("0123456789abcdef0123456789abcdef/data");
+            crate::link::loopback::phone_project(&staged, "p1");
+            let push = |id: &str| {
+                t.link.on_event(
+                    0,
+                    json!({ "ev": "received", "id": id, "kind": "project", "name": "Talk.sc",
+                        "staged": staged, "device": DEV, "device_name": "Ada’s iPhone",
+                        "rev": "checked by the helper" }),
+                );
+            };
+            let slow = lock(&t.link.landing);
+            push("r1");
+            push("r2");
+            assert!(sent(&t.rx).is_empty());
+            drop(slow);
+            let replies = std::cell::RefCell::new(Vec::new());
+            wait_for("both answers", || {
+                let mut r = replies.borrow_mut();
+                r.extend(sent(&t.rx));
+                r.len() == 2
+            });
+            let replies = replies.into_inner();
+            assert_eq!(
+                (&replies[0]["id"], &replies[1]["id"]),
+                (&json!("r1"), &json!("r2"))
+            );
+            for r in &replies {
+                assert!(r["code"].is_null(), "{r}");
+                assert_eq!(r["name"], replies[0]["name"]);
+            }
+            let dir = library.join(replies[0]["name"].as_str().expect("name"));
+            let p = sc_core::project::ProjectV1::load(&dir).expect("landed");
+            assert_eq!(
+                p.extra["imported_from"]["rev"], "checked by the helper",
+                "not hashed again"
+            );
+            assert_eq!(crate::library::list(&library).len(), 1);
+        }
+
+        fn copied_while_editing(t: &T, dir: &Path) {
+            recording(t, dir, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            t.editing.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_done", "project": format!("cap-{SESSION}") }),
+            );
+            landed(t);
+            assert_eq!(t.link.captures_waiting(dir)[0]["stage"], "pulled");
+        }
+
+        #[test]
+        fn closing_the_editor_merges_what_waited_for_it() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            copied_while_editing(&t, &dir);
+            t.link.captures_let_go();
+            landed(&t);
+            assert!(lock(&t.merged).is_empty(), "still open");
+            let renamed = t.lib.0.join("Library/Renamed.sc");
+            t.link.project_moved(&dir, &renamed);
+            t.editing.store(false, std::sync::atomic::Ordering::SeqCst);
+            t.link.captures_let_go();
+            landed(&t);
+            let merged = lock(&t.merged).clone();
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].0, renamed);
+            assert!(merged[0].1.starts_with(&renamed));
+            assert!(t.link.captures_waiting(&renamed).is_empty());
+        }
+
+        #[test]
+        fn a_project_that_moves_takes_its_running_copy_along() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            recording(&t, &dir, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            sent(&t.rx);
+            let renamed = t.lib.0.join("Library/Renamed.sc");
+            t.link.project_moved(&dir, &renamed);
+            assert_eq!(names(&sent(&t.rx)), ["cancel"]);
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_failed", "project": format!("cap-{SESSION}"),
+                    "code": "canceled", "message": "canceled", "resumable": true }),
+            );
+            if let Some(c) = lock(&t.link.state).captures.first_mut() {
+                c.retry_at = Some(Instant::now());
+            }
+            t.link.tick(0);
+            let again = sent(&t.rx);
+            let part = renamed.join(format!(".sync/cap-{SESSION}.part"));
+            assert_eq!(again[0]["dest"], json!(part), "{again:?}");
+        }
+
+        #[test]
+        fn a_recording_copied_before_a_restart_is_merged_without_its_phone() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            let part = dir.join(format!(".sync/cap-{SESSION}.part"));
+            std::fs::create_dir_all(part.join("tracks")).expect("part");
+            std::fs::write(part.join("tracks/mic.m4a"), b"sound").expect("track");
+            let capture = json!({ "v": 1, "session": SESSION, "mac_device_id": "",
+                "start_mac_ns": 0, "device": { "name": "", "model": "", "id": DEV },
+                "tracks": [{ "kind": "mic", "file": "tracks/mic.m4a", "codec": "aac",
+                    "first_sample_rec_ns": 0, "duration_ns": 5,
+                    "health": { "frames": 1, "dropped": 0 } }],
+                "ended": "stopped" });
+            std::fs::write(part.join("capture.json"), capture.to_string()).expect("capture");
+            let verified = |files: Value| {
+                let state = json!({ "v": 1, "rev": "r", "verified": files });
+                std::fs::write(part.join(".manifest.json"), state.to_string()).expect("state");
+            };
+            let pending = || {
+                vec![PendingCapture {
+                    spec: spec(false),
+                    project_dir: dir.clone(),
+                    stop_ns: Some(9_000),
+                }]
+            };
+
+            verified(json!(["capture.json"]));
+            t.link.capture_pending(pending());
+            assert_eq!(
+                names(&sent(&t.rx)),
+                ["cap_list"],
+                "the sound may be cut short"
+            );
+            lock(&t.link.state).captures.clear();
+
+            verified(json!(["capture.json", "tracks/mic.m4a"]));
+            lock(&t.link.state).helper = None;
+            t.link.capture_pending(pending());
+            landed(&t);
+            let merged = lock(&t.merged).clone();
+            assert_eq!(merged.len(), 1, "no helper needed");
+            assert_eq!((&merged[0].0, &merged[0].1), (&dir, &part));
+        }
+
+        #[test]
+        fn opening_the_sheet_keeps_a_video_being_copied_to_the_outbox() {
+            let t = link();
+            let staged = t.link.outbox_dir().join("a-video");
+            std::fs::create_dir_all(&staged).expect("staged");
+            {
+                let mut st = lock(&t.link.state);
+                st.helper = None;
+                st.staging = 1;
+            }
+            assert!(t.link.open().is_err(), "no helper in this test");
+            assert!(staged.is_dir());
+            lock(&t.link.state).staging = 0;
+            let _ = t.link.open();
+            assert!(!staged.exists(), "left over from an earlier launch");
         }
 
         fn sent(rx: &Receiver<Cmd>) -> Vec<Value> {
@@ -3310,6 +3827,7 @@ mod mac {
                 json!({ "ev": "pull_done", "project": format!("cap-{SESSION}"), "rev": "r",
                     "dest": part }),
             );
+            landed(&t);
             let merged = lock(&t.merged).clone();
             assert_eq!(merged.len(), 1);
             assert_eq!((&merged[0].0, &merged[0].1), (&dir, &part));
@@ -3346,6 +3864,7 @@ mod mac {
                 0,
                 json!({ "ev": "pull_done", "project": format!("cap-{SESSION}") }),
             );
+            landed(&t);
             assert!(lock(&t.merged).is_empty());
             assert_eq!(t.link.captures_waiting(&dir)[0]["stage"], "pulled");
             assert!(

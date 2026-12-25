@@ -318,7 +318,7 @@ export interface LinkCapture {
   mic: boolean;
   camera: 'front' | 'back' | string | null;
   project_dir: string | null;
-  stage: 'arming' | 'armed' | 'recording' | 'stopping' | 'stopped' | 'pulling' | 'pulled' | 'merged' | 'failed' | 'cancelled' | string;
+  stage: 'arming' | 'armed' | 'recording' | 'stopping' | 'stopped' | 'pulling' | 'merging' | 'pulled' | 'merged' | 'failed' | 'cancelled' | string;
   connected: boolean;
   phone: LinkPhone | null;
   ended: string | null;
