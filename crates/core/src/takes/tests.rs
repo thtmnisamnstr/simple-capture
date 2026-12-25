@@ -484,6 +484,30 @@ fn a_take_joins_the_saved_project_with_a_clip_on_the_lane() {
     assert!(ids.ends_with(&["camera-3", "mic-3"]), "{ids:?}");
 }
 
+#[test]
+fn a_take_added_again_after_a_crash_uses_the_files_already_there() {
+    let s = Scratch::new();
+    let p = example_in(&s.0);
+    let take = recorded(&s.0, &p);
+    std::fs::hard_link(&take.camera_from, s.0.join("tracks/camera-2.mov")).expect("link");
+    std::fs::write(s.0.join("tracks/mic-2.mov"), b"mic").expect("copy");
+    let got = add_to_saved(&s.0, &take, 10 * S).expect("add");
+    let tracks = &got.project.recording.tracks;
+    let files: Vec<&str> = tracks.iter().map(|t| t.file.as_str()).collect();
+    assert!(files.ends_with(&["tracks/camera-2.mov", "tracks/mic-2.mov"]));
+    let read = |f: &str| std::fs::read(s.0.join(f)).expect("read");
+    assert_eq!(read("tracks/camera-2.mov"), b"camera");
+    assert_eq!(read("tracks/mic-2.mov"), b"mic");
+    for f in [
+        "rec/cam.MOV",
+        "rec/mic.mov",
+        "tracks/camera-3.mov",
+        "tracks/mic-3.mov",
+    ] {
+        assert!(!s.0.join(f).exists(), "{f}");
+    }
+}
+
 /// What a full disk does: the project can't be written once the files are in.
 #[test]
 fn a_take_stays_where_it_was_recorded_when_the_project_cannot_be_saved() {

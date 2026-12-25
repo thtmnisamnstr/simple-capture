@@ -318,6 +318,25 @@ fn the_phone_becomes_the_camera_and_a_second_microphone() {
 }
 
 #[test]
+fn a_merge_after_a_crash_leaves_no_second_copy() {
+    let (_tmp, project, capture) = setup("crash", entry(true, true));
+    let fit = thirty_ms_late(&capture);
+    for (from, to) in [
+        ("tracks/camera.mov", "camera.mov"),
+        ("tracks/mic.m4a", "mic-2.m4a"),
+    ] {
+        let to = project.join("tracks").join(to);
+        std::fs::hard_link(capture.join(from), to).expect("link");
+    }
+    let r = merge_capture(&project, &capture, Some(&fit), &origin).expect("merge");
+    let ids: Vec<&str> = r.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["camera", "mic-2"]);
+    let p = ProjectV1::load(&project).expect("load");
+    assert!(p.missing_files(&project).is_empty());
+    assert!(!project.join("tracks/mic-3.m4a").exists());
+}
+
+#[test]
 fn a_camera_only_phone_keeps_its_sound_as_a_muted_backup() {
     let (_tmp, project, capture) = setup("camera_only", entry(false, true));
     let r = merge_capture(&project, &capture, None, &origin).expect("merge");

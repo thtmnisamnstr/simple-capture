@@ -953,6 +953,27 @@ mod mac {
         }
     }
 
+    fn canceled() -> Value {
+        json!({ "code": "canceled", "message": "canceled", "resumable": true })
+    }
+
+    /// Removes what a copy wrote to `part` after its project had moved and the copy with it, to
+    /// `now`: the helper makes the folders it needs.
+    fn remove_stray(part: &Path, now: &Path) {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        // A new name can be the old one in other letters, which the disk takes for the same.
+        if id(part).is_none_or(|i| Some(i) == id(now)) {
+            return;
+        }
+        remove_dir(part);
+        for parent in part.ancestors().skip(1).take(2) {
+            if std::fs::remove_dir(parent).is_err() {
+                break;
+            }
+        }
+    }
+
     impl Link {
         pub fn new(cfg: LinkConfig) -> Arc<Link> {
             let keep = crate::link::load_keep(&cfg.prefs);
@@ -1600,9 +1621,12 @@ mod mac {
 
         pub fn cancel(&self) -> Reply {
             let mut st = lock(&self.state);
-            let paused = st.transfer.as_ref().is_some_and(|t| t.paused.is_some());
-            if paused {
-                if let Some(t) = st.transfer.take() {
+            if let Some(t) = st.transfer.take_if(|t| t.paused.is_some()) {
+                if matches!(t.op, Op::PullCapture { .. }) {
+                    drop(st);
+                    self.capture_copied(&t, false, &canceled());
+                    st = lock(&self.state);
+                } else {
                     clean_up(&t, true);
                     let result = t.failed("canceled", &json!("canceled"), true);
                     Self::ended(&mut st, &t, result);
@@ -1931,8 +1955,9 @@ mod mac {
                 .collect()
         }
 
-        /// Merges what was copied for `project_dir` and waits for the editor: its Reload.
-        pub fn capture_merge_now(&self, project_dir: &Path) -> Reply {
+        /// Merges what was copied for `project_dir` while the editor had it open, now that the
+        /// editor has let go of it for its Reload.
+        pub fn capture_merge_now(&self, project_dir: &Path) {
             let ready: Vec<String> = {
                 let st = lock(&self.state);
                 st.captures
@@ -1945,9 +1970,8 @@ mod mac {
                     .collect()
             };
             for session in ready {
-                self.merge(&session, true);
+                self.merge(&session);
             }
-            Ok(Value::Null)
         }
 
         pub fn captures_let_go(&self) {
@@ -1981,8 +2005,15 @@ mod mac {
                     pulling |= c.stage == Stage::Pulling;
                 }
             }
+            if !pulling {
+                return;
+            }
             // It writes to the old folder; canceled, it is tried again and goes on in the new one.
-            if pulling {
+            if let Some(t) = st.transfer.take_if(|t| t.paused.is_some()) {
+                drop(st);
+                self.capture_copied(&t, false, &canceled());
+                self.changed(&lock(&self.state));
+            } else {
                 let _ = Self::send(&st, json!({ "cmd": "cancel" }));
             }
         }
@@ -2331,7 +2362,9 @@ mod mac {
         /// while the phone may come back.
         fn capture_copied(&self, t: &Transfer, ok: bool, v: &Value) {
             let Op::PullCapture {
-                session, project, ..
+                session,
+                project,
+                part,
             } = &t.op
             else {
                 return;
@@ -2341,6 +2374,14 @@ mod mac {
                 let Some(c) = st.captures.iter_mut().find(|c| &c.spec.session == session) else {
                     return;
                 };
+                let again = canceled();
+                let (mut ok, mut v) = (ok, v);
+                if let Some(now) = c.part().filter(|now| now != part) {
+                    remove_stray(part, &now);
+                    if ok && !crate::link::copied_whole(&now) {
+                        (ok, v) = (false, &again);
+                    }
+                }
                 if !ok {
                     let code = v["code"].as_str().unwrap_or("internal");
                     let resumable = v["resumable"].as_bool().unwrap_or(false);
@@ -2366,9 +2407,8 @@ mod mac {
             self.land_later(Landing::Capture(session.clone()));
         }
 
-        /// Merges a copied capture into its project; with `force` even while the editor has the
-        /// project open (its Reload saved the editor first).
-        fn merge(&self, session: &str, force: bool) {
+        /// Merges a copied capture into its project, unless the editor has that open.
+        fn merge(&self, session: &str) {
             let _one = lock(&self.landing);
             let copied = |st: &State| {
                 let c = st.captures.iter().find(|c| c.spec.session == session)?;
@@ -2386,7 +2426,7 @@ mod mac {
             (self.cfg.alone)(&mut || {
                 found = copied(&lock(&self.state));
                 if let Some((dir, part, fit, _)) = &found
-                    && (force || !(self.cfg.editing)(dir))
+                    && !(self.cfg.editing)(dir)
                 {
                     merged = Some((self.cfg.merge)(dir, part, fit.as_ref()));
                 }
@@ -2494,7 +2534,7 @@ mod mac {
                     self.changed(&st);
                 }
                 Landing::Capture(session) => {
-                    self.merge(&session, false);
+                    self.merge(&session);
                     let mut st = lock(&self.state);
                     Self::maybe_stop(&mut st);
                     self.changed(&st);
@@ -3516,6 +3556,96 @@ mod mac {
             assert_eq!(again[0]["dest"], json!(part), "{again:?}");
         }
 
+        fn copying(t: &T, dir: &Path) {
+            recording(t, dir, 1_000);
+            t.link.capture_event(CaptureEvent::Stop(9_000));
+            t.link.on_event(
+                0,
+                json!({ "ev": "cap_stopped", "device": DEV, "session": SESSION,
+                    "project": format!("cap-{SESSION}"), "total_bytes": 1, "ended": "stopped" }),
+            );
+            assert_eq!(sent(&t.rx).last().expect("pull")["cmd"], "pull");
+        }
+
+        fn phone_sleeps(t: &T) {
+            t.link.on_event(
+                0,
+                json!({ "ev": "pull_failed", "project": format!("cap-{SESSION}"),
+                    "code": "background", "message": "x", "resumable": true }),
+            );
+            assert!(t.link.state()["transfer"].is_object(), "it waits");
+        }
+
+        fn next_try(t: &T) -> Vec<Value> {
+            if let Some(c) = lock(&t.link.state).captures.first_mut() {
+                c.retry_at = Some(Instant::now());
+            }
+            t.link.tick(0);
+            sent(&t.rx)
+        }
+
+        #[test]
+        fn a_project_that_moves_while_its_copy_waits_for_the_phone_takes_it_along() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            copying(&t, &dir);
+            phone_sleeps(&t);
+            let renamed = t.lib.0.join("Library/Renamed.sc");
+            t.link.project_moved(&dir, &renamed);
+            assert!(t.link.state()["transfer"].is_null());
+            assert_eq!(t.link.captures_waiting(&renamed)[0]["stage"], "stopped");
+            let again = next_try(&t);
+            let part = renamed.join(format!(".sync/cap-{SESSION}.part"));
+            assert_eq!(again[0]["dest"], json!(part), "{again:?}");
+        }
+
+        #[test]
+        fn a_canceled_copy_that_waited_for_the_phone_is_tried_again() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            copying(&t, &dir);
+            phone_sleeps(&t);
+            t.link.cancel().expect("cancel");
+            assert!(t.link.state()["transfer"].is_null());
+            assert_eq!(names(&next_try(&t)), ["pull"]);
+        }
+
+        #[test]
+        fn a_copy_that_ends_in_the_old_folder_goes_on_in_the_new_one() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            let part = |dir: &Path| dir.join(format!(".sync/cap-{SESSION}.part"));
+            copying(&t, &dir);
+            let renamed = t.lib.0.join("Library/Renamed.sc");
+            std::fs::rename(&dir, &renamed).expect("rename");
+            t.link.project_moved(&dir, &renamed);
+            std::fs::create_dir_all(part(&dir)).expect("made again by the helper");
+            std::fs::write(part(&dir).join("capture.json"), "{}").expect("write");
+            let done = json!({ "ev": "pull_done", "project": format!("cap-{SESSION}") });
+            t.link.on_event(0, done);
+            landed(&t);
+            assert!(lock(&t.merged).is_empty(), "part of it is missing");
+            assert!(!dir.exists(), "no folder without a project stays");
+            sent(&t.rx);
+            assert_eq!(next_try(&t)[0]["dest"], json!(part(&renamed)));
+        }
+
+        #[test]
+        fn a_new_name_in_other_letters_keeps_what_was_copied() {
+            let t = link();
+            let dir = t.lib.0.join("Library/rec.sc");
+            let part = dir.join(format!(".sync/cap-{SESSION}.part"));
+            copying(&t, &dir);
+            phone_sleeps(&t);
+            std::fs::create_dir_all(&part).expect("part");
+            std::fs::write(part.join("mic.m4a"), "sound").expect("write");
+            let renamed = t.lib.0.join("Library/Rec.sc");
+            std::fs::rename(&dir, &renamed).expect("rename");
+            t.link.project_moved(&dir, &renamed);
+            let kept = renamed.join(format!(".sync/cap-{SESSION}.part/mic.m4a"));
+            assert!(kept.is_file());
+        }
+
         #[test]
         fn a_recording_copied_before_a_restart_is_merged_without_its_phone() {
             let t = link();
@@ -3855,7 +3985,10 @@ mod mac {
                     .iter()
                     .any(|(ev, v)| ev == "capture-ready" && v["project_dir"] == json!(dir))
             );
-            t.link.capture_merge_now(&dir).expect("reload");
+            t.link.capture_merge_now(&dir);
+            assert!(lock(&t.merged).is_empty(), "the editor still has it");
+            t.editing.store(false, std::sync::atomic::Ordering::SeqCst);
+            t.link.capture_merge_now(&dir);
             assert_eq!(lock(&t.merged).len(), 1);
             assert!(t.link.captures_waiting(&dir).is_empty());
         }
@@ -4680,13 +4813,9 @@ impl crate::core::Core {
                 self.phone_preview_follow();
                 Ok(link.captures())
             }
-            Request::CaptureReload { project_dir } => {
-                if self.editing(&project_dir) {
-                    self.editor_save_now();
-                }
-                link.capture_merge_now(&project_dir)?;
-                self.editor_open(&project_dir)
-            }
+            Request::CaptureReload { project_dir } => self.editor_reopen(&project_dir, || {
+                link.capture_merge_now(&project_dir);
+            }),
             Request::ShareCode { at } => {
                 let (text, name) = link
                     .pair_file()

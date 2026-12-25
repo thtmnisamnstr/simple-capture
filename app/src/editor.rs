@@ -357,6 +357,49 @@ impl Core {
         self.editor_state()
     }
 
+    /// Opens `dir` again after `change`, which alters it on disk. The editor lets go of it
+    /// meanwhile, so that no save can put the project back as it was.
+    #[cfg(target_os = "macos")]
+    pub fn editor_reopen(self: &Arc<Self>, dir: &Path, change: impl FnOnce()) -> Reply {
+        self.take_keep();
+        let _ = self.editor_pause();
+        let held = if self.editing(dir) {
+            self.take_session()
+        } else {
+            None
+        };
+        change();
+        let opened = self.editor_open(dir);
+        let Some(held) = held.filter(|s| s.retitled) else {
+            return opened;
+        };
+        match opened {
+            Ok(_) => {
+                self.with_session(|s| {
+                    s.retitled |= s.dir == held.dir;
+                    Ok(())
+                })?;
+            }
+            Err(_) => self.settle_folder(held),
+        }
+        opened
+    }
+
+    /// Takes the open project out of the editor, with its last edits on disk.
+    fn take_session(&self) -> Option<Session> {
+        self.editor_save_now();
+        let _one_at_a_time = lock(&self.editor.saving);
+        let s = lock(&self.editor.session).take()?;
+        if s.unsaved || s.history.revision() != s.saved_rev {
+            let mut p = (*s.project).clone();
+            s.history.doc().apply_to(&mut p);
+            if let Err(e) = p.save(&s.dir) {
+                tracing::warn!(dir = %s.dir.display(), "save on closing: {e}");
+            }
+        }
+        Some(s)
+    }
+
     fn show_editor_window(&self) {
         if let Err(e) = self.show_window("editor", true) {
             tracing::warn!("editor window: {e}");
@@ -713,12 +756,11 @@ impl Core {
     pub fn editor_close_then(&self, settle: bool) -> Reply {
         self.take_keep();
         let _ = self.editor_pause();
-        self.editor_save_now();
         if let Some(p) = lock(&self.editor.playback).take() {
             p.pause();
         }
         let opening = lock(&self.opening);
-        let closed = lock(&self.editor.session).take();
+        let closed = self.take_session();
         self.handoff_stop();
         self.editor.poke();
         if let Some(s) = closed.filter(|_| settle) {

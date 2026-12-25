@@ -489,7 +489,13 @@ fn copies_run_one_at_a_time_and_say_how_they_ended() {
     assert!(busy.contains("still being copied"), "{busy}");
     let took = finished(&cloud, &t.at("mac"));
     assert!(took.ok && took.dir.is_some_and(|d| d.exists()), "added");
-    assert_eq!(told.lock().expect("told").len(), 2);
+    // Told right after `status` says so.
+    let mut waits = 0..500;
+    while told.lock().expect("told").len() < 2 && waits.next().is_some() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let times = told.lock().expect("told").len();
+    assert_eq!(times, 2);
 
     assert_eq!(cloud.take(&name, t.at("mac")), Err(GONE.into()));
 }

@@ -9,7 +9,7 @@
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
@@ -23,6 +23,7 @@ use super::pw::Connection;
 /// it. It differs from the bundle ID elsewhere because Flathub rejects IDs ending in `.desktop`.
 pub const APP_ID: &str = "io.github.thtmnisamnstr.simple-capture";
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
+const ASK_AGAIN: Duration = Duration::from_secs(10);
 const NATIVE_WAIT: Duration = Duration::from_millis(1500);
 const TOKEN_FILE: &str = "portal-screencast.txt";
 
@@ -271,29 +272,34 @@ pub fn descriptor(c: &Cast) -> SourceDescriptor {
     }
 }
 
-async fn offers_metadata(proxy: &Screencast) -> bool {
-    proxy
-        .available_cursor_modes()
-        .await
-        .is_ok_and(|m| m.contains(CursorMode::Metadata))
+/// `None` when the portal didn't say.
+async fn offers_metadata(proxy: &Screencast) -> Option<bool> {
+    let modes = proxy.available_cursor_modes().await.ok()?;
+    Some(modes.contains(CursorMode::Metadata))
 }
 
-/// The portal can send the pointer beside the picture. Asked until it answers: one that is still
-/// starting may take longer than this waits.
+/// The portal can send the pointer beside the picture. Asked until it answers, now and then: one
+/// that is still starting may take longer than this waits.
 pub fn sends_pointer() -> bool {
     static SENDS: OnceLock<bool> = OnceLock::new();
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
     if let Some(sends) = SENDS.get() {
         return *sends;
+    }
+    let mut last = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < ASK_AGAIN) {
+        return SENDS.get().copied().unwrap_or(false);
     }
     let asked = async {
         ready().await;
         let proxy = Screencast::new().await.ok()?;
-        Some(offers_metadata(&proxy).await)
+        offers_metadata(&proxy).await
     };
     let answer = runtime()
         .block_on(async { tokio::time::timeout(Duration::from_secs(2), asked).await })
         .ok()
         .flatten();
+    *last = Some(Instant::now());
     answer.is_some_and(|a| *SENDS.get_or_init(|| a))
 }
 
@@ -306,7 +312,7 @@ async fn pick(
 ) -> std::result::Result<Option<Cast>, ashpd::Error> {
     ready().await;
     let proxy = Screencast::new().await?;
-    let apart = apart && offers_metadata(&proxy).await;
+    let apart = apart && offers_metadata(&proxy).await == Some(true);
     let session = proxy.create_session(Default::default()).await?;
     proxy
         .select_sources(

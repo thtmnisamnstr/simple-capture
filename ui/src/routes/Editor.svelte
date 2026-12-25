@@ -793,7 +793,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (exportSheet || (typing(e) && e.key !== 'Escape')) return;
+    if (exportSheet || reloading || (typing(e) && e.key !== 'Escape')) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
     const handled = () => {
@@ -1211,7 +1211,7 @@
   />
 {/if}
 
-<div class="editor">
+<div class="editor" inert={reloading}>
   <header class="toolbar" data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>
       {#if titleDraft !== null}

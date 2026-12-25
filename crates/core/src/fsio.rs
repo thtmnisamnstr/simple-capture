@@ -1,6 +1,6 @@
 //! Atomic file writes (ARCHITECTURE §6 Rules).
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +76,37 @@ pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         })?;
     let _ = fs::remove_file(from);
     Ok(())
+}
+
+pub(crate) fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::{BufRead, BufReader};
+    let open = |p: &Path| {
+        let f = File::open(p).ok()?;
+        Some((
+            f.metadata().ok()?.len(),
+            BufReader::with_capacity(1 << 20, f),
+        ))
+    };
+    let (Some((la, mut a)), Some((lb, mut b))) = (open(a), open(b)) else {
+        return false;
+    };
+    if la != lb {
+        return false;
+    }
+    loop {
+        let (Ok(x), Ok(y)) = (a.fill_buf(), b.fill_buf()) else {
+            return false;
+        };
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return x.len() == y.len();
+        }
+        if x[..n] != y[..n] {
+            return false;
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 /// Files going into a project. Until [`Placed::save`] has saved the project with them, each

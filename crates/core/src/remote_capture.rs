@@ -360,7 +360,7 @@ pub fn merge_capture(
                 }
                 CAMERA_TRACK.to_string()
             }
-            TrackKind::Mic => fresh_id(&q, project_dir, "mic", &ext, 2),
+            TrackKind::Mic => fresh_id(&q, project_dir, "mic", &ext, 2, &from),
             k => {
                 return Err(Error::Invalid(format!(
                     "a phone's capture can't hold a {k:?} track"

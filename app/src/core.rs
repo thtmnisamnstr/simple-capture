@@ -877,6 +877,7 @@ impl Core {
         if title.is_empty() {
             return Err("A recording needs a name.".into());
         }
+        let _alone = lock(&self.opening);
         if self.editor_dir().as_deref() == Some(dir) {
             self.editor_retitle(title)?;
             self.renamed(dir, dir, title);
@@ -1874,6 +1875,7 @@ impl Core {
             }
             let moves: Vec<(PathBuf, String)> = lock(&self.folder_moves).drain(..).collect();
             for (dir, title) in moves {
+                let _alone = lock(&self.opening);
                 let open = self.editor_dir().as_deref() == Some(dir.as_path());
                 if !open && trashed.as_ref() != Some(&dir) {
                     self.move_folder_to_title(&dir, &title);

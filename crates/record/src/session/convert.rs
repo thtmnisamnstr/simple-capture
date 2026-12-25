@@ -232,8 +232,27 @@ pub struct Resampler {
     received: i64,
     given: i64,
     next_pts: i64,
-    /// The microphone's channels that have carried a sound, for one that is made of several.
-    heard: Vec<bool>,
+    /// For one channel made of several.
+    inputs: Vec<Input>,
+    gain: f32,
+}
+
+/// What one input of an audio interface has carried.
+#[derive(Clone, Copy, Default)]
+struct Input {
+    /// Samples louder than [`SOUND`], and the sum of their square roots: a mean of those is
+    /// hardly moved by a short pop.
+    loud: u64,
+    roots: f64,
+}
+
+/// Quieter than this, nothing is plugged in.
+const SOUND: f32 = 0.003;
+
+impl Input {
+    fn level(&self) -> f64 {
+        (self.roots / self.loud.max(1) as f64).powi(2)
+    }
 }
 
 impl Resampler {
@@ -249,7 +268,8 @@ impl Resampler {
             received: 0,
             given: 0,
             next_pts: 0,
-            heard: Vec::new(),
+            inputs: Vec::new(),
+            gain: 1.0,
         }
     }
 
@@ -259,7 +279,7 @@ impl Resampler {
             .data
             .samples()
             .ok_or(Error::Unsupported("sound in this format"))?;
-        let mixed = self.mix(&samples, usize::from(a.channels.max(1)));
+        let mixed = self.mix(&samples, usize::from(a.channels.max(1)), a.sample_rate);
         if a.sample_rate == self.rate {
             return Ok(self.buffer(a.pts.0, mixed));
         }
@@ -329,29 +349,47 @@ impl Resampler {
         }
     }
 
-    fn mix(&mut self, samples: &[f32], from: usize) -> Vec<f32> {
-        // An audio interface gives all its inputs, most of them with nothing plugged in.
-        const SOUND: f32 = 0.003;
-        let one = self.channels == 1 || (self.mic && from > 2);
-        if one {
-            self.heard.resize(from, false);
+    fn mix(&mut self, samples: &[f32], from: usize, rate: u32) -> Vec<f32> {
+        let mut out = Vec::with_capacity(samples.len() / from * self.channels);
+        if self.channels != 1 && !(self.mic && from > 2) {
             for f in samples.chunks_exact(from) {
-                for (h, v) in self.heard.iter_mut().zip(f) {
-                    *h |= v.abs() > SOUND;
+                out.extend((0..self.channels).map(|c| f[c.min(from - 1)]));
+            }
+            return out;
+        }
+        self.inputs.resize(from, Input::default());
+        for f in samples.chunks_exact(from) {
+            for (i, v) in self.inputs.iter_mut().zip(f) {
+                if v.abs() > SOUND {
+                    i.loud += 1;
+                    i.roots += f64::from(v.abs().sqrt());
                 }
             }
         }
-        let some = self.heard.contains(&true);
-        let count = self.heard.iter().filter(|h| **h || !some).count().max(1);
-        let mut out = Vec::with_capacity(samples.len() / from * self.channels);
+        // The inputs share the level. A pop or a hiss on one must not take any from the voice on
+        // another: an input counts once it has carried sound for a fifth of a second, not 20 dB
+        // below the loudest.
+        let lasting = |i: &&Input| i.loud >= u64::from(rate / 5);
+        let top = self.inputs.iter().filter(lasting).map(Input::level);
+        let top = top.fold(0.0, f64::max);
+        let some = self.inputs.iter().any(|i| i.loud > 0);
+        let (count, step) = if top > 0.0 {
+            let near = |i: &&Input| i.level() * 10.0 >= top;
+            let count = self.inputs.iter().filter(lasting).filter(near).count();
+            (count, 4.0 / rate as f32)
+        } else {
+            (
+                self.inputs.iter().filter(|i| i.loud > 0 || !some).count(),
+                1.0,
+            )
+        };
+        let gain = 1.0 / count.max(1) as f32;
         for f in samples.chunks_exact(from) {
-            if one {
-                let used = f.iter().zip(&self.heard).filter(|(_, h)| **h || !some);
-                let v = used.map(|(v, _)| v).sum::<f32>() / count as f32;
-                out.extend(std::iter::repeat_n(v, self.channels));
-            } else {
-                out.extend((0..self.channels).map(|c| f[c.min(from - 1)]));
-            }
+            self.gain += (gain - self.gain).clamp(-step, step);
+            let used = f.iter().zip(&self.inputs);
+            let used = used.filter(|(_, i)| i.loud > 0 || !some);
+            let v = (used.map(|(v, _)| v).sum::<f32>() * self.gain).clamp(-1.0, 1.0);
+            out.extend(std::iter::repeat_n(v, self.channels));
         }
         out
     }
@@ -389,6 +427,45 @@ mod tests {
         assert_eq!(say([0.0, 0.5, 0.0001, 0.0]), 0.5);
         assert_eq!(say([0.0, 0.25, 0.0, 0.0]), 0.25);
         assert_eq!(say([0.0, 0.5, 0.0, 0.25]), 0.375);
+    }
+
+    #[test]
+    fn another_input_takes_level_from_the_voice_only_when_someone_speaks_there() {
+        let wave = |i: usize, v: f32| if i.is_multiple_of(2) { v } else { -v };
+        let second = |r: &mut Resampler, other: &dyn Fn(usize) -> f32| -> Vec<f32> {
+            let data: Vec<f32> = (0..48_000)
+                .flat_map(|i| [wave(i, 0.2), 0.0, 0.0, other(i)])
+                .collect();
+            let out = data.chunks(480 * 4).flat_map(|c| {
+                let a = AudioBuffer {
+                    pts: HostTime(0),
+                    sample_rate: 48_000,
+                    channels: 4,
+                    frames: 480,
+                    data: AudioData::F32Interleaved(c.to_vec().into()),
+                };
+                let b = r.convert(&a).unwrap().unwrap();
+                b.data.samples().unwrap().to_vec()
+            });
+            out.collect()
+        };
+        let end = |v: &[f32]| v[47_999].abs();
+        let mut r = Resampler::new(48_000, 1, true);
+        assert!((end(&second(&mut r, &|_| 0.0)) - 0.2).abs() < 1e-6);
+
+        let popped = second(&mut r, &|i| if i < 240 { 0.9 } else { 0.0 });
+        assert!((end(&popped) - 0.2).abs() < 1e-6, "a pop: {}", end(&popped));
+        assert!(popped.iter().all(|v| v.abs() <= 1.0));
+        let hiss = |i: usize| wave(i, 0.005);
+        assert!((end(&second(&mut r, &hiss)) - 0.205).abs() < 1e-6, "a hiss");
+
+        let two = second(&mut r, &|i| wave(i, 0.1));
+        assert!((end(&two) - 0.15).abs() < 1e-6, "a guest: {}", end(&two));
+        let loudness: Vec<f32> = two.iter().map(|v| v.abs()).collect();
+        assert!(
+            loudness.windows(2).all(|w| (w[0] - w[1]).abs() < 0.001),
+            "it changes without a step"
+        );
     }
 
     #[test]

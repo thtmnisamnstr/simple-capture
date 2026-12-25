@@ -162,7 +162,7 @@ pub(crate) fn import_voice(
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| Error::io_at(e, "create folder", &tracks))?;
     let ext = ext_of(from);
-    let id = fresh_id(p, dir, "voice", &ext, 1);
+    let id = fresh_id(p, dir, "voice", &ext, 1, from);
     let file = format!("tracks/{id}.{ext}");
     let mut files = Placed::default();
     files.add(from, &dir.join(&file))?;

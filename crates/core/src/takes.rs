@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, Limits, apply};
-use crate::fsio::Placed;
+use crate::fsio::{Placed, same_content};
 use crate::project::{
     Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
@@ -30,13 +30,22 @@ pub struct NewTake {
     pub end_rec_ns: i64,
 }
 
-/// `base-<from>`, `base-<from + 1>`, …: the first that no track uses and no file in `tracks/` has.
-pub(crate) fn fresh_id(p: &ProjectV1, dir: &Path, base: &str, ext: &str, from: u32) -> String {
+/// `base-<from>`, `base-<from + 1>`, …: the first that no track uses and no file in `tracks/` has,
+/// except `file` itself, which a crash can have left there under its new name.
+pub(crate) fn fresh_id(
+    p: &ProjectV1,
+    dir: &Path,
+    base: &str,
+    ext: &str,
+    from: u32,
+    file: &Path,
+) -> String {
     (from..)
         .map(|n| format!("{base}-{n}"))
         .find(|id| {
             let mut tracks = p.recording.tracks.iter().chain(&p.sound_tracks);
-            !tracks.any(|t| &t.id == id) && !dir.join("tracks").join(format!("{id}.{ext}")).exists()
+            let at = dir.join("tracks").join(format!("{id}.{ext}"));
+            !tracks.any(|t| &t.id == id) && (!at.exists() || same_content(&at, file))
         })
         .unwrap_or_else(|| format!("{base}-{}", crate::ids::new_id()))
 }
@@ -69,7 +78,7 @@ fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<(String,
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| Error::io_at(e, "create folder", &tracks))?;
     let cam_ext = ext_of(&take.camera_from);
-    let cam_id = fresh_id(p, dir, "camera", &cam_ext, 2);
+    let cam_id = fresh_id(p, dir, "camera", &cam_ext, 2, &take.camera_from);
     let mut plan = vec![(
         take.camera.clone(),
         take.camera_from.clone(),
@@ -86,7 +95,7 @@ fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<(String,
         plan.push((
             m.clone(),
             from.clone(),
-            fresh_id(&q, dir, "mic", &ext, 2),
+            fresh_id(&q, dir, "mic", &ext, 2, from),
             ext,
         ));
     }

@@ -235,13 +235,10 @@ impl Core {
         let deadline = std::time::Instant::now() + wait;
         loop {
             let left = self.captures_waiting(project_dir);
-            let stuck = left
-                .iter()
-                .any(|c| c["stage"] == "pulled" || c["connected"] == false);
             if left.is_empty() {
                 return true;
             }
-            if stuck || std::time::Instant::now() >= deadline {
+            if left.iter().any(stuck) || std::time::Instant::now() >= deadline {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -314,9 +311,24 @@ impl Core {
     }
 }
 
+/// Waiting longer won't land this capture: it needs the editor to let go of the project, or a
+/// phone that is away. One copied whole needs no phone any more.
+fn stuck(c: &Value) -> bool {
+    c["stage"] == "pulled" || (c["stage"] != "merging" && c["connected"] == false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_copied_whole_lands_without_its_phone() {
+        let c = |stage: &str, connected: bool| json!({ "stage": stage, "connected": connected });
+        assert!(!stuck(&c("merging", false)));
+        assert!(!stuck(&c("pulling", true)));
+        assert!(stuck(&c("pulling", false)));
+        assert!(stuck(&c("pulled", true)));
+    }
 
     #[test]
     fn a_phone_chosen_twice_is_one_phone_with_both_roles() {
