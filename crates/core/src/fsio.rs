@@ -61,6 +61,23 @@ fn write_synced(tmp: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|e| Error::io_at(e, "write temp file", tmp))
 }
 
+/// Moves `from` to `to`, also to another volume, where only a whole copy gets the name.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    fs::copy(from, &part)
+        .and_then(|_| fs::rename(&part, to))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&part);
+        })?;
+    let _ = fs::remove_file(from);
+    Ok(())
+}
+
 /// Files going into a project. Until [`Placed::save`] has saved the project with them, each
 /// is also still where it came from when the disk can link files, and dropping this takes them out
 /// again, so neither an error nor a crash loses one.

@@ -277,23 +277,6 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// Moves `from` to `to`, also to another volume, where only a whole copy gets the name.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    let mut part = to.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    std::fs::copy(from, &part)
-        .and_then(|_| std::fs::rename(&part, to))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })?;
-    let _ = std::fs::remove_file(from);
-    Ok(())
-}
-
 /// Moves the video `src` into `folder` under its own name, or `<stem> 2.<ext>` and so on when
 /// taken; a file there with identical content means it is already there, and `src` is deleted
 /// (ADR-078). Never overwrites. Returns where it is and whether it was already there.
@@ -327,7 +310,7 @@ pub fn land_video(src: &Path, folder: &Path) -> Result<(PathBuf, bool), String> 
                 }
             }
             Err(_) => {
-                move_file(src, &to).map_err(|e| format!("save {name}: {e}"))?;
+                sc_core::fsio::move_file(src, &to).map_err(|e| format!("save {name}: {e}"))?;
                 return Ok((to, false));
             }
         }
@@ -1648,7 +1631,7 @@ mod mac {
             }
             let name = crate::link::file_name(&file);
             let to = crate::link::free_name(folder, &name);
-            crate::link::move_file(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
+            sc_core::fsio::move_file(&file, &to).map_err(|e| format!("save {name}: {e}"))?;
             if downloaded && let Some(dir) = file.parent() {
                 remove_dir(dir);
             }
