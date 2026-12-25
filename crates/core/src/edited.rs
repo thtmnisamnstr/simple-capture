@@ -5,7 +5,10 @@
 //! A version that doesn't know the field keeps it as it was while the project changes, and the
 //! digest shows that. [`ProjectV1::save`] writes it; [`ProjectV1::load`] leaves it out of `extra`.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -186,7 +189,9 @@ pub fn compare(here: Edit, there: Edit) -> Other {
 }
 
 /// One project in the Library.
+#[derive(Debug, Clone)]
 pub struct Copy {
+    pub dir: PathBuf,
     pub id: String,
     /// The project it was copied from on another device, and the `rev` it had.
     pub from: Option<String>,
@@ -194,25 +199,78 @@ pub struct Copy {
     pub edit: Option<Edit>,
 }
 
-/// Every project in the Library, read once.
+impl Copy {
+    fn read(dir: &Path) -> Option<Copy> {
+        ProjectV1::load(dir).ok()?;
+        let saved = on_disk(dir)?;
+        let text = |k| came_from(&saved.p, k).map(str::to_owned);
+        Some(Copy {
+            dir: dir.to_path_buf(),
+            from: text("project_id"),
+            rev: text("rev"),
+            edit: saved.edit(),
+            id: saved.p.id,
+        })
+    }
+}
+
+type Stamp = (u64, Option<SystemTime>, u64);
+
+fn stamp_of(dir: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(dir.join(ProjectV1::FILE_NAME)).ok()?;
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let file = 0;
+    Some((m.len(), m.modified().ok(), file))
+}
+
+/// What [`Copies::of`] read last time: reading a project means hashing it, and lists that ask are
+/// refreshed every few seconds.
+static READ: Mutex<BTreeMap<PathBuf, (Stamp, Option<Copy>)>> = Mutex::new(BTreeMap::new());
+
+/// Every project in the Library, by folder name.
 pub struct Copies(pub Vec<Copy>);
 
 impl Copies {
     pub fn of(library: &Path) -> Copies {
-        Copies(
-            crate::folder::projects(library)
-                .filter_map(|dir| {
-                    let saved = on_disk(&dir)?;
-                    let text = |k| came_from(&saved.p, k).map(str::to_owned);
-                    Some(Copy {
-                        from: text("project_id"),
-                        rev: text("rev"),
-                        edit: saved.edit(),
-                        id: saved.p.id,
-                    })
-                })
-                .collect(),
-        )
+        let mut read = READ.lock().unwrap_or_else(|p| p.into_inner());
+        let mut now = BTreeMap::new();
+        for dir in crate::folder::projects(library) {
+            let Some(stamp) = stamp_of(&dir) else {
+                continue;
+            };
+            let copy = match read.remove(&dir) {
+                Some((s, copy)) if s == stamp => copy,
+                _ => Copy::read(&dir),
+            };
+            now.insert(dir, (stamp, copy));
+        }
+        read.retain(|dir, _| dir.parent() != Some(library));
+        let copies = now.values().filter_map(|(_, c)| c.clone()).collect();
+        read.extend(now);
+        Copies(copies)
+    }
+
+    pub fn nearest(
+        &self,
+        project: &str,
+        there: Option<Edit>,
+        folder: Option<&str>,
+    ) -> Option<&Copy> {
+        self.0
+            .iter()
+            .filter(|c| c.id == project || c.from.as_deref() == Some(project))
+            .min_by_key(|c| {
+                let near = match (there, c.edit) {
+                    (Some(there), Some(here)) if here.at == there.at => 0,
+                    (Some(there), Some(here)) if here.base == Some(there.at) => 1,
+                    _ => 2,
+                };
+                let name = c.dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let named = folder == Some(name);
+                (near, c.id != project, !named, std::cmp::Reverse(name))
+            })
     }
 
     /// Another device's copy of `project`, next to the one here that is nearest to it: the same

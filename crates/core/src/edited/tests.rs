@@ -118,6 +118,66 @@ fn a_copy_keeps_the_time_and_remembers_the_one_it_was_made_from() {
 }
 
 #[test]
+fn the_library_is_read_again_only_where_a_project_changed() {
+    let t = Tmp::new();
+    let dir = t.0.join("Take.sc");
+    let mut p = project(&dir);
+    let ids = || -> Vec<String> { Copies::of(&t.0).0.into_iter().map(|c| c.id).collect() };
+    assert_eq!(ids(), [p.id.as_str()]);
+
+    let file = dir.join(ProjectV1::FILE_NAME);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let other: String = p.id.chars().rev().collect();
+    assert_ne!(other, p.id);
+    std::fs::write(&file, saved.replace(&p.id, &other)).unwrap();
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(modified).unwrap();
+    assert_eq!(ids(), [p.id.as_str()], "nothing says that it changed");
+
+    p.id = "another".into();
+    p.save(&dir).unwrap();
+    assert_eq!(ids(), ["another"]);
+    std::fs::rename(&dir, t.0.join("Renamed.sc")).unwrap();
+    assert_eq!(Copies::of(&t.0).0[0].dir, t.0.join("Renamed.sc"));
+    std::fs::remove_dir_all(t.0.join("Renamed.sc")).unwrap();
+    assert!(ids().is_empty());
+}
+
+#[test]
+fn the_nearest_copy_is_the_one_to_open() {
+    let copy = |name: &str, id: &str, from: Option<&str>, edit: Option<Edit>| Copy {
+        dir: name.into(),
+        id: id.into(),
+        from: from.map(str::to_owned),
+        rev: None,
+        edit,
+    };
+    let e = |at, base| Some(Edit { at, base });
+    let all = Copies(vec![
+        copy("1 own.sc", "p", None, e(10, None)),
+        copy("2 copy.sc", "a", Some("p"), None),
+        copy("3 copy.sc", "b", Some("p"), None),
+        copy("4 edited copy.sc", "c", Some("p"), e(50, Some(20))),
+        copy("5 same.sc", "d", Some("p"), e(30, Some(15))),
+        copy("6 other.sc", "q", None, e(30, None)),
+    ]);
+    let pick = |there, folder| {
+        let c = all.nearest("p", there, folder).expect("a copy");
+        c.dir.to_str().unwrap().to_owned()
+    };
+    assert_eq!(pick(e(30, None), Some("2 copy.sc")), "5 same.sc");
+    assert_eq!(pick(e(20, None), None), "4 edited copy.sc");
+    assert_eq!(pick(e(99, None), Some("2 copy.sc")), "1 own.sc");
+    assert_eq!(pick(None, None), "1 own.sc");
+    let copies = Copies(all.0[1..3].to_vec());
+    let pick = |folder| copies.nearest("p", None, folder).unwrap().id.clone();
+    assert_eq!(pick(Some("2 copy.sc")), "a");
+    assert_eq!(pick(None), "b", "the newest folder name");
+    assert!(all.nearest("nobody's", e(30, None), None).is_none());
+}
+
+#[test]
 fn which_copy_is_newer() {
     let e = |at, base| Edit { at, base };
     for (here, there, want) in [

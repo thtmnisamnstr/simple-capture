@@ -202,49 +202,10 @@ pub fn pull_error(code: &str, message: String) -> PullError {
     }
 }
 
-type Preference = (u8, u8, bool, std::cmp::Reverse<String>);
-
-/// The copy with the same last change, else one made from it; else the project with this
-/// `project_id`, else a copy made from it (`imported_from.project_id`); among equals the folder with the advertised name, else the newest folder name.
 pub fn find_local(library: &Path, act: &Activity) -> Option<PathBuf> {
-    let rd = std::fs::read_dir(library).ok()?;
-    let mut best: Option<(Preference, PathBuf)> = None;
-    for dir in rd.flatten().map(|e| e.path()) {
-        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
-            continue;
-        };
-        if name == crate::library::INCOMING || !sc_core::folder::is_project_dir(&dir) {
-            continue;
-        }
-        let Ok(p) = ProjectV1::load(&dir) else {
-            continue;
-        };
-        let from = p
-            .extra
-            .get("imported_from")
-            .and_then(|f| f.get("project_id"))
-            .and_then(|v| v.as_str());
-        let rank = if p.id == act.project_id {
-            0
-        } else if from == Some(act.project_id.as_str()) {
-            1
-        } else {
-            continue;
-        };
-        let named = act.folder.as_deref() == Some(name.as_str());
-        let near = act
-            .edited
-            .map_or(2, |there| match sc_core::edited::read(&dir) {
-                Some(here) if here.at == there.at => 0,
-                Some(here) if here.base == Some(there.at) => 1,
-                _ => 2,
-            });
-        let key = (near, rank, !named, std::cmp::Reverse(name));
-        if best.as_ref().is_none_or(|(k, _)| key < *k) {
-            best = Some((key, dir));
-        }
-    }
-    best.map(|(_, dir)| dir)
+    sc_core::edited::Copies::of(library)
+        .nearest(&act.project_id, act.edited, act.folder.as_deref())
+        .map(|c| c.dir.clone())
 }
 
 pub trait Continuation {
