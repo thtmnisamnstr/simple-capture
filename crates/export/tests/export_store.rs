@@ -29,6 +29,20 @@ fn the_store_remembers_the_last_settings_per_format_and_named_presets() {
     let s = load(data);
     assert_eq!(s.last_format, Some(Format::Mp4));
     assert_eq!(s.per_format["gif"], gif);
+    assert_eq!(
+        s.last_settings(),
+        ExportSettings::for_format(Format::Mp4).normalized()
+    );
+    let last_gif = ExportStore {
+        last_format: Some(Format::Gif),
+        ..s.clone()
+    };
+    assert_eq!(last_gif.last_settings(), gif.clone().normalized());
+    assert_eq!(
+        ExportStore::default().last_settings(),
+        ExportSettings::for_format(Format::Mp4).normalized(),
+        "without a last format"
+    );
     assert_eq!(format_key(Format::Webp), "webp");
     assert_eq!(
         s.per_format.keys().collect::<Vec<_>>(),

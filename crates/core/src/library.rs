@@ -124,22 +124,29 @@ fn unreadable(dir: &Path, err: &crate::Error) -> ProjectSummary {
     }
 }
 
-/// [`summarize`], or an [`unreadable`] entry when the project does not load.
-fn summarize_any(dir: &Path) -> ProjectSummary {
-    match ProjectV1::load(dir) {
-        Ok(p) => summary_of(dir, &p),
-        Err(e) => unreadable(dir, &e),
-    }
-}
-
 /// Every project folder directly inside `root`, newest first, including folders whose project
 /// does not load (marked `unreadable`). The `.sc-incoming` staging folder is never listed.
 pub fn list(root: &Path) -> Vec<ProjectSummary> {
+    scan(root).0
+}
+
+/// [`list`], and whether two of the projects have one `id`: then
+/// [`crate::landing::separate_ids`] has something to do.
+pub fn scan(root: &Path) -> (Vec<ProjectSummary>, bool) {
+    let mut ids = std::collections::HashSet::new();
+    let mut shared = false;
     let mut out: Vec<ProjectSummary> = crate::folder::projects(root)
-        .map(|p| summarize_any(&p))
+        .map(|dir| match ProjectV1::load(&dir) {
+            Ok(p) => {
+                let s = summary_of(&dir, &p);
+                shared |= !ids.insert(p.id);
+                s
+            }
+            Err(e) => unreadable(&dir, &e),
+        })
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.dir.cmp(&a.dir)));
-    out
+    (out, shared)
 }
 
 /// The newest project that can be edited (readable and not still recording).
@@ -241,6 +248,23 @@ mod tests {
         p.state = ProjectState::Finalized;
         p.save(&dir).expect("save");
         dir
+    }
+
+    #[test]
+    fn a_scan_tells_that_two_projects_have_one_id() {
+        let root = scratch();
+        let one = project(&root, "2026-12-01 10.00.00 One.sc", "2026-12-01T10:00:00Z");
+        project(&root, "2026-12-01 11.00.00 Two.sc", "2026-12-01T11:00:00Z");
+        let (all, shared) = scan(&root);
+        assert_eq!((all.len(), shared), (2, false));
+        let copy = root.join("2026-12-01 10.00.00 One copy.sc");
+        std::fs::create_dir_all(&copy).expect("dir");
+        let file = ProjectV1::FILE_NAME;
+        std::fs::copy(one.join(file), copy.join(file)).expect("copy");
+        assert!(scan(&root).1);
+        assert_eq!(crate::landing::separate_ids(&root, |_| false), 1);
+        assert!(!scan(&root).1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

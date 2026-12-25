@@ -7,13 +7,12 @@ use std::sync::Arc;
 use sc_export::ExportJob;
 use sc_export::plan::ExportRequest;
 use sc_export::poster::save_frame;
-use sc_export::settings::{ExportSettings, Format};
+use sc_export::settings::ExportSettings;
 pub use sc_export::store::load;
 #[cfg(target_os = "macos")]
 pub use sc_export::store::save;
 use sc_export::store::{
-    availability, delete_preset, estimate, format_key, named_encoder_ok, options, remember,
-    save_preset,
+    availability, delete_preset, estimate, named_encoder_ok, options, remember, save_preset,
 };
 use serde_json::{Value, json};
 
@@ -105,13 +104,7 @@ impl Core {
                     .editor_dir()
                     .ok_or("no project is open in the editor")?;
                 self.editor_save_now();
-                let store = load(&self.data_dir);
-                let last = store.last_format.unwrap_or(Format::Mp4);
-                let settings = store
-                    .per_format
-                    .get(&format_key(last))
-                    .cloned()
-                    .unwrap_or_default();
+                let settings = load(&self.data_dir).last_settings();
                 #[cfg(target_os = "macos")]
                 crate::sandbox::export_stage(&self.data_dir, &settings, &dir)?;
                 let out = settings.out_dir.as_deref();

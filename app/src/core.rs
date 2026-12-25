@@ -206,7 +206,7 @@ impl Core {
             let next = p.next(input)?;
             (std::mem::replace(&mut *p, next.clone()), next)
         };
-        if is_recording(&before) != is_recording(&next)
+        if before.is_recording() != next.is_recording()
             && let Err(e) = self.refresh_camera()
         {
             tracing::warn!("camera after {next:?}: {e}");
@@ -399,16 +399,10 @@ impl Core {
 
     /// Hotkey: hide or show the camera in the recording from now on.
     pub fn toggle_camera(&self) -> Reply {
-        let mut settings = self.settings.load();
-        settings.camera_key.visible = !settings.camera_key.visible;
-        let key = settings.camera_key.clone();
-        self.settings.save(&settings)?;
-        self.emit(
-            "settings-changed",
-            serde_json::to_value(&settings).unwrap_or(Value::Null),
-        );
+        let settings = self.edit_settings_pub(|s| s.camera_key.visible = !s.camera_key.visible)?;
         if let Some(s) = lock(&self.session).as_ref() {
-            s.camera_key(key).map_err(|e| e.to_string())?;
+            s.camera_key(settings.camera_key)
+                .map_err(|e| e.to_string())?;
         }
         Ok(Value::Null)
     }
@@ -1794,78 +1788,48 @@ impl Core {
 
     /// The export sheet's last format and its remembered settings, without the sheet.
     pub fn export_with_last_settings(self: &Arc<Self>, project_dir: &Path) -> Reply {
-        let store = crate::exports::load(&self.data_dir);
-        let format = store
-            .last_format
-            .unwrap_or(sc_export::settings::Format::Mp4);
-        let key = serde_json::to_value(format)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        let settings = store
-            .per_format
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| sc_export::settings::ExportSettings::for_format(format))
-            .normalized();
+        let settings = crate::exports::load(&self.data_dir).last_settings();
         #[cfg(target_os = "macos")]
         let stage = crate::sandbox::export_stage(&self.data_dir, &settings, project_dir)?;
         #[cfg(not(target_os = "macos"))]
         let stage = None;
         let platform = self.platform.clone();
-        let d = project_dir.to_path_buf();
-        let r = self.run_export(&project_dir.to_string_lossy(), move |obs| {
-            ExportJob::start_staged(
-                platform,
-                sc_export::plan::ExportRequest {
-                    project_dir: d,
-                    settings,
-                    out_path: None,
-                    canvas: None,
-                    range: None,
-                },
-                stage,
-                obs,
-            )
-        })?;
+        let req = sc_export::plan::ExportRequest {
+            project_dir: project_dir.to_path_buf(),
+            settings,
+            out_path: None,
+            canvas: None,
+            range: None,
+        };
+        self.run_unattended_export(project_dir, move |obs| {
+            ExportJob::start_staged(platform, req, stage, obs)
+        })
+    }
+
+    pub fn quick_export(self: &Arc<Self>, project_dir: &str, size: &str) -> Reply {
+        let platform = self.platform.clone();
+        let req = QuickExportRequest {
+            project_dir: PathBuf::from(project_dir),
+            out_path: None,
+            size: dto::export_size(size)?,
+            fps: None,
+        };
+        self.run_unattended_export(Path::new(project_dir), move |obs| {
+            ExportJob::start(platform, req, obs)
+        })
+    }
+
+    /// An export without the sheet: the setting that deletes the raw files applies to it.
+    fn run_unattended_export(
+        self: &Arc<Self>,
+        project_dir: &Path,
+        start: impl FnOnce(Arc<dyn ExportObserver>) -> sc_export::Result<ExportJob>,
+    ) -> Reply {
+        let r = self.run_export(&project_dir.to_string_lossy(), start)?;
         if let Some(id) = r.as_str() {
             lock(&self.raw_after_export).insert(id.to_string(), project_dir.to_path_buf());
         }
         Ok(r)
-    }
-
-    pub fn quick_export(self: &Arc<Self>, project_dir: &str, size: &str) -> Reply {
-        let size = dto::export_size(size)?;
-        let job_id = sc_core::ids::new_id();
-        let before = self.phase();
-        let opening = lock(&self.opening);
-        self.advance(Input::ExportStart {
-            project_dir: PathBuf::from(project_dir),
-            job: job_id.clone(),
-        })?;
-        drop(opening);
-        let obs = Arc::new(ExportObs {
-            core: Arc::downgrade(self),
-            id: job_id.clone(),
-        });
-        let req = QuickExportRequest {
-            project_dir: PathBuf::from(project_dir),
-            out_path: None,
-            size,
-            fps: None,
-        };
-        match ExportJob::start(self.platform.clone(), req, obs) {
-            Ok(job) => {
-                lock(&self.exports).insert(job_id.clone(), job);
-                *lock(&self.last_export) = Some(job_id.clone());
-                lock(&self.raw_after_export).insert(job_id.clone(), PathBuf::from(project_dir));
-                Ok(json!(job_id))
-            }
-            Err(e) => {
-                *lock(&self.phase) = before;
-                Err(format!("export: {e}"))
-            }
-        }
     }
 
     pub fn cancel_export(&self, id: &str) -> Reply {
@@ -2266,12 +2230,7 @@ impl SessionObserver for Observer {
             return;
         }
         if let Some(c) = self.core.upgrade() {
-            let db = if peak <= 1e-6 {
-                -120.0
-            } else {
-                20.0 * peak.log10()
-            };
-            c.emit("mic-level", json!({ "peak_db": db }));
+            c.emit("mic-level", json!({ "peak_db": crate::meter::db(peak) }));
         }
     }
     fn on_notice(&self, n: &Notice) {
@@ -2348,10 +2307,6 @@ fn take_json(take: Option<&Option<String>>) -> Value {
     take.map_or(Value::Null, |t| json!({ "phone_camera": t }))
 }
 
-fn is_recording(p: &Phase) -> bool {
-    matches!(p, Phase::Recording | Phase::Switching | Phase::Stopping)
-}
-
 impl Core {
     pub fn exiting(&self) -> bool {
         self.exiting.load(Ordering::SeqCst)
@@ -2399,7 +2354,7 @@ impl Core {
     /// Opens or releases the camera and shows or hides the preview window to match the settings.
     pub fn refresh_camera(&self) -> Reply {
         let s = self.settings.load();
-        let recording = is_recording(&self.phase());
+        let recording = self.phase().is_recording();
         self.refresh_mic_meter(&s, recording);
         let active = lock(&self.preview).panel_open || recording;
         let device = if active { s.camera.clone() } else { None };
@@ -2719,7 +2674,7 @@ impl Core {
     /// During a recording, `key` becomes a camera keyframe now. Drags send at most 30 a second
     /// (`force` sends regardless, for the last position and discrete edits).
     fn send_camera_key(&self, key: &sc_core::project::CameraKey, force: bool) {
-        if !is_recording(&self.phase()) {
+        if !self.phase().is_recording() {
             return;
         }
         {

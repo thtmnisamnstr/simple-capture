@@ -188,10 +188,8 @@ impl Core {
                 let text = |k: &str| args[k].as_str().ok_or(format!("switch_device needs {k}"));
                 self.switch_device(text("kind")?, text("id")?)
             }
-            "toggle_pause" => self.toggle_pause(),
             "restart" => self.restart_recording(),
             "cancel_countdown" => self.cancel_countdown(),
-            "toggle_camera" => self.toggle_camera(),
             #[cfg(target_os = "macos")]
             "open_iphone_mirroring" => {
                 match sc_capture_macos::workspace::open_app("com.apple.ScreenContinuity") {
@@ -220,8 +218,10 @@ impl Core {
             })),
             "library" => {
                 let root = self.projects_dir();
-                self.separate_ids(&root);
-                let items = crate::library::list(&root);
+                let (items, one_id_twice) = crate::library::scan(&root);
+                if one_id_twice {
+                    self.separate_ids(&root);
+                }
                 Ok(json!({
                     "root": root,
                     "free_bytes": self.platform.free_disk_bytes(&root).ok(),

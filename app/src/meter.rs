@@ -14,7 +14,7 @@ pub struct MeterSink {
     pub last: Mutex<(Instant, f32)>,
 }
 
-fn db(v: f32) -> f32 {
+pub fn db(v: f32) -> f32 {
     if v <= 1e-6 { -120.0 } else { 20.0 * v.log10() }
 }
 

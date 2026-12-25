@@ -30,6 +30,18 @@ pub struct ExportStore {
     pub extra: serde_json::Map<String, Value>,
 }
 
+impl ExportStore {
+    /// The last format with its remembered settings.
+    pub fn last_settings(&self) -> ExportSettings {
+        let format = self.last_format.unwrap_or(Format::Mp4);
+        self.per_format
+            .get(&format_key(format))
+            .cloned()
+            .unwrap_or_else(|| ExportSettings::for_format(format))
+            .normalized()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NamedSettings {
     pub name: String,
