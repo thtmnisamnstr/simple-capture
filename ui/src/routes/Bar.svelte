@@ -113,6 +113,7 @@
       case 'frames_dropping': return 'Frames are dropping: try 30 fps or 1× next time';
       case 'switch_failed': return n.restored ? `Switch failed, still recording the previous source (${n.error})` : `Switch failed: ${n.error}`;
       case 'device_lost': return `${n.device === 'camera' ? 'Camera' : 'Microphone'} “${n.name}” disconnected`;
+      case 'system_audio_lost': return `System audio can’t be recorded right now (${n.error})`;
       case 'disk_low': return `Disk almost full: ${formatBytes(n.bytes_left)} left`;
       case 'audio_gap': return `${n.track === 'mic' ? 'Microphone' : n.track === 'device_audio' ? 'Device sound' : 'System audio'} dropped out for ${(n.dur_ns / 1e9).toFixed(1)} s`;
       case 'hotkey_unavailable': return `Some shortcuts are unavailable: ${n.error}`;

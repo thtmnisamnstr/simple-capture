@@ -188,6 +188,10 @@ pub enum SourceEvent {
     DevicesChanged {
         kind: DeviceKind,
     },
+    /// The system's sound stopped coming and could not be opened again; it is still being tried.
+    SystemAudioLost {
+        error: String,
+    },
     /// A menu or panel of ours opened: refresh exclusions.
     OwnWindowsChanged,
     SystemWillSleep,

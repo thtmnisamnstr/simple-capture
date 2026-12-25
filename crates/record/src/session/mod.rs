@@ -120,6 +120,10 @@ pub enum Notice {
         kind: DeviceKind,
         name: String,
     },
+    /// What the computer plays is not recorded now; it goes on when that works again.
+    SystemAudioLost {
+        error: String,
+    },
     DiskLow {
         bytes_left: u64,
     },

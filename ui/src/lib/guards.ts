@@ -83,7 +83,10 @@ export function isNotice(v: unknown): v is NoticeDto {
     case 'stopped_for_sleep':
     case 'stopped_for_disk':
       return true;
-    case 'hotkey_unavailable': return isStr(v.error);
+    case 'system_audio_lost':
+    case 'hotkey_unavailable':
+    case 'export_failed':
+      return isStr(v.error);
     default: return false;
   }
 }

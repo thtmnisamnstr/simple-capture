@@ -116,6 +116,7 @@
       onEvent('notice', isNotice, (n) => {
         if (n.kind === 'stopped_for_sleep') stoppedFor = 'sleep';
         if (n.kind === 'stopped_for_disk') stoppedFor = 'disk';
+        if (n.kind === 'export_failed') error = `Export failed: ${n.error}`;
       }),
       onEvent('export-progress', isExportProgress, (p) => {
         if (p.id === job) progress = p;

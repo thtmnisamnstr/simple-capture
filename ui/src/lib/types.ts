@@ -166,6 +166,7 @@ export type NoticeDto =
   | { kind: 'switch_failed'; error: string; restored: boolean }
   | { kind: 'source_lost'; segment: string }
   | { kind: 'device_lost'; device: 'camera' | 'mic'; name: string }
+  | { kind: 'system_audio_lost'; error: string }
   | { kind: 'disk_low'; bytes_left: number }
   | { kind: 'audio_gap'; track: 'mic' | 'system_audio' | 'device_audio'; dur_ns: number }
   | { kind: 'frames_dropping'; track: string; pct: number }

@@ -260,6 +260,7 @@ function bootScenario() {
       source_lost: { kind: 'source_lost', segment: 'seg-2' },
       frames_dropping: { kind: 'frames_dropping', track: 'screen', pct: 7.5 },
       switch_failed: { kind: 'switch_failed', error: 'The window closed before the switch', restored: true },
+      system_audio_lost: { kind: 'system_audio_lost', error: 'no output device to capture' },
       disk_low: { kind: 'disk_low', bytes_left: 1_800_000_000 },
       stopped_for_sleep: { kind: 'stopped_for_sleep' },
       stopped_for_disk: { kind: 'stopped_for_disk' },

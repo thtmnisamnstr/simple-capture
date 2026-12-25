@@ -254,6 +254,7 @@ pub fn notice(n: &Notice) -> Value {
         Notice::DeviceLost { kind, name } => {
             json!({"kind": "device_lost", "device": device_kind(*kind), "name": name})
         }
+        Notice::SystemAudioLost { error } => json!({"kind": "system_audio_lost", "error": error}),
         Notice::DiskLow { bytes_left } => json!({"kind": "disk_low", "bytes_left": bytes_left}),
         Notice::AudioGap { track, dur_ns } => {
             json!({"kind": "audio_gap", "track": track_kind(*track), "dur_ns": dur_ns})

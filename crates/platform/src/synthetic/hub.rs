@@ -311,6 +311,9 @@ impl EventGen {
                 device_id: device_id(kind).into(),
             },
             ScriptedEvent::DevicesChanged(kind) => SourceEvent::DevicesChanged { kind },
+            ScriptedEvent::SystemAudioLost => SourceEvent::SystemAudioLost {
+                error: "no output device".into(),
+            },
             ScriptedEvent::OwnWindowsChanged => SourceEvent::OwnWindowsChanged,
             ScriptedEvent::Resize(size) => SourceEvent::SourceResized {
                 stream: StreamTag(0),

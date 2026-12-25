@@ -1633,6 +1633,10 @@ impl Control {
             SourceEvent::DevicesChanged { kind } => {
                 self.log(Level::Info, &format!("devices changed: {kind:?}"));
             }
+            SourceEvent::SystemAudioLost { error } => {
+                self.log(Level::Warn, &format!("system audio lost: {error}"));
+                self.sh.notice(Notice::SystemAudioLost { error });
+            }
             SourceEvent::OwnWindowsChanged => {
                 let _ = self.update_exclusions();
             }

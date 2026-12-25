@@ -252,6 +252,7 @@ pub enum ScriptedEvent {
     DidWake,
     DeviceLost(DeviceKind),
     DevicesChanged(DeviceKind),
+    SystemAudioLost,
     OwnWindowsChanged,
     /// The newest screen stream's content becomes this size (points at scale 1).
     Resize(SizePx),

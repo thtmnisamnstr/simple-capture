@@ -915,6 +915,27 @@ fn source_lost_then_switch() {
 }
 
 #[test]
+fn lost_system_audio_is_told_and_the_recording_goes_on() {
+    let dir = tmp("system_audio_lost");
+    let p = platform(
+        Scenario::new()
+            .system_audio(Some(mic()))
+            .at(300 * MS, ScriptedEvent::SystemAudioLost),
+    );
+    let obs = Arc::new(Obs::default());
+    let mut req = request(&dir, display_spec("a", Some(size(320, 180))));
+    req.system_audio = SystemAudioMode::All;
+    let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
+    let lost = |n: &Notice| matches!(n, Notice::SystemAudioLost { .. });
+    assert!(wait_for(Duration::from_secs(3), || obs
+        .notices()
+        .iter()
+        .any(lost)));
+    assert_eq!(s.state(), SessionState::Recording);
+    s.stop(StopReason::User).expect("stop");
+}
+
+#[test]
 fn device_lost_finishes_that_track_and_continues() {
     let dir = tmp("device_lost");
     let p = platform(
