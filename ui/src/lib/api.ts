@@ -31,6 +31,11 @@ function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   return inTauri() ? invoke<T>(cmd, args) : viaMock<T>(cmd, args);
 }
 
+export const actionCall =
+  (command: 'editor' | 'app') =>
+  <T>(action: string, args: Record<string, unknown> = {}): Promise<T> =>
+    inTauri() ? invoke<T>(command, { action, args }) : viaMock<T>(command, { action, ...args });
+
 export const api = {
   getPermissions: () => call<PermissionsDto>('get_permissions'),
   requestPermission: (kind: PermissionKind) => call<PermissionStatus>('request_permission', { kind }),
@@ -99,6 +104,18 @@ export const COMMANDS = [
   'editor',
   'app',
 ] as const;
+
+/** Calls made while `f` runs share one more run after it, so none misses what changed before it. */
+export function mergeCalls(f: () => Promise<void>): () => Promise<void> {
+  let now: Promise<void> | null = null;
+  let next: Promise<void> | null = null;
+  const run = () => (now = f().finally(() => (now = null)));
+  const again = () => {
+    next = null;
+    return now ?? run();
+  };
+  return () => (now ? (next ??= now.then(again, again)) : run());
+}
 
 export function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;

@@ -43,6 +43,7 @@
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../lib/camera.ts';
   import { backgroundCss, backgroundSummary } from '../lib/backgrounds.ts';
   import { rememberSource } from '../lib/recent.ts';
+  import { keepEdits } from '../lib/settings.ts';
   import { beginPick, beginRegion, hideSelf, showWindow, systemPicker } from '../lib/windows.ts';
   import BackgroundEditor from '../components/BackgroundEditor.svelte';
   import { notesApi } from '../lib/notes.ts';
@@ -208,6 +209,8 @@
   const portalOnly = $derived(!!caps?.system_picker && loaded && displays.length === 0);
 
   let changedWhileLoading: RecorderSettings | null = null;
+  /** The settings as last loaded, saved or announced. */
+  let known: RecorderSettings | null = null;
 
   async function load() {
     error = null;
@@ -232,6 +235,7 @@
       recovery = rec.filter((r) => r.outcome === 'recovered' || r.outcome === 'damaged');
       const main = mainDisplay(d);
       const now = changedWhileLoading ?? s;
+      known = now;
       settings = { ...now, source: now.source ?? (main ? { kind: 'display', display_id: main.id } : null) };
       appDisplay = main?.id ?? null;
       await loadSources();
@@ -260,7 +264,10 @@
       onEvent('devices-changed', isObject, () => {
         void api
           .listDevices()
-          .then((d) => (devices = d))
+          .then((d) => {
+            devices = d;
+            devicesError = null;
+          })
           .catch(() => undefined);
       }),
       onEvent('source-picked', isPicked, (p) => {
@@ -281,11 +288,15 @@
           .catch((e) => (error = errorText(e)));
       }),
       onEvent('settings-changed', isObject, (next) => {
+        const theirs = next as unknown as RecorderSettings;
         if (!settings) {
-          changedWhileLoading = next as unknown as RecorderSettings;
-        } else if (JSON.stringify(next) !== JSON.stringify($state.snapshot(settings))) {
-          settings = next as unknown as RecorderSettings;
+          changedWhileLoading = theirs;
+          return;
         }
+        const mine = $state.snapshot(settings) as RecorderSettings;
+        const merged = keepEdits(known ?? mine, mine, theirs);
+        known = theirs;
+        if (JSON.stringify(merged) !== JSON.stringify(mine)) settings = merged;
       }),
       onEvent('shortcuts-changed', (v: unknown): v is ShortcutRow[] => Array.isArray(v), (rows) => {
         shortcuts = rows;
@@ -400,7 +411,10 @@
     if (!loaded || !settings) return;
     const snap = $state.snapshot(settings) as RecorderSettings;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => api.setSettings(snap).catch((e) => (error = errorText(e))), 300);
+    saveTimer = setTimeout(() => {
+      known = snap;
+      api.setSettings(snap).catch((e) => (error = errorText(e)));
+    }, 300);
   });
 
   let stillTimer: ReturnType<typeof setTimeout> | undefined;

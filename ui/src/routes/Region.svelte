@@ -165,8 +165,10 @@
     if (e.key === 'Escape') {
       e.preventDefault();
       cancel();
-    } else if (e.key === 'Enter' && rect) {
+    } else if (e.key === 'Enter' && rect && !target?.closest('button:not([role="radio"])')) {
       e.preventDefault();
+      // A typed size counts once its field has let go of it.
+      if (typing) target?.blur();
       confirm();
     } else if (!typing && rect && e.key.startsWith('Arrow')) {
       e.preventDefault();
@@ -178,7 +180,7 @@
   }
 </script>
 
-<svelte:window {onkeydown} onpointermove={move} onpointerup={up} />
+<svelte:window {onkeydown} onpointermove={move} onpointerup={up} onpointercancel={up} />
 
 <div
   class={['overlay', { empty: !rect }]}

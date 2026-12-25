@@ -3,19 +3,13 @@
   import { onEvent } from '../lib/events.ts';
   import { isObject } from '../lib/guards.ts';
   import type { CameraKey, RecorderSettings } from '../lib/types.ts';
-  import {
-    CAMERA_SIZE_MAX,
-    CAMERA_SIZE_MIN,
-    CAMERA_ZOOM_MAX,
-    cameraRects,
-    clampCenter,
-    shapeSize,
-    snapCenter,
-  } from '../lib/geometry.ts';
-  import { shapeAspect } from '../lib/camera.ts';
+  import { cameraRects, clampCenter } from '../lib/geometry.ts';
+  import { dragCamera, shapeAspect, wheelZoom } from '../lib/camera.ts';
+  import { perFrame } from '../lib/editor.ts';
   import { LiveView } from '../lib/live.ts';
   import { isStagePhone, isStageTake, stageHasBubble, stageSettings, type StagePhone, type StageTake } from '../lib/capture.ts';
   import { linkApi } from '../lib/appinfo.ts';
+  import Handles from '../components/Handles.svelte';
   import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
 
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -50,7 +44,6 @@
   }
   let error = $state<string | null>(null);
   let drag: { corner: [number, number] | null; x: number; y: number; start: CameraKey } | null = null;
-  let queued = false;
 
   let view = $state({ w: window.innerWidth, h: window.innerHeight });
   const css = $derived.by(() => {
@@ -89,7 +82,7 @@
       const st = s as unknown as RecorderSettings;
       saved = st;
       follow();
-      if (!drag) key = st.camera_key;
+      if (!drag && !saveTimer) key = st.camera_key;
     });
     const offPhone = onEvent('stage-phone', isStagePhone, (p) => (phone = p));
     const offTake = onEvent('stage-take', isStageTake, (t) => {
@@ -107,24 +100,30 @@
     };
   });
 
-  function push(last = false) {
-    queued = false;
+  function push(last: boolean) {
     if (key) api.cameraKeyLive($state.snapshot(key) as CameraKey, last).catch((e) => (error = errorText(e)));
   }
+  const frames = perFrame(push);
 
   function live(next: CameraKey) {
     key = next;
-    if (!queued) {
-      queued = true;
-      requestAnimationFrame(() => push());
-    }
+    frames.push(false);
+  }
+
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  function saveSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 300);
   }
 
   async function save() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
     if (!key) return;
+    const mine = $state.snapshot(key) as CameraKey;
     try {
       const s = await api.getSettings();
-      await api.setSettings({ ...s, camera_key: $state.snapshot(key) as CameraKey });
+      await api.setSettings({ ...s, camera_key: mine });
     } catch (e) {
       error = errorText(e);
     }
@@ -140,20 +139,7 @@
 
   function move(e: PointerEvent) {
     if (!drag || !key || css.w === 0) return;
-    const s = drag.start;
-    const aspect = shapeAspect(s.shape);
-    const canvasPx = { w: frame.w, h: frame.h };
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    if (drag.corner) {
-      const [sx, sy] = drag.corner;
-      const { w: w0, h: h0 } = shapeSize(Math.min(css.w, css.h) * s.size_norm, aspect);
-      const size = Math.min(Math.max(s.size_norm * Math.max(1 + (dx * sx) / w0 + (dy * sy) / h0, 0.05), CAMERA_SIZE_MIN), CAMERA_SIZE_MAX);
-      live({ ...key, size_norm: size, center_norm: clampCenter(canvasPx, aspect, size, s.center_norm) });
-      return;
-    }
-    const c = { x: s.center_norm.x + dx / css.w, y: s.center_norm.y + dy / css.h };
-    live({ ...key, center_norm: snapCenter(canvasPx, aspect, s.size_norm, c, (12 * frame.w) / css.w) });
+    live({ ...key, ...dragCamera(drag.start, drag.corner, e.clientX - drag.x, e.clientY - drag.y, css, frame) });
   }
 
   function up() {
@@ -166,11 +152,9 @@
   function onwheel(e: WheelEvent) {
     if (!key) return;
     e.preventDefault();
-    live({ ...key, zoom: Math.min(Math.max(key.zoom * Math.exp(-e.deltaY / 400), 1), CAMERA_ZOOM_MAX) });
-    clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(save, 300);
+    live({ ...key, zoom: wheelZoom(key.zoom, e.deltaY) });
+    saveSoon();
   }
-  let wheelTimer: ReturnType<typeof setTimeout> | undefined;
 
   const NUDGE: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
@@ -181,12 +165,11 @@
     const px = (e.shiftKey ? 0.025 : 0.005) * Math.min(frame.w, frame.h);
     const c = { x: key.center_norm.x + (d[0] * px) / frame.w, y: key.center_norm.y + (d[1] * px) / frame.h };
     live({ ...key, center_norm: clampCenter({ w: frame.w, h: frame.h }, shapeAspect(key.shape), key.size_norm, c) });
-    clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(save, 300);
+    saveSoon();
   }
 </script>
 
-<svelte:window onpointermove={move} onpointerup={up} {onkeydown} />
+<svelte:window onpointermove={move} onpointerup={up} onpointercancel={up} {onkeydown} />
 
 <div class={['stage window', { native }]}>
   <div class="frame" style:width="{css.w}px" style:height="{css.h}px">
@@ -203,15 +186,7 @@
         {onwheel}
       >
         <PhoneBubbleLabel {phone} />
-        {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
-          <span
-            class="handle"
-            style:left={c[0] < 0 ? '0' : '100%'}
-            style:top={c[1] < 0 ? '0' : '100%'}
-            role="presentation"
-            onpointerdown={(e) => down(e, [c[0], c[1]])}
-          ></span>
-        {/each}
+        <Handles ondown={down} />
       </div>
     {/if}
   </div>
@@ -248,16 +223,6 @@
   }
   .cam.round {
     border-radius: 50%;
-  }
-  .handle {
-    position: absolute;
-    width: 10px;
-    height: 10px;
-    margin: -5px 0 0 -5px;
-    border-radius: 50%;
-    background: #fff;
-    border: 1px solid rgba(0, 0, 0, 0.4);
-    cursor: nwse-resize;
   }
   .hint {
     position: absolute;

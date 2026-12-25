@@ -3,6 +3,7 @@
   import { onEvent } from '../lib/events.ts';
   import { isHealth, isNotice, isRecordingState } from '../lib/guards.ts';
   import type { NoticeDto, RecordingState } from '../lib/types.ts';
+  import { perFrame } from '../lib/editor.ts';
   import { formatBytes, formatElapsed } from '../lib/format.ts';
   import { beginPick, showWindow } from '../lib/windows.ts';
   import { call as appCall, linkApi, type LinkCapture } from '../lib/appinfo.ts';
@@ -30,7 +31,7 @@
   let elapsed = $state(0);
   let base = { ns: 0, at: 0, running: false };
   let dragging = false;
-  let pendingMove: { x: number; y: number } | null = null;
+  const moves = perFrame<{ x: number; y: number }>((p) => void api.barDrag('move', p.x, p.y).catch((err) => (error = errorText(err))));
 
   function gripDown(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -41,20 +42,13 @@
   }
 
   function gripMove(e: PointerEvent) {
-    if (!dragging) return;
-    const first = pendingMove === null;
-    pendingMove = { x: e.screenX, y: e.screenY };
-    if (first)
-      requestAnimationFrame(() => {
-        const p = pendingMove;
-        pendingMove = null;
-        if (p) api.barDrag('move', p.x, p.y).catch((err) => (error = errorText(err)));
-      });
+    if (dragging) moves.push({ x: e.screenX, y: e.screenY });
   }
 
   function gripUp() {
     if (!dragging) return;
     dragging = false;
+    moves.flush();
     api.barDrag('end', 0, 0).catch((err) => (error = errorText(err)));
   }
   let paused = $state(false);
@@ -238,7 +232,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} onpointermove={gripMove} onpointerup={gripUp} />
+<svelte:window {onkeydown} onpointermove={gripMove} onpointerup={gripUp} onpointercancel={gripUp} />
 
 <div class="bar" role="toolbar" aria-label="Recording controls">
   <span class="grip" role="presentation" title={hints.grip} onpointerdown={gripDown} {...tip('grip')}>
