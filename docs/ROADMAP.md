@@ -63,7 +63,6 @@ Make a video from more than one thing:
 ### Next
 
 - **Windows out of experimental.** Test on real Windows computers and sign the installer.
-- **Open from Finder.** Double-click a recording that is already in the Library to open it.
 
 ### After that
 

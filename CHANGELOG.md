@@ -55,11 +55,17 @@ directly on your local network, encrypted, and only after you pair them.
 - Import Video… turns a video you already have into a project. You can also drag videos and `.sc`
   projects onto the Library.
 - Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
+- Double-click a recording in Finder to open it in the editor.
 - The editor says when a project has something from a later version that this one can't show.
 
 ### Changed
 - Stop is offered only once a recording has started.
 - Quick export and the "TikTok, Reels & Shorts" export keep the recording's frame rate.
+- System audio goes on when you change the output device while recording.
+- An audio interface with many inputs is heard whichever input your microphone is on.
+- Canceling an export stops it at once.
+- The editor's preview comes back by itself when the system has taken its video decoder away.
+- Sheets and panels work from the keyboard: they take it when they open, close with Escape and give it back.
 
 ### Linux
 - Speaker notes show in a recording of the screen they are on, because Linux can't leave a window out.
