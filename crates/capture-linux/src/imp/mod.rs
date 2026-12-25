@@ -411,14 +411,15 @@ impl Platform for LinuxPlatform {
     }
 
     fn watch_system(&self, sink: Arc<dyn FrameSink>) -> Result<Box<dyn DeviceStream>> {
-        let ids = |v: Result<Vec<CaptureDevice>>| {
-            v.map(|d| d.into_iter().map(|d| d.id).collect())
-                .unwrap_or_default()
+        let mics = nodes::MicIds::default();
+        let cameras = || {
+            let all = camera::devices().unwrap_or_default();
+            all.into_iter().map(|d| d.id).collect()
         };
         Ok(Box::new(Watcher::start(
             sink,
-            Box::new(move || ids(nodes::mics())),
-            Box::new(move || ids(camera::devices())),
+            Box::new(move || mics.now()),
+            Box::new(cameras),
         )?))
     }
 

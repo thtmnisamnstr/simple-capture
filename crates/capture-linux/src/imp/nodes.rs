@@ -5,7 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Once, mpsc};
 use std::time::Duration;
 
 use pipewire as pw;
@@ -44,6 +45,7 @@ fn snapshot() -> Option<Snapshot> {
 /// Runs the loop until the server has answered everything sent before this call.
 fn roundtrip(mainloop: &pw::main_loop::MainLoopRc, core: &pw::core::CoreRc) -> Option<()> {
     let done = Rc::new(Cell::new(false));
+    let lost = Rc::new(Cell::new(false));
     let pending = core.sync(0).ok()?;
     let _listener = core
         .add_listener_local()
@@ -56,8 +58,20 @@ fn roundtrip(mainloop: &pw::main_loop::MainLoopRc, core: &pw::core::CoreRc) -> O
                 }
             }
         })
+        .error({
+            let (lost, mainloop) = (lost.clone(), mainloop.clone());
+            move |id, _, _, _| {
+                if id == pw::core::PW_ID_CORE {
+                    lost.set(true);
+                    mainloop.quit();
+                }
+            }
+        })
         .register();
     while !done.get() {
+        if lost.get() {
+            return None;
+        }
         mainloop.run();
     }
     Some(())
@@ -177,6 +191,87 @@ fn json_name(value: &str) -> Option<String> {
 pub fn mics() -> Result<Vec<CaptureDevice>> {
     let devices = mic_devices()?;
     Ok(only_mics(devices, &snapshot().unwrap_or_default()))
+}
+
+/// The ids of [`mics`], asked for again only after a source came or went: this is read every two
+/// seconds for as long as the app runs.
+#[derive(Default)]
+pub struct MicIds(RefCell<(u64, Vec<String>)>);
+
+impl MicIds {
+    pub fn now(&self) -> Vec<String> {
+        let changes = source_changes();
+        let mut seen = self.0.borrow_mut();
+        if seen.0 != changes {
+            match mics() {
+                Ok(v) => *seen = (changes, v.into_iter().map(|d| d.id).collect()),
+                Err(e) => tracing::debug!("list microphones: {e}"),
+            }
+        }
+        seen.1.clone()
+    }
+}
+
+/// Never 0. Goes up when a source came or went, and every two seconds without PipeWire.
+fn source_changes() -> u64 {
+    static CHANGES: AtomicU64 = AtomicU64::new(1);
+    static LISTENING: Once = Once::new();
+    LISTENING.call_once(|| {
+        let listening = std::thread::Builder::new()
+            .name("pipewire-watch".into())
+            .spawn(|| {
+                loop {
+                    let _ = listen(&CHANGES);
+                    CHANGES.fetch_add(1, Ordering::Release);
+                    std::thread::sleep(QUERY_TIMEOUT);
+                }
+            });
+        if let Err(e) = listening {
+            tracing::warn!("watch microphones: {e}");
+        }
+    });
+    CHANGES.load(Ordering::Acquire)
+}
+
+/// Counts sources coming and going until the connection is lost.
+fn listen(changes: &'static AtomicU64) -> Option<()> {
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None).ok()?;
+    let context = pw::context::ContextRc::new(&mainloop, None).ok()?;
+    let core = context.connect_rc(None).ok()?;
+    let _core_listener = core
+        .add_listener_local()
+        .error({
+            let mainloop = mainloop.clone();
+            move |id, _, _, _| {
+                if id == pw::core::PW_ID_CORE {
+                    mainloop.quit();
+                }
+            }
+        })
+        .register();
+    let registry = core.get_registry_rc().ok()?;
+    let sources: Rc<RefCell<HashSet<u32>>> = Rc::default();
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let sources = sources.clone();
+            move |g| {
+                let class = g.props.and_then(|p| p.get(*pw::keys::MEDIA_CLASS));
+                if class.is_some_and(|c| c.starts_with("Audio/Source")) {
+                    sources.borrow_mut().insert(g.id);
+                    changes.fetch_add(1, Ordering::Release);
+                }
+            }
+        })
+        .global_remove(move |id| {
+            if sources.borrow_mut().remove(&id) {
+                changes.fetch_add(1, Ordering::Release);
+            }
+        })
+        .register();
+    mainloop.run();
+    Some(())
 }
 
 const MUTED: &str = " (muted in system settings)";
