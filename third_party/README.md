@@ -11,11 +11,12 @@ binaries to `third_party/out/<os>-<arch>/` (both gitignored).
 |---|---|
 | `versions.toml` | Exact version, URL, SHA-256 and cross-check note for every source tarball |
 | `lib.sh` | `pin` (read versions.toml), `fetch` (download once, always verify SHA-256), `unpack` |
-| `fetch.sh` | Download and verify every pinned source |
+| `fetch.sh` | Download and verify every pinned source, and vendor the crates in gifski's lockfile (`cargo vendor --locked`; needs Rust) into `build/downloads/gifski-<version>-vendor/` |
 | `ffmpeg/build-macos.sh [arm64\|x86_64]` | Static LGPL FFmpeg + ffprobe for macOS (min 14.0); `SC_FFMPEG_LICENSE=gpl` builds an unshipped GPL variant with x264/x265 for local experiments |
 | `ffmpeg/build-linux.sh [linux\|windows]` | Static GPL FFmpeg + ffprobe for Linux and Windows |
-| `gifski/build.sh [linux\|windows\|arm64\|x86_64]` | gifski CLI from the pinned crates.io source, `--locked` against `gifski/gifski-<version>.Cargo.lock` (shipped on Windows and Linux only) |
+| `gifski/build.sh [linux\|windows\|arm64\|x86_64]` | gifski CLI from the pinned crates.io source, `--locked` against `gifski/gifski-<version>.Cargo.lock` and `--offline` from the vendored crates (shipped on Windows and Linux only) |
 | `native/` | License texts of the native code and UI libraries inside the app itself, for every package (docs/LICENSES.md §2.4) |
+| `gifski/gifski-gifsicle-*` | gifsicle's notice and license, for the code of it that gifski contains (docs/LICENSES.md §3.2) |
 | `gifski/gifski-<version>.Cargo.lock` | The crate's own lockfile with security bumps (`lock_note` in versions.toml); replaces the crate's copy before the build |
 
 ```sh
@@ -40,7 +41,10 @@ Nothing stages or ships it; `scripts/stage-helpers.sh` refuses it on macOS.
 Linux and Windows outputs (`third_party/out/linux-x86_64/`, `windows-x86_64/`) hold the GPL
 `ffmpeg`, `ffprobe` and the same `ffmpeg.*.txt` files, plus `gifski`,
 `gifski.deps.txt` (every Rust crate compiled in, with its license) and `licenses/gifski/*` (gifski's
-license, and the license text of each of those crates).
+license, gifsicle's, and the license text of each of those crates).
+
+The release asset `simple-capture-helper-sources.tar.gz` is this folder, without `native/` and with
+`build/downloads/` filled, so `ffmpeg/build-linux.sh` and `gifski/build.sh` build from it without downloading sources.
 
 ## Licensing rules enforced by the scripts
 
@@ -61,7 +65,8 @@ license, and the license text of each of those crates).
   SecureTransport...) is picked up implicitly. pkg-config is pointed only at the private prefix
   and CMake ignores `/opt/homebrew` and `/usr/local`.
 - gifski: default features only (`binary`, `gifsicle`); the `video` feature (links FFmpeg) is
-  never enabled. gifski is AGPL-3.0-or-later and pulls in libimagequant (GPL-3.0-or-later).
+  never enabled. gifski is AGPL-3.0-or-later and pulls in libimagequant (GPL-3.0-or-later);
+  `gifsicle` is a port of gifsicle code (GPL-2.0-only, or gifsicle's alternative license).
 - Shipping either helper means shipping its license files (collected into `out/`) and pointing to
   the exact source (URLs + SHA-256 in `versions.toml`).
 
@@ -73,7 +78,8 @@ license, and the license text of each of those crates).
    x264 or x265: the macOS build does not use them; check them with `third_party/ffmpeg/build-linux.sh`.
 4. gifski: start the new `gifski/gifski-<version>.Cargo.lock` from the crate's own `Cargo.lock`,
    apply only the bumps `cargo audit -f` asks for (`cargo update -p <crate> --precise <version>`),
-   and record `lock_file`, `lock_sha256` and `lock_note`.
+   and record `lock_file`, `lock_sha256` and `lock_note`. Compare `src/gifsicle.rs` with the notes in
+   docs/LICENSES.md §3.2, then run `fetch.sh` again to vendor the new crates.
 
 ## Updating the texts in native/
 
@@ -89,10 +95,8 @@ repository on 2026-12-25:
 | `windows/webview2-loader-LICENSE` | MicrosoftEdge/WebView2Browser `LICENSE` (the SDK itself has no repository) |
 | `windows-helpers/mingw-w64-*` | mingw-w64/mingw-w64 v11.0.1 `COPYING.MinGW-w64-runtime/` and `mingw-w64-libraries/winpthreads/COPYING` |
 
-## Known gaps (open, see docs/LICENSES.md §3.2)
+## Known gaps
 
-- The provenance of gifski's `gifsicle` feature (`src/gifsicle.rs`, a Rust port of lossy-LZW code
-  from GPL-2.0 gifsicle, no licence header) is unreviewed.
 - h264_videotoolbox (`-allow_sw 0`) cannot open when either dimension exceeds 4096 on the M3 Pro
   (re-measured 2026-11-19, docs/CODEC_MATRIX.md §2.2); the capability probe must check the real
   export size.

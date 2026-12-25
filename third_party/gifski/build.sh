@@ -26,17 +26,18 @@ MAC=false
 [[ $TRIPLE == *apple-darwin ]] && MAC=true
 
 VERSION=$(pin gifski version)
-CRATE=$(fetch gifski)
 LICENSE=$(fetch gifski license_url license_file license_sha256)
-LOCK="$TP_ROOT/gifski/$(pin gifski lock_file)"
-want=$(pin gifski lock_sha256)
-got=$(sha256_of "$LOCK")
-[ "$got" = "$want" ] || die "sha256 mismatch for $LOCK: expected $want, got $got"
 SRC="$TP_BUILD/gifski-$VERSION"
 OUT="$TP_OUT/$PLAT"
 mkdir -p "$OUT"
-unpack "$CRATE" "$SRC"
-cp "$LOCK" "$SRC/Cargo.lock"
+unpack_gifski "$SRC"
+cargo_opts=(--manifest-path "$SRC/Cargo.toml" --locked)
+VENDOR=$(gifski_vendor_dir)
+# The Flatpak build has no such folder: its CARGO_HOME already names the crates it was given.
+if [ -d "$VENDOR" ]; then
+    cargo_opts+=(--offline --config 'source.crates-io.replace-with="vendored"'
+        --config "source.vendored.directory=\"$VENDOR\"")
+fi
 
 $MAC && export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TARGET_DIR="$TP_BUILD/gifski-target"
@@ -51,8 +52,8 @@ collect_licenses() {
     local d="$OUT/licenses/gifski"
     rm -rf "$d"; mkdir -p "$d"
     cp "$LICENSE" "$d/gifski-LICENSE"
-    cargo metadata --manifest-path "$SRC/Cargo.toml" --locked --format-version 1 \
-        --filter-platform "$TRIPLE" > "$TP_BUILD/gifski-metadata.json"
+    cp "$TP_ROOT/gifski"/gifski-gifsicle-* "$d/"
+    cargo metadata "${cargo_opts[@]}" --format-version 1 --filter-platform "$TRIPLE" > "$TP_BUILD/gifski-metadata.json"
     python3 - "$TP_BUILD/gifski-metadata.json" "$OUT/gifski.deps.txt" > "$d/gifski-dependencies.txt" <<'PY'
 import json, re, sys
 from pathlib import Path
@@ -81,7 +82,8 @@ if bare:
     texts.setdefault(apache.strip(), []).extend(bare)
 rule = "=" * 78
 print("The Rust crates compiled into the gifski program, and their licenses. imagequant\n"
-      "(libimagequant) is GPL-3.0-or-later; gifski itself is AGPL-3.0-or-later (gifski-LICENSE).\n")
+      "(libimagequant) is GPL-3.0-or-later; gifski itself is AGPL-3.0-or-later (gifski-LICENSE) and\n"
+      "contains a port of gifsicle code (gifski-gifsicle-NOTICE.txt).\n")
 print("\n".join(crates))
 for text, users in texts.items():
     print(f"\n{rule}\n" + "\n".join(users) + f"\n{rule}\n\n{text}")
@@ -91,10 +93,10 @@ PY
 }
 
 log "cargo build gifski $VERSION for $TRIPLE"
-cargo build --manifest-path "$SRC/Cargo.toml" --release --locked --target "$TRIPLE" --bin gifski
+cargo build "${cargo_opts[@]}" --release --target "$TRIPLE" --bin gifski
 
 cp "$CARGO_TARGET_DIR/$TRIPLE/release/gifski$EXE" "$OUT/gifski$EXE"
-cargo tree --manifest-path "$SRC/Cargo.toml" --locked --target "$TRIPLE" -e normal --prefix none \
+cargo tree "${cargo_opts[@]}" --target "$TRIPLE" -e normal --prefix none \
     --format '{p} {l}' | sort -u > "$OUT/gifski.deps.txt"
 collect_licenses
 {

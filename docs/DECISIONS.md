@@ -527,6 +527,8 @@ they are not a substitute for an M1 run.
   - The binary is AGPL-3.0-or-later and includes GPL-3.0-or-later libimagequant.
   - The default `gifsicle` feature (needed for the spec's "lossy" setting) compiles a Rust port of
     gifsicle's lossy LZW code. Its upstream licensing needs review before M5 [S1 verification].
+    Reviewed 2026-12-25: the feature stays on, under gifsicle's alternative license, and gifsicle's
+    notices ship with gifski (docs/LICENSES.md §3.2).
   - gifski prints no progress, so progress comes from frames written to its stdin.
   - gifski x86_64 has not been built.
 - **Update 2026-11-25 (ADR-058):** Windows and Linux only. No macOS build ships gifski; GIFs

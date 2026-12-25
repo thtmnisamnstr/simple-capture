@@ -101,7 +101,7 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
             title: "gifski GIF helper",
             license: "AGPL-3.0-or-later",
             note: "A separate program the app runs to make GIFs, built with libimagequant \
-                   (GPL-3.0-or-later). Its source code is published with each release.",
+                   (GPL-3.0-or-later) and code from gifsicle (GPL-2.0). Its source code is published with each release.",
             files: files_in(&helpers, |n| n.starts_with("gifski")),
             source: true,
         });
@@ -401,6 +401,7 @@ mod tests {
         if !cfg!(target_os = "macos") {
             names.push("helpers/gifski/gifski-LICENSE");
             names.push("helpers/gifski/gifski-dependencies.txt");
+            names.push("helpers/gifski/gifski-gifsicle-NOTICE.txt");
         }
         for n in names {
             let path = tmp.join(n);

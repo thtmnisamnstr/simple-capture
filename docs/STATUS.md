@@ -686,7 +686,8 @@ its file was exactly 1800.0 s; not growing with run length [M1:soak].
     for Windows/Linux and the Windows 10 minimum (M6); FFmpeg GPG signature unverified; the helper's
     missing PNG and AV1 decoders; gifski x86_64 not built; Small and High quality tiers untested;
     Linux WebKitGTK and Windows WebView2 preview cost (M6). Since closed: the gifski notice texts
-    (2026-12-25), BtbN (we build our own, ADR-048) and the FFmpeg signature (ADR-013 update).
+    and the gifsicle-feature provenance (2026-12-25, docs/LICENSES.md §3.2), BtbN (we build our own,
+    ADR-048), gifski x86_64 (built in CI) and the FFmpeg signature (ADR-013 update).
 
 Resolved in M1 (were M0 risks): SCK frame copy (not needed), own-UI exclusion across switches,
 region/application/app-audio/hot-plug/onboarding/Mic Mode untested (built and tested; see the
