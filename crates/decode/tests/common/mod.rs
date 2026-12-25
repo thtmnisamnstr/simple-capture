@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use sc_core::project::{
     EndReason, ProjectV1, ScreenSegment, SourceDescriptor, StartReason, Track, TrackHealth,
@@ -10,10 +10,10 @@ use sc_core::project::{
 };
 use sc_core::time::{ClockKind, HostTime};
 use sc_geometry::{RectPx, SizePx};
-use sc_platform::synthetic::{FrameCode, SctrkWriterFactory, coded_frame, read_code};
+use sc_platform::synthetic::{FrameCode, SctrkDecoder, SctrkWriterFactory, coded_frame, read_code};
 use sc_platform::{
-    AudioBuffer, AudioData, AudioWriterSpec, FrameBuffer, StreamTag, VideoCodec, VideoFrame,
-    VideoWriterSpec, WriterFactory,
+    AudioBuffer, AudioData, AudioWriterSpec, DecodedFrame, Decoder, Error, FrameBuffer, Result,
+    StreamTag, VideoCodec, VideoFrame, VideoReader, VideoWriterSpec, WriterFactory,
 };
 
 pub const MS: i64 = 1_000_000;
@@ -244,4 +244,44 @@ pub fn write_audio(
         take: None,
         extra: Default::default(),
     });
+}
+
+/// What iOS does to an app in the background: the readers open then never work again.
+#[derive(Default)]
+pub struct Losing(pub Arc<AtomicUsize>);
+
+struct Lost(Box<dyn VideoReader>, Arc<AtomicUsize>, usize);
+
+impl VideoReader for Lost {
+    fn size(&self) -> sc_geometry::SizePx {
+        self.0.size()
+    }
+    fn next_frame(&mut self) -> Result<Option<DecodedFrame>> {
+        if self.1.load(Ordering::SeqCst) != self.2 {
+            return Err(Error::Other("the decoder is gone".into()));
+        }
+        self.0.next_frame()
+    }
+}
+
+impl Decoder for Losing {
+    fn open_video(&self, path: &Path) -> Result<Box<dyn VideoReader>> {
+        self.open_video_at(path, 0)
+    }
+    fn open_video_at(&self, path: &Path, from: i64) -> Result<Box<dyn VideoReader>> {
+        let now = self.0.load(Ordering::SeqCst);
+        let r = SctrkDecoder.open_video_at(path, from)?;
+        Ok(Box::new(Lost(r, self.0.clone(), now)))
+    }
+    fn open_audio(
+        &self,
+        path: &Path,
+        rate: u32,
+        channels: u16,
+    ) -> Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &Path) -> Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
 }

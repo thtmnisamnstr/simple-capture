@@ -5,13 +5,13 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{MS, SegSpec, TempDir, every, identify, project, write_segments};
+use common::{Losing, MS, SegSpec, TempDir, every, identify, project, write_segments};
 use sc_core::edit::Doc;
 use sc_core::project::{Clip, RectNorm, Speed};
 use sc_core::sensitive::{TextLine, TextWord};
 use sc_decode::sensitive::scan;
 use sc_platform::synthetic::SctrkDecoder;
-use sc_platform::{DecodedFrame, Decoder, Error, FrameBuffer, Result, TextReader, VideoReader};
+use sc_platform::{FrameBuffer, Result, TextReader};
 
 /// Shows an email address in source 1 between 1 s and 2 s, and another in all of source 2.
 struct Stand(AtomicUsize);
@@ -100,46 +100,6 @@ fn it_looks_only_at_what_the_video_shows_and_at_each_source_by_itself() {
         &mut |f| f < 0.5,
     );
     assert_eq!(stopped, Ok(None));
-}
-
-/// What iOS does to an app in the background: the readers open then never work again.
-#[derive(Default)]
-struct Losing(Arc<AtomicUsize>);
-
-struct Lost(Box<dyn VideoReader>, Arc<AtomicUsize>, usize);
-
-impl VideoReader for Lost {
-    fn size(&self) -> sc_geometry::SizePx {
-        self.0.size()
-    }
-    fn next_frame(&mut self) -> Result<Option<DecodedFrame>> {
-        if self.1.load(Ordering::SeqCst) != self.2 {
-            return Err(Error::Other("the decoder is gone".into()));
-        }
-        self.0.next_frame()
-    }
-}
-
-impl Decoder for Losing {
-    fn open_video(&self, path: &std::path::Path) -> Result<Box<dyn VideoReader>> {
-        self.open_video_at(path, 0)
-    }
-    fn open_video_at(&self, path: &std::path::Path, from: i64) -> Result<Box<dyn VideoReader>> {
-        let now = self.0.load(Ordering::SeqCst);
-        let r = SctrkDecoder.open_video_at(path, from)?;
-        Ok(Box::new(Lost(r, self.0.clone(), now)))
-    }
-    fn open_audio(
-        &self,
-        path: &std::path::Path,
-        rate: u32,
-        channels: u16,
-    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
-        SctrkDecoder.open_audio(path, rate, channels)
-    }
-    fn probe(&self, path: &std::path::Path) -> sc_platform::Result<sc_platform::TrackProbe> {
-        SctrkDecoder.probe(path)
-    }
 }
 
 #[test]

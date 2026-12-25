@@ -47,8 +47,7 @@ pub fn scan(
 ) -> Result<Option<Vec<Suggestion>>, String> {
     let spans = shown(doc);
     let total: i64 = spans.iter().map(|(a, b)| b - a).sum();
-    let open = || SegmentFrameSource::open(project, dir, decoder.clone());
-    let mut frames = open().map_err(|e| e.to_string())?;
+    let mut frames = SegmentFrameSource::open(project, dir, decoder).map_err(|e| e.to_string())?;
     let mut follow = Follow::default();
     let mut end = 0;
     let mut done = 0;
@@ -61,12 +60,7 @@ pub fn scan(
             if !keep_on((done + t - a) as f64 / total.max(1) as f64) {
                 return Ok(None);
             }
-            // iOS ends the decoders of an app that was in the background.
-            let shown = frames.frame_at(t).or_else(|_| {
-                frames = open()?;
-                frames.frame_at(t)
-            });
-            if let Some(f) = shown.map_err(|e| e.to_string())? {
+            if let Some(f) = frames.frame_at(t).map_err(|e| e.to_string())? {
                 let look = brightness(&f.frame)?;
                 let source_changed = last.as_ref().is_some_and(|(s, _)| *s != f.segment_id);
                 if source_changed {
