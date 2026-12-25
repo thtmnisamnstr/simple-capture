@@ -14,8 +14,6 @@ path = "src/main.rs"
 [dependencies]
 simple-capture-core.workspace = true
 simple-capture-geometry.workspace = true
-simple-capture-platform.workspace = true
-simple-capture-decode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
@@ -23,6 +21,8 @@ libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 simple-capture-capture-macos.workspace = true
+simple-capture-decode.workspace = true
+simple-capture-platform.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-core-foundation.workspace = true
