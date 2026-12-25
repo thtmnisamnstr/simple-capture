@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::landing::IMPORTED_FROM;
-use crate::project::ProjectV1;
+use crate::project::{ProjectState, ProjectV1};
 
 pub const KEY: &str = "edited";
 /// In `imported_from`: the time of the last change in the copy that arrived.
@@ -78,8 +78,15 @@ fn digest(p: &ProjectV1) -> Option<String> {
     Some(crate::sha::sha256_bytes(text.as_bytes())[..16].to_owned())
 }
 
-/// The digest of the project in `dir`, and when it was changed, if that is known.
-fn on_disk(dir: &Path) -> Option<(String, Option<i64>)> {
+/// What `project.json` holds now.
+struct Saved {
+    bytes: Vec<u8>,
+    p: ProjectV1,
+    of: String,
+    at: Option<i64>,
+}
+
+fn on_disk(dir: &Path) -> Option<Saved> {
     let bytes = std::fs::read(dir.join(ProjectV1::FILE_NAME)).ok()?;
     let p: ProjectV1 = serde_json::from_slice(&bytes).ok()?;
     let of = digest(&p)?;
@@ -88,7 +95,7 @@ fn on_disk(dir: &Path) -> Option<(String, Option<i64>)> {
         .get(KEY)
         .filter(|e| e["of"].as_str() == Some(&of))
         .and_then(|e| e["at"].as_i64());
-    Some((of, at))
+    Some(Saved { bytes, p, of, at })
 }
 
 fn now() -> i64 {
@@ -97,14 +104,38 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The `edited` to save with `p` in `dir`: as it was while nothing changed.
+fn modified(dir: &Path) -> Option<i64> {
+    let at = std::fs::metadata(dir.join(ProjectV1::FILE_NAME))
+        .and_then(|m| m.modified())
+        .ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// The bytes of `project.json` and when it was last changed, by its file when it doesn't say.
+pub(crate) fn saved(dir: &Path) -> Option<(Vec<u8>, i64)> {
+    let s = on_disk(dir)?;
+    let at = s.at.or_else(|| modified(dir))?;
+    Some((s.bytes, at))
+}
+
+/// The `edited` to save with `p` in `dir`: as it was while nothing changed. A change first keeps
+/// what it replaces as an earlier version.
 pub(crate) fn stamp(p: &ProjectV1, dir: &Path) -> Option<Value> {
     let of = digest(p)?;
     let at = match on_disk(dir) {
-        Some((before, at)) if before == of => at?,
-        // A clock set back must not make a change older than what it changed.
-        Some((_, Some(at))) => now().max(at + 1),
-        _ => now(),
+        Some(before) if before.of == of => before.at?,
+        Some(before) => {
+            // A clock set back must not make a change older than what it changed.
+            let at = before.at.map_or(now(), |at| now().max(at + 1));
+            if before.p.state != ProjectState::Recording
+                && let Some(was) = before.at.or_else(|| modified(dir))
+            {
+                crate::versions::keep(dir, &before.bytes, was, at);
+            }
+            at
+        }
+        None => now(),
     };
     Some(json!({ "at": at, "of": of }))
 }
@@ -112,14 +143,12 @@ pub(crate) fn stamp(p: &ProjectV1, dir: &Path) -> Option<Value> {
 /// The [`Edit`] of the project in `dir`; `None` when it was last saved by a version that doesn't
 /// say.
 pub fn read(dir: &Path) -> Option<Edit> {
-    let at = on_disk(dir)?.1?;
-    let base = ProjectV1::load(dir)
-        .ok()?
-        .extra
-        .get(IMPORTED_FROM)
-        .and_then(|f| f.get(COPIED_AT))
-        .and_then(Value::as_i64);
-    Some(Edit { at, base })
+    let saved = on_disk(dir)?;
+    let from = saved.p.extra.get(IMPORTED_FROM);
+    Some(Edit {
+        at: saved.at?,
+        base: from.and_then(|f| f[COPIED_AT].as_i64()),
+    })
 }
 
 pub fn compare(here: Edit, there: Edit) -> Other {

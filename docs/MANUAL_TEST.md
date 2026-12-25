@@ -1331,6 +1331,16 @@ Needs a paired iPhone or iPad with the same version.
 | NC4 | Copy It Here | The phone's version is added and opens; the first copy is still in the Library |
 | NC5 | The same with a phone on 0.1 | No word about newer or older, and copying works as before |
 
+## 10aa. Duplicates and earlier versions (ADR-115)
+
+| # | Do | Expect |
+|---|---|---|
+| DV1 | Select a recording, Duplicate | "<title> copy" appears beside it at once, selected, with all its edits |
+| DV2 | Edit the copy | The original doesn't change |
+| DV3 | Cut a new recording, close the editor, open it again, click the clock | The recording as it was made is listed |
+| DV4 | Restore it, then undo | The cuts go, then come back |
+| DV5 | Restore it, close the editor, open it, click the clock | The version with the cuts is listed and can be restored |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

@@ -4948,3 +4948,22 @@ they are not a substitute for an M1 run.
 - **Consequences:** every field is optional. A device on an older version sends none and is shown nothing
   new, and it ignores what it is sent. The times come from each device's clock, so a clock that is wrong
   can swap newer and older; it can't hide that both were changed.
+
+## ADR-115: Duplicates and earlier versions
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Duplicate a project, and go back to an earlier
+  version".
+- **Context:** undo ends when the editor closes, and trying another cut meant copying a folder by hand.
+- **Decision:**
+  - Duplicate, in the Library, copies the project under a new id as "<title> copy". It is not a copy of
+    another device's project any more, so sending it back can't replace that one. On a Mac the files are
+    clones, which take no space until they change.
+  - Before a change is saved, `project.json` is kept in `.versions` when it is the first one, when it had
+    stood for ten minutes, or when ten minutes of edits have passed since the last. At most 30 are kept;
+    the first, the recording as it was made, always stays.
+  - Edits never delete a recorded or added file, so `project.json` is all a version needs.
+  - Restoring is one undo step. What was there before it is kept as a version too.
+- **Alternatives:** a full copy per version (gigabytes); saving the undo history (it is bound to one session
+  and says nothing about when); macOS document versions (nothing for Windows, Linux or the phone).
+- **Consequences:** names that begin with a dot are never sent to another device or shared, by any version,
+  so versions stay on the device that made them. Older versions of the app leave the folder alone.

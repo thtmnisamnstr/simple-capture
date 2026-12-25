@@ -48,6 +48,7 @@ export const appApi = {
   trash: (name: string) => call<null>('library_trash', { name }),
   item: (name: string) => call<LibraryItem | null>('library_item', { name }),
   rename: (name: string, title: string) => call<{ dir: string }>('library_rename', { name, title }),
+  duplicate: (name: string) => call<{ dir: string }>('library_duplicate', { name }),
   exportFrom: (name: string) => call<null>('library_export', { name }),
   /** Asks for a `.sc` folder and copies it into the Library; `null` when the person cancels. */
   importFolder: () => call<{ dir: string } | null>('library_import'),

@@ -260,6 +260,15 @@ impl Core {
                 let to = self.rename_recording(&dir, title)?;
                 Ok(json!({ "dir": to }))
             }
+            "library_duplicate" => {
+                let dir = self.library_dir(args)?;
+                if self.editor_dir().as_deref() == Some(&dir) {
+                    self.editor_save_now();
+                }
+                let to = crate::library::duplicate(&self.projects_dir(), &dir)?;
+                self.emit("library-changed", json!({}));
+                Ok(json!({ "dir": to }))
+            }
             "library_import" => self.library_import(),
             #[cfg(target_os = "macos")]
             "library_import_video" => self.import_video_choose(),

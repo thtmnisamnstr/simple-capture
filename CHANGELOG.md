@@ -44,6 +44,7 @@ directly on your local network, encrypted, and only after you pair them.
   numbers, access keys and passwords on the screen, and suggests boxes for you to check (macOS and Windows).
 - When a project is on two devices, simple-capture says which copy was changed later, in iCloud, in Your
   Devices and when you continue it from another device, and can bring the other copy here next to yours.
+- Duplicate a project in the Library, and go back to an earlier version of it in the editor.
 - The same tabs and names as the iPhone and iPad app.
 
 ### Library

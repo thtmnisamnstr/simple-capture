@@ -62,6 +62,7 @@
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import MarkersPanel from '../components/editor/MarkersPanel.svelte';
+  import VersionsPanel from '../components/editor/VersionsPanel.svelte';
   import SensitivePanel from '../components/editor/SensitivePanel.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
@@ -140,7 +141,7 @@
     }
   }
   let titleDraft = $state<string | null>(null);
-  let panel = $state<'silences' | 'sensitive' | 'markers' | 'captions' | 'camera' | 'voice' | null>(null);
+  let panel = $state<'silences' | 'sensitive' | 'versions' | 'markers' | 'captions' | 'camera' | 'voice' | null>(null);
   const mac = hostOs() === 'macos';
   let takeBusy = $state(false);
   let autoCaptions = $state<string | null>(null);
@@ -1243,6 +1244,7 @@
     <div class="right">
       <button class="plain icon tool" disabled={!canUndo} onclick={undo} title={`Undo (${kbd('⌘Z')})`} aria-label="Undo"><Icon name="undo" size={15} /></button>
       <button class="plain icon tool" disabled={!canRedo} onclick={redo} title={`Redo (${kbd('⇧⌘Z')})`} aria-label="Redo"><Icon name="redo" size={15} /></button>
+      <button class="plain icon tool" disabled={!doc || takeBusy} onclick={() => openPanel(panel === 'versions' ? null : 'versions')} aria-expanded={panel === 'versions'} title="Earlier versions of this project" aria-label="Earlier versions"><Icon name="clock" size={15} /></button>
       <button class="plain icon tool" disabled={!doc} onclick={() => void saveFrame()} title="Save this frame as a picture (F)" aria-label="Save this frame as a picture"><Icon name="picture" size={15} /></button>
       {#if exporting}
         <div class="progress" title="Exporting {pct}%">
@@ -1570,6 +1572,9 @@
         }}
         onclose={() => openPanel(null)}
       />
+    {/if}
+    {#if panel === 'versions'}
+      <VersionsPanel onrestore={(u) => absorb(u)} onclose={() => openPanel(null)} />
     {/if}
     {#if panel === 'markers'}
       <MarkersPanel

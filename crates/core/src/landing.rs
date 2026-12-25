@@ -302,7 +302,7 @@ pub fn land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>
 }
 
 /// Renames `staged` into `root` under a free name made from the recording's `created_at` and title.
-fn place(staged: &Path, root: &Path, p: &ProjectV1) -> Result<PathBuf, String> {
+pub(crate) fn place(staged: &Path, root: &Path, p: &ProjectV1) -> Result<PathBuf, String> {
     let t = created_local(&p.created_at).unwrap_or_else(LocalDateTime::now);
     for _ in 0..8 {
         let dir =

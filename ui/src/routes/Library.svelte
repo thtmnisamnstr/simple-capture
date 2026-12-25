@@ -411,6 +411,7 @@
       <span class="caption sel">{current.title}</span>
       <button disabled={busy || !editable(current)} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
       <button disabled={busy || !editable(current)} onclick={() => startRename(current!)}>Rename</button>
+      <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.duplicate(folderName(current!.dir)).then((r) => (selected = [r.dir])))}>Duplicate</button>
       {#if current.state === 'recovered' || current.state === 'damaged'}
         <button onclick={() => (recoveryOf = current)}>What Was Recovered…</button>
       {/if}

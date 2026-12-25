@@ -157,6 +157,59 @@ pub fn latest_editable(root: &Path) -> Option<PathBuf> {
         .map(|s| s.dir)
 }
 
+/// Copies the project in `dir` into the Library at `root` under an id of its own. A camera take
+/// that was not added yet and the earlier versions stay with the original.
+pub fn duplicate(root: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let mut p = ProjectV1::load(dir).map_err(|e| format!("This recording can't be read: {e}"))?;
+    if p.state == ProjectState::Recording {
+        return Err("This recording is still in progress.".into());
+    }
+    let id = crate::ids::new_id();
+    let stage = root.join(INCOMING).join(format!("copy-{id}.part"));
+    let copied = copy_project(dir, &stage).and_then(|()| {
+        p.id = id;
+        p.title = duplicate_title(&p.title);
+        p.extra.remove(crate::landing::IMPORTED_FROM);
+        p.save(&stage).map_err(|e| e.to_string())?;
+        crate::landing::place(&stage, root, &p)
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    copied
+}
+
+fn duplicate_title(title: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        "Copy".into()
+    } else {
+        format!("{title} copy")
+    }
+}
+
+fn copy_project(from: &Path, to: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::StorageFull => "There is not enough free space for a copy.".into(),
+        _ => format!("This recording could not be copied: {e}"),
+    };
+    std::fs::create_dir_all(to).map_err(failed)?;
+    for e in std::fs::read_dir(from).map_err(failed)? {
+        let e = e.map_err(failed)?;
+        let name = e.file_name();
+        if name.to_str().is_none_or(|n| n.starts_with('.')) || name == ProjectV1::FILE_NAME {
+            continue;
+        }
+        let kind = e.file_type().map_err(failed)?;
+        if kind.is_dir() {
+            copy_project(&e.path(), &to.join(&name))?;
+        } else if kind.is_file() {
+            std::fs::copy(e.path(), to.join(&name)).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
 /// `name` names a project folder directly inside `root` (no separators, drive prefixes or `..`).
 pub fn project_in(root: &Path, name: &str) -> Option<PathBuf> {
     let ok = !name.is_empty()
@@ -194,6 +247,43 @@ mod tests {
         p.state = ProjectState::Finalized;
         p.save(&dir).expect("save");
         dir
+    }
+
+    #[test]
+    fn a_duplicate_is_a_project_of_its_own() {
+        let root = scratch();
+        let dir = project(
+            &root,
+            "2026-12-01 10.00.00 Fine.sc",
+            "2026-12-01T10:00:00+00:00",
+        );
+        std::fs::create_dir_all(dir.join("tracks")).expect("tracks");
+        std::fs::write(dir.join("tracks/screen-000.mov"), b"frames").expect("track");
+        std::fs::create_dir_all(dir.join(crate::takes::TAKES_DIR)).expect("take");
+        let mut p = ProjectV1::load(&dir).expect("load");
+        p.extra.insert(
+            crate::landing::IMPORTED_FROM.into(),
+            serde_json::json!({ "project_id": "phone", "rev": "r" }),
+        );
+        p.save(&dir).expect("save");
+
+        let copy = duplicate(&root, &dir).expect("copy");
+        assert_eq!(
+            copy.file_name().and_then(|n| n.to_str()),
+            Some("2026-12-01 10.00.00 Fine copy.sc")
+        );
+        let c = ProjectV1::load(&copy).expect("load copy");
+        assert_eq!((c.title.as_str(), c.id != p.id), ("Fine copy", true));
+        assert!(!c.extra.contains_key(crate::landing::IMPORTED_FROM));
+        assert_eq!(
+            std::fs::read(copy.join("tracks/screen-000.mov")).expect("track"),
+            b"frames"
+        );
+        assert!(!copy.join(crate::takes::TAKES_DIR).exists());
+        assert!(!copy.join(crate::versions::DIR).exists());
+        assert_eq!(ProjectV1::load(&dir).expect("original"), p);
+        assert_eq!(list(&root).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

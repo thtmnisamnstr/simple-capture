@@ -745,6 +745,14 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       return { root: LIB_ROOT, free_bytes: 212_000_000_000, items: library.map((i) => ({ ...i })) };
     case 'library_item':
       return folderOf(a) ?? null;
+    case 'library_duplicate': {
+      const it = folderOf(a);
+      if (!it) throw new Error('no such recording in the library');
+      const dir = `${it.dir.replace(/\.sc$/, '')} copy.sc`;
+      library.unshift({ ...it, title: `${it.title} copy`, dir });
+      busEmit('library-changed', {});
+      return { dir };
+    }
     case 'library_rename': {
       const it = folderOf(a);
       const title = String(a.title ?? '').trim();
@@ -1047,6 +1055,10 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       newer: MOCK_NEWER,
     };
   }
+  if (action === 'versions') {
+    return [40, 95, 2880].map((min) => ({ name: String(min), at: Date.now() - min * 60_000, duration_ns: 57 * S + min * 1e7 }));
+  }
+  if (action === 'restore_version') return mockEditor('undo');
   if (action === 'sensitive_find') return mockSensitive();
   if (action === 'export_frame') return `/Users/me/Movies/simple-capture/${editorTitle} at 0.12.0.png`;
   if (action === 'export_estimate') {

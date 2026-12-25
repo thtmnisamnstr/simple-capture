@@ -114,6 +114,8 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   `the_time_of_the_last_change_travels_and_a_newer_copy_is_offered`, and old-peer listings both ways in
   `MessageTests`. The iCloud sheet and the editor's line looked at in a headless browser. Not run between
   two real devices: MANUAL_TEST NC1 to NC5.
+- [x] Duplicates and earlier versions (ADR-115). Tests: `versions.rs`, `a_duplicate_is_a_project_of_its_own`.
+  The Library and the panel looked at in a headless browser. Not run in the app: MANUAL_TEST DV1 to DV5.
 
 ## iPhone and iPad companion
 

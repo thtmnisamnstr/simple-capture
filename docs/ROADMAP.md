@@ -50,10 +50,6 @@ Make a video from more than one thing:
 - **Crop** a browser bar or a status bar out of a recording.
 - **Fade in and out, and one dissolve** between clips.
 
-Stay safe:
-
-- **Duplicate a project, and go back to an earlier version** of it.
-
 ### Later
 
 - Save a look (background, spacing, camera and caption style) and use it again, or give it to

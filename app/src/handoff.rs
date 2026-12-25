@@ -276,7 +276,7 @@ fn open(env: &dyn Continuation, dir: PathBuf, copied: bool) -> Outcome {
 
 pub fn continue_activity(act: &Activity, env: &dyn Continuation) -> Outcome {
     let Some(dir) = env.local(act) else {
-        return fetch(act, env);
+        return bring(act, env);
     };
     let other = act
         .edited
@@ -288,7 +288,7 @@ pub fn continue_activity(act: &Activity, env: &dyn Continuation) -> Outcome {
 }
 
 /// Copies the project from the sender and opens the copy.
-fn fetch(act: &Activity, env: &dyn Continuation) -> Outcome {
+fn bring(act: &Activity, env: &dyn Continuation) -> Outcome {
     match env.paired(&act.device_id) {
         Ok(true) => match env.pull(act) {
             Ok(dir) => open(env, dir, true),
@@ -499,7 +499,7 @@ mod mac {
             };
             let core = self.clone();
             std::thread::spawn(move || {
-                let outcome = super::fetch(&offer.act, &Here(core));
+                let outcome = super::bring(&offer.act, &Here(core));
                 tracing::info!(?outcome, "handoff: the other copy");
             });
         }

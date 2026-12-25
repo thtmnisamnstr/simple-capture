@@ -26,8 +26,8 @@ personal information from the app, and does not sell or share any data.
 simple-capture saves these files on your computer, and only there:
 
 - **Recordings.** Each recording is a folder in `Movies/simple-capture` (`Videos/simple-capture`
-  on Windows and Linux) with the recorded tracks, a project file, thumbnails and a log of that
-  recording. While you record a screen, simple-capture also notes where the pointer is and when its
+  on Windows and Linux) with the recorded tracks, a project file and earlier versions of it,
+  thumbnails and a log of that recording. While you record a screen, simple-capture also notes where the pointer is and when its
   buttons are pressed (never what you type), in the same folder, so the editor can zoom to your
   clicks. If you turn on "Show keyboard shortcuts", it notes there which shortcuts you press while
   recording, such as ⌘C, and when. It skips every key that types a character. When an iPhone or iPad records the camera or microphone for a Mac recording, its

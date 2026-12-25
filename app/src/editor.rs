@@ -201,6 +201,7 @@ impl Core {
                     | "seek"
                     | "play"
                     | "silences"
+                    | "restore_version"
             )
         {
             return Err("Stop recording the camera first.".into());
@@ -260,6 +261,14 @@ impl Core {
                 *lock(&self.editor.offer) = None;
                 Ok(json!(null))
             }
+            "versions" => {
+                self.editor_save_now();
+                let dir = self
+                    .editor_dir()
+                    .ok_or("no project is open in the editor")?;
+                Ok(json!(sc_core::versions::list(&dir)))
+            }
+            "restore_version" => self.editor_restore(&arg::<String>(args, "name")?),
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -459,6 +468,19 @@ impl Core {
     fn editor_history(&self, f: impl FnOnce(&mut History) -> bool) -> Reply {
         self.with_session(|s| {
             Ok(if f(&mut s.history) {
+                self.doc_changed(s)
+            } else {
+                json!({ "revision": s.history.revision() })
+            })
+        })
+    }
+
+    fn editor_restore(&self, name: &str) -> Reply {
+        self.editor_save_now();
+        self.with_session(|s| {
+            let doc = sc_core::versions::doc(&s.dir, &s.project, name)?;
+            sc_core::versions::keep_saved(&s.dir)?;
+            Ok(if s.history.commit(doc, None) {
                 self.doc_changed(s)
             } else {
                 json!({ "revision": s.history.revision() })

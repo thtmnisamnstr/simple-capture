@@ -117,6 +117,12 @@ export interface EditorState {
   playing: boolean;
   clipboard_ns: number;
 }
+export interface Version {
+  name: string;
+  at: number;
+  duration_ns: number;
+}
+
 export interface DocUpdate {
   doc?: Doc;
   markers?: TimelineMarker[];
@@ -479,6 +485,8 @@ export const editor = {
   open: (projectDir: string) => call<EditorState>('open', { project_dir: projectDir }),
   state: () => call<EditorState>('state'),
   edit: (op: EditOp, coalesce?: string) => call<DocUpdate>('edit', { op: wholeNs(op), coalesce: coalesce ?? null }),
+  versions: () => call<Version[]>('versions'),
+  restoreVersion: (name: string) => call<DocUpdate>('restore_version', { name }),
   undo: () => call<DocUpdate>('undo'),
   redo: () => call<DocUpdate>('redo'),
   zoomToClicks: () => call<DocUpdate>('zoom_to_clicks'),
