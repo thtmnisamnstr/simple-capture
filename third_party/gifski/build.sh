@@ -52,7 +52,15 @@ collect_licenses() {
     local d="$OUT/licenses/gifski"
     rm -rf "$d"; mkdir -p "$d"
     cp "$LICENSE" "$d/gifski-LICENSE"
-    cp "$TP_ROOT/gifski"/gifski-gifsicle-* "$d/"
+    # CI keeps built helpers until this script changes, so a new text has to change it too.
+    local want name
+    while read -r want name; do
+        [ "$(sha256_of "$TP_ROOT/gifski/$name")" = "$want" ] || die "$name changed: update its sha256 here"
+        cp "$TP_ROOT/gifski/$name" "$d/"
+    done <<'TEXTS'
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643 gifski-gifsicle-COPYING
+98efade41b271fbe86ad17363415535d24f6d1ee465c650eec9f8720e8a69f01 gifski-gifsicle-NOTICE.txt
+TEXTS
     cargo metadata "${cargo_opts[@]}" --format-version 1 --filter-platform "$TRIPLE" > "$TP_BUILD/gifski-metadata.json"
     python3 - "$TP_BUILD/gifski-metadata.json" "$OUT/gifski.deps.txt" > "$d/gifski-dependencies.txt" <<'PY'
 import json, re, sys
