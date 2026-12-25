@@ -14,7 +14,7 @@ use sc_platform::{Append, AudioBuffer, AudioTrackKind, FinishedTrack, TrackWrite
 
 use super::Notice;
 use super::append::{LIVE_WAIT, TAIL_WAIT, append_retry, append_silence};
-use super::convert::{self, Fit};
+use super::convert::{Fill, Fit};
 use super::gapfill::{GapFiller, frames_to_ns};
 use super::shared::{Shared, TrackStats, bump};
 use super::sink::TrackIn;
@@ -53,6 +53,7 @@ struct Worker {
     last_gap_notice: Option<Instant>,
     seen_resumes: u64,
     fit: Option<Fit>,
+    fill: Option<Fill>,
     just_switched: bool,
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn spawn(
         last_gap_notice: None,
         seen_resumes: 0,
         fit,
+        fill: None,
         just_switched: false,
     };
     std::thread::Builder::new().name(name).spawn(move || {
@@ -117,7 +119,7 @@ impl Worker {
         if let Format::Video(size) = self.c.format
             && f.buffer.0.size() != size
         {
-            match convert::fill(f, size) {
+            match self.fill.get_or_insert_with(|| Fill::new(size)).frame(f) {
                 Ok(x) => fitted = x,
                 Err(e) => return self.error("fit frame", &e),
             }

@@ -8,38 +8,77 @@ use sc_platform::{
     AudioBuffer, AudioData, CpuNv12Frame, Error, FrameBuffer, Nv12View, Result, VideoFrame,
 };
 
-/// `f` filling `size`: scaled, and cut evenly on the two sides that are too long.
-pub fn fill(f: &VideoFrame, size: SizePx) -> Result<VideoFrame> {
-    let mut out = CpuNv12Frame::black(size, false);
-    f.buffer.0.with_nv12(&mut |v: Nv12View<'_>| {
-        out.full_range = v.full_range;
-        let from = (f64::from(v.size.w), f64::from(v.size.h));
-        let to = (f64::from(size.w), f64::from(size.h));
-        let scale = (from.0 / to.0).min(from.1 / to.1);
-        let first = |from: f64, to: f64| (from - to * scale) / 2.0;
-        let (x0, y0) = (first(from.0, to.0), first(from.1, to.1));
-        let (sw, sh) = (v.size.w as usize, v.size.h as usize);
-        let (w, h) = (size.w as usize, size.h as usize);
-        plane::<1>(
-            (v.y, v.y_stride),
-            (&steps(w, sw, x0, scale), &steps(h, sh, y0, scale)),
-            (&mut out.y, w),
-        );
-        let stride = CpuNv12Frame::uv_stride_for(size);
-        plane::<2>(
-            (v.uv, v.uv_stride),
-            (
-                &steps(w.div_ceil(2), sw.div_ceil(2), x0 / 2.0, scale),
-                &steps(h.div_ceil(2), sh.div_ceil(2), y0 / 2.0, scale),
-            ),
-            (&mut out.uv, stride),
-        );
-    })?;
-    Ok(VideoFrame {
-        size,
-        buffer: FrameBuffer(Arc::new(out)),
-        ..f.clone()
-    })
+/// Frames of any shape filling `size`: scaled, and cut evenly on the two sides that are too long.
+pub struct Fill {
+    size: SizePx,
+    map: Option<Map>,
+    line: Vec<u16>,
+}
+
+/// Where the pixels of a frame of size `from` go.
+struct Map {
+    from: SizePx,
+    x: Vec<Step>,
+    y: Vec<Step>,
+    uv_x: Vec<Step>,
+    uv_y: Vec<Step>,
+}
+
+impl Map {
+    fn new(from: SizePx, to: SizePx) -> Map {
+        let (fw, fh) = (f64::from(from.w), f64::from(from.h));
+        let (tw, th) = (f64::from(to.w), f64::from(to.h));
+        let scale = (fw / tw).min(fh / th);
+        let (x0, y0) = ((fw - tw * scale) / 2.0, (fh - th * scale) / 2.0);
+        let (sw, sh) = (from.w as usize, from.h as usize);
+        let (w, h) = (to.w as usize, to.h as usize);
+        Map {
+            from,
+            x: steps(w, sw, x0, scale),
+            y: steps(h, sh, y0, scale),
+            uv_x: steps(w.div_ceil(2), sw.div_ceil(2), x0 / 2.0, scale),
+            uv_y: steps(h.div_ceil(2), sh.div_ceil(2), y0 / 2.0, scale),
+        }
+    }
+}
+
+impl Fill {
+    pub fn new(size: SizePx) -> Fill {
+        Fill {
+            size,
+            map: None,
+            line: Vec::new(),
+        }
+    }
+
+    pub fn frame(&mut self, f: &VideoFrame) -> Result<VideoFrame> {
+        let size = self.size;
+        let mut out = CpuNv12Frame::black(size, false);
+        f.buffer.0.with_nv12(&mut |v: Nv12View<'_>| {
+            out.full_range = v.full_range;
+            if self.map.as_ref().is_none_or(|m| m.from != v.size) {
+                self.map = Some(Map::new(v.size, size));
+            }
+            let Some(m) = &self.map else { return };
+            plane::<1>(
+                (v.y, v.y_stride),
+                (&m.x, &m.y),
+                (&mut out.y, size.w as usize),
+                &mut self.line,
+            );
+            plane::<2>(
+                (v.uv, v.uv_stride),
+                (&m.uv_x, &m.uv_y),
+                (&mut out.uv, CpuNv12Frame::uv_stride_for(size)),
+                &mut self.line,
+            );
+        })?;
+        Ok(VideoFrame {
+            size,
+            buffer: FrameBuffer(Arc::new(out)),
+            ..f.clone()
+        })
+    }
 }
 
 /// For each of `n` pixels, the two source pixels it lies between and how far along, in 1/256.
@@ -56,19 +95,28 @@ fn steps(n: usize, src: usize, first: f64, scale: f64) -> Vec<Step> {
 
 type Step = (usize, usize, u32);
 
+/// Mixes two source rows into `line` first, then picks each pixel out of that.
 fn plane<const N: usize>(
     (src, src_stride): (&[u8], usize),
     (xs, ys): (&[Step], &[Step]),
     (dst, dst_stride): (&mut [u8], usize),
+    line: &mut Vec<u16>,
 ) {
+    let wide = xs.iter().map(|x| x.1 + 1).max().unwrap_or(0) * N;
+    line.resize(wide, 0);
     for (row, &(ya, yb, fy)) in dst.chunks_mut(dst_stride).zip(ys) {
-        let (a, b) = (&src[ya * src_stride..], &src[yb * src_stride..]);
+        let (a, b) = (
+            &src[ya * src_stride..][..wide],
+            &src[yb * src_stride..][..wide],
+        );
+        let fy = fy as u16;
+        for ((l, a), b) in line.iter_mut().zip(a).zip(b) {
+            *l = u16::from(*a) * (256 - fy) + u16::from(*b) * fy;
+        }
+        let from = line.as_chunks::<N>().0;
         for (px, &(xa, xb, fx)) in row.as_chunks_mut::<N>().0.iter_mut().zip(xs) {
-            for (c, v) in px.iter_mut().enumerate() {
-                let mix = |r: &[u8]| {
-                    u32::from(r[xa * N + c]) * (256 - fx) + u32::from(r[xb * N + c]) * fx
-                };
-                *v = ((mix(a) * (256 - fy) + mix(b) * fy + (1 << 15)) >> 16) as u8;
+            for ((v, a), b) in px.iter_mut().zip(from[xa]).zip(from[xb]) {
+                *v = ((u32::from(a) * (256 - fx) + u32::from(b) * fx + (1 << 15)) >> 16) as u8;
             }
         }
     }
@@ -76,6 +124,58 @@ fn plane<const N: usize>(
 
 const HALF: f64 = 16.0;
 const JUMP_NS: i64 = 5_000_000;
+/// The most weights kept for one pair of rates; 44.1 to 48 kHz takes 5,280.
+const MOST_WEIGHTS: usize = 1 << 16;
+
+/// The filter between two rates whose ratio is `p`/`q`: the weights repeat every `q` samples.
+struct Weights {
+    p: i64,
+    q: i64,
+    /// Inputs to each side of a sample.
+    side: i64,
+    rows: Vec<f32>,
+}
+
+impl Weights {
+    /// `None` for rates with too little in common.
+    fn new(from: u32, to: u32, cut: f64, reach: f64) -> Option<Weights> {
+        let (mut a, mut b) = (from, to);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (p, q) = (i64::from(from / a), i64::from(to / a));
+        let side = reach.ceil() as i64;
+        let wide = 2 * side as usize + 1;
+        if q as usize > MOST_WEIGHTS / wide {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(q as usize * wide);
+        for r in 0..q {
+            let row = (-side..=side).map(|i| weight(i as f64 - r as f64 / q as f64, cut, reach));
+            let total: f64 = row.clone().sum();
+            rows.extend(row.map(|w| (w / total) as f32));
+        }
+        Some(Weights { p, q, side, rows })
+    }
+
+    /// The first input sample `given` takes in, and the weights from there on.
+    fn at(&self, given: i64) -> (i64, &[f32]) {
+        let (whole, r) = (given * self.p / self.q, given * self.p % self.q);
+        let wide = 2 * self.side as usize + 1;
+        (whole - self.side, &self.rows[r as usize * wide..][..wide])
+    }
+}
+
+/// How much an input `d` samples away counts: a sinc in a Hann window.
+fn weight(d: f64, cut: f64, reach: f64) -> f64 {
+    use std::f64::consts::PI;
+    if d.abs() > reach {
+        return 0.0;
+    }
+    let x = PI * d * cut;
+    let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+    sinc * (0.5 + 0.5 * (PI * d / reach).cos())
+}
 
 /// The channels a microphone's track gets. An audio interface gives all its inputs, and any of
 /// them can be the one with the microphone in it, so more than two are mixed into one.
@@ -125,6 +225,7 @@ pub struct Resampler {
     /// Any of the inputs can be the one that matters.
     mic: bool,
     from: u32,
+    weights: Option<Weights>,
     held: Vec<f32>,
     /// Frames before `held` since the last jump, and frames received and given since then.
     before: i64,
@@ -142,6 +243,7 @@ impl Resampler {
             channels: usize::from(channels.max(1)),
             mic,
             from: 0,
+            weights: None,
             held: Vec::new(),
             before: 0,
             received: 0,
@@ -162,6 +264,12 @@ impl Resampler {
             return Ok(self.buffer(a.pts.0, mixed));
         }
         let from = a.sample_rate.max(1);
+        let step = f64::from(from) / f64::from(self.rate);
+        let cut = step.recip().min(1.0);
+        let reach = HALF / cut;
+        if from != self.from {
+            self.weights = Weights::new(from, self.rate, cut, reach);
+        }
         if from != self.from || (a.pts.0 - self.next_pts).abs() > JUMP_NS {
             self.from = from;
             self.held.clear();
@@ -172,9 +280,6 @@ impl Resampler {
         self.received += (mixed.len() / self.channels) as i64;
         self.next_pts = a.pts.0 + (self.received - first) * 1_000_000_000 / i64::from(from);
 
-        let step = f64::from(from) / f64::from(self.rate);
-        let cut = step.recip().min(1.0);
-        let reach = HALF / cut;
         let begin = self.given as f64 * step;
         let mut out = Vec::new();
         loop {
@@ -194,23 +299,32 @@ impl Resampler {
     }
 
     fn sample(&self, at: f64, cut: f64, reach: f64, out: &mut Vec<f32>) {
-        let from = ((at - reach).ceil() as i64).max(self.before);
-        let to = (at + reach).floor() as i64;
         let start = out.len();
         out.resize(start + self.channels, 0.0);
+        let out = &mut out[start..];
+        if let Some((from, row)) = self.weights.as_ref().map(|w| w.at(self.given))
+            && from >= self.before
+        {
+            let held = &self.held[(from - self.before) as usize * self.channels..];
+            for (frame, w) in held.chunks_exact(self.channels).zip(row) {
+                for (o, v) in out.iter_mut().zip(frame) {
+                    *o += v * w;
+                }
+            }
+            return;
+        }
+        let from = ((at - reach).ceil() as i64).max(self.before);
+        let to = (at + reach).floor() as i64;
         let mut total = 0.0;
         for i in from..=to {
-            let d = i as f64 - at;
-            let x = std::f64::consts::PI * d * cut;
-            let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
-            let w = sinc * (0.5 + 0.5 * (std::f64::consts::PI * d / reach).cos());
+            let w = weight(i as f64 - at, cut, reach);
             total += w;
             let frame = (i - self.before) as usize * self.channels;
-            for c in 0..self.channels {
-                out[start + c] += self.held[frame + c] * w as f32;
+            for (o, v) in out.iter_mut().zip(&self.held[frame..]) {
+                *o += v * w as f32;
             }
         }
-        for v in &mut out[start..] {
+        for v in out {
             *v /= total as f32;
         }
     }
@@ -353,6 +467,123 @@ mod tests {
         }
     }
 
+    fn noise(n: usize) -> Vec<f32> {
+        let mut x = 1u32;
+        std::iter::repeat_with(|| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / (1 << 23) as f32 - 1.0
+        })
+        .take(n)
+        .collect()
+    }
+
+    #[test]
+    fn the_kept_weights_give_what_the_formula_gives() {
+        const TO: u32 = 48_000;
+        for (from, kept) in [
+            (44_100, true),
+            (32_000, true),
+            (16_000, true),
+            (96_000, true),
+            (192_000, true),
+            (47_999, false),
+        ] {
+            let sound = noise(2 * 6_000);
+            let mut r = Resampler::new(TO, 2, false);
+            let mut out = Vec::new();
+            for (k, piece) in sound.chunks(2 * 480).enumerate() {
+                let a = AudioBuffer {
+                    pts: HostTime(k as i64 * 480 * 1_000_000_000 / i64::from(from)),
+                    sample_rate: from,
+                    channels: 2,
+                    frames: 480,
+                    data: AudioData::F32Interleaved(piece.into()),
+                };
+                if let Some(b) = r.convert(&a).expect("read") {
+                    out.extend_from_slice(&b.data.samples().expect("samples"));
+                }
+            }
+            assert_eq!(r.weights.is_some(), kept, "{from}");
+
+            let step = f64::from(from) / f64::from(TO);
+            let cut = step.recip().min(1.0);
+            let reach = HALF / cut;
+            assert!(out.len() > 2 * 1_000, "{from}: {}", out.len());
+            for (n, got) in out.as_chunks::<2>().0.iter().enumerate() {
+                let at = n as f64 * step;
+                let near = (at - reach).ceil().max(0.0) as usize..=(at + reach).floor() as usize;
+                let mut want = [0.0; 2];
+                let mut total = 0.0;
+                for i in near {
+                    let w = weight(i as f64 - at, cut, reach);
+                    total += w;
+                    want[0] += w * f64::from(sound[2 * i]);
+                    want[1] += w * f64::from(sound[2 * i + 1]);
+                }
+                for c in 0..2 {
+                    let off = (f64::from(got[c]) - want[c] / total).abs();
+                    assert!(off < 2e-6, "{from} sample {n}: off by {off}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filled_frame_has_the_pixels_of_the_formula() {
+        let mut fill = Fill::new(SizePx { w: 96, h: 54 });
+        for from in [
+            SizePx { w: 80, h: 60 },
+            SizePx { w: 81, h: 45 },
+            SizePx { w: 200, h: 90 },
+            SizePx { w: 200, h: 90 },
+        ] {
+            let mut src = CpuNv12Frame::black(from, false);
+            for (v, n) in src.y.iter_mut().chain(&mut src.uv).zip(noise(1 << 16)) {
+                *v = (n.abs() * 255.0) as u8;
+            }
+            let picture = (src.y.clone(), src.uv.clone());
+            let f = VideoFrame {
+                stream: sc_platform::StreamTag(0),
+                pts: HostTime(7),
+                size: from,
+                content_rect_pt: None,
+                content_scale: None,
+                buffer: FrameBuffer(Arc::new(src)),
+            };
+            let out = fill.frame(&f).expect("fill");
+            let (w, h) = (f64::from(from.w), f64::from(from.h));
+            let scale = (w / 96.0).min(h / 54.0);
+            let (x0, y0) = ((w - 96.0 * scale) / 2.0, (h - 54.0 * scale) / 2.0);
+            let step = |to: usize, first: f64, last: usize| {
+                let at = (first + (to as f64 + 0.5) * scale - 0.5).clamp(0.0, last as f64);
+                let a = at as usize;
+                (a, (a + 1).min(last), ((at - a as f64) * 256.0) as u32)
+            };
+            let check = |got: &[u8], src: &[u8], (w, h): (usize, usize), n: usize| {
+                let half = n as f64;
+                let (sw, sh) = (from.w as usize, from.h as usize);
+                let (sw, sh) = (sw.div_ceil(n), sh.div_ceil(n));
+                for (i, v) in got.iter().enumerate() {
+                    let (x, y, c) = (i / n % w, i / n / w, i % n);
+                    let (xa, xb, fx) = step(x, x0 / half, sw - 1);
+                    let (ya, yb, fy) = step(y, y0 / half, sh - 1);
+                    let px = |x: usize, y: usize| u32::from(src[(y * sw + x) * n + c]);
+                    let mix = |y| px(xa, y) * (256 - fx) + px(xb, y) * fx;
+                    let want = (mix(ya) * (256 - fy) + mix(yb) * fy + (1 << 15)) >> 16;
+                    assert_eq!(u32::from(*v), want, "{from:?} {n} at {x},{y}");
+                }
+                assert_eq!(got.len(), w * h * n);
+            };
+            out.buffer
+                .0
+                .with_nv12(&mut |v| {
+                    check(v.y, &picture.0, (96, 54), 1);
+                    check(v.uv, &picture.1, (48, 27), 2);
+                })
+                .expect("read");
+        }
+    }
+
     #[test]
     fn a_picture_of_another_shape_fills_the_frame_from_its_middle() {
         let from = SizePx { w: 80, h: 60 };
@@ -368,7 +599,7 @@ mod tests {
             buffer: FrameBuffer(Arc::new(src)),
         };
         let size = SizePx { w: 160, h: 90 };
-        let out = fill(&f, size).expect("fill");
+        let out = Fill::new(size).frame(&f).expect("fill");
         assert_eq!(
             (out.pts, out.size, out.buffer.0.size()),
             (f.pts, size, size)
