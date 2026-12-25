@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::edit::{Edge, History, Track as Lane, duration, locate, starts};
-use crate::project::{CameraOverlay, Edl};
+use crate::project::{CameraKey, CameraOverlay, Edl};
 use crate::time::ClockKind;
 
 const S: i64 = 1_000_000_000;
@@ -398,9 +398,9 @@ fn importing_moves_the_files_under_fresh_ids_and_marks_the_tracks() {
     let mut p = example_in(&s.0);
     std::fs::write(s.0.join("tracks/mic-2.mov"), b"someone else's").expect("taken");
     let take = recorded(&s.0, &p);
-    let got = import_take(&mut p, &s.0, &take).expect("import");
-    assert_eq!(got.camera_track, "camera-2");
-    assert_eq!(got.mic_track.as_deref(), Some("mic-3"));
+    let (camera, files) = import_take(&mut p, &s.0, &take).expect("import");
+    files.save(&p, &s.0).expect("save");
+    assert_eq!(camera, "camera-2");
     let cam = p
         .recording
         .tracks
@@ -444,17 +444,25 @@ fn a_failed_import_puts_the_files_back() {
     assert!(take.camera_from.exists(), "the camera went back");
 }
 
+fn add_to_saved(dir: &Path, take: &NewTake, at: i64) -> Result<Joined> {
+    let p = ProjectV1::load(dir)?;
+    let doc = timeline_doc(&p);
+    let len = Limits::for_project(&p, &doc).rec_len_ns;
+    join_take(&p, &doc, len, dir, take, at)
+}
+
 #[test]
-fn add_camera_take_saves_the_project_with_the_take_on_the_lane() {
+fn a_take_joins_the_saved_project_with_a_clip_on_the_lane() {
     let s = Scratch::new();
     let p = example_in(&s.0);
     let take = recorded(&s.0, &p);
-    let got = add_camera_take(&s.0, &take, 10 * S, None).expect("add");
+    let got = add_to_saved(&s.0, &take, 10 * S).expect("add");
+    assert!(got.limits.is_take("camera-2"));
     let back = ProjectV1::load(&s.0).expect("load");
     let cam = back.camera_edl.as_ref().expect("unlinked");
     let shown: Vec<_> = cam.clips.iter().filter(|c| !c.hidden).collect();
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].source.as_deref(), Some(got.camera_track.as_str()));
+    assert_eq!(shown[0].source.as_deref(), Some("camera-2"));
     assert_eq!(
         (shown[0].src_in_rec_ns, shown[0].src_out_rec_ns),
         (50_000_000, 4 * S)
@@ -465,9 +473,36 @@ fn add_camera_take_saves_the_project_with_the_take_on_the_lane() {
     assert_eq!(back.recording.tracks.len(), p.recording.tracks.len() + 2);
 
     let again = recorded(&s.0, &p);
-    let second = add_camera_take(&s.0, &again, 12 * S, None).expect("second");
-    assert_eq!(second.camera_track, "camera-3");
-    assert_eq!(second.mic_track.as_deref(), Some("mic-3"));
+    let second = add_to_saved(&s.0, &again, 12 * S).expect("second");
+    let ids: Vec<_> = second
+        .project
+        .recording
+        .tracks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert!(ids.ends_with(&["camera-3", "mic-3"]), "{ids:?}");
+}
+
+/// What a full disk does: the project can't be written once the files are in.
+#[test]
+fn a_take_stays_where_it_was_recorded_when_the_project_cannot_be_saved() {
+    let s = Scratch::new();
+    let p = example_in(&s.0);
+    let take = recorded(&s.0, &p);
+    let doc = timeline_doc(&p);
+    let file = s.0.join(ProjectV1::FILE_NAME);
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in the way")).expect("block");
+    assert!(join_take(&p, &doc, 60 * S, &s.0, &take, 10 * S).is_err());
+    assert_eq!(std::fs::read(&take.camera_from).expect("camera"), b"camera");
+    assert_eq!(
+        std::fs::read(&take.mic.expect("mic").1).expect("mic"),
+        b"mic"
+    );
+    for f in ["tracks/camera-2.mov", "tracks/mic-2.mov"] {
+        assert!(!s.0.join(f).exists(), "{f} is left in the project");
+    }
 }
 
 #[test]
@@ -475,7 +510,7 @@ fn a_take_past_the_end_is_refused_and_nothing_moves() {
     let s = Scratch::new();
     let p = example_in(&s.0);
     let take = recorded(&s.0, &p);
-    assert!(add_camera_take(&s.0, &take, 61 * S, None).is_err());
+    assert!(add_to_saved(&s.0, &take, 61 * S).is_err());
     assert!(take.camera_from.exists());
     assert_eq!(ProjectV1::load(&s.0).expect("load"), p);
 }

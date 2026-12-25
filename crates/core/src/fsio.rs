@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::project::ProjectV1;
 use crate::{Error, Result};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +59,54 @@ fn write_synced(tmp: &Path, bytes: &[u8]) -> Result<()> {
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
         .map_err(|e| Error::io_at(e, "write temp file", tmp))
+}
+
+/// Files going into a project. Until [`Placed::save`] has saved the project with them, each
+/// is also still where it came from when the disk can link files, and dropping this takes them out
+/// again, so neither an error nor a crash loses one.
+#[derive(Debug, Default)]
+pub(crate) struct Placed(Vec<(PathBuf, PathBuf)>);
+
+impl Placed {
+    pub fn add(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if fs::hard_link(from, to).is_err() && fs::rename(from, to).is_err() {
+            fs::copy(from, to).map_err(|e| {
+                let _ = fs::remove_file(to);
+                Error::io_at(e, "copy", from)
+            })?;
+        }
+        self.0.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    /// Saves `p`, which lists these files, and lets go of where they came from. When that fails,
+    /// the project and the files are as they were.
+    pub fn save(mut self, p: &ProjectV1, dir: &Path) -> Result<()> {
+        let path = dir.join(ProjectV1::FILE_NAME);
+        let before = fs::read(&path);
+        if let Err(e) = p.save(dir) {
+            if let Ok(b) = before {
+                let _ = atomic_write(&path, &b);
+            }
+            return Err(e);
+        }
+        for (from, _) in self.0.drain(..) {
+            let _ = fs::remove_file(from);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        for (from, to) in self.0.iter().rev() {
+            let _ = if from.exists() {
+                fs::remove_file(to)
+            } else {
+                fs::rename(to, from)
+            };
+        }
+    }
 }
 
 pub(crate) fn parent_dir(path: &Path) -> PathBuf {

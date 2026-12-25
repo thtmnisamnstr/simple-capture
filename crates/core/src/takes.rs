@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, Limits, apply};
+use crate::fsio::Placed;
 use crate::project::{
-    CameraKey, Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
+    Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
-use crate::sounds::VoiceFile;
+use crate::sounds::{VoiceFile, import_voice, placed};
 use crate::{Error, Result};
 
 /// A take as recorded, before it is part of a project. Times are the take's own clock: its
@@ -29,26 +30,13 @@ pub struct NewTake {
     pub end_rec_ns: i64,
 }
 
-/// The track ids a take was given in the project.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedTake {
-    pub camera_track: String,
-    pub mic_track: Option<String>,
-}
-
-/// `base`, else `base-2`, `base-3`, …: the first that no track uses and no file in `tracks/` has.
+/// `base-<from>`, `base-<from + 1>`, …: the first that no track uses and no file in `tracks/` has.
 pub(crate) fn fresh_id(p: &ProjectV1, dir: &Path, base: &str, ext: &str, from: u32) -> String {
     (from..)
-        .map(|n| {
-            if n <= 1 {
-                base.to_string()
-            } else {
-                format!("{base}-{n}")
-            }
-        })
+        .map(|n| format!("{base}-{n}"))
         .find(|id| {
-            !p.recording.tracks.iter().any(|t| &t.id == id)
-                && !dir.join("tracks").join(format!("{id}.{ext}")).exists()
+            let mut tracks = p.recording.tracks.iter().chain(&p.sound_tracks);
+            !tracks.any(|t| &t.id == id) && !dir.join("tracks").join(format!("{id}.{ext}")).exists()
         })
         .unwrap_or_else(|| format!("{base}-{}", crate::ids::new_id()))
 }
@@ -60,19 +48,10 @@ pub(crate) fn ext_of(path: &Path) -> String {
         .map_or_else(|| "mov".to_string(), str::to_ascii_lowercase)
 }
 
-/// Renames `from` to `to`, copying (then removing `from`) across volumes.
-pub(crate) fn move_file(from: &Path, to: &Path) -> Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(from, to).map_err(|e| Error::io_at(e, "copy", from))?;
-    std::fs::remove_file(from).map_err(|e| Error::io_at(e, "remove", from))
-}
-
-/// Moves the take's files into `<dir>/tracks/` under fresh ids (`camera-2`, `mic-2`, …) and
+/// Puts the take's files into `<dir>/tracks/` under fresh ids (`camera-2`, `mic-2`, …) and
 /// appends their tracks, marked with `take`, to `p`. Does not save `p` and does not touch the
-/// timeline; a failed move puts back what was moved.
-pub fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<ImportedTake> {
+/// timeline. Returns the camera's track id.
+fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<(String, Placed)> {
     if take.camera.kind != TrackKind::Camera {
         return Err(Error::Invalid(
             "a take's picture must be a camera track".into(),
@@ -111,51 +90,88 @@ pub fn import_take(p: &mut ProjectV1, dir: &Path, take: &NewTake) -> Result<Impo
             ext,
         ));
     }
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut files = Placed::default();
     let mut added = Vec::new();
     for (mut t, from, id, ext) in plan {
         let rel = format!("tracks/{id}.{ext}");
-        let to = dir.join(&rel);
-        if let Err(e) = move_file(&from, &to) {
-            for (a, b) in moved.iter().rev() {
-                let _ = move_file(b, a);
-            }
-            return Err(e);
-        }
-        moved.push((from, to));
+        files.add(&from, &dir.join(&rel))?;
         t.id = id;
         t.file = rel;
         t.segment_id = None;
         t.take = Some(cam_id.clone());
         added.push(t);
     }
-    let mic_track = added.get(1).map(|t| t.id.clone());
     p.recording.tracks.extend(added);
-    Ok(ImportedTake {
-        camera_track: cam_id,
-        mic_track,
+    Ok((cam_id, files))
+}
+
+/// A take or a voice-over that is now in a project, on disk too. An open editor takes over
+/// `project` and `limits` and applies `op` to its history.
+#[derive(Debug)]
+pub struct Joined {
+    pub project: ProjectV1,
+    pub limits: Limits,
+    pub op: EditOp,
+}
+
+/// Saves `p`, which lists `files`, with `op` applied to `doc`.
+fn join(
+    mut p: ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    op: EditOp,
+    files: Placed,
+) -> Result<Joined> {
+    let limits = Limits::of(&p, rec_len_ns);
+    apply(doc, &op, &limits)?.apply_to(&mut p);
+    files.save(&p, dir)?;
+    Ok(Joined {
+        project: p,
+        limits,
+        op,
     })
 }
 
-/// Moves an imported take's files back to where `take` says they came from. `p` is the project
-/// `import_take` added the take to.
-pub fn put_back(p: &ProjectV1, dir: &Path, imported: &ImportedTake, take: &NewTake) {
-    for t in p
-        .recording
-        .tracks
-        .iter()
-        .filter(|t| t.take.as_deref() == Some(imported.camera_track.as_str()))
-    {
-        let from = if t.kind == TrackKind::Camera {
-            &take.camera_from
-        } else {
-            match &take.mic {
-                Some((_, f)) => f,
-                None => continue,
-            }
-        };
-        let _ = move_file(&dir.join(&t.file), from);
-    }
+/// Adds a take at `at_tl_ns` to the project an editor has open with `doc`, and saves it.
+pub fn join_take(
+    p: &ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    take: &NewTake,
+    at_tl_ns: i64,
+) -> Result<Joined> {
+    let mut p = p.clone();
+    let (track_id, files) = import_take(&mut p, dir, take)?;
+    let op = EditOp::AddCameraTake {
+        track_id,
+        at_tl_ns,
+        src_in_rec_ns: take.t0_rec_ns.max(0),
+        src_out_rec_ns: take.end_rec_ns,
+        key: None,
+    };
+    join(p, doc, rec_len_ns, dir, op, files)
+}
+
+/// Adds a voice-over, whose file is `from`, at `at_tl_ns` to the project an editor has open with
+/// `doc`, and saves it. `t0_ns` into the file is what was said when the timeline was there.
+#[allow(clippy::too_many_arguments)]
+pub fn join_voice(
+    p: &ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    voice: &VoiceFile,
+    from: &Path,
+    at_tl_ns: i64,
+    t0_ns: i64,
+) -> Result<Joined> {
+    let mut p = p.clone();
+    let (track, files) = import_voice(&mut p, dir, voice, from)?;
+    let item = placed(&p, &track, at_tl_ns, t0_ns)
+        .ok_or_else(|| Error::Invalid("nothing was recorded".into()))?;
+    join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
 }
 
 /// Where a take is recorded, inside its project, until it is part of it.
@@ -236,22 +252,6 @@ fn has_media(tracks: &Path) -> bool {
     })
 }
 
-/// The edit that puts an imported take on the camera lane at `at_tl_ns`.
-pub fn take_op(
-    imported: &ImportedTake,
-    take: &NewTake,
-    at_tl_ns: i64,
-    key: Option<CameraKey>,
-) -> EditOp {
-    EditOp::AddCameraTake {
-        track_id: imported.camera_track.clone(),
-        at_tl_ns,
-        src_in_rec_ns: take.t0_rec_ns.max(0),
-        src_out_rec_ns: take.end_rec_ns,
-        key,
-    }
-}
-
 /// The document an editor would open: `p`'s, with one clip over the whole recording when it
 /// has no clips yet.
 pub fn timeline_doc(p: &ProjectV1) -> Doc {
@@ -271,42 +271,6 @@ pub fn timeline_doc(p: &ProjectV1) -> Doc {
         });
     }
     doc
-}
-
-/// Adds a take to the project in `dir` that no editor has open: moves its files in, puts it on
-/// the camera lane at `at_tl_ns` and saves `project.json`. Not undoable (there is no history
-/// outside an editor); everything is put back when it fails.
-pub fn add_camera_take(
-    dir: &Path,
-    take: &NewTake,
-    at_tl_ns: i64,
-    key: Option<CameraKey>,
-) -> Result<ImportedTake> {
-    let mut p = ProjectV1::load(dir)?;
-    if !matches!(p.state, ProjectState::Finalized | ProjectState::Recovered) {
-        return Err(Error::Invalid(format!(
-            "a take can't be added to a project that is {:?}",
-            p.state
-        )));
-    }
-    let before = p.clone();
-    let imported = import_take(&mut p, dir, take)?;
-    let doc = timeline_doc(&p);
-    let lim = Limits::for_project(&p, &doc);
-    let next = match apply(&doc, &take_op(&imported, take, at_tl_ns, key), &lim) {
-        Ok(d) => d,
-        Err(e) => {
-            put_back(&p, dir, &imported, take);
-            return Err(e);
-        }
-    };
-    next.apply_to(&mut p);
-    if let Err(e) = p.save(dir) {
-        put_back(&p, dir, &imported, take);
-        let _ = before.save(dir);
-        return Err(e);
-    }
-    Ok(imported)
 }
 
 /// A finished camera-only recording (the recorder run with a camera as its picture, as the Mac

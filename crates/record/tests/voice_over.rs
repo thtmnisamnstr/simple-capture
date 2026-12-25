@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_core::project::ProjectV1;
-use sc_core::sounds::{VoiceFile, import_voice};
-use sc_core::takes::{TakeNote, kept_take, voice_dir};
+use sc_core::sounds::VoiceFile;
+use sc_core::takes::{TakeNote, join_voice, kept_take, timeline_doc, voice_dir};
 use sc_platform::Platform;
 use sc_platform::synthetic::{AudioScript, MIC_DEVICE_ID, Scenario, SyntheticPlatform};
 use sc_record::voice::VoiceRecorder;
@@ -68,8 +68,13 @@ fn a_voice_over_is_as_long_as_it_was_recorded_and_joins_the_project() {
     let file = v.path_in(&voice_dir(&dir)).expect("inside");
     let probe = p.decoder().probe(&file).expect("probe");
     assert!((probe.duration_ns.expect("length") - len).abs() < 20 * MS);
-    let id = import_voice(&mut project, &dir, &v, &file).expect("import");
-    assert_eq!(project.sound_tracks[0].id, id);
+    project.recording.stop_host_ns = Some(project.recording.start_host_ns + 5000 * MS);
+    let doc = timeline_doc(&project);
+    let joined = join_voice(&project, &doc, 5000 * MS, &dir, &v, &file, 0, 0).expect("join");
+    let project = ProjectV1::load(&dir).expect("saved");
+    assert_eq!(project.sounds, joined.project.sounds);
+    assert_eq!(project.sounds[0].track_id, project.sound_tracks[0].id);
+    assert!(!file.exists(), "it moved");
     assert!(project.missing_files(&dir).is_empty());
 }
 

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, Limits, MIN_TEXT_NS};
+use crate::fsio::Placed;
 use crate::project::{
     AudioInfo, DeviceInfo, Extra, ProjectV1, Track, TrackHealth, TrackKind, container_codec,
 };
-use crate::takes::{ext_of, move_file};
+use crate::takes::{ext_of, fresh_id};
 use crate::{Error, Result};
 
 pub const MIN_SOUND_NS: i64 = MIN_TEXT_NS;
@@ -146,14 +147,14 @@ impl VoiceFile {
     }
 }
 
-/// Moves the recorded file into `<dir>/tracks/` and lists it in `sound_tracks`. Does not save `p`
+/// Puts the recorded file into `<dir>/tracks/` and lists it in `sound_tracks`. Does not save `p`
 /// and does not touch the timeline. Returns the new track's id.
-pub fn import_voice(
+pub(crate) fn import_voice(
     p: &mut ProjectV1,
     dir: &Path,
     voice: &VoiceFile,
     from: &Path,
-) -> Result<String> {
+) -> Result<(String, Placed)> {
     let len = voice
         .duration_ns
         .filter(|d| *d >= MIN_SOUND_NS)
@@ -161,16 +162,10 @@ pub fn import_voice(
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| Error::io_at(e, "create folder", &tracks))?;
     let ext = ext_of(from);
-    let id = (1u32..)
-        .map(|n| format!("voice-{n}"))
-        .find(|id| {
-            !p.sound_tracks.iter().any(|t| &t.id == id)
-                && !p.recording.tracks.iter().any(|t| &t.id == id)
-                && !tracks.join(format!("{id}.{ext}")).exists()
-        })
-        .unwrap_or_else(crate::ids::new_id);
+    let id = fresh_id(p, dir, "voice", &ext, 1);
     let file = format!("tracks/{id}.{ext}");
-    move_file(from, &dir.join(&file))?;
+    let mut files = Placed::default();
+    files.add(from, &dir.join(&file))?;
     let (container, codec) = container_codec(&ext, false);
     p.sound_tracks.push(Track {
         id: id.clone(),
@@ -199,12 +194,12 @@ pub fn import_voice(
         take: None,
         extra: Extra::new(),
     });
-    Ok(id)
+    Ok((id, files))
 }
 
 /// The whole of a voice-over just imported, from what was said when the timeline was at `at_tl`,
 /// which is `t0_ns` into its file.
-pub fn placed(p: &ProjectV1, track_id: &str, at_tl: i64, t0_ns: i64) -> Option<Sound> {
+pub(crate) fn placed(p: &ProjectV1, track_id: &str, at_tl: i64, t0_ns: i64) -> Option<Sound> {
     let len = p
         .sound_tracks
         .iter()

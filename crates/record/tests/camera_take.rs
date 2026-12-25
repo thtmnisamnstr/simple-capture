@@ -4,9 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sc_core::edit::Limits;
 use sc_core::journal::StopReason;
 use sc_core::project::{ProjectV1, TrackKind, Via};
-use sc_core::takes::{TAKES_DIR, TakeNote, add_camera_take, from_camera_recording, kept_take};
+use sc_core::takes::{
+    NewTake, TAKES_DIR, TakeNote, from_camera_recording, join_take, kept_take, timeline_doc,
+};
 use sc_geometry::SizePx;
 use sc_platform::synthetic::{
     AudioScript, CAMERA_DEVICE_ID, MIC_DEVICE_ID, Scenario, ScreenScript, SyntheticPlatform,
@@ -33,6 +36,13 @@ fn tmp(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("create temp dir");
     d
+}
+
+fn add(project: &Path, take: &NewTake, at: i64) {
+    let p = ProjectV1::load(project).expect("load");
+    let doc = timeline_doc(&p);
+    let len = Limits::for_project(&p, &doc).rec_len_ns;
+    join_take(&p, &doc, len, project, take, at).expect("add");
 }
 
 fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
@@ -133,9 +143,7 @@ fn a_recorded_take_joins_a_project_without_a_camera() {
     );
     let mut take = from_camera_recording(&take_dir).expect("take");
     take.t0_rec_ns = 100 * MS;
-    let added = add_camera_take(&project, &take, 300 * MS, None).expect("add");
-    assert_eq!(added.camera_track, "camera-2");
-    assert_eq!(added.mic_track.as_deref(), Some("mic-2"));
+    add(&project, &take, 300 * MS);
 
     let after = ProjectV1::load(&project).expect("load");
     assert!(after.missing_files(&project).is_empty());
@@ -215,7 +223,7 @@ fn a_take_cut_off_by_a_crash_can_be_added_later() {
     );
     let mut take = from_camera_recording(&kept.rec_dir).expect("take");
     take.t0_rec_ns = 100 * MS;
-    add_camera_take(&project, &take, kept.note.at_tl_ns, None).expect("add");
+    add(&project, &take, kept.note.at_tl_ns);
     let after = ProjectV1::load(&project).expect("load");
     assert!(after.missing_files(&project).is_empty());
     assert!(after.recording.tracks.iter().any(|t| t.id == "camera-2"));

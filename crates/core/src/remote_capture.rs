@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::clocksync::ClockFit;
+use crate::fsio::Placed;
 use crate::project::{
     AudioInfo, AudioMixEntry, CameraKey, CameraOverlay, ColorInfo, DeviceInfo, Extra, ProjectState,
     ProjectV1, Track, TrackHealth, TrackKind, VideoInfo, is_project_relative,
 };
-use crate::takes::{ext_of, fresh_id, move_file};
+use crate::takes::{ext_of, fresh_id};
 use crate::{Error, Result};
 
 pub const CAPTURE_FILE: &str = "capture.json";
@@ -421,19 +422,9 @@ pub fn merge_capture(
     let tracks_dir = project_dir.join("tracks");
     std::fs::create_dir_all(&tracks_dir)
         .map_err(|e| Error::io_at(e, "create folder", &tracks_dir))?;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let put_back = |moved: &[(PathBuf, PathBuf)]| {
-        for (a, b) in moved.iter().rev() {
-            let _ = move_file(b, a);
-        }
-    };
+    let mut files = Placed::default();
     for (t, from, _) in &plan {
-        let to = project_dir.join(&t.file);
-        if let Err(e) = move_file(from, &to) {
-            put_back(&moved);
-            return Err(e);
-        }
-        moved.push((from.clone(), to));
+        files.add(from, &project_dir.join(&t.file))?;
     }
 
     for (t, _, _) in &plan {
@@ -488,10 +479,7 @@ pub fn merge_capture(
             extra: Extra::new(),
         });
     }
-    if let Err(e) = p.save(project_dir) {
-        put_back(&moved);
-        return Err(e);
-    }
+    files.save(&p, project_dir)?;
     Ok(MergeReport {
         tracks: plan.into_iter().map(|(_, _, x)| x).collect(),
         warnings,

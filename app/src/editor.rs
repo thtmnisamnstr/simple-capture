@@ -79,6 +79,8 @@ pub struct EditorHost {
     pub offer: Mutex<Option<crate::handoff::Offer>>,
     next_id: AtomicU64,
     scan: Mutex<()>,
+    /// Held while project.json is written from the session.
+    pub saving: Mutex<()>,
 }
 
 impl EditorHost {
@@ -624,8 +626,7 @@ impl Core {
     /// Writes to disk outside the session lock, which playback takes every frame; saves run
     /// one at a time so an older revision never lands after a newer one.
     fn editor_save(&self, force: bool) {
-        static SAVING: Mutex<()> = Mutex::new(());
-        let _one_at_a_time = lock(&SAVING);
+        let _one_at_a_time = lock(&self.editor.saving);
         let (dir, rev, base, p) = {
             let guard = lock(&self.editor.session);
             let Some(s) = guard.as_ref() else { return };

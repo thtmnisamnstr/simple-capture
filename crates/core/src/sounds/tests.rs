@@ -187,7 +187,9 @@ fn a_recorded_voice_over_moves_into_the_project() {
     let from = v.path_in(&rec).unwrap();
     assert!(import_voice(&mut p, &dir, &v, &from).is_err());
     v.duration_ns = Some(3 * S);
-    assert_eq!(import_voice(&mut p, &dir, &v, &from).unwrap(), "voice-1");
+    let (id, files) = import_voice(&mut p, &dir, &v, &from).unwrap();
+    assert_eq!(id, "voice-1");
+    files.save(&p, &dir).unwrap();
     assert!(p.missing_files(&dir).is_empty() && !from.exists());
     let s = placed(&p, "voice-1", 7 * S, S / 2).unwrap();
     assert_eq!(

@@ -8,13 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use sc_core::edit::{EditOp, Limits};
 use sc_core::journal::StopReason;
 use sc_core::project::{ProjectState, ProjectV1, Via};
-use sc_core::sounds::{VoiceFile, import_voice};
+use sc_core::sounds::VoiceFile;
 use sc_core::takes::{
-    TAKES_DIR, TakeNote, from_camera_recording, import_take, kept_take, put_back, take_op,
-    voice_dir,
+    Joined, TAKES_DIR, TakeNote, from_camera_recording, join_take, join_voice, kept_take, voice_dir,
 };
 use sc_record::voice::VoiceRecorder;
 use sc_record::{
@@ -433,31 +431,14 @@ impl Core {
         let mut take = from_camera_recording(&rec_dir).map_err(|e| e.to_string())?;
         let (t0, at) = take_start(rec_start, rolled, kept.note.at_tl_ns);
         take.t0_rec_ns = t0;
-        let (id, project) = {
-            let mut g = lock(&self.editor.session);
-            let s = g
-                .as_mut()
-                .filter(|s| s.id == editor_id && s.dir == dir)
-                .ok_or("The project was closed first.")?;
+        self.take_join(editor_id, dir, |s| {
             let at = place(at, s.playhead, s.duration())
                 .ok_or("Move the playhead earlier: the take starts at the playhead.")?;
-            let mut p = (*s.project).clone();
-            s.history.doc().apply_to(&mut p);
-            let imported = import_take(&mut p, dir, &take).map_err(|e| e.to_string())?;
-            let mut limits = s.limits.clone();
-            limits.takes = Limits::of(&p, limits.rec_len_ns).takes;
-            s.history.seal();
-            let applied = s
-                .history
-                .apply(&take_op(&imported, &take, at, None), &limits, None);
-            s.history.seal();
-            if let Err(e) = applied {
-                put_back(&p, dir, &imported, &take);
-                return Err(e.to_string());
-            }
-            (s.id, self.take_joined(s, p, limits, dir, at))
-        };
-        self.take_done(id, dir, project)
+            let len = s.limits.rec_len_ns;
+            join_take(&s.project, s.history.doc(), len, dir, &take, at)
+                .map(|j| (j, at))
+                .map_err(|e| e.to_string())
+        })
     }
 
     fn import_kept_voice(
@@ -480,51 +461,56 @@ impl Core {
             voice.duration_ns = probe.duration_ns;
         }
         let (t0, at) = take_start(voice.first_host_ns, rolled, at_tl);
-        let (id, project) = {
+        self.take_join(editor_id, dir, |s| {
+            let at = place(at, s.playhead, s.duration())
+                .ok_or("Move the playhead earlier: the voice-over starts at the playhead.")?;
+            let len = s.limits.rec_len_ns;
+            join_voice(&s.project, s.history.doc(), len, dir, &voice, &from, at, t0)
+                .map(|j| (j, at))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Adds what `join` puts into the project on disk to the open session, as one undo step. No
+    /// autosave runs meanwhile: one that started earlier would write the project without it.
+    fn take_join(
+        self: &Arc<Self>,
+        editor_id: u64,
+        dir: &Path,
+        join: impl FnOnce(&crate::editor::Session) -> Result<(Joined, i64), String>,
+    ) -> Reply {
+        let saving = lock(&self.editor.saving);
+        let project = {
             let mut g = lock(&self.editor.session);
             let s = g
                 .as_mut()
                 .filter(|s| s.id == editor_id && s.dir == dir)
                 .ok_or("The project was closed first.")?;
-            let at = place(at, s.playhead, s.duration())
-                .ok_or("Move the playhead earlier: the voice-over starts at the playhead.")?;
-            let mut p = (*s.project).clone();
-            s.history.doc().apply_to(&mut p);
-            let track = import_voice(&mut p, dir, &voice, &from).map_err(|e| e.to_string())?;
-            let mut limits = s.limits.clone();
-            limits.sounds = Limits::of(&p, limits.rec_len_ns).sounds;
+            let (joined, at) = join(s)?;
             s.history.seal();
-            let applied = sc_core::sounds::placed(&p, &track, at, t0)
-                .ok_or_else(|| "Nothing was recorded.".to_string())
-                .and_then(|item| {
-                    s.history
-                        .apply(&EditOp::UpsertSound { item }, &limits, None)
-                        .map_err(|e| e.to_string())
-                });
+            let applied = s.history.apply(&joined.op, &joined.limits, None);
             s.history.seal();
-            if let Err(e) = applied {
-                if let Some(t) = p.sound_tracks.last() {
-                    let _ = std::fs::rename(dir.join(&t.file), &from);
-                }
-                return Err(e);
-            }
-            (s.id, self.take_joined(s, p, limits, dir, at))
+            applied.map_err(|e| e.to_string())?;
+            self.take_joined(s, joined, dir, at)
         };
-        self.take_done(id, dir, project)
+        drop(saving);
+        crate::editor_media::spawn(self, editor_id, dir.to_path_buf(), project);
+        self.editor_save_now();
+        let _ = std::fs::remove_dir_all(takes_dir(dir));
+        self.editor_state()
     }
 
     /// The open project now has another file: the player starts over with it.
     fn take_joined(
         &self,
         s: &mut crate::editor::Session,
-        p: ProjectV1,
-        limits: Limits,
+        joined: Joined,
         dir: &Path,
         at: i64,
     ) -> Arc<ProjectV1> {
-        let project = Arc::new(p);
+        let project = Arc::new(joined.project);
         s.project = project.clone();
-        s.limits = limits;
+        s.limits = joined.limits;
         s.unsaved = true;
         if let Some(old) = lock(&self.editor.playback).take() {
             old.pause();
@@ -538,13 +524,6 @@ impl Core {
         s.playhead = at;
         self.doc_changed(s);
         project
-    }
-
-    fn take_done(self: &Arc<Self>, id: u64, dir: &Path, project: Arc<ProjectV1>) -> Reply {
-        crate::editor_media::spawn(self, id, dir.to_path_buf(), project);
-        self.editor_save_now();
-        let _ = std::fs::remove_dir_all(takes_dir(dir));
-        self.editor_state()
     }
 
     /// Ends a take because its project is leaving the editor: its files stay, and opening the
