@@ -67,7 +67,6 @@ Make a video from more than one thing:
 
 ### After that
 
-- **Change the microphone or camera** while recording.
 - **Export the screen, camera and each sound as separate files** that follow your cuts, to finish in
   another editor.
 - **A command line** for recording and exporting from scripts. It exists in the source today, but

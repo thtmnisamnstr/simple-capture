@@ -82,7 +82,7 @@
 
   const hints = $derived({
     grip: 'Drag to move this bar',
-    switch: `Switch source: record another screen, window or area without stopping${keyHint('switch')}`,
+    switch: `Switch the screen, window, microphone or camera without stopping${keyHint('switch')}`,
     notes: 'Show or hide your speaker notes',
     pause: paused ? `Resume recording${keyHint('pause')}` : `Pause recording; resume when you're ready${keyHint('pause')}`,
     stop: `Stop and save, then open it in the editor${keyHint('record')}`,

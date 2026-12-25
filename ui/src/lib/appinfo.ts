@@ -36,7 +36,14 @@ export function call<T>(action: string, args: Record<string, unknown> = {}): Pro
   return inTauri() ? invoke<T>('app', { action, args }) : viaMock<T>('app', { action, ...args });
 }
 
+export interface RecordingDevices {
+  camera: string | null;
+  mic: string | null;
+}
+
 export const appApi = {
+  recordingDevices: () => call<RecordingDevices>('recording_devices'),
+  switchDevice: (kind: keyof RecordingDevices, id: string) => call<RecordingDevices>('switch_device', { kind, id }),
   about: () => call<AboutInfo>('about'),
   recStatus: () => call<{ paused: boolean; elapsed_ns: number }>('rec_status'),
   trayItem: (id: string) => call<unknown>('tray_item', { id }),

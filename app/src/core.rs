@@ -88,6 +88,8 @@ pub struct Core {
     /// The number of the start whose countdown was cancelled.
     countdown_cancel: AtomicU64,
     last_request: Mutex<Option<RecordRequestDto>>,
+    /// The camera and the microphone this recording uses.
+    recording_devices: Mutex<(Option<String>, Option<String>)>,
     raw_after_export: Mutex<HashMap<String, PathBuf>>,
     /// Files this session's exports wrote: with the license files, all `open_file` launches.
     exported: Mutex<HashSet<PathBuf>>,
@@ -161,6 +163,7 @@ impl Core {
             start_seq: AtomicU64::new(0),
             countdown_cancel: AtomicU64::new(0),
             last_request: Mutex::new(None),
+            recording_devices: Mutex::default(),
             raw_after_export: Mutex::new(HashMap::new()),
             exported: Mutex::new(HashSet::new()),
             window_ids: Mutex::new(Vec::new()),
@@ -1335,6 +1338,7 @@ impl Core {
                 .find(|r| r.camera)
                 .map(|r| r.device_id.clone()),
         );
+        *lock(&self.recording_devices) = (request.camera.clone(), request.mic.clone());
         let request = dto::with_remote(request, remote);
         self.advance(Input::Start)?;
         self.emit(
@@ -1441,6 +1445,48 @@ impl Core {
         self.emit("recording-state", dto::idle_state());
         self.refresh_tray();
         r.map(|_| Value::Null)
+    }
+
+    /// What the recording uses: `null` for what it was started without.
+    pub fn recording_devices(&self) -> Reply {
+        let (camera, mic) = lock(&self.recording_devices).clone();
+        Ok(json!({ "camera": camera, "mic": mic }))
+    }
+
+    /// Moves the recording to another camera or microphone and returns once it has.
+    pub fn switch_device(&self, kind: &str, id: &str) -> Reply {
+        let device = match kind {
+            "camera" => sc_platform::DeviceKind::Camera,
+            "mic" => sc_platform::DeviceKind::Mic,
+            _ => return Err(format!("unknown device kind {kind:?}")),
+        };
+        let done = lock(&self.session)
+            .as_ref()
+            .ok_or("not recording")?
+            .switch_device(device, id)
+            .map_err(|e| e.to_string())?;
+        done.recv()
+            .map_err(|_| "The recording ended.".to_string())?
+            .map_err(|e| e.to_string())?;
+        let set = |s: &mut RecorderSettings| match device {
+            sc_platform::DeviceKind::Camera => s.camera = Some(id.to_string()),
+            sc_platform::DeviceKind::Mic => s.mic = Some(id.to_string()),
+        };
+        {
+            let mut now = lock(&self.recording_devices);
+            match device {
+                sc_platform::DeviceKind::Camera => now.0 = Some(id.to_string()),
+                sc_platform::DeviceKind::Mic => now.1 = Some(id.to_string()),
+            }
+        }
+        if let Some(r) = lock(&self.last_request).as_mut() {
+            set(&mut r.settings);
+        }
+        self.edit_settings_pub(set)?;
+        if let Err(e) = self.refresh_camera() {
+            tracing::warn!("preview after a change of {kind}: {e}");
+        }
+        self.recording_devices()
     }
 
     pub fn switch_source(&self, source: SourceSpecDto) -> Reply {

@@ -29,8 +29,8 @@ use sc_platform::{
 use super::health;
 use super::router::{self, Closed, Opened, Prepared, RouterCmd, RouterDone, RouterIn};
 use super::shared::{Ctl, NOT_STARTED, Recorder, Registry, Shared};
-use super::sink::{Feed, SessionSink, TrackIn};
-use super::tracks::{self, TrackCtx, TrackResult};
+use super::sink::{Feed, Gate, SessionSink, TrackIn};
+use super::tracks::{self, Format, TrackCtx, TrackResult};
 use super::{Notice, RecordRequest, SessionObserver, SessionState, StopSummary};
 use crate::testhooks::{HoldPoint, hold};
 use crate::{Error, Result};
@@ -80,9 +80,31 @@ struct Switch {
     resize: bool,
 }
 
+/// A microphone or camera that has begun to send, still behind its closed gate.
+pub(crate) struct NextDevice {
+    kind: DeviceKind,
+    id: String,
+    name: String,
+    stream: Unused,
+    gate: Arc<Gate>,
+}
+
+/// Stops the device unless the recording took it, also when the recording ended meanwhile.
+struct Unused(Option<Box<dyn DeviceStream>>);
+
+impl Drop for Unused {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            let _ = s.stop();
+        }
+    }
+}
+
 struct Cont {
     kind: TrackKind,
+    /// Its kind, id and name; the stream is gone when it was unplugged.
     device: Option<(DeviceKind, String, String)>,
+    gate: Option<Arc<Gate>>,
     stream: Option<Box<dyn DeviceStream>>,
     tx: SyncSender<TrackIn>,
     join: JoinHandle<TrackResult>,
@@ -124,6 +146,34 @@ struct Control {
     markers: Vec<Marker>,
     pending_keys: Vec<CameraKey>,
     pending_since: Option<Instant>,
+}
+
+fn device_track(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Camera => "camera",
+        DeviceKind::Mic => "mic",
+    }
+}
+
+fn start_device(
+    p: &dyn Platform,
+    kind: DeviceKind,
+    id: &str,
+    gate: &Arc<Gate>,
+) -> Result<(String, Box<dyn DeviceStream>)> {
+    let (devices, stream) = match kind {
+        DeviceKind::Camera => (
+            p.camera().devices(),
+            p.camera()
+                .start_beside(id, CameraLimit::default(), gate.clone())?,
+        ),
+        DeviceKind::Mic => (p.mic().devices(), p.mic().start(id, gate.clone())?),
+    };
+    let name = devices
+        .ok()
+        .and_then(|d| d.into_iter().find(|d| d.id == id))
+        .map_or_else(|| id.to_string(), |d| d.name);
+    Ok((name, stream))
 }
 
 /// Camera keys reach the journal in batches: every append fsyncs, and a drag sends up to 30 keys
@@ -522,10 +572,11 @@ impl Control {
                 .ok()
                 .and_then(|d| d.into_iter().find(|d| d.id == id))
                 .map_or_else(|| id.clone(), |d| d.name);
+            let gate = Gate::new(self.sink.clone(), true);
             let s = platform
                 .camera()
-                .start(&id, CameraLimit::default(), sink.clone())?;
-            devices.push((TrackKind::Camera, DeviceKind::Camera, id, name, s));
+                .start(&id, CameraLimit::default(), gate.clone())?;
+            devices.push((TrackKind::Camera, DeviceKind::Camera, id, name, s, gate));
         }
         if let Some(id) = self.req.mic.clone() {
             let name = platform
@@ -534,8 +585,9 @@ impl Control {
                 .ok()
                 .and_then(|d| d.into_iter().find(|d| d.id == id))
                 .map_or_else(|| id.clone(), |d| d.name);
-            let s = platform.mic().start(&id, sink.clone())?;
-            devices.push((TrackKind::Mic, DeviceKind::Mic, id, name, s));
+            let gate = Gate::new(self.sink.clone(), true);
+            let s = platform.mic().start(&id, gate.clone())?;
+            devices.push((TrackKind::Mic, DeviceKind::Mic, id, name, s, gate));
         }
         if self.req.system_audio != SystemAudioMode::Off {
             self.sys_stream = Some(platform.system_audio().start(
@@ -594,7 +646,7 @@ impl Control {
             })?;
 
         let writers = platform.writers();
-        for (kind, dkind, id, name, stream) in devices {
+        for (kind, dkind, id, name, stream, gate) in devices {
             let track_id = match kind {
                 TrackKind::Camera => "camera",
                 _ => "mic",
@@ -602,7 +654,7 @@ impl Control {
             let file = format!("tracks/{track_id}.{}", self.ext);
             let path = self.sh.dir.join(&file);
             let format = stream.format();
-            let (writer, track) = match kind {
+            let (writer, track, format_in) = match kind {
                 TrackKind::Camera => {
                     let size = firsts.camera.unwrap_or(SizePx { w: 2, h: 2 });
                     let spec = VideoWriterSpec {
@@ -616,6 +668,7 @@ impl Control {
                     (
                         writers.video(&path, &spec)?,
                         self.track(track_id, kind, &file, Some(video_info(size, 30)), None),
+                        Format::Video(size),
                     )
                 }
                 _ => {
@@ -623,6 +676,7 @@ impl Control {
                     (
                         writers.audio(&path, &audio_spec(rate, ch, &self.req))?,
                         self.track(track_id, kind, &file, None, Some((rate, ch))),
+                        Format::Audio(rate, ch),
                     )
                 }
             };
@@ -644,10 +698,11 @@ impl Control {
                     .rec
                     .journal(&JournalEvent::CameraKeys { keys: vec![k] });
             }
-            let c = self.spawn_track(track_id, kind, writer)?;
+            let c = self.spawn_track(track_id, kind, writer, format_in)?;
             self.cont.push(Cont {
                 device: Some((dkind, id, name)),
                 stream: Some(stream),
+                gate: Some(gate),
                 ..c
             });
         }
@@ -674,7 +729,12 @@ impl Control {
                 Some((rate, ch)),
             );
             self.project.recording.tracks.push(t);
-            let c = self.spawn_track("system_audio", TrackKind::SystemAudio, writer)?;
+            let c = self.spawn_track(
+                "system_audio",
+                TrackKind::SystemAudio,
+                writer,
+                Format::Audio(rate, ch),
+            )?;
             self.cont.push(c);
         }
         if device {
@@ -690,7 +750,12 @@ impl Control {
                 Some((rate, ch)),
             );
             self.project.recording.tracks.push(t);
-            let c = self.spawn_track("device_audio", TrackKind::DeviceAudio, writer)?;
+            let c = self.spawn_track(
+                "device_audio",
+                TrackKind::DeviceAudio,
+                writer,
+                Format::Audio(rate, ch),
+            )?;
             self.cont.push(c);
         }
         for t in &self.project.recording.tracks {
@@ -797,6 +862,7 @@ impl Control {
         id: &str,
         kind: TrackKind,
         writer: Box<dyn sc_platform::TrackWriter>,
+        format: Format,
     ) -> Result<Cont> {
         let feed = match kind {
             TrackKind::Camera => &self.sink.camera,
@@ -818,6 +884,7 @@ impl Control {
                 track_id: id.to_string(),
                 kind,
                 writer,
+                format,
                 stats: stats.clone(),
             },
             rx,
@@ -830,6 +897,7 @@ impl Control {
         Ok(Cont {
             kind,
             device: None,
+            gate: None,
             stream: None,
             tx,
             join,
@@ -903,6 +971,16 @@ impl Control {
             Ctl::Cut(o) => {
                 if self.live() {
                     self.on_cut(o);
+                }
+            }
+            Ctl::Device(kind, id, reply) => {
+                if let Err(e) = self.open_device(kind, id, &reply) {
+                    let _ = reply.send(Err(e));
+                }
+            }
+            Ctl::DeviceReady(next, reply) => {
+                if self.live() {
+                    let _ = reply.send(Ok(self.use_device(next)));
                 }
             }
             Ctl::OpenFailed { tag, error } => {
@@ -1602,28 +1680,124 @@ impl Control {
         }) else {
             return;
         };
-        let mut c = self.cont.remove(i);
+        let c = &mut self.cont[i];
+        let Some(stream) = c.stream.take() else {
+            return;
+        };
         let (_, id, name) = c
             .device
             .clone()
             .unwrap_or((kind, device_id.into(), device_id.into()));
-        let track_id = match c.kind {
-            TrackKind::Camera => "camera",
-            _ => "mic",
-        };
         self.journal(JournalEvent::Device {
             host_ns: self.sh.now(),
-            track_id: Some(track_id.into()),
+            track_id: Some(device_track(kind).into()),
             kind: device_kind_j(kind),
             change: DeviceChange::Lost,
             name: name.clone(),
             unique_id: id,
         });
-        if let Some(s) = c.stream.take() {
-            let _ = s.stop();
-        }
-        self.finish_cont(c, None);
+        let _ = stream.stop();
         self.sh.notice(Notice::DeviceLost { kind, name });
+    }
+
+    /// Opens `id` beside the device that records now, on a thread of its own: a camera can take
+    /// seconds to send its first picture.
+    fn open_device(
+        &mut self,
+        kind: DeviceKind,
+        id: String,
+        reply: &Sender<Result<String>>,
+    ) -> Result<()> {
+        if !self.live() {
+            return Err(Error::State("the recording has ended".into()));
+        }
+        let what = match kind {
+            DeviceKind::Camera => "camera",
+            DeviceKind::Mic => "microphone",
+        };
+        let now = self
+            .cont
+            .iter()
+            .filter(|c| c.gate.is_some())
+            .find_map(|c| {
+                c.device
+                    .as_ref()
+                    .filter(|d| d.0 == kind)
+                    .map(|d| (d, &c.stream))
+            })
+            .ok_or_else(|| Error::State(format!("this recording has no {what} to change")))?;
+        if now.1.is_some() && now.0.1 == id {
+            let _ = reply.send(Ok(now.0.2.clone()));
+            return Ok(());
+        }
+        let gate = Gate::new(self.sink.clone(), false);
+        let (sh, reply) = (self.sh.clone(), reply.clone());
+        let timeout = sh
+            .platform
+            .host_duration(i64::from(self.req.tuning.start_timeout_ms) * 1_000_000);
+        std::thread::Builder::new()
+            .name(format!("sc-record-next-{what}"))
+            .spawn(move || {
+                let r = start_device(&*sh.platform, kind, &id, &gate).and_then(|(name, stream)| {
+                    let stream = Unused(Some(stream));
+                    if gate.wait_first(timeout) {
+                        return Ok((name, stream));
+                    }
+                    Err(Error::Platform(sc_platform::Error::Timeout(format!(
+                        "{name} sent nothing"
+                    ))))
+                });
+                match r {
+                    Ok((name, stream)) => sh.send(Ctl::DeviceReady(
+                        NextDevice {
+                            kind,
+                            id,
+                            name,
+                            stream,
+                            gate,
+                        },
+                        reply,
+                    )),
+                    Err(e) => {
+                        sh.rec.log(Level::Warn, &format!("change the {what}: {e}"));
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            })
+            .map_err(|e| Error::State(format!("open the {what}: {e}")))?;
+        Ok(())
+    }
+
+    fn use_device(&mut self, mut next: NextDevice) -> String {
+        let name = next.name.clone();
+        let Some(c) = self
+            .cont
+            .iter_mut()
+            .find(|c| c.device.as_ref().is_some_and(|d| d.0 == next.kind))
+        else {
+            return name;
+        };
+        if let Some(g) = c.gate.replace(next.gate.clone()) {
+            g.set(false);
+        }
+        let _ = c.tx.send(TrackIn::Switched);
+        next.gate.set(true);
+        let old = std::mem::replace(&mut c.stream, next.stream.0.take());
+        c.device = Some((next.kind, next.id.clone(), name.clone()));
+        if let Some(s) = old
+            && let Err(e) = s.stop()
+        {
+            self.log(Level::Warn, &format!("stop the old device: {e}"));
+        }
+        self.journal(JournalEvent::Device {
+            host_ns: self.sh.now(),
+            track_id: Some(device_track(next.kind).into()),
+            kind: device_kind_j(next.kind),
+            change: DeviceChange::Connected,
+            name: name.clone(),
+            unique_id: next.id,
+        });
+        name
     }
 
     fn finish_cont(&mut self, c: Cont, end_host: Option<i64>) {
@@ -1652,6 +1826,11 @@ impl Control {
         {
             self.log(Level::Warn, &format!("stop system audio: {e}"));
         }
+        let lost: Vec<bool> = self
+            .cont
+            .iter()
+            .map(|c| c.device.is_some() && c.stream.is_none())
+            .collect();
         for c in &mut self.cont {
             if let Some(s) = c.stream.take()
                 && let Err(e) = s.stop()
@@ -1668,8 +1847,8 @@ impl Control {
         if let Some(j) = self.router.take() {
             let _ = j.join();
         }
-        for c in std::mem::take(&mut self.cont) {
-            self.finish_cont(c, Some(stop_host));
+        for (c, lost) in std::mem::take(&mut self.cont).into_iter().zip(lost) {
+            self.finish_cont(c, (!lost).then_some(stop_host));
         }
         if let Some(p) = self.pointer.take() {
             p.stop();

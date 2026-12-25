@@ -181,6 +181,11 @@ impl Core {
             a if a.starts_with("notes") => self.notes_action(a, args),
             "pause" => self.pause_recording(),
             "resume" => self.resume_recording(),
+            "recording_devices" => self.recording_devices(),
+            "switch_device" => {
+                let text = |k: &str| args[k].as_str().ok_or(format!("switch_device needs {k}"));
+                self.switch_device(text("kind")?, text("id")?)
+            }
             "toggle_pause" => self.toggle_pause(),
             "restart" => self.restart_recording(),
             "cancel_countdown" => self.cancel_countdown(),

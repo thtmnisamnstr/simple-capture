@@ -598,16 +598,6 @@ impl AudioWriter {
         if scale <= 0 {
             return Err(Error::Other(format!("audio rate {rate} is not usable")));
         }
-        if let Some(prev) = &self.fmt
-            && !prev.same_as(&fmt)
-        {
-            tracing::warn!(
-                "audio format changed mid-track in {} ({} Hz -> {} Hz)",
-                self.c.path.display(),
-                prev.rate(),
-                rate
-            );
-        }
         let start = (file_ns as f64 * rate / 1e9).round() as i64 + i64::from(skip);
         // SAFETY: CMTimeMake has no preconditions.
         let pts = unsafe { CMTime::new(start, scale) };
@@ -631,6 +621,56 @@ impl AudioWriter {
     }
 }
 
+fn sample_buffer(any: &dyn std::any::Any) -> Option<&CMSampleBuffer> {
+    any.downcast_ref::<MacAudioSample>()
+        .map(MacAudioSample::sample_buffer)
+        .or_else(|| {
+            any.downcast_ref::<CFRetained<CMSampleBuffer>>()
+                .map(|sb| &**sb)
+        })
+}
+
+fn same_format(first: &PcmFormat, a: &AudioBuffer) -> bool {
+    let now = match &a.data {
+        AudioData::Native(n) => sample_buffer(n.as_any())
+            // SAFETY: valid sample buffer.
+            .and_then(|sb| unsafe { sb.format_description() })
+            .and_then(|d| PcmFormat::from_desc(d).ok()),
+        AudioData::F32Interleaved(_) => PcmFormat::f32_interleaved(a.sample_rate, a.channels).ok(),
+    };
+    now.is_none_or(|f| f.same_as(first))
+}
+
+impl AudioWriter {
+    /// Sound in another format than the file began with. AVAssetWriter takes it without an
+    /// error and reads its bytes as the first format, which plays as noise.
+    fn append_as(
+        &mut self,
+        first: &PcmFormat,
+        a: &AudioBuffer,
+        file_ns: i64,
+        skip: u32,
+    ) -> Result<Append> {
+        let same_shape = first.rate() == f64::from(a.sample_rate)
+            && first.asbd.mChannelsPerFrame == u32::from(a.channels);
+        let bufs = a
+            .data
+            .samples()
+            .filter(|_| same_shape)
+            .and_then(|s| first.encode(s.get(skip as usize * usize::from(a.channels)..)?));
+        let Some(bufs) = bufs else {
+            return Err(Error::Other(format!(
+                "{} can't go on with sound at {} Hz in {} channels",
+                self.c.path.display(),
+                a.sample_rate,
+                a.channels
+            )));
+        };
+        let frames = a.frames.saturating_sub(skip);
+        self.append_pcm(first.clone(), bufs, frames, file_ns, skip)
+    }
+}
+
 impl TrackWriter for AudioWriter {
     fn append_video(&mut self, _f: &VideoFrame, _file_ns: i64) -> Result<Append> {
         Err(Error::Other(format!(
@@ -646,18 +686,17 @@ impl TrackWriter for AudioWriter {
         if !self.c.ready() {
             return Ok(Append::NotReady);
         }
+        if let Some(first) = self.fmt.clone()
+            && !same_format(&first, a)
+        {
+            return self.append_as(&first, a, file_ns, skip_frames);
+        }
         match &a.data {
             AudioData::Native(n) => {
                 let any = n.as_any();
-                let sb: &CMSampleBuffer = if let Some(s) = any.downcast_ref::<MacAudioSample>() {
-                    s.sample_buffer()
-                } else if let Some(sb) = any.downcast_ref::<CFRetained<CMSampleBuffer>>() {
-                    sb
-                } else {
-                    return Err(Error::Unsupported(
-                        "MacWriterFactory: native audio must be a MacAudioSample or SCK buffer",
-                    ));
-                };
+                let sb = sample_buffer(any).ok_or(Error::Unsupported(
+                    "MacWriterFactory: native audio must be a MacAudioSample or SCK buffer",
+                ))?;
                 // SAFETY: valid sample buffer.
                 let (desc, n) = unsafe { (sb.format_description(), sb.num_samples()) };
                 let desc = desc.ok_or_else(|| Error::Other("audio buffer has no format".into()))?;

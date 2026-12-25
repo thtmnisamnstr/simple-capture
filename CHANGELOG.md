@@ -23,6 +23,8 @@ directly on your local network, encrypted, and only after you pair them.
   (on Linux it is, if it's on the screen you record).
 - Show keyboard shortcuts (macOS and Windows, off by default): the shortcuts you press appear in the
   video as text you can change. What you type is never noted. macOS asks for Input Monitoring.
+- Change the microphone or camera while you record, on every system, from the Switch button. If one is
+  unplugged, choose another and the recording goes on.
 
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text that follows your cuts, by

@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use sc_core::journal::{GapKind, JournalEvent};
 use sc_core::project::{Extra, GapRecord, TrackKind};
 use sc_core::sessionlog::Level;
+use sc_geometry::SizePx;
 use sc_platform::{Append, AudioBuffer, AudioTrackKind, FinishedTrack, TrackWriter, VideoFrame};
 
 use super::Notice;
+use super::convert::{self, Resampler};
 use super::gapfill::{GapFiller, ns_to_frames};
 use super::shared::{Shared, TrackStats, bump};
 use super::sink::TrackIn;
@@ -24,11 +26,19 @@ pub(crate) struct TrackResult {
     pub stats: Arc<TrackStats>,
 }
 
+/// What the file was opened with. Another device is converted to it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Format {
+    Video(SizePx),
+    Audio(u32, u16),
+}
+
 pub(crate) struct TrackCtx {
     pub sh: Arc<Shared>,
     pub track_id: String,
     pub kind: TrackKind,
     pub writer: Box<dyn TrackWriter>,
+    pub format: Format,
     pub stats: Arc<TrackStats>,
 }
 
@@ -41,6 +51,9 @@ struct Worker {
     errors: u32,
     last_gap_notice: Option<Instant>,
     seen_resumes: u64,
+    /// Another device feeds the track now: its sound goes through here.
+    other: Option<Resampler>,
+    just_switched: bool,
 }
 
 pub(crate) fn spawn(
@@ -57,12 +70,15 @@ pub(crate) fn spawn(
         errors: 0,
         last_gap_notice: None,
         seen_resumes: 0,
+        other: None,
+        just_switched: false,
     };
     std::thread::Builder::new().name(name).spawn(move || {
         while let Ok(m) = rx.recv() {
             match m {
                 TrackIn::Video(f) => w.video(&f),
-                TrackIn::Audio(a) => w.audio(&a),
+                TrackIn::Audio(a) => w.sound(&a),
+                TrackIn::Switched => w.switched(),
                 TrackIn::Finish { end_host } => return w.finish(end_host),
             }
         }
@@ -91,6 +107,17 @@ impl Worker {
         if file_ns <= self.last_video {
             bump(&self.c.stats.dropped);
             return;
+        }
+        let fitted;
+        let mut f = f;
+        if let Format::Video(size) = self.c.format
+            && f.buffer.0.size() != size
+        {
+            match convert::fill(f, size) {
+                Ok(x) => fitted = x,
+                Err(e) => return self.error("fit frame", &e),
+            }
+            f = &fitted;
         }
         match self.c.writer.append_video(f, file_ns) {
             Ok(Append::Written) => {
@@ -125,6 +152,28 @@ impl Worker {
                     return false;
                 }
             }
+        }
+    }
+
+    fn switched(&mut self) {
+        self.just_switched = true;
+        if let Format::Audio(rate, channels) = self.c.format {
+            self.other = Some(Resampler::new(rate, channels));
+        }
+    }
+
+    fn sound(&mut self, a: &AudioBuffer) {
+        if self.other.is_none()
+            && let Format::Audio(rate, channels) = self.c.format
+            && (a.sample_rate, a.channels) != (rate, channels)
+        {
+            self.other = Some(Resampler::new(rate, channels));
+        }
+        match self.other.as_mut().map(|r| r.convert(a)) {
+            None => self.audio(a),
+            Some(Ok(Some(b))) => self.audio(&b),
+            Some(Ok(None)) => {}
+            Some(Err(e)) => self.error("read sound", &e),
         }
     }
 
@@ -168,7 +217,11 @@ impl Worker {
                 .frames
                 .fetch_add(u64::from(a.frames - step.skip_frames), Ordering::Relaxed);
         }
+        let switched = std::mem::take(&mut self.just_switched);
         let Some(gap) = step.gap else { return };
+        if switched {
+            return;
+        }
         let resumes = self.c.sh.resumes.load(Ordering::Acquire);
         if resumes != self.seen_resumes {
             self.seen_resumes = resumes;

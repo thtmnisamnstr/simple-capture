@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sc_core::journal::{JournalEvent, JournalWriter, StopReason};
 use sc_core::project::Via;
 use sc_core::sessionlog::{Level, SessionLog};
-use sc_platform::{Platform, SourceEvent, SourceSpec, StreamTag, WindowId};
+use sc_platform::{DeviceKind, Platform, SourceEvent, SourceSpec, StreamTag, WindowId};
 use serde_json::Value;
 
 use super::router::Opened;
@@ -26,6 +26,9 @@ pub(crate) enum Ctl {
     Discard(Sender<Result<()>>),
     Event(SourceEvent),
     Cut(Opened),
+    /// Replies with the name of the device that records from now on.
+    Device(DeviceKind, String, Sender<Result<String>>),
+    DeviceReady(super::control::NextDevice, Sender<Result<String>>),
     OpenFailed {
         tag: StreamTag,
         error: String,

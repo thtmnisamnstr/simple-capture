@@ -28,6 +28,8 @@ use crate::{
 /// subtracting offsets never goes negative.
 pub const HOST_BASE_NS: i64 = 1_000_000_000_000;
 pub const MIC_DEVICE_ID: &str = "synthetic-mic";
+pub const OTHER_MIC_ID: &str = "synthetic-mic-2";
+pub const OTHER_CAMERA_ID: &str = "synthetic-camera-2";
 pub const CAMERA_DEVICE_ID: &str = "synthetic-camera";
 pub const BEEP_NS: i64 = 50_000_000;
 pub const BEEP_HZ: f64 = 1000.0;
@@ -1130,17 +1132,19 @@ impl SystemAudioSource for HubRef {
 impl AudioSource for HubRef {
     fn devices(&self) -> Result<Vec<CaptureDevice>> {
         let lost = lock(&self.0.state).lost_mic;
-        Ok(match (&self.0.scenario.mic, lost) {
-            (Some(_), false) => vec![CaptureDevice {
-                id: MIC_DEVICE_ID.into(),
-                name: "Synthetic Mic".into(),
-                model_id: Some("synthetic".into()),
-                is_default: true,
-                kind_hint: Some("builtin".into()),
-                unavailable: None,
-            }],
-            _ => Vec::new(),
-        })
+        let s = &self.0.scenario;
+        let device = |id: &str, name: &str, first: bool| CaptureDevice {
+            id: id.into(),
+            name: name.into(),
+            model_id: Some("synthetic".into()),
+            is_default: first,
+            kind_hint: Some("builtin".into()),
+            unavailable: None,
+        };
+        let first =
+            (s.mic.is_some() && !lost).then(|| device(MIC_DEVICE_ID, "Synthetic Mic", true));
+        let other = (s.other_mic.is_some()).then(|| device(OTHER_MIC_ID, "Synthetic Mic 2", false));
+        Ok(first.into_iter().chain(other).collect())
     }
 
     fn start(&self, device_id: &str, sink: Arc<dyn FrameSink>) -> Result<Box<dyn DeviceStream>> {
@@ -1151,15 +1155,17 @@ impl AudioSource for HubRef {
         {
             return Err(Error::NotFound(format!("synthetic: no mic {device_id:?}")));
         }
-        let script = self
-            .0
-            .scenario
-            .mic
+        let s = &self.0.scenario;
+        let other = device_id == OTHER_MIC_ID;
+        let script = if other { &s.other_mic } else { &s.mic }
             .as_ref()
             .ok_or_else(|| Error::NotFound("synthetic: the scenario has no mic".into()))?;
-        let handle =
-            self.0
-                .start_audio(AudioTrackKind::Mic, Some(DeviceKind::Mic), script, sink)?;
+        let handle = self.0.start_audio(
+            AudioTrackKind::Mic,
+            (!other).then_some(DeviceKind::Mic),
+            script,
+            sink,
+        )?;
         Ok(Box::new(SynthDeviceStream {
             handle,
             sound: None,
@@ -1196,17 +1202,20 @@ pub fn apply_camera_limit(script: &VideoScript, limit: CameraLimit) -> (SizePx, 
 impl CameraSource for HubRef {
     fn devices(&self) -> Result<Vec<CaptureDevice>> {
         let lost = lock(&self.0.state).lost_camera;
-        Ok(match (&self.0.scenario.camera, lost) {
-            (Some(_), false) => vec![CaptureDevice {
-                id: CAMERA_DEVICE_ID.into(),
-                name: "Synthetic Camera".into(),
-                model_id: Some("synthetic".into()),
-                is_default: true,
-                kind_hint: Some("builtin".into()),
-                unavailable: None,
-            }],
-            _ => Vec::new(),
-        })
+        let s = &self.0.scenario;
+        let device = |id: &str, name: &str, first: bool| CaptureDevice {
+            id: id.into(),
+            name: name.into(),
+            model_id: Some("synthetic".into()),
+            is_default: first,
+            kind_hint: Some("builtin".into()),
+            unavailable: None,
+        };
+        let first = (s.camera.is_some() && !lost)
+            .then(|| device(CAMERA_DEVICE_ID, "Synthetic Camera", true));
+        let other = (s.other_camera.is_some())
+            .then(|| device(OTHER_CAMERA_ID, "Synthetic Camera 2", false));
+        Ok(first.into_iter().chain(other).collect())
     }
 
     fn start(
@@ -1224,12 +1233,14 @@ impl CameraSource for HubRef {
                 "synthetic: no camera {device_id:?}"
             )));
         }
-        let script = self
-            .0
-            .scenario
-            .camera
-            .as_ref()
-            .ok_or_else(|| Error::NotFound("synthetic: the scenario has no camera".into()))?;
+        let s = &self.0.scenario;
+        let script = if device_id == OTHER_CAMERA_ID {
+            &s.other_camera
+        } else {
+            &s.camera
+        }
+        .as_ref()
+        .ok_or_else(|| Error::NotFound("synthetic: the scenario has no camera".into()))?;
         let (size, fps) = apply_camera_limit(script, limit);
         let tag = {
             let mut st = lock(&self.0.state);

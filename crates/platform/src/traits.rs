@@ -115,6 +115,16 @@ pub trait CameraSource: Send + Sync {
         sink: Arc<dyn FrameSink>,
     ) -> Result<Box<dyn DeviceStream>>;
     /// The system's camera effects panel (macOS Video Effects); main-queue hop.
+    /// Another camera while a recording holds one, so the recording can move over to it.
+    fn start_beside(
+        &self,
+        device_id: &str,
+        limit: CameraLimit,
+        sink: Arc<dyn FrameSink>,
+    ) -> Result<Box<dyn DeviceStream>> {
+        self.start(device_id, limit, sink)
+    }
+
     fn show_video_effects(&self) -> Result<()> {
         Err(crate::Error::Unsupported("camera video effects"))
     }

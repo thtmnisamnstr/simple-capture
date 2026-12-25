@@ -15,6 +15,8 @@ use super::frames::{LPCM, asbd_of_desc};
 pub const FLAG_FLOAT: u32 = 1;
 pub const FLAG_SIGNED_INT: u32 = 4;
 pub const FLAG_PACKED: u32 = 8;
+const FLAG_BIG_ENDIAN: u32 = 2;
+const FLAG_ALIGNED_HIGH: u32 = 1 << 4;
 pub const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
 const MAX_BUFFERS: usize = 16;
 
@@ -112,6 +114,63 @@ impl PcmFormat {
     /// Bytes per frame in each buffer.
     pub fn buffer_stride(&self) -> usize {
         self.asbd.mBytesPerFrame as usize
+    }
+
+    /// Bytes one sample takes, and how far an integer is shifted up in them. `None` for formats
+    /// [`PcmFormat::read`] and [`PcmFormat::encode`] don't know.
+    fn sample(&self) -> Option<(usize, u32)> {
+        let a = &self.asbd;
+        let per_frame = if self.non_interleaved() {
+            1
+        } else {
+            a.mChannelsPerFrame as usize
+        };
+        let bytes = self.buffer_stride() / per_frame.max(1);
+        let bits = a.mBitsPerChannel;
+        let known = if a.mFormatFlags & FLAG_FLOAT != 0 {
+            bits == 32 && bytes == 4
+        } else {
+            a.mFormatFlags & FLAG_SIGNED_INT != 0
+                && (8..=32).contains(&bits)
+                && (bits as usize).div_ceil(8) <= bytes
+                && bytes <= 4
+        };
+        let shift = if a.mFormatFlags & FLAG_ALIGNED_HIGH != 0 {
+            (bytes as u32 * 8).saturating_sub(bits)
+        } else {
+            0
+        };
+        (known && a.mFormatFlags & FLAG_BIG_ENDIAN == 0).then_some((bytes, shift))
+    }
+
+    fn read(&self, b: &[u8], (bytes, shift): (usize, u32)) -> f32 {
+        let mut raw = [0u8; 4];
+        raw[..bytes].copy_from_slice(b);
+        if self.asbd.mFormatFlags & FLAG_FLOAT != 0 {
+            return f32::from_le_bytes(raw);
+        }
+        let bits = self.asbd.mBitsPerChannel;
+        let v = (i32::from_le_bytes(raw) >> shift) << (32 - bits);
+        (f64::from(v) / 2_147_483_648.0) as f32
+    }
+
+    /// Interleaved samples of this format's channel count as this format's buffers.
+    pub fn encode(&self, samples: &[f32]) -> Option<Vec<Vec<u8>>> {
+        let (bytes, shift) = self.sample()?;
+        let mut out = vec![Vec::with_capacity(samples.len() * bytes); self.buffers()];
+        let float = self.asbd.mFormatFlags & FLAG_FLOAT != 0;
+        let top = f64::from(1u32 << (self.asbd.mBitsPerChannel - 1));
+        let n = out.len();
+        for (i, s) in samples.iter().enumerate() {
+            let raw = if float {
+                s.to_le_bytes()
+            } else {
+                let v = (f64::from(*s) * top).round().clamp(-top, top - 1.0) as i32;
+                (v << shift).to_le_bytes()
+            };
+            out[i % n].extend_from_slice(&raw[..bytes]);
+        }
+        Some(out)
     }
 
     pub fn same_as(&self, other: &PcmFormat) -> bool {
@@ -228,7 +287,7 @@ pub fn f32_bytes(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 
-/// Every frame of an LPCM sample buffer as interleaved f32 (float32 or int16 sources).
+/// Every frame of an LPCM sample buffer as interleaved f32. `None` for a format it can't read.
 pub fn to_f32(sb: &CMSampleBuffer) -> Option<Vec<f32>> {
     // SAFETY: valid sample buffer.
     let desc = unsafe { sb.format_description() }?;
@@ -237,17 +296,8 @@ pub fn to_f32(sb: &CMSampleBuffer) -> Option<Vec<f32>> {
     let frames = u32::try_from(unsafe { sb.num_samples() }).ok()?;
     let bufs = copy_frames(sb, &fmt, 0, frames).ok()?;
     let ch = fmt.asbd.mChannelsPerFrame as usize;
-    let float = fmt.asbd.mFormatFlags & FLAG_FLOAT != 0;
-    let bits = fmt.asbd.mBitsPerChannel;
-    let sample = |b: &[u8], i: usize| -> f32 {
-        if float && bits == 32 {
-            f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
-        } else if bits == 16 {
-            f32::from(i16::from_le_bytes([b[i * 2], b[i * 2 + 1]])) / 32_768.0
-        } else {
-            0.0
-        }
-    };
+    let kind = fmt.sample()?;
+    let sample = |b: &[u8], i: usize| fmt.read(&b[i * kind.0..(i + 1) * kind.0], kind);
     let n = frames as usize;
     let mut out = Vec::with_capacity(n * ch);
     for f in 0..n {
@@ -260,4 +310,48 @@ pub fn to_f32(sb: &CMSampleBuffer) -> Option<Vec<f32>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_format_a_microphone_gives_reads_back() {
+        let samples = [0.0, 0.5, -0.5, 0.999, -1.0, 0.25, 0.1, -0.1];
+        for (bits, bytes, flags) in [
+            (32, 4, FLAG_FLOAT | FLAG_PACKED),
+            (32, 4, FLAG_FLOAT | FLAG_PACKED | FLAG_NON_INTERLEAVED),
+            (16, 2, FLAG_SIGNED_INT | FLAG_PACKED),
+            (16, 2, FLAG_SIGNED_INT | FLAG_PACKED | FLAG_NON_INTERLEAVED),
+            (24, 3, FLAG_SIGNED_INT | FLAG_PACKED),
+            (24, 4, FLAG_SIGNED_INT),
+            (24, 4, FLAG_SIGNED_INT | FLAG_ALIGNED_HIGH),
+            (32, 4, FLAG_SIGNED_INT | FLAG_PACKED),
+        ] {
+            let apart = flags & FLAG_NON_INTERLEAVED != 0;
+            let frame = if apart { bytes } else { bytes * 2 };
+            let fmt = PcmFormat::from_asbd(AudioStreamBasicDescription {
+                mSampleRate: 48_000.0,
+                mFormatID: LPCM,
+                mFormatFlags: flags,
+                mBytesPerPacket: frame,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: frame,
+                mChannelsPerFrame: 2,
+                mBitsPerChannel: bits,
+                mReserved: 0,
+            })
+            .expect("format");
+            let bufs = fmt.encode(&samples).expect("encode");
+            assert_eq!(bufs.len(), if apart { 2 } else { 1 });
+            let pts = crate::util::ns_to_cmtime(0);
+            let sb = make_sample(&fmt, bufs, 4, pts).expect("sample");
+            let back = to_f32(&sb).expect("read");
+            assert_eq!(back.len(), samples.len());
+            for (a, b) in back.iter().zip(samples) {
+                assert!((a - b).abs() < 1e-4, "{bits} bits, flags {flags}: {back:?}");
+            }
+        }
+    }
 }

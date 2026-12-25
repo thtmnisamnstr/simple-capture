@@ -4995,3 +4995,26 @@ they are not a substitute for an M1 run.
 - **Consequences:** Apple says `currentSystemCursor` will answer nothing in a later macOS. It is asked
   before each recording, and without an answer the pointer stays in the picture as before. Where a
   portal has no metadata cursor, the setting isn't offered.
+
+## ADR-117: Another microphone or camera while recording
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Change the microphone or camera while recording".
+- **Context:** a microphone that dies, or the wrong camera, meant stopping. A recording has one microphone
+  and one camera track, and every version of both apps, the captions and the exports build on that.
+- **Decision:**
+  - The track and its file stay. The new device opens beside the old one and takes over once it has sent
+    something, so nothing is missed, and one that sends nothing changes nothing.
+  - The track's writer thread converts what the new device sends to the size, or the rate and channels,
+    the file began with: a picture of another shape fills the frame from its middle, sound is resampled.
+  - An unplugged device leaves its track open. Another can take its place; silence or the last picture
+    fills the time between. If none does, the file ends where it did before.
+  - The journal notes the new device as `connected`, which every version reads.
+  - The choice is offered in the Switch window for what the recording was started with, and becomes the
+    setting for the next one.
+- **Evidence:** AVAssetWriter accepted 32-bit float sound in a file begun with 16-bit sound without an error
+  and wrote noise (0.505 RMS for a 0.283 tone). `AudioWriter` now turns every later format into the first
+  one, and also reads 24-bit microphones, whose level showed as silence.
+- **Alternatives:** a second track for each device (two microphones to mix and two camera placements to keep,
+  and older versions show the wrong camera); stopping and joining two recordings.
+- **Consequences:** a sharper camera is scaled to the first one's size. Adding a microphone or camera to a
+  recording that started without one isn't possible. Phones that record their own files aren't in the list.

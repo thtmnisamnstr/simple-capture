@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use sc_geometry::SizePx;
 use sc_platform::synthetic::{
-    CAMERA_DEVICE_ID, Collector, Scenario, SyntheticPlatform, VideoScript,
+    CAMERA_DEVICE_ID, Collector, OTHER_CAMERA_ID, Scenario, SyntheticPlatform, VideoScript,
 };
 use sc_platform::{CameraLimit, Error, Platform, WithSharedCamera};
 
@@ -197,4 +197,60 @@ fn a_new_quality_reopens_the_preview_but_not_under_a_recording() {
     wait("reopened after the recording", || {
         cam.latest().is_some_and(|f| f.stream != second)
     });
+}
+
+#[test]
+fn a_recording_moves_to_another_camera_and_the_preview_follows() {
+    let p: Arc<dyn Platform> = SyntheticPlatform::new(
+        Scenario::new()
+            .camera(Some(VideoScript {
+                size: SizePx { w: 320, h: 180 },
+                fps: 30,
+            }))
+            .other_camera(VideoScript {
+                size: SizePx { w: 160, h: 120 },
+                fps: 30,
+            }),
+    );
+    let (p, cam) = WithSharedCamera::new(p);
+    cam.set_preview(Some(CAMERA_DEVICE_ID.into()))
+        .expect("preview");
+    let (old, new) = (Collector::new(), Collector::new());
+    let first = p
+        .camera()
+        .start(CAMERA_DEVICE_ID, CameraLimit::default(), old.clone())
+        .expect("start");
+    let second = p
+        .camera()
+        .start_beside(OTHER_CAMERA_ID, CameraLimit::default(), new.clone())
+        .expect("beside");
+    let seen = old.camera().len();
+    wait("both send", || {
+        old.camera().len() > seen + 2 && new.camera().len() > 2
+    });
+    let small = SizePx { w: 160, h: 120 };
+    assert!(old.camera().iter().all(|f| f.size != small));
+    assert!(new.camera().iter().all(|f| f.size == small));
+
+    first.stop().expect("let the first go");
+    assert_eq!(cam.open_device().as_deref(), Some(OTHER_CAMERA_ID));
+    wait("the preview shows the second", || {
+        cam.latest().is_some_and(|f| f.size == small)
+    });
+    cam.set_preview(Some(OTHER_CAMERA_ID.into()))
+        .expect("the preview wants it too");
+
+    let failed = p
+        .camera()
+        .start_beside(CAMERA_DEVICE_ID, CameraLimit::default(), old.clone())
+        .expect("back again");
+    failed.stop().expect("give up on it");
+    assert_eq!(cam.open_device().as_deref(), Some(OTHER_CAMERA_ID));
+    let seen = new.camera().len();
+    wait("the second keeps recording", || {
+        new.camera().len() > seen + 2
+    });
+    second.stop().expect("stop");
+    cam.set_preview(None).expect("release");
+    assert_eq!(cam.open_device(), None);
 }

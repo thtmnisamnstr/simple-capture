@@ -167,7 +167,8 @@ pub use code::{
 };
 pub use hub::{
     BEEP_AMPLITUDE, BEEP_HZ, BEEP_NS, CAMERA_DEVICE_ID, CAMERA_SOURCE_NAME, CAMERA_TAG_BASE,
-    HOST_BASE_NS, MIC_DEVICE_ID, apply_camera_limit, audio_buffer_pts,
+    HOST_BASE_NS, MIC_DEVICE_ID, OTHER_CAMERA_ID, OTHER_MIC_ID, apply_camera_limit,
+    audio_buffer_pts,
 };
 pub use sctrk::{SctrkDecoder, SctrkWriterFactory};
 
@@ -262,6 +263,8 @@ pub struct Scenario {
     screens: Vec<(String, ScreenScript)>,
     camera: Option<VideoScript>,
     mic: Option<AudioScript>,
+    other_camera: Option<VideoScript>,
+    other_mic: Option<AudioScript>,
     system_audio: Option<AudioScript>,
     device_audio: Option<AudioScript>,
     permissions: [PermissionStatus; 3],
@@ -283,6 +286,8 @@ impl Scenario {
             screens: Vec::new(),
             camera: None,
             mic: None,
+            other_camera: None,
+            other_mic: None,
             system_audio: None,
             device_audio: None,
             permissions: [PermissionStatus::Granted; 3],
@@ -310,6 +315,17 @@ impl Scenario {
 
     pub fn mic(mut self, a: Option<AudioScript>) -> Self {
         self.mic = a;
+        self
+    }
+
+    /// A second camera, which no scripted event takes away.
+    pub fn other_camera(mut self, c: VideoScript) -> Self {
+        self.other_camera = Some(c);
+        self
+    }
+
+    pub fn other_mic(mut self, a: AudioScript) -> Self {
+        self.other_mic = Some(a);
         self
     }
 

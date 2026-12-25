@@ -1353,6 +1353,16 @@ Needs a paired iPhone or iPad with the same version.
 | PT6 | Windows: PT1, PT2 and an I-beam over text | As on the Mac |
 | PT7 | GNOME and KDE: turn it on, pick the screen again, record, open Zoom › Zoom to Pointer | The pointer shows, and zooms go to where it stopped |
 
+## 10ac. Another microphone or camera while recording (ADR-117)
+
+| # | Do | Expect |
+|---|---|---|
+| SD1 | Record with the built-in microphone and camera. Switch button: choose another microphone, then another camera, talking all the while | Each takes over within about a second; the preview shows the new camera |
+| SD2 | Stop, open the editor | One microphone and one camera lane, no noise or hole at the changes, lips and sound together before and after |
+| SD3 | Record with AirPods or a USB microphone, unplug it, choose the built-in one | The bar says it was disconnected; the sound is silent in between and then goes on |
+| SD4 | Record without a camera, open the Switch window | Only the microphone can be changed |
+| SD5 | Windows and Linux: SD1 and SD2 | As on the Mac |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

@@ -988,6 +988,114 @@ fn device_lost_finishes_that_track_and_continues() {
 }
 
 #[test]
+fn another_microphone_and_camera_carry_on_in_the_same_files() {
+    let dir = tmp("switch_devices");
+    let p = platform(
+        Scenario::new()
+            .mic(Some(mic()))
+            .camera(Some(VideoScript {
+                size: size(160, 90),
+                fps: 30,
+            }))
+            .other_mic(AudioScript {
+                rate: 44_100,
+                channels: 2,
+                ..mic()
+            })
+            .other_camera(VideoScript {
+                size: size(160, 120),
+                fps: 30,
+            })
+            .at(600 * MS, ScriptedEvent::DeviceLost(DeviceKind::Mic)),
+    );
+    let obs = Arc::new(Obs::default());
+    let mut req = request(&dir, display_spec("a", Some(size(320, 180))));
+    req.mic = Some(sc_platform::synthetic::MIC_DEVICE_ID.into());
+    req.camera = Some(sc_platform::synthetic::CAMERA_DEVICE_ID.into());
+    let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    let change = |kind, id: &str| {
+        s.switch_device(kind, id)
+            .expect("live")
+            .recv()
+            .expect("reply")
+    };
+
+    assert!(change(DeviceKind::Camera, "no-such-camera").is_err());
+    let name = change(DeviceKind::Camera, sc_platform::synthetic::OTHER_CAMERA_ID);
+    assert_eq!(name.expect("camera"), "Synthetic Camera 2");
+    assert!(wait_for(Duration::from_secs(3), || obs
+        .notices()
+        .iter()
+        .any(|n| matches!(n, Notice::DeviceLost { .. }))));
+    sleep_host(&*p, 300 * MS);
+    let name = change(DeviceKind::Mic, sc_platform::synthetic::OTHER_MIC_ID);
+    assert_eq!(name.expect("mic"), "Synthetic Mic 2");
+    sleep_host(&*p, 600 * MS);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let d = proj.duration_ns().expect("d");
+    let tracks = &proj.recording.tracks;
+    let (cams, mics): (Vec<_>, Vec<_>) = tracks
+        .iter()
+        .filter(|t| t.id.starts_with("camera") || t.id.starts_with("mic"))
+        .partition(|t| t.id == "camera");
+    assert_eq!((cams.len(), mics.len()), (1, 1), "one file each");
+    for t in [cams[0], mics[0]] {
+        assert!(
+            t.duration_ns.expect("duration") > d - 150 * MS,
+            "{} goes on to the end: {:?} of {d}",
+            t.id,
+            t.duration_ns
+        );
+    }
+    let a = mics[0].audio.as_ref().expect("audio");
+    assert_eq!((a.sample_rate, a.channels), (mic().rate, mic().channels));
+    let mut r = p
+        .decoder()
+        .open_video(&pdir.join(&cams[0].file))
+        .expect("open");
+    let mut frames = 0;
+    while let Some(f) = r.next_frame().expect("frame") {
+        assert_eq!(f.frame.0.size(), size(160, 90));
+        frames += 1;
+    }
+    assert!(frames > 30, "{frames}");
+    let connected = journal(&pdir)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                JournalEvent::Device {
+                    change: sc_core::journal::DeviceChange::Connected,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(connected, 2);
+}
+
+#[test]
+fn a_recording_without_a_camera_has_none_to_change() {
+    let dir = tmp("switch_none");
+    let p = platform(Scenario::new().other_camera(VideoScript {
+        size: size(160, 120),
+        fps: 30,
+    }));
+    let req = request(&dir, display_spec("a", Some(size(320, 180))));
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let r = s
+        .switch_device(DeviceKind::Camera, sc_platform::synthetic::OTHER_CAMERA_ID)
+        .expect("live")
+        .recv()
+        .expect("reply");
+    assert!(r.expect_err("no camera").to_string().contains("no camera"));
+    s.stop(StopReason::User).expect("stop");
+}
+
+#[test]
 fn sleep_stops_and_finalizes() {
     let dir = tmp("sleep");
     let p = platform(Scenario::new().at(600 * MS, ScriptedEvent::WillSleep));

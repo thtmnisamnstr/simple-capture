@@ -711,7 +711,15 @@ let mockNotes: unknown = {
   follow_recording: true,
 };
 
+const recordingDevices: { camera: string | null; mic: string | null } = { camera: 'cam-1', mic: 'mic-1' };
+
 function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action === 'recording_devices') return { ...recordingDevices };
+  if (action === 'switch_device') {
+    if (scenario().has('devicefail')) throw new Error('Shure MV7 sent nothing');
+    recordingDevices[a.kind as 'camera' | 'mic'] = String(a.id);
+    return { ...recordingDevices };
+  }
   if (action === 'notes') return mockNotes;
   if (action === 'notes_save') {
     mockNotes = a.notes;

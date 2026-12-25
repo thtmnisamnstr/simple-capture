@@ -5,6 +5,7 @@
 //! into bounded queues.
 
 mod control;
+mod convert;
 pub mod gapfill;
 mod health;
 mod pointer;
@@ -234,6 +235,21 @@ impl Session {
         self.ctl
             .send(Ctl::Switch(spec, via))
             .map_err(|_| Error::State(ENDED.into()))
+    }
+
+    /// The microphone or camera from now on. The new one takes over once it sends something, and
+    /// its name arrives then; until then, and when it fails, the old one keeps recording.
+    pub fn switch_device(
+        &self,
+        kind: DeviceKind,
+        id: &str,
+    ) -> Result<mpsc::Receiver<Result<String>>> {
+        self.check_live()?;
+        let (tx, rx) = mpsc::channel();
+        self.ctl
+            .send(Ctl::Device(kind, id.to_string(), tx))
+            .map_err(|_| Error::State(ENDED.into()))?;
+        Ok(rx)
     }
 
     /// Stops taking frames and sound until [`Session::resume`]; the paused time is cut out of
