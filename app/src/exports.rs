@@ -108,7 +108,7 @@ impl Core {
                 #[cfg(target_os = "macos")]
                 crate::sandbox::export_stage(&self.data_dir, &settings, &dir)?;
                 let out = settings.out_dir.as_deref();
-                let file = save_frame(&dir, self.platform.decoder(), at, out)?;
+                let file = save_frame(&dir, self.platform.decoder(), at, out, ())?;
                 Ok(json!(file))
             }
             "export_preset_save" => {

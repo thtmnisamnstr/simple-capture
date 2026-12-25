@@ -313,7 +313,8 @@ pub struct TrackFrameSource {
 }
 
 impl TrackFrameSource {
-    /// `None` when the project has no track `track_id`.
+    /// `None` when the project has no track `track_id`. The decoder opens the file for its first
+    /// frame, so one that fails then can be asked again.
     pub fn open(
         project: &ProjectV1,
         dir: &Path,
@@ -324,12 +325,14 @@ impl TrackFrameSource {
             return Ok(None);
         };
         let path = track.path_in(dir)?;
-        let reader = decoder.open_video(&path)?;
+        if !path.is_file() {
+            return Err(Error::NotFound(path.display().to_string()));
+        }
         Ok(Some(TrackFrameSource {
             decoder,
             path,
             offset: track.first_sample_offset_ns,
-            at: Some(Cursor::new(reader)),
+            at: None,
             last_t: None,
         }))
     }

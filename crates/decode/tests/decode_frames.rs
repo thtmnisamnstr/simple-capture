@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{Losing, MS, SegSpec, TempDir, every, identify, project, write_segments};
 use sc_decode::{Error, SegmentFrameSource, cfr_frame_times};
@@ -428,6 +428,75 @@ fn a_picture_comes_back_after_the_system_took_the_decoder() {
     assert_eq!(at(5_100), (5_100, 5_100), "one step on");
     dec.0.fetch_add(1, Ordering::SeqCst);
     assert_eq!(at(4_900), (4_900, 4_900), "one step back");
+}
+
+/// A busy system: the first time the file can't be opened, the second time not read.
+#[derive(Default)]
+struct Late(AtomicUsize);
+
+struct Broken(sc_geometry::SizePx);
+
+impl sc_platform::VideoReader for Broken {
+    fn size(&self) -> sc_geometry::SizePx {
+        self.0
+    }
+    fn next_frame(&mut self) -> sc_platform::Result<Option<sc_platform::DecodedFrame>> {
+        Err(sc_platform::Error::Other("cannot decode".into()))
+    }
+}
+
+impl sc_platform::Decoder for Late {
+    fn open_video(&self, path: &Path) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        self.open_video_at(path, 0)
+    }
+    fn open_video_at(
+        &self,
+        path: &Path,
+        from: i64,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        let r = SctrkDecoder.open_video_at(path, from)?;
+        match self.0.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(sc_platform::Error::Other("cannot open".into())),
+            1 => Ok(Box::new(Broken(r.size()))),
+            _ => Ok(r),
+        }
+    }
+    fn open_audio(
+        &self,
+        path: &Path,
+        rate: u32,
+        channels: u16,
+    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &Path) -> sc_platform::Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
+}
+
+#[test]
+fn a_first_picture_that_fails_can_be_asked_for_again() {
+    let dir = TempDir::new("late");
+    let mut p = project();
+    let spec = SegSpec::new(0, 0, 1_000, every(100, 0, 1_000));
+    write_segments(dir.path(), &mut p, &[spec]);
+    let id = p.recording.tracks[0].id.clone();
+    let mut screen =
+        SegmentFrameSource::open(&p, dir.path(), Arc::new(Late::default())).expect("open");
+    let mut camera =
+        sc_decode::TrackFrameSource::open(&p, dir.path(), Arc::new(Late::default()), &id)
+            .expect("open")
+            .expect("a camera");
+    for _ in 0..2 {
+        assert!(screen.frame_at(200 * MS).is_err());
+        assert!(camera.frame_at(200 * MS).is_err());
+    }
+    let s = screen.frame_at(200 * MS).expect("screen").expect("a frame");
+    let c = camera.frame_at(200 * MS).expect("camera").expect("a frame");
+    assert_eq!((identify(&s.frame).1, identify(&c).1), (200, 200));
+    std::fs::remove_file(p.recording.tracks[0].path_in(dir.path()).unwrap()).unwrap();
+    let gone = sc_decode::TrackFrameSource::open(&p, dir.path(), Arc::new(SctrkDecoder), &id);
+    assert!(gone.is_err(), "a missing file is told at once");
 }
 
 /// The FFmpeg helper: opened past the last frame, it has nothing.

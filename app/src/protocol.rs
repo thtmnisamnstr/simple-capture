@@ -83,7 +83,7 @@ fn editor_file(
         let name = name.strip_suffix(".png")?;
         let dir = crate::library::project_in(&core.projects_dir(), name)?;
         return Some(
-            match crate::library::poster(&dir, core.platform.decoder()) {
+            match crate::library::poster(&dir, core.platform.decoder(), ()) {
                 Ok(file) => match std::fs::read(&file) {
                     Ok(bytes) => Response::builder()
                         .status(StatusCode::OK)

@@ -1,4 +1,5 @@
 //! Pictures of the composed video: the Library's poster and a frame saved from the editor.
+//! `gpu` is whatever keeps others off the GPU, let go of before the picture is encoded.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ pub fn poster_path(dir: &Path) -> PathBuf {
 
 /// A 480 px wide PNG of the composed video (screen, camera and background) at one second or a
 /// third of the way in, whichever is earlier, cached at [`poster_path`].
-pub fn poster(dir: &Path, decoder: Arc<dyn Decoder>) -> Result<PathBuf, String> {
+pub fn poster<G>(dir: &Path, decoder: Arc<dyn Decoder>, gpu: G) -> Result<PathBuf, String> {
     let file = poster_path(dir);
     if file.is_file() {
         return Ok(file);
@@ -26,7 +27,7 @@ pub fn poster(dir: &Path, decoder: Arc<dyn Decoder>) -> Result<PathBuf, String> 
     let h = ((f64::from(w) / ratio.as_f64()).round() as u32).max(2) & !1;
     let len = sc_player::timeline_doc(&project).duration();
     let at = (len / 3).clamp(0, 1_000_000_000);
-    let png = frame_png(&project, dir, decoder, at, SizePx { w, h })?;
+    let png = frame_png(&project, dir, decoder, at, SizePx { w, h }, gpu)?;
     std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
     sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
     Ok(file)
@@ -34,11 +35,12 @@ pub fn poster(dir: &Path, decoder: Arc<dyn Decoder>) -> Result<PathBuf, String> 
 
 /// Saves the edited video's picture at timeline time `at_ns` as a full-size PNG in `out_dir`, or
 /// next to the project, and returns its path.
-pub fn save_frame(
+pub fn save_frame<G>(
     dir: &Path,
     decoder: Arc<dyn Decoder>,
     at_ns: i64,
     out_dir: Option<&Path>,
+    gpu: G,
 ) -> Result<PathBuf, String> {
     let project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
     let len = sc_player::timeline_doc(&project).duration();
@@ -49,6 +51,7 @@ pub fn save_frame(
         decoder,
         at,
         crate::plan::reference(&project).0,
+        gpu,
     )?;
     let out = out_dir
         .or(dir.parent())
@@ -62,12 +65,13 @@ pub fn save_frame(
     Ok(file)
 }
 
-fn frame_png(
+fn frame_png<G>(
     project: &ProjectV1,
     dir: &Path,
     decoder: Arc<dyn Decoder>,
     at_ns: i64,
     size: SizePx,
+    gpu: G,
 ) -> Result<Vec<u8>, String> {
     let mut r = crate::recipe::FrameRenderer::new(
         project,
@@ -79,6 +83,8 @@ fn frame_png(
     )
     .map_err(|e| e.to_string())?;
     let frame = r.render(at_ns).map_err(|e| e.to_string())?.0;
+    drop(r);
+    drop(gpu);
     sc_text::encode_png(&sc_core::image::RgbaImage {
         size: frame.size,
         stride: frame.size.w as usize * 4,

@@ -146,6 +146,9 @@ changed are in ADR-119.
   could meet a merge, a crash in a merge left a second file, the export after recording could miss the
   phone's sound, a pop on another input made the voice quieter for good, one failed question to the Linux
   portal turned the separate pointer off, and a changed gifsicle notice could be missed by CI's cache.
+- [x] A preview that stayed empty on the iPhone simulator (iOS SR.26): when the first picture failed, the
+  engine kept asking the reader that had failed. `a_first_picture_that_fails_can_be_asked_for_again` fails on
+  the engine of that run (4b2627d). Saved frames and posters give the GPU back before they are encoded.
 - One limit stays: while a device paired before pair keys (ADR-091) is still paired, a device that once held
   this Mac's link key can connect with it, under any name except that of a device with a pair key. It ends
   when the last such device is forgotten or paired again, which replaces the link key.

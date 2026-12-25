@@ -5082,6 +5082,8 @@ they are not a substitute for an M1 run.
     without it a notice says so; the gap is silence.
   - **The pointer log** leaves out points within a quarter of a point of a straight line, with lines at most
     40 ms apart, because readers join them only that far. Presses and looks stay exact.
+  - **A picture that fails** is asked for again with a newly opened file, the first one of a project too, so
+    the preview can't stay empty. A video file that is missing is still told when the project is opened.
   - **Helpers:** an export's FFmpeg ends on SIGTERM. A recording's keeps it blocked, because a logout sends it
     to every process and the track must be finished then.
   - **gifski's `gifsicle` code** stays, under gifsicle's alternative license (docs/LICENSES.md §3.2).
