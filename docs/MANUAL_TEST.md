@@ -882,23 +882,23 @@ In the editor with any recording, press ⌘E:
 | RM10 | With no source chosen on the Mac (fresh settings), tap Record on the phone | The phone says "Choose what to record on the Mac first"; the Mac does not record |
 | RM11 | Switch Source on the phone → another display; then Pick on Mac | The recording switches display; Pick on Mac shows the picker on the Mac |
 | RM12 | Turn "Let paired devices control recording" off; try the phone | The phone says remote control is off on this Mac; Forget the phone on the Mac: it can't control recording any more |
-| CP1 | iPhone (paired, same Wi-Fi) → Your Devices → this Mac → Record for this Mac, Camera for Mac (Front) and Mic for Mac on; on the Mac, Panel → Screen + Camera | The Camera menu lists "<iPhone> (simple-capture)", and so does the Microphone menu; choosing them shows "Ready · front camera" and "Ready" under the menus |
-| CP2 | Close Record for this Mac on the phone (or lock it); press Record on the Mac | The start is refused: "Open simple-capture on <iPhone> and choose Camera for Mac." with "Record without <iPhone>"; that button records without the phone (no camera, the Mac's mic) and the phone stays chosen for the next recording |
-| CP3 | Phone back in Record for this Mac; record 30 s with one pause; clap on camera once after the start and once after the pause; stop | The bar shows a green phone chip while recording; the phone shows Ready during the countdown, then Recording and Paused with the Mac; after Stop the Saved window says "Adding <iPhone>'s recording…", then the editor opens with the phone as the camera (picture-in-picture) and its sound |
-| CP4 | In CP3's editor, step to each clap | The phone's picture and sound meet the clap within a frame; the paused stretch is cut out on the phone's tracks exactly as on the screen |
-| CP5 | Choose the phone as the camera only (the Mac's mic as the microphone); record 20 s | The phone's sound is in the project as an extra, muted microphone track; unmuting it plays in step |
-| CP6 | Choose the phone as the microphone only (Mic for Mac on the phone, Camera off); lock the phone after the start; record 60 s | Recording carries on with the phone locked; the editor has the phone's sound in step with the screen |
-| CP7 | While recording with the phone, turn its Wi-Fi off for 20 s, then on; stop a minute later | The chip turns amber while it is away and green again; the merged tracks stay in step after the gap (`.sync/<device>.jsonl` has bursts from before and after) |
-| CP8 | Record with the phone and open the project in the editor before it lands (wait under 20 s with the phone's app in the background, so the copy pauses) | The editor opens with "Adding <iPhone>'s recording…"; once copied the banner reads "<iPhone>'s recording is ready — Reload"; Reload keeps your edits and shows the phone's camera |
-| CP9 | Record with the phone; quit simple-capture on the Mac (or force-quit it) before the phone's recording lands; start it again with the phone in Record for this Mac | The recording is in the Library; within a minute of the phone being online its recording is copied and merged without asking |
-| CP10 | Record with the phone as the camera for 60 minutes | The Mac's merge reports no drift warning; lip sync at the end matches the start (60-minute drift check) |
-| CP11 | Call the phone while it records for the Mac | The chip turns red ("stopped: a phone call"); after Stop, what it recorded before the call is merged |
-| CP12 | Panel → Screen + Camera; choose a Mac camera, look at the Preview window; then choose "<iPhone> (simple-capture)" as the camera with the phone in Record for this Mac, Camera for Mac (Front) (ADR-088) | The Preview window shows the phone's bubble where the Mac camera's was, with the same shape, size, corners, border and shadow, dashed outline and four handles; within a second it shows the phone's picture (about 4 a second), the right way round as the recording will be (front camera: as the Mac camera with the same Mirror setting) |
-| CP13 | Before recording, drag the phone's bubble to the top-left and make it bigger; record 10 s; during the recording drag it to the bottom-right; stop and let it merge | The editor shows the phone's camera starting top-left at the bigger size and moving bottom-right at the moment you dragged it |
-| CP14 | With the phone's bubble showing, wave a hand in front of the phone | The picture follows within about half a second; it is never mistaken for the recording's quality (the merged camera is sharp) |
-| CP15 | With the phone's bubble showing, turn the phone's Wi-Fi off (or leave Record for this Mac); then back on. Also: an iPhone build without the preview; then Record with the phone and open the editor before it lands (CP8) | Off: within about 2 s the bubble shows the grey placeholder with a struck-through phone and "<iPhone> camera · No picture" (never an empty hole); back on: the picture returns. Older build: the placeholder with "<iPhone> camera" and no "No picture". Editor before the merge: the bubble shows the phone's last picture (or the placeholder) and can be dragged; after Reload the phone's camera is in that place |
-| CP16 | Record with the phone as the camera and stop; open the editor before it lands (CP8); then turn the phone's Wi-Fi off; play and pause (ADR-089) | The bubble reads "<iPhone> camera" over the placeholder exactly as in the Preview window (no words over the phone's last picture, when there is one); with the phone lost and no picture: the struck-through glyph and "No picture"; the words stay while playing; after Reload they are gone and the phone's camera shows |
-| CP17 | Choose the phone as the camera and leave its app closed; press Record; choose "Record without <iPhone>"; watch the Preview window; stop; open the Panel again (ADR-089) | While it counts down and records: no phone bubble and no outline or handles in the Preview window (with no Mac camera there is no bubble at all); the editor shows no camera and no "Adding <iPhone>'s recording…"; afterwards the Panel still has "<iPhone> (simple-capture)" as the camera and the Preview window shows its bubble again |
+| DC1 | iPhone (paired, same Wi-Fi) → Your Devices → this Mac → Record for this Mac, Camera for Mac (Front) and Mic for Mac on; on the Mac, Panel → Screen + Camera | The Camera menu lists "<iPhone> (simple-capture)", and so does the Microphone menu; choosing them shows "Ready · front camera" and "Ready" under the menus |
+| DC2 | Close Record for this Mac on the phone (or lock it); press Record on the Mac | The start is refused: "Open simple-capture on <iPhone> and choose Camera for Mac." with "Record without <iPhone>"; that button records without the phone (no camera, the Mac's mic) and the phone stays chosen for the next recording |
+| DC3 | Phone back in Record for this Mac; record 30 s with one pause; clap on camera once after the start and once after the pause; stop | The bar shows a green phone chip while recording; the phone shows Ready during the countdown, then Recording and Paused with the Mac; after Stop the Saved window says "Adding <iPhone>'s recording…", then the editor opens with the phone as the camera (picture-in-picture) and its sound |
+| DC4 | In DC3's editor, step to each clap | The phone's picture and sound meet the clap within a frame; the paused stretch is cut out on the phone's tracks exactly as on the screen |
+| DC5 | Choose the phone as the camera only (the Mac's mic as the microphone); record 20 s | The phone's sound is in the project as an extra, muted microphone track; unmuting it plays in step |
+| DC6 | Choose the phone as the microphone only (Mic for Mac on the phone, Camera off); lock the phone after the start; record 60 s | Recording carries on with the phone locked; the editor has the phone's sound in step with the screen |
+| DC7 | While recording with the phone, turn its Wi-Fi off for 20 s, then on; stop a minute later | The chip turns amber while it is away and green again; the merged tracks stay in step after the gap (`.sync/<device>.jsonl` has bursts from before and after) |
+| DC8 | Record with the phone and open the project in the editor before it lands (wait under 20 s with the phone's app in the background, so the copy pauses) | The editor opens with "Adding <iPhone>'s recording…"; once copied the banner reads "<iPhone>'s recording is ready — Reload"; Reload keeps your edits and shows the phone's camera |
+| DC9 | Record with the phone; quit simple-capture on the Mac (or force-quit it) before the phone's recording lands; start it again with the phone in Record for this Mac | The recording is in the Library; within a minute of the phone being online its recording is copied and merged without asking |
+| DC10 | Record with the phone as the camera for 60 minutes | The Mac's merge reports no drift warning; lip sync at the end matches the start (60-minute drift check) |
+| DC11 | Call the phone while it records for the Mac | The chip turns red ("stopped: a phone call"); after Stop, what it recorded before the call is merged |
+| DC12 | Panel → Screen + Camera; choose a Mac camera, look at the Preview window; then choose "<iPhone> (simple-capture)" as the camera with the phone in Record for this Mac, Camera for Mac (Front) (ADR-088) | The Preview window shows the phone's bubble where the Mac camera's was, with the same shape, size, corners, border and shadow, dashed outline and four handles; within a second it shows the phone's picture (about 4 a second), the right way round as the recording will be (front camera: as the Mac camera with the same Mirror setting) |
+| DC13 | Before recording, drag the phone's bubble to the top-left and make it bigger; record 10 s; during the recording drag it to the bottom-right; stop and let it merge | The editor shows the phone's camera starting top-left at the bigger size and moving bottom-right at the moment you dragged it |
+| DC14 | With the phone's bubble showing, wave a hand in front of the phone | The picture follows within about half a second; it is never mistaken for the recording's quality (the merged camera is sharp) |
+| DC15 | With the phone's bubble showing, turn the phone's Wi-Fi off (or leave Record for this Mac); then back on. Also: an iPhone build without the preview; then Record with the phone and open the editor before it lands (DC8) | Off: within about 2 s the bubble shows the grey placeholder with a struck-through phone and "<iPhone> camera · No picture" (never an empty hole); back on: the picture returns. Older build: the placeholder with "<iPhone> camera" and no "No picture". Editor before the merge: the bubble shows the phone's last picture (or the placeholder) and can be dragged; after Reload the phone's camera is in that place |
+| DC16 | Record with the phone as the camera and stop; open the editor before it lands (DC8); then turn the phone's Wi-Fi off; play and pause (ADR-089) | The bubble reads "<iPhone> camera" over the placeholder exactly as in the Preview window (no words over the phone's last picture, when there is one); with the phone lost and no picture: the struck-through glyph and "No picture"; the words stay while playing; after Reload they are gone and the phone's camera shows |
+| DC17 | Choose the phone as the camera and leave its app closed; press Record; choose "Record without <iPhone>"; watch the Preview window; stop; open the Panel again (ADR-089) | While it counts down and records: no phone bubble and no outline or handles in the Preview window (with no Mac camera there is no bubble at all); the editor shows no camera and no "Adding <iPhone>'s recording…"; afterwards the Panel still has "<iPhone> (simple-capture)" as the camera and the Preview window shows its bubble again |
 | E44 | Open a recording with a camera in the editor; scrub, trim and split the camera track | The camera lane shows frames from the camera, like the screen lane does, and they stay after scrubbing and edits |
 | Y13 | A recording that crashed (end the app from Activity Monitor while recording, start it again) → Library → What Was Recovered… | The sheet says what was kept and left out; Edit opens what was saved |
 | E36 | Record a 16:9 frame from one window, switch to a much wider window; in the editor put the playhead in the second part → Frame → This section → Fill, drag Keep to Left | Only that part changes: it fills the frame and keeps its left side; the first part is unchanged; the export matches |
@@ -1014,7 +1014,7 @@ devices copy with this Mac" is on.
 | DL20 | Mac A: turn sharing on. Mac B: select a recording → Send to Another Device… → A → Send; then In the sheet → Send a video… | A says "Received “title” from <B>. It is in the Library." and its Library lists it; the video arrives as "Received “name” from <B>. Save it to a folder." with Save…; B says "Sent", and sending the project again says "Already on your Mac" |
 | DL21 | Phone 1 shows its pairing code; phone 2 types it. Then copy a project from phone 1 to phone 2 and back | Both phones list each other; copies land on each side (this checks the iOS adoption, not this repo alone) |
 | DL22 | Mac A paired with a phone before this build (DL1 on an older build): open the sheet with this build | The phone is still listed and copies still work (old `peers.json` entries read as phones) |
-| DL23 | After DL1, in Terminal: `tmutil isexcluded ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/link` (on a Mac paired with an older build: open this build once first) | `[Excluded]` (ADR-094): the link keys are left out of Time Machine; the phone stays paired |
+| DL34 | After DL1, in Terminal: `tmutil isexcluded ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/link` (on a Mac paired with an older build: open this build once first) | `[Excluded]` (ADR-094): the link keys are left out of Time Machine; the phone stays paired |
 
 AirDrop and the share sheet, no pairing (ADR-077). Needs this build installed (so Launch Services
 knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the same type.
@@ -1122,7 +1122,7 @@ Captions for new recordings by themselves (ADR-098), on the same bundle and macO
 | AC2 | Choose a language marked "(download from Apple)" | The model downloads with a percentage and the menu is off meanwhile; it then stays on that language. With Wi-Fi off the line below says why it failed and the menu goes back |
 | AC3 | "Show Summary", record speech, rename the recording in the summary while it says "Making captions…" | "Made N captions."; opened from the Library under its new name, the recording has them |
 | AC4 | "Export", record speech; then record 10 s of silence | The first video has the captions in it. The silent recording gets none and says nothing about captions |
-| AC5 | Record with a phone as the microphone (CP6 of the phone section); then set the menu to Off and record again | The first is captioned from the phone's sound after it arrives; the second gets no captions |
+| AC5 | Record with a phone as the microphone (DC6 in the Capture section); then set the menu to Off and record again | The first is captioned from the phone's sound after it arrives; the second gets no captions |
 
 Captions in vertical video (ADR-104), on any captioned recording:
 
@@ -1429,24 +1429,24 @@ holds the release; one in C or D can be fixed later or left out of the notes.
 
 | # | Do | IDs |
 |---|---|---|
-| R1 | Open the bundle over your 0.1.1 settings and Library. Your recordings are all listed, and one opens and plays | AS1 |
-| R2 | Record a display for 20 s with camera, mic and system audio, pausing once and typing in TextEdit after each click on the bar | AS4, AS7 |
-| R3 | In that recording: split, move text, draw a blur box, undo and redo, then export an MP4 and play it | BB2, AS8 |
-| R4 | Import a portrait iPhone video and an HDR one: upright, normal colours, sound in step | IV1–IV3 |
-| R5 | Record Camera… over a stretch of the video, then export it: lips match and only one voice plays | CT1–CT6, CT11 |
-| R6 | Captions with Wi-Fi off, after downloading the language once | CP0–CP3, CP6 in §10j |
+| RP1 | Open the bundle over your 0.1.1 settings and Library. Your recordings are all listed, and one opens and plays | AS1 |
+| RP2 | Record a display for 20 s with camera, mic and system audio, pausing once and typing in TextEdit after each click on the bar | AS4, AS7 |
+| RP3 | In that recording: split, move text, draw a blur box, undo and redo, then export an MP4 and play it | BB2, AS8 |
+| RP4 | Import a portrait iPhone video and an HDR one: upright, normal colours, sound in step | IV1–IV3 |
+| RP5 | Record Camera… over a stretch of the video, then export it: lips match and only one voice plays | CT1–CT6, CT11 |
+| RP6 | Captions with Wi-Fi off, after downloading the language once | CP0–CP3, CP6 |
 
 **B. With the iPhone or iPad (gate D6, and the Capture gate)**
 
 | # | Do | IDs |
 |---|---|---|
-| R7 | Allow Local Network, pair with a code, copy a project each way and play both | DL0, DL1, DL4, DL13 |
-| R8 | Leave the phone's app halfway through a large copy, come back: it continues and lands | DL5, DL6 |
-| R9 | Forget the phone while it is connected: it can no longer list or copy | DL10, LR16 |
-| R10 | Use the phone as the remote: start, pause, add a marker, stop | RM6 and the remote rows after it |
-| R11 | Record with the phone as camera and microphone, pausing once; clap at the start and after the pause: picture and sound meet the clap | CP1, CP3, CP4 in the Capture section |
-| R12 | Handoff a project from the phone to the Mac | HO1 |
-| R13 | Edit a Mac project on the phone and send it back: one project, the old one in the Trash | SB1, SB3 |
+| RP7 | Allow Local Network, pair with a code, copy a project each way and play both | DL0, DL1, DL4, DL13 |
+| RP8 | Leave the phone's app halfway through a large copy, come back: it continues and lands | DL5, DL6 |
+| RP9 | Forget the phone while it is connected: it can no longer list or copy | DL10, LR16 |
+| RP10 | Use the phone as the remote: start, pause, add a marker, stop | RM6 and the remote rows after it |
+| RP11 | Record with the phone as camera and microphone, pausing once; clap at the start and after the pause: picture and sound meet the clap | DC1, DC3, DC4 |
+| RP12 | Handoff a project from the phone to the Mac | HO1 |
+| RP13 | Edit a Mac project on the phone and send it back: one project, the old one in the Trash | SB1, SB3 |
 
 **C. If you have a second Mac:** DL17, DL19 and DL20.
 

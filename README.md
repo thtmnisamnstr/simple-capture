@@ -11,12 +11,19 @@ local network only when you copy it there.
   by cable (its screen and its sound), with an optional camera bubble, your microphone and
   system audio. Every source goes to its own crash-safe track, so a force-quit loses at most a
   second. Switch sources while recording (a resized window gets a new section at its new size),
-  pause and resume, restart a take. Choose an output shape (original, 16:9, 4:3, 1:1, 4:5, 9:16)
-  with a solid, gradient or image background, and Fit or Fill per section. Clicks can be
-  highlighted.
-- **Edit**: trim, split, cut, copy, paste, reorder, change speed (pitch kept), J/K/L shuttle,
-  snapping, undo/redo, camera placement keyframes, separate screen and camera tracks, per-track
-  volume, blur or black boxes, silence removal, and autosave.
+  change the microphone or camera without stopping, pause and resume, restart a take. Choose an
+  output shape (original, 16:9, 4:3, 1:1, 4:5, 9:16) with a solid, gradient or image background,
+  and Fit or Fill per section. Clicks can be highlighted, the shortcuts you press can appear as
+  text (macOS and Windows), and speaker notes scroll in a window of their own (on Linux they show
+  in the recording).
+- **Edit**: trim, split, cut, copy, paste, reorder, change speed (pitch kept), hold a frame, J/K/L
+  shuttle, snapping, undo/redo, camera placement keyframes, separate screen and camera tracks, and
+  autosave. Zoom in by hand or with Zoom to Clicks, point with arrows, boxes and highlights, record
+  more camera takes, and change how the pointer looks if you chose that before recording. Duplicate
+  a project, or go back to an earlier version of it.
+- **Sound**: voice-over, volume per track, even loudness, less noise, and silence removal.
+- **Hide** parts of the screen with blur or black boxes. Find Text to Hide suggests boxes for email
+  addresses, card numbers, access keys and passwords (macOS and Windows).
 - **Text overlays**: 13 bundled font families plus your system fonts, colour emoji, outlines,
   shadows, glow, boxes, gradients, layer order, and in/out/loop animations that look the same at
   any frame rate.
@@ -27,8 +34,14 @@ local network only when you copy it there.
 - **Export** MP4 (H.264, HEVC, AV1), MOV (ProRes 422, H.264, HEVC), WebM (VP9, AV1, VP8), GIF
   and animated WebP, with quality presets, CRF/bitrate or a size limit, destinations (Email,
   Slack, YouTube, Reels/Shorts, GIF), per-format frame rates, aspect-locked resizing, size and
-  time estimates, and named presets.
-- **Library** of every recording, with Edit, Export, Show and Move to Trash.
+  time estimates, and named presets. Export all of it, only a marked part, or one frame as a
+  picture, and copy named markers as chapters for a video description.
+- **Library** of every recording, with Edit, Export, Show and Move to Trash. Import Video turns a
+  video you already have into a project.
+- **Your devices** (macOS): pair an iPhone, iPad or another Mac with a code, then copy projects and
+  videos either way over your local network, edit a project on the phone and send it back, or go on
+  with it through Handoff. An iPhone can be the remote for a recording, and an iPhone or iPad its
+  camera or microphone.
 - **Self-test** (`simple-capture --self-test`, or About → Diagnostics) writes a report of what
   your computer can do, with no recordings in it.
 
@@ -96,7 +109,7 @@ just setup      # tools check, UI dependencies
 just helpers    # the LGPL FFmpeg helpers from the pinned sources (macOS)
 just run        # run the app
 just test       # the test suite
-just bundle     # an installable bundle for this OS
+just bundle     # a DMG (macOS)
 ```
 
 Linux and Windows helpers: `third_party/ffmpeg/build-linux.sh linux|windows` (Windows is

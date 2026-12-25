@@ -3611,7 +3611,7 @@ they are not a substitute for an M1 run.
   it comes back, `cap_failed`).
   D9: `pnpm --dir ui test` (`tests/capture.test.ts`: the menus' phones, the status line, the
   chip's colours and reasons, the Saved and editor texts), `pnpm --dir ui check`; device checks
-  docs/MANUAL_TEST.md CP1 to CP11.
+  docs/MANUAL_TEST.md DC1 to DC11.
 - **Decision:**
   - **Direction.** The Mac is the client of the phone's `LinkServer`; the phone serves while it
     waits ("Record for this Mac"). Pull, `busy` retry and paused copies are reused.
@@ -3856,7 +3856,7 @@ they are not a substitute for an M1 run.
   from `sc-link-fixture --capture` through `sc-companion`). `cargo test -p
   simple-capture-player --test remote_capture` (`a_stand_in_shows_the_phone_camera_until_the_merge
   _and_follows_its_keys`). `pnpm --dir ui test` (`tests/capture.test.ts`: the bubble rule and its
-  words). Device checks: docs/MANUAL_TEST.md CP12 to CP15.
+  words). Device checks: docs/MANUAL_TEST.md DC12 to DC15.
 - **Decision:**
   - **Protocol (feature `capture_preview`).** `cap_preview{id, since_seq?}` →
     `cap_preview_ok{re, seq, jpeg, width, height, mirrored?}`, or `error not_ready` while the
@@ -3946,7 +3946,7 @@ they are not a substitute for an M1 run.
   camera track; `a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys` now also
   checks `Composed::camera_stand_in`). `pnpm --dir ui test` (`tests/capture.test.ts`:
   `withoutPhone`, `stageSettings`, `isStageTake`, the stand-in's words). Device checks:
-  docs/MANUAL_TEST.md CP16 and CP17.
+  docs/MANUAL_TEST.md DC16 and DC17.
 - **Decision:**
   - **The bubble follows the recording, the setting stays.** "Record without <iPhone>" keeps
     working as ADR-086 D9 has it: the Panel sends this one recording's settings with the refused
@@ -4462,7 +4462,7 @@ they are not a substitute for an M1 run.
   identity and no paired devices; each device is paired again (a code, under a minute), and its
   old entry for that Mac no longer connects and can be forgotten there. `link-cache` (posters, partial copies) is not
   secret and stays as before. docs/PRIVACY.md says the keys are left out of backups; manual
-  check DL23.
+  check DL34.
 
 ## ADR-095: Permission screens say Continue, never Allow
 
