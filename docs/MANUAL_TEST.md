@@ -1021,7 +1021,7 @@ knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the sam
 
 | # | Step | Expected |
 |---|---|---|
-| DL23 | Finder → ~/Movies/simple-capture | Each recording shows as one item (a document icon, kind "simple-capture project"), not a folder; double-clicking one already in the Library adds nothing and the Library says "…couldn’t be added: Already on this Mac" |
+| DL23 | Finder → ~/Movies/simple-capture | Each recording shows as one item (a document icon, kind "simple-capture project"), not a folder; double-clicking one opens it in the editor; double-clicking a `.sc` folder kept elsewhere copies it into the Library |
 | DL24 | Library → select a recording → Share… → AirDrop → your iPhone | A share menu appears under the button (no window jumps forward before the click); the phone receives one item and offers to open it in simple-capture, where it appears in its Library and plays |
 | DL25 | On another Mac: AirDrop a recording to this Mac, then Open (or double-click it in ~/Downloads) | simple-capture comes forward with the Library and the recording selected; it plays in the editor; the copy in ~/Downloads is still there; opening it again says "Already on this Mac" |
 | DL26 | On the iPhone: share a project to this Mac with AirDrop | As DL25: it lands in the Library and plays |
