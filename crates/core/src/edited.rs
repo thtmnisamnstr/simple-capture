@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::landing::IMPORTED_FROM;
+use crate::landing::{IMPORTED_FROM, came_from};
 use crate::project::{ProjectState, ProjectV1};
 
 pub const KEY: &str = "edited";
@@ -172,9 +172,11 @@ pub fn compare(here: Edit, there: Edit) -> Other {
             .is_some_and(|b| e.at != e.base.unwrap_or(b))
     };
     let apart = here.base.is_some() && there.base.is_some() && here.base != there.base;
+    // `there` was already as it is when `here` was copied from a later one.
+    let behind = apart && here.base > Some(there.at);
     // `here` was copied after `there` was changed, and doesn't come from that change.
-    let missed = apart && changed(there) && here.base > Some(there.at);
-    if changed(here) && (changed(there) || apart) || missed {
+    let missed = behind && changed(there);
+    if changed(here) && (changed(there) || apart && !behind) || missed {
         Other::Both
     } else if there.at > here.at {
         Other::Newer
@@ -198,17 +200,10 @@ pub struct Copies(pub Vec<Copy>);
 impl Copies {
     pub fn of(library: &Path) -> Copies {
         Copies(
-            std::fs::read_dir(library)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.file_name().is_some_and(|n| n != crate::landing::INCOMING))
-                .filter(|p| crate::folder::is_project_dir(p))
+            crate::folder::projects(library)
                 .filter_map(|dir| {
                     let saved = on_disk(&dir)?;
-                    let from = saved.p.extra.get(IMPORTED_FROM);
-                    let text = |k: &str| from.and_then(|f| f[k].as_str()).map(str::to_owned);
+                    let text = |k| came_from(&saved.p, k).map(str::to_owned);
                     Some(Copy {
                         from: text("project_id"),
                         rev: text("rev"),

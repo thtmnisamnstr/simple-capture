@@ -134,6 +134,8 @@ fn which_copy_is_newer() {
         (e(20, Some(10)), e(25, Some(20)), Other::Newer),
         (e(25, Some(25)), e(20, Some(10)), Other::Both),
         (e(25, Some(25)), e(20, Some(20)), Other::Older),
+        (e(25, Some(20)), e(10, Some(10)), Other::Older),
+        (e(10, Some(10)), e(25, Some(20)), Other::Newer),
         (e(10, None), e(20, None), Other::Newer),
         (e(10, None), e(10, Some(5)), Other::Same),
     ] {
