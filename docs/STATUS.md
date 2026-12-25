@@ -140,6 +140,12 @@ changed are in ADR-119.
   source archive holds those crates.
 - [x] Unused code removed and duplicates merged in the engine, the app, SimpleCaptureKit, the interface, CI
   and the packaging scripts.
+- [x] Two more reviews, by readers who had not seen the fixes, found nine things in them or next to them, all
+  fixed: a phone's copy went to the old folder when its recording was renamed while the phone slept, Reload
+  could save the project as it was over the merged one, a canceled copy waited for the next launch, a rename
+  could meet a merge, a crash in a merge left a second file, the export after recording could miss the
+  phone's sound, a pop on another input made the voice quieter for good, one failed question to the Linux
+  portal turned the separate pointer off, and a changed gifsicle notice could be missed by CI's cache.
 - One limit stays: while a device paired before pair keys (ADR-091) is still paired, a device that once held
   this Mac's link key can connect with it, under any name except that of a device with a pair key. It ends
   when the last such device is forgotten or paired again, which replaces the link key.

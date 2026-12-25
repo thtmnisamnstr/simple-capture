@@ -5070,10 +5070,14 @@ they are not a substitute for an M1 run.
   - **Landing:** one thread puts copies, pushes and phone recordings in place, one at a time. Locks are taken
     in the order landing, opening a project, link state. A push whose sender gave up waiting and commits it
     again gets the first answer.
-  - **A phone's recording waits for the editor** to close the project or open another, then is merged. One
-    copied whole before a restart is merged without the phone.
+  - **A phone's recording waits for the editor** to close the project or open another, then is merged. Reload
+    takes the project out of the editor first, so no save can undo the merge. One copied whole before a
+    restart is merged without the phone. A copy whose project is renamed starts again in the new folder,
+    also when it was waiting for the phone, and keeps what it has.
   - **Microphones** with more than two inputs are recorded as one channel, mixed from the inputs that carry a
-    sound. Two inputs stay stereo.
+    sound. Two inputs stay stereo. An input takes its share of the level once it has carried sound for a
+    fifth of a second within 20 dB of the loudest, and the level then changes smoothly: a pop or a hiss on
+    another input must not make the voice quieter.
   - **System audio** follows the default output device, trying again every half second. After two seconds
     without it a notice says so; the gap is silence.
   - **The pointer log** leaves out points within a quarter of a point of a straight line, with lines at most
