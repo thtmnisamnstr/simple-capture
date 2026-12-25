@@ -468,7 +468,6 @@ impl SyntheticPlatform {
         self.hub.0.emit_now(e)
     }
 
-    /// Where the pointer is from now on; there is none to read until this is called.
     pub fn press_shortcut(&self, s: sc_core::keys::Shortcut) {
         let sink = self.hub.0.shortcuts.lock();
         if let Some(on) = sink.unwrap_or_else(PoisonError::into_inner).as_ref() {
@@ -476,13 +475,38 @@ impl SyntheticPlatform {
         }
     }
 
+    /// Where the pointer is from now on; there is none to read until this is called.
     pub fn set_pointer(&self, at: sc_geometry::PointF, buttons: u8) {
         *self
             .hub
             .0
             .pointer
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(crate::Pointer { at, buttons });
+            .unwrap_or_else(PoisonError::into_inner) = Some(crate::Pointer {
+            at,
+            buttons: Some(buttons),
+        });
+    }
+
+    /// What the pointer looks like from now on: a square of one colour `size` points wide with
+    /// its hot spot in the middle, or `None` while it is hidden.
+    pub fn set_pointer_look(&self, look: Option<([u8; 3], u32)>) {
+        *self
+            .hub
+            .0
+            .look
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = look;
+    }
+
+    /// Where every window is from now on.
+    pub fn move_windows(&self, to: sc_geometry::RectPt) {
+        *self
+            .hub
+            .0
+            .windows_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(to);
     }
 
     /// Screen streams started and not yet stopped (or dropped).

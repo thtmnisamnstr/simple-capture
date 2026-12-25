@@ -304,6 +304,7 @@ fn record(
         show_cursor: true,
         click_highlight: false,
         log_pointer: false,
+        pointer_apart: false,
         log_shortcuts: false,
         camera: None,
         mic: None,

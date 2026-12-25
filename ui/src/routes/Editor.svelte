@@ -1511,6 +1511,8 @@
           ondeleteblur={deleteBlur}
           zoom={zoomSel}
           hasClicks={st.has_clicks ?? false}
+          knowsClicks={st.knows_clicks ?? true}
+          pointerApart={st.pointer_apart ?? false}
           aspect={frame?.screen && frame.screen.h > 0 ? frame.screen.w / frame.screen.h : 16 / 9}
           thumb={zoomThumb}
           onaddzoom={addZoom}

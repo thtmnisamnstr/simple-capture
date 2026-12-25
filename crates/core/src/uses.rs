@@ -8,11 +8,12 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 4] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE, SCREEN_ABOVE];
+const KNOWN: [&str; 5] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE, SCREEN_ABOVE, POINTER];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
 const LESS_NOISE: &str = "less-noise";
 const SCREEN_ABOVE: &str = "screen-above-camera";
+const POINTER: &str = "pointer";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
@@ -21,11 +22,13 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
     let screen_above = canvas.screen_above.is_some()
         && shape.den > shape.num
         && !p.camera_layout.overlays.is_empty();
+    let pointer = crate::pointer::is_apart(p) && p.pointer.shown;
     let ours = [
         (VOICE_OVER, "a voice-over", !p.sounds.is_empty()),
         (EVEN_LOUDNESS, "even loudness", p.sound_fix.even_loudness),
         (LESS_NOISE, "less noise", p.sound_fix.less_noise),
         (SCREEN_ABOVE, "the screen above the camera", screen_above),
+        (POINTER, "a pointer kept apart from the picture", pointer),
     ];
     let mut list = match p.extra.get(KEY) {
         Some(Value::Array(l)) => l.clone(),

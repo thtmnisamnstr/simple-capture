@@ -249,6 +249,7 @@ impl Core {
             show_cursor: false,
             click_highlight: false,
             log_pointer: false,
+            pointer_apart: false,
             log_shortcuts: false,
             camera: None,
             mic,

@@ -381,6 +381,8 @@ impl Core {
                 })),
                 "finds_text": self.platform.text_reader().is_some(),
                 "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
+                "knows_clicks": sc_core::pointer::knows_clicks(&s.dir),
+                "pointer_apart": sc_core::pointer::is_apart(&s.project),
                 "newer": sc_core::uses::newer_notice(&s.project),
                 "offer": lock(&self.editor.offer).as_ref().filter(|o| o.dir == s.dir).map(|o| o.text()),
                 "revision": s.history.revision(),

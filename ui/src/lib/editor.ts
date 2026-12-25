@@ -51,6 +51,20 @@ export interface TextItem {
   transform: { center_norm: PointF; scale: number; rotation_deg: number };
   anim: Record<string, unknown>;
 }
+export interface PointerStyle {
+  shown: boolean;
+  size: number;
+  smooth: boolean;
+  hide_still: boolean;
+  click: string;
+}
+
+export const POINTER_SIZE = { min: 1, max: 4 };
+
+export function pointerOf(style: PointerStyle | undefined): PointerStyle {
+  return { shown: true, size: 1, smooth: false, hide_still: false, click: 'none', ...style };
+}
+
 export interface Doc {
   edl: { clips: Clip[] };
   camera_edl?: { clips: Clip[] } | null;
@@ -63,6 +77,7 @@ export interface Doc {
   audio_mix: Record<string, AudioMixEntry>;
   sounds?: Sound[];
   sound_fix?: { even_loudness: boolean; less_noise: boolean };
+  pointer?: PointerStyle;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
 export interface EditorTrack {
@@ -106,6 +121,8 @@ export interface EditorState {
   chapters?: Chapters;
   kept_take?: KeptTake | null;
   has_clicks?: boolean;
+  knows_clicks?: boolean;
+  pointer_apart?: boolean;
   finds_text?: boolean;
   offer?: string | null;
   /** What this version can't show in the project (ADR-103). */
@@ -169,6 +186,7 @@ export type EditOp =
   | { op: 'set_camera_key'; overlay_id: string; key: CameraKey }
   | { op: 'delete_camera_key'; overlay_id: string; t_rec_ns: number }
   | { op: 'set_camera_static'; overlay_id: string; key: CameraKey }
+  | { op: 'set_pointer'; style: PointerStyle }
   | { op: 'set_track_mix'; track_id: string; gain_db: number; muted: boolean }
   | { op: 'set_canvas'; canvas: ProjectCanvas }
   | { op: 'upsert_text'; item: TextItem }

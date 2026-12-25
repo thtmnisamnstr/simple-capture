@@ -191,6 +191,7 @@ fn gpu_matches_cpu_every_aspect_and_scale() {
             let dst = contain_fit(canvas, content);
             let bg = background(canvas);
             let job = FrameJob {
+                pointer: None,
                 text: &[],
                 background_key: None,
                 camera: None,
@@ -249,6 +250,7 @@ fn worked_examples_7680x2160() {
     for canvas in [sz(1920, 1080), sz(1080, 1920), sz(3840, 2160)] {
         let bg = background(canvas);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
@@ -285,6 +287,7 @@ fn full_range_input_matches() {
     let canvas = sz(480, 270);
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
@@ -317,6 +320,7 @@ fn background_only_is_copied_exactly() {
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
     };
     let c = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     for r in 0..canvas.h as usize {
@@ -352,6 +356,7 @@ fn round_trip(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
     let frame = buffer(src);
     let bg = background(size);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
@@ -469,6 +474,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
         let bg = background(canvas);
         let dst = contain_fit(canvas, content);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
@@ -488,6 +494,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
             }),
         };
         let one = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
@@ -549,6 +556,7 @@ fn cpu_only_backend_renders_the_reference() {
     let frame = buffer(pattern(sz(640, 400), false, 1));
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
@@ -584,6 +592,7 @@ fn invalid_jobs_are_errors() {
         canvas: sz(11, 10),
         background: &bg,
         screen: None,
+        pointer: None,
     };
     assert!(
         cpu::render_cpu(&odd, OutputFormat::Rgba8).is_err(),
@@ -597,6 +606,7 @@ fn invalid_jobs_are_errors() {
         canvas: sz(11, 10),
         background: &bg,
         screen: None,
+        pointer: None,
     };
     assert!(cpu::render_cpu(&odd, OutputFormat::Rgba8).is_ok());
     assert!(
@@ -624,6 +634,7 @@ fn bench_render_readback() {
         let frame = buffer(pattern(content, false, 9));
         let bg = background(canvas);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
@@ -676,6 +687,7 @@ fn integer_box_matches_float_average() {
     let canvas = sz(256, 128);
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
@@ -778,6 +790,7 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         style: Default::default(),
     };
     let job = |redact| FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
@@ -821,6 +834,7 @@ fn zoomed(style: sc_render::ScreenStyle, src: SizePx, canvas: SizePx, dst: RectP
     let frame = buffer(pattern(src, false, 7));
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         canvas,
@@ -884,6 +898,7 @@ fn a_view_shows_that_part_of_the_picture_and_nothing_outside_dst() {
     let bg = background(canvas);
     let shown = |view: [f64; 4], radius_px: u32| {
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             canvas,
@@ -944,6 +959,7 @@ fn a_slow_zoom_moves_between_pixels() {
     let bg = background(size);
     let mean = |x: f64| -> f64 {
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             canvas: size,

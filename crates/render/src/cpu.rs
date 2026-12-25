@@ -19,6 +19,11 @@ pub fn render_cpu(job: &FrameJob, out: OutputFormat) -> Result<RenderedFrame> {
         })?;
         result?;
     }
+    if let Some(layer) = &job.pointer
+        && let Some(plan) = maths::plan_text(canvas, layer)
+    {
+        draw_text(&mut rgba, canvas, layer.image, &plan);
+    }
     if let Some(layer) = &job.camera {
         let mut result = Ok(());
         layer.frame.0.with_nv12(&mut |view| {

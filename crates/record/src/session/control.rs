@@ -113,6 +113,8 @@ struct Control {
     sys_stream: Option<Box<dyn SystemAudioStream>>,
     watch: Option<Box<dyn DeviceStream>>,
     health: Option<(Sender<()>, JoinHandle<()>)>,
+    /// The pointer is drawn from the log, not recorded in the picture.
+    apart: bool,
     pointer: Option<super::pointer::PointerLog>,
     shortcuts: Option<Box<dyn std::any::Any + Send>>,
     results: Vec<TrackResult>,
@@ -130,6 +132,9 @@ const KEY_FLUSH: Duration = Duration::from_millis(200);
 /// Where a section's picture was on screen when it started, in global points, so a click there
 /// can be found in the picture.
 fn screen_rect(p: &dyn Platform, src: &SourceDescriptor) -> Option<sc_geometry::RectPt> {
+    if let Some(r) = p.screen().picture_rect(src) {
+        return Some(r);
+    }
     let display = |id: &str| {
         p.screen()
             .displays()
@@ -172,6 +177,16 @@ fn screen_rect(p: &dyn Platform, src: &SourceDescriptor) -> Option<sc_geometry::
             .find(|w| w.id.0 == *window_id)
             .map(|w| w.frame_pt),
         SourceDescriptor::Camera { .. } => None,
+    }
+}
+
+/// Marks a recording whose pointer is drawn from the log, looking at first as it was asked to.
+fn keep_apart(project: &mut ProjectV1, req: &RecordRequest) {
+    let key = sc_core::pointer::APART_KEY.to_string();
+    project.recording.screen.extra.insert(key, true.into());
+    project.pointer.shown = req.show_cursor;
+    if req.click_highlight {
+        project.pointer.click = sc_core::project::PointerStyle::RING.into();
     }
 }
 
@@ -304,6 +319,11 @@ pub(crate) fn start(
         r.permission_host = p.permission_host();
         r.remote_captures = req.remote.clone();
     }
+    let asked = req.pointer_apart && req.show_cursor && p.desktop().sees_pointer();
+    let apart = p.screen().pointer_apart(&req.source, asked);
+    if apart {
+        keep_apart(&mut project, &req);
+    }
     project.output.canvas = req.canvas.clone();
     if let Some(img) = &req.background_image {
         project.output.canvas.background = copy_background_asset(img, &dir)?;
@@ -372,6 +392,7 @@ pub(crate) fn start(
         sys_stream: None,
         watch: None,
         health: None,
+        apart,
         pointer: None,
         shortcuts: None,
         results: Vec::new(),
@@ -409,8 +430,8 @@ impl Control {
         ScreenStreamConfig {
             fps: self.req.fps,
             resolution: self.req.resolution,
-            show_cursor: self.req.show_cursor,
-            show_clicks: self.req.click_highlight,
+            show_cursor: self.req.show_cursor && !self.apart,
+            show_clicks: self.req.click_highlight && !self.apart,
             queue_depth: SCK_QUEUE_DEPTH,
             exclude: self.req.exclude.clone(),
         }
@@ -708,10 +729,14 @@ impl Control {
         let h = health::spawn(self.sh.clone(), hrx)
             .map_err(|e| Error::State(format!("spawn the health thread: {e}")))?;
         self.health = Some((htx, h));
-        let own_clicks = self.req.click_highlight && !platform.capabilities().show_clicks;
-        if own_clicks || self.req.log_pointer {
-            self.pointer = super::pointer::PointerLog::spawn(self.sh.clone());
-            if self.pointer.is_some() {
+        let own_clicks =
+            self.req.click_highlight && !self.apart && !platform.capabilities().show_clicks;
+        if own_clicks || self.apart || self.req.log_pointer {
+            self.pointer = super::pointer::PointerLog::spawn(self.sh.clone(), self.apart);
+            if let Some(log) = &self.pointer {
+                if let Some(s) = self.project.recording.screen.segments.last() {
+                    log.follow(&s.source);
+                }
                 if own_clicks {
                     self.project
                         .recording
@@ -1106,6 +1131,13 @@ impl Control {
             if sw.stage == Stage::Restore {
                 restored_from = Some(sw.error.clone());
             }
+            if !self.apart && self.sh.platform.screen().pointer_apart(&sw.spec, false) {
+                self.apart = true;
+                keep_apart(&mut self.project, &self.req);
+                if let Some(log) = &self.pointer {
+                    log.note_looks();
+                }
+            }
             self.cur = Some(Cur {
                 spec: sw.spec,
                 via: sw.via,
@@ -1140,6 +1172,9 @@ impl Control {
         self.project.recording.tracks.push(t);
         self.active_px = Some(seg.frame_px);
         let mut seg = seg;
+        if let Some(log) = &self.pointer {
+            log.follow(&seg.source);
+        }
         if self.pointer.is_some()
             && let Some(r) = screen_rect(&*self.sh.platform, &seg.source)
         {

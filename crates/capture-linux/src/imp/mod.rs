@@ -1,4 +1,5 @@
 mod camera;
+mod cursor;
 mod desktop;
 mod gst;
 mod mjpeg;
@@ -106,7 +107,9 @@ impl ScreenSource for Screen {
         let c = portal::cast_of(spec)?;
         let t = std::time::Instant::now();
         let size = self.record_size(&c, cfg.resolution);
-        let stream = c.connection()?.start(c.node, tag, size, cfg.fps, sink)?;
+        let stream = c
+            .connection()?
+            .start(c.node, tag, size, cfg.fps, c.apart, sink)?;
         tracing::info!(
             ms = t.elapsed().as_millis(),
             w = size.w,
@@ -114,6 +117,21 @@ impl ScreenSource for Screen {
             "screen stream started"
         );
         Ok(Box::new(stream))
+    }
+
+    fn pointer_apart(&self, spec: &SourceSpec, _asked: bool) -> bool {
+        portal::cast_of(spec).is_ok_and(|c| c.apart)
+    }
+
+    fn picture_rect(&self, source: &SourceDescriptor) -> Option<sc_geometry::RectPt> {
+        let node = match source {
+            SourceDescriptor::Display { display_id, .. } => {
+                display_id.strip_prefix("portal:")?.parse().ok()?
+            }
+            SourceDescriptor::Window { window_id, .. } => *window_id,
+            _ => return None,
+        };
+        cursor::picture_of(node)
     }
 
     /// Uses the pick's open PipeWire connection only: asking the portal for a remote just for a

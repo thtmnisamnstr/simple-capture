@@ -1,4 +1,4 @@
-use sc_core::image::RgbaImage;
+use sc_core::image::{PNG_SIG, RgbaImage, push_png_chunk};
 use sc_core::{Error, Result};
 use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Pixmap, png_encoder};
 
@@ -42,8 +42,6 @@ pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
     read_rgba(&image)
 }
 
-const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-
 pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
     let bad = |why: &str| Error::Other(format!("encode_png: malformed encoder output: {why}"));
     if png.len() < 8 || &png[..8] != PNG_SIG {
@@ -70,7 +68,7 @@ pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
         }
         if kind == b"IHDR" {
             saw_ihdr = true;
-            push_chunk(&mut out, b"sRGB", &[0]);
+            push_png_chunk(&mut out, b"sRGB", &[0]);
         }
         pos = end;
     }
@@ -80,35 +78,9 @@ pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc32_matches_png_iend() {
-        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
-    }
 
     #[test]
     fn rejects_non_png() {

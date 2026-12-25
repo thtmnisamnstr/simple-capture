@@ -94,6 +94,7 @@ fn request(dir: &Path, source: SourceSpec, mic: bool) -> RecordRequest {
         show_cursor: false,
         click_highlight: false,
         log_pointer: false,
+        pointer_apart: false,
         log_shortcuts: false,
         camera: None,
         mic: mic.then(|| MIC_DEVICE_ID.into()),

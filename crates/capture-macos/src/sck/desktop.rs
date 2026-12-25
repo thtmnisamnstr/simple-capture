@@ -1,12 +1,14 @@
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSColor, NSColorSampler, NSColorSpace, NSModalResponseOK, NSOpenPanel, NSPasteboard,
-    NSPasteboardWriting, NSWorkspace,
+    NSBitmapImageRep, NSColor, NSColorSampler, NSColorSpace, NSCursor, NSModalResponseOK,
+    NSOpenPanel, NSPasteboard, NSPasteboardWriting, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
-use sc_platform::{Desktop, Error, Pointer, Result};
+use objc2_foundation::{NSArray, NSPoint, NSSize, NSString, NSURL};
+use sc_platform::{Desktop, Error, LookNow, Pointer, PointerLook, Result, RgbaImage};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -41,6 +43,22 @@ impl MacDesktop {
     pub fn new() -> MacDesktop {
         MacDesktop::default()
     }
+}
+
+/// The pointer's picture at its smallest, which tells looks apart, and at its largest.
+fn cursor_images() -> Option<(RgbaImage, NSSize, NSPoint, Retained<NSBitmapImageRep>)> {
+    #[allow(deprecated)]
+    let cursor = NSCursor::currentSystemCursor()?;
+    let image = cursor.image();
+    let mut reps: Vec<_> = image
+        .representations()
+        .iter()
+        .filter_map(|r| r.downcast::<NSBitmapImageRep>().ok())
+        .filter(|r| r.pixelsWide() > 0 && r.pixelsWide() <= 1024)
+        .collect();
+    reps.sort_by_key(|r| r.pixelsWide());
+    let small = super::stream::cgimage_to_rgba(&*reps.first()?.CGImage()?).ok()?;
+    Some((small, image.size(), cursor.hotSpot(), reps.pop()?))
 }
 
 fn choose_file(types: &'static [&'static str], done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
@@ -85,9 +103,42 @@ impl Desktop for MacDesktop {
             let right = CGEventSourceButtonState(COMBINED_SESSION, 1);
             Ok(Pointer {
                 at: sc_geometry::PointF { x: at.x, y: at.y },
-                buttons: u8::from(left) | (u8::from(right) << 1),
+                buttons: Some(u8::from(left) | (u8::from(right) << 1)),
             })
         }
+    }
+
+    /// Asked each time: Apple says a later macOS will stop answering, and then the pointer has to
+    /// stay in the picture.
+    fn sees_pointer(&self) -> bool {
+        objc2::rc::autoreleasepool(|_| cursor_images().is_some())
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<LookNow> {
+        objc2::rc::autoreleasepool(|_| {
+            let (small, size, hot, large) =
+                cursor_images().ok_or(Error::Unsupported("see the pointer"))?;
+            let mut h = std::hash::DefaultHasher::new();
+            small.data.hash(&mut h);
+            for v in [size.width, size.height, hot.x, hot.y] {
+                v.to_bits().hash(&mut h);
+            }
+            let id = h.finish();
+            if last == Some(id) {
+                return Ok(LookNow::Same);
+            }
+            let image = large
+                .CGImage()
+                .and_then(|i| super::stream::cgimage_to_rgba(&i).ok())
+                .unwrap_or(small);
+            let point = |x, y| sc_geometry::PointF { x, y };
+            Ok(LookNow::New(PointerLook {
+                id,
+                image,
+                size: point(size.width, size.height),
+                hot: point(hot.x, hot.y),
+            }))
+        })
     }
 
     fn can_watch_shortcuts(&self) -> bool {
@@ -196,5 +247,33 @@ impl Desktop for MacDesktop {
             // SAFETY: the block lives until AppKit calls it once.
             unsafe { sampler.showSamplerWithSelectionHandler(&blk) };
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pointers_look_is_read_once_per_look() {
+        let d = MacDesktop::new();
+        if !d.sees_pointer() {
+            println!("SKIPPED: this session has no pointer to see");
+            return;
+        }
+        let Ok(LookNow::New(l)) = d.pointer_look(None) else {
+            panic!("a first look is new");
+        };
+        let ratio = |w: f64, h: f64| w / h;
+        assert!(l.size.x >= 1.0 && l.hot.x <= l.size.x && l.hot.y <= l.size.y);
+        assert!(f64::from(l.image.size.w) >= l.size.x);
+        let shape = ratio(f64::from(l.image.size.w), f64::from(l.image.size.h));
+        assert!((shape - ratio(l.size.x, l.size.y)).abs() < 0.2);
+        assert!(l.image.data.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        match d.pointer_look(Some(l.id)).expect("a look") {
+            LookNow::Same => {}
+            LookNow::New(n) => assert_ne!(n.id, l.id, "the pointer changed meanwhile"),
+            LookNow::Hidden => {}
+        }
     }
 }

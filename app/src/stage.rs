@@ -282,6 +282,7 @@ pub fn render_loop(core: Weak<Core>) {
                 canvas,
                 background,
                 screen,
+                pointer: None,
                 camera,
             };
             match sink.show(&core, &mut compositor, &job, drawable, None, CLEAR) {
@@ -352,6 +353,7 @@ mod phone_tests {
             canvas: CANVAS,
             background: &bg,
             screen: None,
+            pointer: None,
             camera: camera.map(|(f, p)| camera_layer(CANVAS, p, f).0),
         };
         c.render(&job, OutputFormat::Rgba8).expect("render").data

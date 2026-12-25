@@ -203,6 +203,7 @@ fn run(a: Args) -> Result<(), String> {
         show_cursor: true,
         click_highlight: false,
         log_pointer: false,
+        pointer_apart: false,
         log_shortcuts: false,
         camera: a.camera.then(|| CAMERA_DEVICE_ID.to_string()),
         mic: a.audio.then(|| MIC_DEVICE_ID.to_string()),

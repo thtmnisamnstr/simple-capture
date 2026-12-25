@@ -404,6 +404,8 @@ pub(super) struct Hub {
     cv: Condvar,
     deliver: Mutex<()>,
     pub(super) pointer: Mutex<Option<crate::Pointer>>,
+    pub(super) look: Mutex<Option<([u8; 3], u32)>>,
+    pub(super) windows_at: Mutex<Option<sc_geometry::RectPt>>,
     pub(super) shortcuts: Arc<Mutex<Option<ShortcutSink>>>,
 }
 
@@ -466,6 +468,8 @@ impl Hub {
             cv: Condvar::new(),
             deliver: Mutex::new(()),
             pointer: Mutex::new(None),
+            look: Mutex::new(None),
+            windows_at: Mutex::new(None),
             shortcuts: Arc::default(),
         }
     }
@@ -925,6 +929,10 @@ impl SystemAudioStream for SynthSystemAudioStream {
 pub(super) struct HubRef(pub(super) Arc<Hub>);
 
 impl ScreenSource for HubRef {
+    fn window_rect(&self, _id: WindowId) -> Result<sc_geometry::RectPt> {
+        lock(&self.0.windows_at).ok_or(Error::Unsupported("synthetic: follow a window"))
+    }
+
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
         Ok(self.0.displays_list())
     }
@@ -1289,6 +1297,38 @@ impl Desktop for HubRef {
     fn pointer(&self) -> Result<crate::Pointer> {
         let p = lock(&self.0.pointer);
         (*p).ok_or(Error::Unsupported("synthetic: read the pointer"))
+    }
+
+    fn sees_pointer(&self) -> bool {
+        lock(&self.0.look).is_some()
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<crate::LookNow> {
+        let Some(([r, g, b], n)) = *lock(&self.0.look) else {
+            return Ok(crate::LookNow::Hidden);
+        };
+        let id = u64::from(u32::from_be_bytes([0, r, g, b])) << 32 | u64::from(n);
+        if last == Some(id) {
+            return Ok(crate::LookNow::Same);
+        }
+        let point = |v: u32| sc_geometry::PointF {
+            x: f64::from(v),
+            y: f64::from(v),
+        };
+        let half = point(n);
+        Ok(crate::LookNow::New(crate::PointerLook {
+            id,
+            image: sc_core::image::RgbaImage {
+                size: sc_geometry::SizePx { w: n, h: n },
+                stride: n as usize * 4,
+                data: [r, g, b, 255].repeat((n * n) as usize),
+            },
+            size: point(n),
+            hot: sc_geometry::PointF {
+                x: half.x / 2.0,
+                y: half.y / 2.0,
+            },
+        }))
     }
 
     fn can_watch_shortcuts(&self) -> bool {

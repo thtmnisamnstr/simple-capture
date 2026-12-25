@@ -956,7 +956,20 @@
               <input class="switch" type="checkbox" bind:checked={settings.click_highlight} disabled={!settings.cursor} />
             </label>
           {/if}
+          {#if caps?.sees_pointer}
+            <label class="grow">
+              <span class="glabel">Change the pointer later</span>
+              <input class="switch" type="checkbox" bind:checked={settings.pointer_apart} disabled={!settings.cursor} />
+            </label>
+          {/if}
         </div>
+        {#if caps?.sees_pointer && settings.cursor && settings.pointer_apart}
+          <p class="caption note">
+            The editor draws the pointer, so its size, movement and clicks can change after recording.
+            {hostOs() === 'linux' ? 'Choose the screen or window again after changing this.' : ''}
+            simple-capture 0.1 shows no pointer in these recordings.
+          </p>
+        {/if}
         {#if why60}<p class="caption note">60 fps: {why60}.</p>{/if}
         {#if why60x1 && why60x1 !== why60}<p class="caption note">60 fps at 1×: {why60x1}.</p>{/if}
       </section>
@@ -987,6 +1000,14 @@
             </div>
           </div>
           <p class="caption note">New recordings zoom in around each click. Change or remove the zooms in the editor.</p>
+        {:else if caps?.sees_pointer && settings.pointer_apart}
+          <div class="group">
+            <div class="grow">
+              <label class="glabel" for="auto-zoom">Zoom to where the pointer stops</label>
+              <div class="gcontrol"><input id="auto-zoom" type="checkbox" class="switch" bind:checked={settings.auto_zoom} /></div>
+            </div>
+          </div>
+          <p class="caption note">Linux does not tell apps about clicks. Change or remove the zooms in the editor.</p>
         {/if}
         {#if caps?.sees_shortcuts}
           <ShowShortcuts bind:value={settings.show_shortcuts} status={perms?.keyboard ?? 'granted'} onstatus={(k) => perms && (perms.keyboard = k)} />

@@ -492,6 +492,7 @@ fn render_thumbs(
             background: &black,
             background_key: Some(1),
             screen,
+            pointer: None,
             camera: None,
         };
         let png = compositor

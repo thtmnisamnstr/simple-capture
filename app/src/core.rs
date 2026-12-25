@@ -801,6 +801,7 @@ impl Core {
         let follows = self.platform.desktop().pointer().is_ok();
         v["own_clicks"] = json!(!caps.show_clicks && follows);
         v["follows_clicks"] = json!(follows);
+        v["sees_pointer"] = json!(self.platform.desktop().sees_pointer());
         v["sees_shortcuts"] = json!(self.platform.desktop().can_watch_shortcuts());
         Ok(v)
     }
@@ -1002,7 +1003,7 @@ impl Core {
         }
         #[cfg(target_os = "linux")]
         if id == crate::settings::LAST_PICK {
-            match sc_capture_linux::restore_last() {
+            match sc_capture_linux::restore_last(self.settings.load().pointer_apart) {
                 Ok(Some(p)) => {
                     lock(&self.picks).insert(id.to_string(), p.clone());
                     return Some(p);
@@ -1066,6 +1067,7 @@ impl Core {
         self.platform.picker().present(
             PickerRequest {
                 exclude: self.window_ids(),
+                pointer_apart: self.settings.load().pointer_apart,
             },
             Box::new(move |r| {
                 if let Some(core) = core.upgrade() {

@@ -38,6 +38,9 @@ pub struct RecordRequest {
     pub click_highlight: bool,
     /// Keep where the pointer went and its clicks (`cursor.jsonl`), for zooms made from them.
     pub log_pointer: bool,
+    /// Keep the pointer out of the picture, drawn from the log instead, so how it looks can be
+    /// changed later (ADR-116). Where the system can't, it stays in the picture.
+    pub pointer_apart: bool,
     /// Keep the keyboard shortcuts pressed (`keys.jsonl`), never typing.
     pub log_shortcuts: bool,
     pub camera: Option<String>,

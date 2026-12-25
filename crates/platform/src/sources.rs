@@ -234,6 +234,8 @@ impl Default for CameraLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PickerRequest {
     pub exclude: Vec<WindowId>,
+    /// The recording to come keeps the pointer out of its picture; some systems decide that here.
+    pub pointer_apart: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -67,8 +67,6 @@ Make a video from more than one thing:
 
 ### After that
 
-- **Change the pointer after recording**: larger, smoother, hidden while it rests, or with a
-  different click effect. On Linux this also brings zooms that follow the pointer.
 - **Change the microphone or camera** while recording.
 - **Export the screen, camera and each sound as separate files** that follow your cuts, to finish in
   another editor.

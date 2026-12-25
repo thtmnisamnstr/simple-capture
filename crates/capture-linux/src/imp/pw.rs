@@ -117,38 +117,64 @@ fn new_stream(
 /// Raw video the way the compositors send it. `fps` caps the producer's rate (`maxFramerate`, as
 /// Chromium asks for it): GNOME and KDE otherwise send every refresh, and copying frames the
 /// stream would drop costs the compositor a readback each.
-/// Asks the producer to say where the picture is in each buffer (`SPA_META_VideoCrop`). GNOME
-/// sends a window inside a buffer as big as the window may grow, the window in its top-left
-/// corner and the rest empty; only the crop region says which part is the window.
-fn request_crop(stream: &pw::stream::Stream) {
+fn meta_param(kind: spa::sys::spa_meta_type, size: spa::pod::Value) -> Option<Vec<u8>> {
     use spa::pod::{Object, Property, PropertyFlags, Value};
+    let property = |key, value| Property {
+        key,
+        flags: PropertyFlags::empty(),
+        value,
+    };
     let obj = Object {
         type_: spa::sys::SPA_TYPE_OBJECT_ParamMeta,
         id: spa::sys::SPA_PARAM_Meta,
         properties: vec![
-            Property {
-                key: spa::sys::SPA_PARAM_META_type,
-                flags: PropertyFlags::empty(),
-                value: Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
-            },
-            Property {
-                key: spa::sys::SPA_PARAM_META_size,
-                flags: PropertyFlags::empty(),
-                value: Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
-            },
+            property(
+                spa::sys::SPA_PARAM_META_type,
+                Value::Id(spa::utils::Id(kind)),
+            ),
+            property(spa::sys::SPA_PARAM_META_size, size),
         ],
     };
-    let bytes = spa::pod::serialize::PodSerializer::serialize(
+    spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
         &Value::Object(obj),
     )
-    .map(|(c, _)| c.into_inner());
-    let Ok(bytes) = bytes else { return };
-    let Some(pod) = Pod::from_bytes(&bytes) else {
-        return;
-    };
-    if let Err(e) = stream.update_params(&mut [pod]) {
-        tracing::warn!("PipeWire crop metadata: {e}");
+    .map(|(c, _)| c.into_inner())
+    .ok()
+}
+
+/// Room for a pointer `side` pixels big beside the picture.
+fn pointer_room(side: usize) -> i32 {
+    let headers = std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>();
+    (headers + side * side * 4) as i32
+}
+
+/// Asks the producer to say where the picture is in each buffer (`SPA_META_VideoCrop`). GNOME
+/// sends a window inside a buffer as big as the window may grow, the window in its top-left
+/// corner and the rest empty; only the crop region says which part is the window. With `pointer`,
+/// asks for the pointer beside it too.
+fn request_metas(stream: &pw::stream::Stream, pointer: bool) {
+    use spa::pod::{ChoiceValue, Value};
+    use spa::utils::{Choice, ChoiceEnum, ChoiceFlags};
+    let crop = std::mem::size_of::<spa::sys::spa_meta_region>() as i32;
+    let mut params = vec![meta_param(spa::sys::SPA_META_VideoCrop, Value::Int(crop))];
+    if pointer {
+        let size = Choice(
+            ChoiceFlags::empty(),
+            ChoiceEnum::Range {
+                default: pointer_room(64),
+                min: pointer_room(1),
+                max: pointer_room(1024),
+            },
+        );
+        let size = Value::Choice(ChoiceValue::Int(size));
+        params.push(meta_param(spa::sys::SPA_META_Cursor, size));
+    }
+    let bytes: Vec<Vec<u8>> = params.into_iter().flatten().collect();
+    let mut pods: Vec<&Pod> = bytes.iter().filter_map(|b| Pod::from_bytes(b)).collect();
+    if let Err(e) = stream.update_params(&mut pods) {
+        tracing::warn!("PipeWire buffer metadata: {e}");
     }
 }
 
@@ -269,10 +295,22 @@ impl ScreenStream for PwStream {
 impl Drop for PwStream {
     fn drop(&mut self) {
         self.conn.stop(self.id);
+        super::cursor::end(self.tag);
     }
 }
 
 type Reply = mpsc::Sender<std::result::Result<(), String>>;
+
+/// A screen stream to start.
+struct Ask {
+    node: u32,
+    tag: StreamTag,
+    out: SizePx,
+    fps: u32,
+    /// The pointer comes beside the picture.
+    pointer: bool,
+    sink: Arc<dyn FrameSink>,
+}
 
 enum Cmd {
     Probe {
@@ -281,11 +319,7 @@ enum Cmd {
     },
     Start {
         id: u64,
-        node: u32,
-        tag: StreamTag,
-        out: SizePx,
-        fps: u32,
-        sink: Arc<dyn FrameSink>,
+        ask: Ask,
         reply: Reply,
     },
     Stop {
@@ -367,22 +401,29 @@ impl Connection {
         tag: StreamTag,
         out: SizePx,
         fps: u32,
+        pointer: bool,
         sink: Arc<dyn FrameSink>,
     ) -> Result<PwStream> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (reply, rx) = mpsc::channel();
+        if pointer {
+            super::cursor::begin(tag, node, out);
+        }
         self.cmds
             .send(Cmd::Start {
                 id,
-                node,
-                tag,
-                out,
-                fps,
-                sink,
+                ask: Ask {
+                    node,
+                    tag,
+                    out,
+                    fps,
+                    pointer,
+                    sink,
+                },
                 reply,
             })
             .map_err(|_| Error::Other("the PipeWire connection is closed".into()))?;
-        match rx.recv_timeout(Duration::from_secs(10)) {
+        let started = match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(())) => Ok(PwStream {
                 tag,
                 id,
@@ -390,7 +431,11 @@ impl Connection {
             }),
             Ok(Err(e)) => Err(Error::Other(e)),
             Err(_) => Err(Error::Timeout("the PipeWire stream did not start".into())),
+        };
+        if started.is_err() {
+            super::cursor::end(tag);
         }
+        started
     }
 
     /// One frame of `node`, fitted inside `max`. A recording stream on the node answers with its
@@ -474,18 +519,11 @@ fn serve(
     let _attached = rx.attach(mainloop.loop_(), {
         let (mainloop, core) = (mainloop.clone(), core.clone());
         move |cmd| match cmd {
-            Cmd::Start {
-                id,
-                node,
-                tag,
-                out,
-                fps,
-                sink,
-                reply,
-            } => {
+            Cmd::Start { id, ask, reply } => {
+                let node = ask.node;
                 probes.borrow_mut().clear();
                 disconnect_all(&mut snap_streams.borrow_mut());
-                match screen_stream(&core, node, tag, out, fps, sink, snaps.clone()) {
+                match screen_stream(&core, ask, snaps.clone()) {
                     Ok(live) => {
                         streams.borrow_mut().insert(id, (node, live));
                         let _ = reply.send(Ok(()));
@@ -583,7 +621,7 @@ fn probe_stream(
         .param_changed(|stream, size, id, param| {
             if let Some(info) = negotiated(id, param) {
                 *size = size_of(&info);
-                request_crop(stream);
+                request_metas(stream, false);
             }
         })
         .process(move |stream, size| {
@@ -611,13 +649,17 @@ fn probe_stream(
 
 fn screen_stream(
     core: &pw::core::CoreRc,
-    node: u32,
-    tag: StreamTag,
-    out: SizePx,
-    fps: u32,
-    sink: Arc<dyn FrameSink>,
+    ask: Ask,
     snaps: Snaps,
 ) -> std::result::Result<Live, String> {
+    let Ask {
+        node,
+        tag,
+        out,
+        fps,
+        pointer,
+        sink,
+    } = ask;
     let stream = new_stream(core, "simple-capture-screen")?;
     let min_interval = 1_000_000_000 / i64::from(fps.max(1)) * 3 / 4;
     let lost = sink.clone();
@@ -639,7 +681,7 @@ fn screen_stream(
             if let Some(info) = negotiated(id, param) {
                 f.size = size_of(&info);
                 f.order = order_of(info.format());
-                request_crop(stream);
+                request_metas(stream, pointer);
                 tracing::info!(
                     w = f.size.w,
                     h = f.size.h,
@@ -657,6 +699,10 @@ fn screen_stream(
             };
             let Some(order) = f.order else { return };
             let size = f.size;
+            if pointer {
+                let (x, y, picture) = content_of(&buffer, size);
+                super::cursor::note(tag, (x, y), picture, buffer.find_meta());
+            }
             if has_snap(&snaps, node) {
                 with_packed(&mut buffer, size, |src, stride, content| {
                     answer_snaps(&snaps, node, src, stride, content, order);
@@ -708,6 +754,14 @@ fn with_packed<R>(
     let (cx, cy, content) = content_of(buffer, size);
     let datas = buffer.datas_mut();
     let d = datas.first_mut()?;
+    // What a compositor sends when only the pointer moved has no picture in it.
+    if d.chunk().size() == 0
+        || d.chunk()
+            .flags()
+            .contains(spa::buffer::ChunkFlags::CORRUPTED)
+    {
+        return None;
+    }
     let stride = d.chunk().stride().max(0) as usize;
     let offset = d.chunk().offset() as usize;
     // PipeWire maps a memfd with only the access its flags grant, and some producers
@@ -806,7 +860,7 @@ fn snap_stream(
             if let Some(info) = negotiated(id, param) {
                 f.size = size_of(&info);
                 f.order = order_of(info.format());
-                request_crop(stream);
+                request_metas(stream, false);
             }
         })
         .process(move |stream, f| {
@@ -845,7 +899,7 @@ pub fn start(
     fps: u32,
     sink: Arc<dyn FrameSink>,
 ) -> Result<PwStream> {
-    Connection::open(fd)?.start(node, tag, out, fps, sink)
+    Connection::open(fd)?.start(node, tag, out, fps, false, sink)
 }
 
 #[cfg(test)]

@@ -1341,6 +1341,18 @@ Needs a paired iPhone or iPad with the same version.
 | DV4 | Restore it, then undo | The cuts go, then come back |
 | DV5 | Restore it, close the editor, open it, click the clock | The version with the cuts is listed and can be restored |
 
+## 10ab. Change the pointer later (ADR-116)
+
+| # | Do | Expect |
+|---|---|---|
+| PT1 | Turn on Change the pointer later, record the screen: move over links and text, click, open the editor | The pointer looks and moves as it did, with its hand and text beam, and goes under the camera |
+| PT2 | Frame tab: Size 3×, Smooth movement, Hide while it rests, Clicks: Ring, then Press | Each shows at once, and the pointer is on its target at every click |
+| PT3 | Record a window, drag it across the screen while recording, then click in it | The pointer stays on what it pointed at |
+| PT4 | Export PT2 and look at it | The same as the preview |
+| PT5 | Turn it off, record | The pointer is in the picture and the Frame tab has no Pointer section |
+| PT6 | Windows: PT1, PT2 and an I-beam over text | As on the Mac |
+| PT7 | GNOME and KDE: turn it on, pick the screen again, record, open Zoom › Zoom to Pointer | The pointer shows, and zooms go to where it stopped |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

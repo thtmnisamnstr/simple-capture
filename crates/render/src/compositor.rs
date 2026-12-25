@@ -134,6 +134,8 @@ pub struct FrameJob<'a> {
     /// of uploading again. `None` always uploads.
     pub background_key: Option<u64>,
     pub screen: Option<ScreenLayer<'a>>,
+    /// Drawn over the screen and under the camera.
+    pub pointer: Option<TextLayer<'a>>,
     pub camera: Option<CameraLayer<'a>>,
     /// Drawn over the camera, in order.
     pub text: &'a [TextLayer<'a>],

@@ -45,6 +45,9 @@ pub struct ProjectV1 {
     pub sounds: Vec<crate::sounds::Sound>,
     #[serde(default, skip_serializing_if = "SoundFix::is_off")]
     pub sound_fix: SoundFix,
+    /// How a pointer recorded apart from the picture is drawn (ADR-116).
+    #[serde(default, skip_serializing_if = "PointerStyle::is_default")]
+    pub pointer: PointerStyle,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -693,6 +696,59 @@ pub struct AudioMixEntry {
     pub extra: Extra,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointerStyle {
+    pub shown: bool,
+    /// Times its own size.
+    pub size: f64,
+    /// Evens out how it moves.
+    pub smooth: bool,
+    /// It fades out while it rests.
+    pub hide_still: bool,
+    /// [`PointerStyle::RING`], [`PointerStyle::PRESS`]; anything else shows nothing.
+    pub click: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Default for PointerStyle {
+    fn default() -> Self {
+        PointerStyle {
+            shown: true,
+            size: 1.0,
+            smooth: false,
+            hide_still: false,
+            click: "none".into(),
+            extra: Extra::new(),
+        }
+    }
+}
+
+impl PointerStyle {
+    pub const RING: &str = "ring";
+    /// The pointer itself shrinks for a moment.
+    pub const PRESS: &str = "press";
+    pub const MAX_SIZE: f64 = 4.0;
+
+    pub fn is_default(&self) -> bool {
+        *self == PointerStyle::default()
+    }
+
+    /// With a size that can be drawn.
+    pub fn checked(&self) -> PointerStyle {
+        let size = if self.size.is_finite() {
+            self.size
+        } else {
+            1.0
+        };
+        PointerStyle {
+            size: size.clamp(0.5, PointerStyle::MAX_SIZE),
+            ..self.clone()
+        }
+    }
+}
+
 /// What is done to the voices when they play (ADR-107). The recorded files stay as they are.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SoundFix {
@@ -977,6 +1033,7 @@ impl ProjectV1 {
             sound_tracks: Vec::new(),
             sounds: Vec::new(),
             sound_fix: SoundFix::default(),
+            pointer: PointerStyle::default(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -1053,7 +1110,8 @@ impl ProjectV1 {
     /// last changed ([`crate::edited`]).
     pub fn save(&self, dir: &Path) -> Result<()> {
         let mut p = self.clone();
-        match crate::edited::stamp(self, dir) {
+        crate::uses::refresh(&mut p);
+        match crate::edited::stamp(&p, dir) {
             Some(v) => p.extra.insert(crate::edited::KEY.into(), v),
             None => p.extra.remove(crate::edited::KEY),
         };

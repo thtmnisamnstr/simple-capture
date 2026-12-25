@@ -11,6 +11,7 @@
   import BlurInspector from './BlurInspector.svelte';
   import ZoomInspector from './ZoomInspector.svelte';
   import DrawInspector from './DrawInspector.svelte';
+  import PointerRows from './PointerRows.svelte';
   import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
@@ -57,6 +58,8 @@
     ondeleteblur = () => {},
     zoom = null,
     hasClicks = false,
+    knowsClicks = true,
+    pointerApart = false,
     aspect = 16 / 9,
     thumb = null,
     onaddzoom = () => {},
@@ -117,6 +120,9 @@
     /** The selected zoom. */
     zoom?: Zoom | null;
     hasClicks?: boolean;
+    /** The pointer log tells clicks; without them zooms are made where the pointer rests. */
+    knowsClicks?: boolean;
+    pointerApart?: boolean;
     aspect?: number;
     thumb?: string | null;
     onaddzoom?: () => void;
@@ -346,6 +352,7 @@
         {clips}
         selected={zoom}
         {hasClicks}
+        {knowsClicks}
         {aspect}
         {thumb}
         onadd={onaddzoom}
@@ -575,6 +582,10 @@
           {/if}
         {/if}
       </div>
+      {#if pointerApart}
+        <h2>Pointer</h2>
+        <PointerRows style={doc.pointer} {knowsClicks} {onedit} />
+      {/if}
       {#if segmentId}
         <h2>{segmentCount > 1 ? 'This section' : 'Picture'}</h2>
         <div class="group">
@@ -669,6 +680,9 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .body > :global(*) {
+    flex-shrink: 0;
   }
   h2 {
     margin: 6px 0 -4px 10px;

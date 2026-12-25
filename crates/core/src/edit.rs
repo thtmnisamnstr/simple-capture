@@ -10,7 +10,8 @@ use sc_geometry::Ratio;
 
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
-    Marker, Output, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem, Zoom,
+    Marker, Output, PointerStyle, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem,
+    Zoom,
 };
 use crate::sounds::{self, Sound};
 use crate::{Error, Result};
@@ -45,6 +46,8 @@ pub struct Doc {
     #[serde(default)]
     pub sound_fix: SoundFix,
     #[serde(default)]
+    pub pointer: PointerStyle,
+    #[serde(default)]
     pub markers: Vec<Marker>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
@@ -62,6 +65,7 @@ impl Doc {
             annotations: p.annotations.clone(),
             sounds: p.sounds.clone(),
             sound_fix: p.sound_fix.clone(),
+            pointer: p.pointer.clone(),
             markers: p.recording.markers.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
@@ -78,6 +82,7 @@ impl Doc {
         p.annotations = self.annotations.clone();
         p.sounds = self.sounds.clone();
         p.sound_fix = self.sound_fix.clone();
+        p.pointer = self.pointer.clone();
         p.recording.markers = self.markers.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
@@ -375,6 +380,9 @@ pub enum EditOp {
         gain_db: f64,
         muted: bool,
     },
+    SetPointer {
+        style: PointerStyle,
+    },
     SetSoundFix {
         even_loudness: bool,
         less_noise: bool,
@@ -650,6 +658,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                 },
             );
         }
+        EditOp::SetPointer { style } => d.pointer = style.checked(),
         EditOp::SetSoundFix {
             even_loudness,
             less_noise,

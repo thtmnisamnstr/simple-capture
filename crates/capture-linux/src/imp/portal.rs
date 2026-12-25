@@ -108,6 +108,8 @@ pub struct Cast {
     /// The logical size the portal reports.
     size: SizePx,
     window: bool,
+    /// The stream carries the pointer beside the picture, which leaves it out.
+    pub apart: bool,
 }
 
 impl Cast {
@@ -269,17 +271,53 @@ pub fn descriptor(c: &Cast) -> SourceDescriptor {
     }
 }
 
+async fn offers_metadata(proxy: &Screencast) -> bool {
+    proxy
+        .available_cursor_modes()
+        .await
+        .is_ok_and(|m| m.contains(CursorMode::Metadata))
+}
+
+/// The portal can send the pointer beside the picture. Asked once; a portal that does not answer
+/// in time can't.
+pub fn sends_pointer() -> bool {
+    static SENDS: OnceLock<bool> = OnceLock::new();
+    *SENDS.get_or_init(|| {
+        runtime().block_on(async {
+            let asked = async {
+                ready().await;
+                match Screencast::new().await {
+                    Ok(p) => offers_metadata(&p).await,
+                    Err(_) => false,
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(2), asked)
+                .await
+                .unwrap_or(false)
+        })
+    })
+}
+
 /// Shows the dialog, or with a restore token reopens that pick without it (the portal falls
-/// back to the dialog when the token no longer applies).
-async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashpd::Error> {
+/// back to the dialog when the token no longer applies). `apart` asks for the pointer beside the
+/// picture, where the portal offers it.
+async fn pick(
+    restore: Option<String>,
+    apart: bool,
+) -> std::result::Result<Option<Cast>, ashpd::Error> {
     ready().await;
     let proxy = Screencast::new().await?;
+    let apart = apart && offers_metadata(&proxy).await;
     let session = proxy.create_session(Default::default()).await?;
     proxy
         .select_sources(
             &session,
             SelectSourcesOptions::default()
-                .set_cursor_mode(CursorMode::Embedded)
+                .set_cursor_mode(if apart {
+                    CursorMode::Metadata
+                } else {
+                    CursorMode::Embedded
+                })
                 .set_sources(SourceType::Monitor | SourceType::Window)
                 .set_multiple(false)
                 .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -320,6 +358,7 @@ async fn pick(restore: Option<String>) -> std::result::Result<Option<Cast>, ashp
         node: stream.pipe_wire_node_id(),
         size,
         window,
+        apart,
         proxy,
         session: Some(session),
         conn: Mutex::new(None),
@@ -339,12 +378,14 @@ fn picked(c: Cast) -> PickedSource {
 }
 
 /// Reopens the last pick without the dialog; None when there is none to reopen.
-pub fn restore_last() -> Result<Option<PickedSource>> {
+pub fn restore_last(apart: bool) -> Result<Option<PickedSource>> {
     let Some(token) = read_token() else {
         return Ok(None);
     };
     let started = std::time::Instant::now();
-    let c = runtime().block_on(pick(Some(token))).map_err(portal_err)?;
+    let c = runtime()
+        .block_on(pick(Some(token), apart))
+        .map_err(portal_err)?;
     tracing::info!(
         ms = started.elapsed().as_millis(),
         "screen cast: restored the last pick"
@@ -357,11 +398,11 @@ pub struct PortalPicker;
 impl SourcePicker for PortalPicker {
     fn present(
         &self,
-        _req: PickerRequest,
+        req: PickerRequest,
         done: Box<dyn FnOnce(Result<Option<PickedSource>>) + Send>,
     ) {
         runtime().spawn(async move {
-            let r = match pick(None).await {
+            let r = match pick(None, req.pointer_apart).await {
                 Ok(c) => Ok(c.map(picked)),
                 Err(e) => Err(portal_err(e)),
             };

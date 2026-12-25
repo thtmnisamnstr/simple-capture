@@ -107,6 +107,7 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         show_cursor: true,
         click_highlight: false,
         log_pointer: false,
+        pointer_apart: false,
         log_shortcuts: false,
         camera: None,
         mic: None,
@@ -2211,4 +2212,146 @@ fn clicks_while_recording_make_zooms_but_not_the_ones_that_pause_or_stop() {
         0,
         "only once"
     );
+}
+
+#[test]
+fn a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks() {
+    let dir = tmp("pointer-apart");
+    let p = platform(Scenario::new().screen(
+        "main",
+        ScreenScript {
+            size: size(320, 180),
+            ..Default::default()
+        },
+    ));
+    let on = as_dyn(&p).screen().displays().expect("displays")[0].frame_pt;
+    let to = |x: f64| {
+        let at = PointF {
+            x: on.x + x * on.w,
+            y: on.y + 0.5 * on.h,
+        };
+        p.set_pointer(at, 0);
+        sleep_host(&*p, 200 * MS);
+    };
+    p.set_pointer(PointF { x: on.x, y: on.y }, 0);
+    p.set_pointer_look(Some(([255, 0, 0], 24)));
+    let mut req = request(&dir, display_spec("main", None));
+    req.pointer_apart = true;
+    req.click_highlight = true;
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 200 * MS);
+    to(0.25);
+    p.set_pointer_look(Some(([0, 0, 255], 16)));
+    to(0.5);
+    p.set_pointer_look(Some(([255, 0, 0], 24)));
+    to(0.75);
+    p.set_pointer_look(None);
+    to(0.8);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert!(sc_core::pointer::is_apart(&proj));
+    assert_eq!(proj.recording.screen.extra.get("own_clicks"), None);
+    assert!(proj.pointer.shown && proj.pointer.click == "ring");
+    assert_eq!(proj.extra["uses"][0]["id"], "pointer");
+    let log = sc_core::pointer::Log::read(&pdir);
+    let text = std::fs::read_to_string(pdir.join("cursor.jsonl")).expect("log");
+    let looks: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("json"))
+        .filter(|v| v.get("c").is_some())
+        .map(|v| v["c"].clone())
+        .collect();
+    let number = |i: usize| looks[i]["n"].as_u64();
+    assert_eq!(
+        (0..looks.len()).map(number).collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(0), None],
+        "a look seen before keeps its picture: {text}"
+    );
+    let end = proj.duration_ns().expect("length");
+    assert_eq!(log.look(end), None);
+    let last = log.at(end, 0, on, None).expect("a place");
+    assert!((last.x - 0.8).abs() < 0.01 && (last.y - 0.5).abs() < 0.01);
+    let mut files: Vec<_> = std::fs::read_dir(pdir.join("pointers"))
+        .expect("looks")
+        .map(|f| f.expect("file").file_name().into_string().expect("name"))
+        .collect();
+    files.sort();
+    assert_eq!(files, ["0.png", "1.png"]);
+}
+
+#[test]
+fn the_pointer_stays_in_the_picture_unless_it_can_be_kept_apart_and_is_wanted() {
+    let recorded = |name: &str, apart: bool, seen: bool, cursor: bool| {
+        let dir = tmp(name);
+        let p = platform(Scenario::new().screen(
+            "main",
+            ScreenScript {
+                size: size(320, 180),
+                ..Default::default()
+            },
+        ));
+        p.set_pointer(PointF { x: 1.0, y: 1.0 }, 0);
+        p.set_pointer_look(seen.then_some(([1, 2, 3], 8)));
+        let mut req = request(&dir, display_spec("main", None));
+        req.pointer_apart = apart;
+        req.log_pointer = true;
+        req.show_cursor = cursor;
+        let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+        let pdir = s.project_dir().to_path_buf();
+        sleep_host(&*p, 200 * MS);
+        s.stop(StopReason::User).expect("stop");
+        let proj = ProjectV1::load(&pdir).expect("load");
+        (
+            sc_core::pointer::is_apart(&proj),
+            proj.extra.contains_key("uses"),
+            pdir.join("pointers").exists(),
+        )
+    };
+    let none = (false, false, false);
+    assert_eq!(recorded("apart-off", false, true, true), none);
+    assert_eq!(recorded("apart-unseen", true, false, true), none);
+    assert_eq!(recorded("apart-no-cursor", true, true, false), none);
+    assert_eq!(recorded("apart-on", true, true, true), (true, true, true));
+}
+
+#[test]
+fn the_log_follows_a_window_that_moves() {
+    let dir = tmp("window-moves");
+    let p = platform(Scenario::new().screen(
+        "window:7",
+        ScreenScript {
+            size: size(320, 180),
+            ..Default::default()
+        },
+    ));
+    let window = as_dyn(&p).screen().list(&[]).expect("list").windows[0].clone();
+    let on = window.frame_pt;
+    p.move_windows(on);
+    p.set_pointer(
+        PointF {
+            x: on.x + on.w / 2.0,
+            y: on.y + on.h / 2.0,
+        },
+        0,
+    );
+    let mut req = request(&dir, SourceSpec::Window { window: window.id });
+    req.log_pointer = true;
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 300 * MS);
+    p.move_windows(sc_geometry::RectPt {
+        x: on.x + on.w / 4.0,
+        ..on
+    });
+    sleep_host(&*p, 300 * MS);
+    s.stop(StopReason::User).expect("stop");
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let since = proj.recording.screen.segments[0].start_rec_ns;
+    let log = sc_core::pointer::Log::read(&pdir);
+    let at = |t| log.at(t, since, on, None).expect("a place").x;
+    assert!((at(since + 100 * MS) - 0.5).abs() < 0.01);
+    let end = proj.duration_ns().expect("length");
+    assert!((at(end) - 0.25).abs() < 0.01, "{}", at(end));
 }

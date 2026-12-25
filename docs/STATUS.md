@@ -116,6 +116,7 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   two real devices: MANUAL_TEST NC1 to NC5.
 - [x] Duplicates and earlier versions (ADR-115). Tests: `versions.rs`, `a_duplicate_is_a_project_of_its_own`.
   The Library and the panel looked at in a headless browser. Not run in the app: MANUAL_TEST DV1 to DV5.
+- [x] Change the pointer after recording (ADR-116). Tests: `core/pointer/tests.rs`, `player/tests/pointer.rs`, `a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks`, `the_log_follows_a_window_that_moves`. Not run on real Windows or Linux.
 
 ## iPhone and iPad companion
 

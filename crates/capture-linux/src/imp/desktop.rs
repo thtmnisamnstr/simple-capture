@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
-use sc_platform::{Desktop, Error, Result};
+use sc_platform::{Desktop, Error, LookNow, Pointer, Result};
 
 use super::portal::runtime;
 
@@ -155,6 +155,18 @@ fn gtk_copy_file(path: &Path) -> bool {
 pub struct LinuxDesktop;
 
 impl Desktop for LinuxDesktop {
+    fn pointer(&self) -> Result<Pointer> {
+        super::cursor::pointer().ok_or(Error::Unsupported("read the pointer"))
+    }
+
+    fn sees_pointer(&self) -> bool {
+        super::portal::sends_pointer()
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<LookNow> {
+        Ok(super::cursor::look_now(last))
+    }
+
     fn reveal(&self, path: &Path) -> Result<()> {
         let opened = std::fs::File::open(path)
             .ok()

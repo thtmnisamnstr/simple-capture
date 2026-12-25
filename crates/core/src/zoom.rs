@@ -201,8 +201,8 @@ pub fn from_presses(presses: &[PicturePress], sections: &[(i64, i64)]) -> Vec<Zo
     out
 }
 
-/// The zooms the clicks recorded in `dir` ask for; empty without a pointer log.
-pub fn from_clicks(p: &crate::project::ProjectV1, dir: &std::path::Path) -> Vec<Zoom> {
+/// The spans in recording time that show one source without a pause.
+pub fn sections(p: &crate::project::ProjectV1) -> Vec<(i64, i64)> {
     let end = p.duration_ns().unwrap_or(0);
     let start = p.recording.start_host_ns;
     let mut sections = Vec::new();
@@ -219,7 +219,13 @@ pub fn from_clicks(p: &crate::project::ProjectV1, dir: &std::path::Path) -> Vec<
         sections.push((from, to));
     }
     sections.retain(|s| s.0 < s.1);
-    from_presses(&crate::pointer::in_picture(p, dir), &sections)
+    sections
+}
+
+/// The zooms the clicks recorded in `dir` ask for, or the places its pointer rested where clicks
+/// can't be told; empty without a pointer log.
+pub fn from_clicks(p: &crate::project::ProjectV1, dir: &std::path::Path) -> Vec<Zoom> {
+    from_presses(&crate::pointer::in_picture(p, dir), &sections(p))
 }
 
 /// Saves [`from_clicks`] zooms into the new recording in `dir`: how many it got.

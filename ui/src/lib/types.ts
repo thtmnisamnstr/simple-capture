@@ -56,6 +56,7 @@ export interface CapabilitiesDto {
   /** simple-capture draws the click highlights itself (the system cannot). */
   own_clicks?: boolean;
   follows_clicks?: boolean;
+  sees_pointer?: boolean;
   sees_shortcuts?: boolean;
   mic_modes: boolean;
   switch_source: boolean;
@@ -112,6 +113,7 @@ export interface RecorderSettings {
   auto_captions?: string | null;
   auto_zoom?: boolean;
   show_shortcuts?: boolean;
+  pointer_apart?: boolean;
   icloud?: boolean;
 }
 

@@ -7,6 +7,7 @@
     clips,
     selected,
     hasClicks,
+    knowsClicks,
     aspect,
     thumb = null,
     onadd,
@@ -20,6 +21,7 @@
     /** The selected zoom, or `null` for the list. */
     selected: Zoom | null;
     hasClicks: boolean;
+    knowsClicks: boolean;
     /** The screen picture's width over its height. */
     aspect: number;
     /** A small picture of the screen at the playhead. */
@@ -30,6 +32,8 @@
     onchange: (zoom: Zoom, coalesce?: string) => void;
     ondelete: () => void;
   } = $props();
+
+  const toWhat = $derived(knowsClicks ? 'Zoom to Clicks' : 'Zoom to Pointer');
 
   const rows = $derived(zoomRows(clips, zooms));
   const span = $derived(selected ? firstSpan(clips, selected) : null);
@@ -63,8 +67,8 @@
 <div class="zoom">
   <div class="actions">
     <button class="primary" onclick={onadd} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Add Zoom</button>
-    <button onclick={onclicks} disabled={!hasClicks} title={hasClicks ? 'Make zooms that follow the clicks in this recording' : 'No clicks were kept with this recording'}>
-      {made ? 'Redo Zoom to Clicks' : 'Zoom to Clicks'}
+    <button onclick={onclicks} disabled={!hasClicks} title={!hasClicks ? 'No clicks were kept with this recording' : knowsClicks ? 'Make zooms that follow the clicks in this recording' : 'Make zooms where the pointer stops in this recording'}>
+      {made ? `Redo ${toWhat}` : toWhat}
     </button>
   </div>
   {#if selected && view}
@@ -127,7 +131,7 @@
   {:else}
     <p class="empty">
       A zoom shows part of the screen larger for a while.
-      {hasClicks ? 'Zoom to Clicks makes them from the clicks in this recording; ones you add or change are kept.' : ''}
+      {hasClicks ? `${toWhat} makes them from ${knowsClicks ? 'the clicks' : 'where the pointer stops'} in this recording; ones you add or change are kept.` : ''}
     </p>
     {#if rows.length}
       <h2>On the Timeline</h2>

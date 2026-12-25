@@ -1,4 +1,5 @@
 mod camera;
+mod cursor;
 mod desktop;
 mod enumerate;
 mod keys;
@@ -39,6 +40,12 @@ impl ScreenSource for Screen {
 
     fn list(&self, hide: &[WindowId]) -> Result<SourceList> {
         enumerate::list(hide)
+    }
+
+    fn window_rect(&self, id: WindowId) -> Result<sc_geometry::RectPt> {
+        enumerate::window_rect(id).ok_or(sc_platform::Error::Unsupported(
+            "follow a window that is gone",
+        ))
     }
 
     fn describe(

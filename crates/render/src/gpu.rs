@@ -1103,6 +1103,10 @@ impl Gpu {
                 .and_then(|l| maths::plan_framed(canvas, plan, &l.style));
             self.encode_screen(&mut enc, canvas, plan, &rects, framed.as_ref())?;
         }
+        let drawn = job.text.iter().chain(&job.pointer);
+        let keep: std::collections::HashSet<u64> = drawn.map(|l| l.key).collect();
+        self.text_tex.retain(|k, _| keep.contains(k));
+        self.encode_text(&mut enc, canvas, job.pointer.as_slice())?;
         if let Some(plan) = &cam_plan {
             self.encode_camera(&mut enc, canvas, plan)?;
         }
@@ -1116,8 +1120,6 @@ impl Gpu {
         canvas: SizePx,
         layers: &[crate::TextLayer<'_>],
     ) -> Result<()> {
-        let keep: std::collections::HashSet<u64> = layers.iter().map(|l| l.key).collect();
-        self.text_tex.retain(|k, _| keep.contains(k));
         if layers.is_empty() {
             return Ok(());
         }

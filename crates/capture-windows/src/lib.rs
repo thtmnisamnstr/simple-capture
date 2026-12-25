@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use sc_platform::Platform;
 
+#[cfg(any(windows, test))]
+mod cursor_pixels;
 #[cfg(windows)]
 mod imp;
 

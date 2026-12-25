@@ -9,9 +9,9 @@ use std::sync::Arc;
 use sc_core::camera::{CameraPlacement, camera_at};
 use sc_core::edit::{Doc, locate_in, starts};
 use sc_core::image::RgbaImage;
-use sc_core::pointer::{Press, fraction, presses, section_rect};
-use sc_core::project::{Annotation, Canvas, Fit, FrameStyle, ProjectV1};
-use sc_core::zoom::view_at;
+use sc_core::pointer::{LOOKS_DIR, Log, Look, is_apart, section_rect};
+use sc_core::project::{Annotation, Canvas, Fit, FrameStyle, PointerStyle, ProjectV1};
+use sc_core::zoom::{sections, view_at};
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
 use sc_geometry::{
     PointF, Ratio, RectF, RectPx, SizePx, camera_rects, contain_fit, cover_src_rect,
@@ -37,8 +37,12 @@ pub struct TimelineVideo {
     segment_sizes: Vec<SizePx>,
     text: Option<TextEngine>,
     text_failed: bool,
-    clicks: Vec<Press>,
-    screen_rects: std::collections::HashMap<String, sc_geometry::RectPt>,
+    pointer: Log,
+    /// Rings were asked for before recording, where the system could not draw them.
+    own_clicks: bool,
+    looks: Option<Looks>,
+    /// When each section began and where its picture was on screen then.
+    sections: std::collections::HashMap<String, (i64, sc_geometry::RectPt)>,
     /// Drawn in place of the recording's own camera while its track is not in the project yet
     /// (a phone's camera before the merge, ADR-088). The editor sets it; exports never do.
     stand_in: Option<FrameBuffer>,
@@ -74,6 +78,7 @@ pub struct Composed {
     /// Where `screen` is drawn; `None` when there is nothing to draw.
     pub placed: Option<Placed>,
     pub clicks: Vec<ClickMark>,
+    pub pointer: Option<Drawn>,
     /// The part of the canvas the camera fills, below the screen, instead of being a bubble.
     pub camera_panel: Option<RectPx>,
     canvas_short: u32,
@@ -126,13 +131,19 @@ impl TimelineVideo {
                 .collect(),
             text: None,
             text_failed: false,
-            clicks: load_clicks(project, dir),
-            screen_rects: project
+            own_clicks: own_clicks(project),
+            looks: is_apart(project).then(|| Looks::new(project, dir)),
+            pointer: if own_clicks(project) || is_apart(project) {
+                Log::read(dir)
+            } else {
+                Log::default()
+            },
+            sections: project
                 .recording
                 .screen
                 .segments
                 .iter()
-                .filter_map(|s| Some((s.id.clone(), section_rect(s)?)))
+                .filter_map(|s| Some((s.id.clone(), (s.start_rec_ns, section_rect(s)?))))
                 .collect(),
             stand_in: None,
             marks: std::collections::HashMap::new(),
@@ -259,6 +270,10 @@ impl TimelineVideo {
             (Some(f), Some(p)) => self.click_marks(rec, &f.segment_id, p),
             _ => Vec::new(),
         };
+        let pointer = match (screen.as_ref(), &on_screen) {
+            (Some(f), Some(p)) => self.pointer_at(rec, &f.segment_id, p),
+            _ => None,
+        };
         let marks = on_screen.map_or_else(Vec::new, |p| self.marks_at(rec, &p, canvas));
         let redact = on_screen.map_or_else(Vec::new, |p| {
             recrop(&redactions_at(&self.doc, rec), p.content, p.src)
@@ -275,6 +290,7 @@ impl TimelineVideo {
             redact,
             placed,
             clicks,
+            pointer,
             camera_panel,
             canvas_short: canvas.w.min(canvas.h),
         })
@@ -295,17 +311,23 @@ impl TimelineVideo {
 
     /// Rings for the presses of the last [`CLICK_SHOW_NS`] that fall inside this picture.
     fn click_marks(&self, rec: i64, segment: &str, placed: &Placed) -> Vec<ClickMark> {
-        let Some(on) = self.screen_rects.get(segment) else {
+        let Some((since, on)) = self.sections.get(segment) else {
             return Vec::new();
         };
-        let from = self
-            .clicks
-            .partition_point(|c| c.t_rec_ns < rec - CLICK_SHOW_NS);
-        self.clicks[from..]
+        let wanted = match self.looks {
+            Some(_) => self.doc.pointer.click == PointerStyle::RING,
+            None => self.own_clicks,
+        };
+        if !wanted {
+            return Vec::new();
+        }
+        let presses = &self.pointer.presses;
+        let from = presses.partition_point(|c| c.t_rec_ns < rec - CLICK_SHOW_NS);
+        presses[from..]
             .iter()
             .take_while(|c| c.t_rec_ns <= rec)
             .filter_map(|c| {
-                let p = placed.point(fraction(c.at, *on)?)?;
+                let p = placed.point(self.pointer.press_in(c, *since, *on)?)?;
                 Some(ClickMark {
                     x: p.x as f32,
                     y: p.y as f32,
@@ -313,6 +335,54 @@ impl TimelineVideo {
                 })
             })
             .collect()
+    }
+
+    /// The pointer as the project draws it, when it was recorded apart from the picture.
+    fn pointer_at(&mut self, rec: i64, segment: &str, placed: &Placed) -> Option<Drawn> {
+        let style = self.doc.pointer.checked();
+        let looks = self.looks.as_mut()?;
+        if !style.shown {
+            return None;
+        }
+        let (since, on) = *self.sections.get(segment)?;
+        let look = self.pointer.look(rec)?;
+        let span = looks
+            .spans
+            .iter()
+            .find(|s| s.0 <= rec && rec < s.1)
+            .filter(|_| style.smooth)
+            .copied();
+        let at = self.pointer.at(rec, since, on, span)?;
+        let opacity = if style.hide_still {
+            self.pointer.in_use(rec) as f32
+        } else {
+            1.0
+        };
+        if opacity <= 0.0 {
+            return None;
+        }
+        let pressed = if style.click == PointerStyle::PRESS {
+            self.pointer.pressed(rec)
+        } else {
+            0.0
+        };
+        let whole = placed.whole();
+        let k = style.size * (1.0 - PRESS_SHRINK * pressed);
+        let (px, py) = (whole.w / on.w * k, whole.h / on.h * k);
+        let (key, image) = looks.image(&look, look.w * px)?;
+        Some(Drawn {
+            to_canvas: [
+                (look.w * px / f64::from(image.size.w)) as f32,
+                0.0,
+                0.0,
+                (look.h * py / f64::from(image.size.h)) as f32,
+                (whole.x + at.x * whole.w - look.x * px) as f32,
+                (whole.y + at.y * whole.h - look.y * py) as f32,
+            ],
+            image,
+            key,
+            opacity,
+        })
     }
 
     fn marks_at(&mut self, rec: i64, placed: &Placed, canvas: SizePx) -> Vec<Mark> {
@@ -402,6 +472,84 @@ pub fn main_camera_track(project: &ProjectV1, doc: &Doc) -> Option<String> {
         .map(|o| o.track_id.clone())
 }
 
+/// How much smaller the pointer gets while a button is down.
+const PRESS_SHRINK: f64 = 0.25;
+
+/// A pointer placed on the canvas: image pixels to canvas pixels by `to_canvas`.
+#[derive(Debug, Clone)]
+pub struct Drawn {
+    pub image: Arc<RgbaImage>,
+    pub key: u64,
+    pub to_canvas: [f32; 6],
+    pub opacity: f32,
+}
+
+/// The pictures of a pointer recorded apart, each read when first shown.
+struct Looks {
+    dir: PathBuf,
+    spans: Vec<(i64, i64)>,
+    /// By number: the picture, then its halves, down to a few pixels.
+    read: std::collections::HashMap<u32, Vec<Arc<RgbaImage>>>,
+}
+
+impl Looks {
+    fn new(project: &ProjectV1, dir: &Path) -> Looks {
+        Looks {
+            dir: dir.join(LOOKS_DIR),
+            spans: sections(project),
+            read: std::collections::HashMap::new(),
+        }
+    }
+
+    /// The picture to draw `width` canvas pixels wide without shrinking it past half, and its key.
+    fn image(&mut self, look: &Look, width: f64) -> Option<(u64, Arc<RgbaImage>)> {
+        let dir = &self.dir;
+        let sizes = self.read.entry(look.n).or_insert_with(|| {
+            let read = std::fs::read(dir.join(format!("{}.png", look.n)))
+                .map_err(|e| e.to_string())
+                .and_then(|b| sc_text::decode_image(&b).map_err(|e| e.to_string()));
+            match read {
+                Ok(i) => halves_of(i),
+                Err(e) => {
+                    tracing::warn!("sc_player: pointer {}: {e}", look.n);
+                    Vec::new()
+                }
+            }
+        });
+        let i = sizes
+            .iter()
+            .rposition(|i| f64::from(i.size.w) >= width)
+            .unwrap_or(0);
+        let key = LOOK_KEY + u64::from(look.n) * 16 + i as u64;
+        Some((key, sizes.get(i)?.clone()))
+    }
+}
+
+fn halves_of(image: RgbaImage) -> Vec<Arc<RgbaImage>> {
+    let mut out = vec![Arc::new(image)];
+    while let Some(last) = out.last().filter(|l| l.size.w >= 16 && l.size.h >= 16) {
+        let size = SizePx {
+            w: last.size.w / 2,
+            h: last.size.h / 2,
+        };
+        let stride = size.w as usize * 4;
+        let mut data = vec![0u8; stride * size.h as usize];
+        for (y, row) in data.chunks_mut(stride).enumerate() {
+            for (i, v) in row.iter_mut().enumerate() {
+                let (x, c) = (i / 4, i % 4);
+                let at = |dx, dy| {
+                    u32::from(last.data[(2 * y + dy) * last.stride + (2 * x + dx) * 4 + c])
+                };
+                *v = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+            }
+        }
+        out.push(Arc::new(RgbaImage { size, stride, data }));
+    }
+    out
+}
+
+const LOOK_KEY: u64 = 0x5c_9014_7e40_0000;
+
 const MARK_FADE_NS: i64 = 150_000_000;
 
 fn mark_key(s: &Shape, area: RectPx) -> u64 {
@@ -451,15 +599,9 @@ fn ring_image() -> &'static RgbaImage {
     })
 }
 
-/// The recording's presses, when it asked for our own highlights.
-fn load_clicks(project: &ProjectV1, dir: &Path) -> Vec<Press> {
+fn own_clicks(project: &ProjectV1) -> bool {
     let screen = &project.recording.screen;
-    let own = screen.extra.get("own_clicks") == Some(&serde_json::Value::Bool(true));
-    if own && screen.click_highlight {
-        presses(dir)
-    } else {
-        Vec::new()
-    }
+    screen.click_highlight && screen.extra.get("own_clicks") == Some(&serde_json::Value::Bool(true))
 }
 
 /// The framing of the section `segment`: its own, or the canvas default with a centred crop.
@@ -777,11 +919,19 @@ impl Composed {
             let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
             sc_render::camera_layer(p, f, rects.dst)
         });
+        let pointer = self.pointer.as_ref().map(|p| TextLayer {
+            image: &p.image,
+            key: p.key,
+            to_canvas: p.to_canvas,
+            opacity: p.opacity,
+            clip: self.placed.map(|p| p.dst),
+        });
         FrameJob {
             canvas,
             background,
             background_key,
             screen,
+            pointer,
             camera,
             text,
         }
@@ -878,40 +1028,6 @@ mod tests {
         assert_eq!((src, dst.y, dst.h), (content, 54, 432));
         let look = frame_look(Some(&frame), canvas);
         assert_eq!((look.radius_px, look.shadow), (12, 128));
-    }
-
-    #[test]
-    fn presses_come_from_button_down_edges() {
-        let dir = std::env::temp_dir().join(format!("sc-clicks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let lines = [
-            r#"{"t":0,"x":1,"y":1,"b":0}"#,
-            r#"{"t":10,"x":2,"y":2,"b":1}"#,
-            r#"{"t":20,"x":3,"y":3,"b":1}"#,
-            r#"{"t":30,"x":4,"y":4,"b":0}"#,
-            "not json",
-            r#"{"t":40,"x":5,"y":5,"b":2}"#,
-        ];
-        std::fs::write(dir.join("cursor.jsonl"), lines.join("\n")).expect("write");
-        let mut p = sc_core::project::ProjectV1::new_recording(
-            "p".into(),
-            "t".into(),
-            "now".into(),
-            "0".into(),
-            sc_core::ClockKind::MachHost,
-        );
-        assert!(load_clicks(&p, &dir).is_empty(), "not asked for");
-        p.recording.screen.click_highlight = true;
-        p.recording
-            .screen
-            .extra
-            .insert("own_clicks".into(), serde_json::Value::Bool(true));
-        let c = load_clicks(&p, &dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            c.iter().map(|c| (c.t_rec_ns, c.at.x)).collect::<Vec<_>>(),
-            vec![(10, 2.0), (40, 5.0)]
-        );
     }
 
     #[test]

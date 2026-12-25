@@ -159,6 +159,7 @@ pub fn record_request(
         show_cursor: s.cursor,
         click_highlight: s.click_highlight,
         log_pointer: true,
+        pointer_apart: s.pointer_apart,
         log_shortcuts: s.show_shortcuts,
         camera: s
             .camera

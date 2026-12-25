@@ -54,6 +54,20 @@ pub trait ScreenSource: Send + Sync {
         sink: Arc<dyn FrameSink>,
     ) -> Result<Box<dyn ScreenStream>>;
     fn snapshot(&self, spec: &SourceSpec, max: SizePx) -> Result<RgbaImage>;
+    /// Where window `id` is now in global points; cheap enough to ask for with every frame.
+    fn window_rect(&self, _id: WindowId) -> Result<sc_geometry::RectPt> {
+        Err(crate::Error::Unsupported("follow a window"))
+    }
+    /// Whether a recording of `spec` that `asked` to keep the pointer out of its picture does.
+    /// A Linux screen decides that when it is picked, whatever is asked later.
+    fn pointer_apart(&self, _spec: &SourceSpec, asked: bool) -> bool {
+        asked
+    }
+    /// Where `source`'s picture is, in the units of [`Desktop::pointer`], when only the platform
+    /// knows.
+    fn picture_rect(&self, _source: &SourceDescriptor) -> Option<sc_geometry::RectPt> {
+        None
+    }
 }
 
 pub trait ScreenStream: Send {
@@ -238,6 +252,14 @@ pub trait Desktop: Send + Sync {
     fn pointer(&self) -> Result<Pointer> {
         Err(crate::Error::Unsupported("read the pointer"))
     }
+    /// Whether [`Desktop::pointer_look`] works, so a recording can keep the pointer apart.
+    fn sees_pointer(&self) -> bool {
+        false
+    }
+    /// What the pointer looks like now; `last` is the [`PointerLook::id`] the caller has.
+    fn pointer_look(&self, _last: Option<u64>) -> Result<LookNow> {
+        Err(crate::Error::Unsupported("see the pointer"))
+    }
     /// Whether [`Desktop::watch_shortcuts`] can work here once it is allowed.
     fn can_watch_shortcuts(&self) -> bool {
         false
@@ -256,7 +278,26 @@ pub trait Desktop: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pointer {
     pub at: sc_geometry::PointF,
-    pub buttons: u8,
+    /// `None` where the system does not say.
+    pub buttons: Option<u8>,
+}
+
+/// The pointer's picture, with its size and hot spot in points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerLook {
+    /// The same for the same picture.
+    pub id: u64,
+    pub image: RgbaImage,
+    pub size: sc_geometry::PointF,
+    pub hot: sc_geometry::PointF,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LookNow {
+    Hidden,
+    /// As the caller has it.
+    Same,
+    New(PointerLook),
 }
 
 pub trait Platform: Send + Sync {

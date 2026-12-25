@@ -133,6 +133,8 @@ pub struct RecorderSettings {
     pub auto_captions: Option<String>,
     /// New recordings get zooms that follow their clicks (ADR-099).
     pub auto_zoom: bool,
+    /// New recordings keep the pointer out of the picture, to change how it looks later (ADR-116).
+    pub pointer_apart: bool,
     /// New recordings show the keyboard shortcuts pressed (ADR-109).
     pub show_shortcuts: bool,
     /// Copying through iCloud (ADR-101).
@@ -171,6 +173,7 @@ impl Default for RecorderSettings {
             phone_mic: None,
             auto_captions: None,
             auto_zoom: false,
+            pointer_apart: false,
             show_shortcuts: false,
             icloud: false,
         }
@@ -386,6 +389,7 @@ mod tests {
             phone_mic: None,
             auto_captions: Some("en-US".into()),
             auto_zoom: true,
+            pointer_apart: true,
             show_shortcuts: true,
             icloud: true,
         };

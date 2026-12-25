@@ -120,7 +120,8 @@ const capabilities: CapabilitiesDto = {
   application_source: true,
   app_audio: true,
   show_clicks: q.get('clicks') !== 'off',
-  follows_clicks: true,
+  follows_clicks: q.get('os') !== 'linux',
+  sees_pointer: true,
   sees_shortcuts: true,
   mic_modes: true,
   switch_source: true,
@@ -1114,6 +1115,8 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       chapters: { text: '0:00 Intro\n0:21 Intro done', youtube: false },
       kept_take: keptTake,
       has_clicks: true,
+      knows_clicks: q.get('os') !== 'linux',
+      pointer_apart: true,
       finds_text: true,
       offer: scenario().has('offer') ? 'This project was changed later on Gavin’s iPhone.' : null,
       newer: MOCK_NEWER,
@@ -1227,6 +1230,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     (mockDoc as { redactions?: unknown[] }).redactions = list;
     const zoomed = mockDoc as { zooms?: Zoom[] };
     const heard = mockDoc as unknown as { sounds?: Sound[] };
+    if (op.op === 'set_pointer') (mockDoc as { pointer?: unknown }).pointer = (op as { style?: unknown }).style;
     if (op.op === 'upsert_sound' && op.item) {
       heard.sounds = [...(heard.sounds ?? []).filter((x) => x.id !== op.item!.id), op.item as unknown as Sound];
     }

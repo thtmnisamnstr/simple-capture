@@ -4967,3 +4967,31 @@ they are not a substitute for an M1 run.
   and says nothing about when); macOS document versions (nothing for Windows, Linux or the phone).
 - **Consequences:** names that begin with a dot are never sent to another device or shared, by any version,
   so versions stay on the device that made them. Older versions of the app leave the folder alone.
+
+## ADR-116: A pointer kept apart from the picture
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Change the pointer after recording".
+- **Context:** the pointer is part of the recorded picture on all three systems, so nothing about it can
+  change later. A pointer left out of the picture is missing in 0.1, which knows nothing of the log.
+- **Decision:**
+  - A recorder setting, "Change the pointer later", off by default. With it the system leaves the pointer
+    out, and `recording.screen.own_pointer` says so. `uses` names it, so 0.2 and later can warn; every
+    save writes `uses` now, not only an edit, because such a recording needs it from the start.
+  - `cursor.jsonl` gets two kinds of line: `c`, the pointer's look from then on (`null` while hidden),
+    with its picture in `pointers/<n>.png`, and `r`, where the recorded window is. `r` is written for
+    every window recorded, so clicks and zooms stay right when the window moves (a limit of ADR-055).
+  - The project's `pointer` holds the style: shown, size, smooth, hidden while it rests, and clicks as
+    nothing, a ring or a press. The player draws it over the screen and under the camera, so the
+    preview, thumbnails, exports and the phone match.
+  - Smoothing averages the path 180 ms to each side, less near a click, so the pointer is where it was
+    at every press. It never reaches across a pause or a source switch.
+  - Looks: `NSCursor.currentSystemCursor` on macOS, `GetCursorInfo` drawn on black and on white on
+    Windows, and the ScreenCast portal's metadata cursor on Linux.
+  - Linux decides when the screen is picked, so the pick, not the setting, says where the pointer is.
+    Its portal tells positions but not buttons. Zooms there are made where the pointer comes to rest.
+- **Alternatives:** erasing a recorded pointer and drawing another (it leaves traces); always keeping it
+  apart (0.1 would show recordings without a pointer); one arrow for every look (a hand or a text beam
+  says something).
+- **Consequences:** Apple says `currentSystemCursor` will answer nothing in a later macOS. It is asked
+  before each recording, and without an answer the pointer stays in the picture as before. Where a
+  portal has no metadata cursor, the setting isn't offered.
