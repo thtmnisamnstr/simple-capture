@@ -9,6 +9,7 @@
   import { chip } from '../lib/capture.ts';
   import { isObject } from '../lib/guards.ts';
   import type { HealthDto } from '../lib/types.ts';
+  import { notesApi } from '../lib/notes.ts';
   import Icon from '../components/Icon.svelte';
   import { hostOs } from '../lib/format.ts';
   import { keysLabel, shortcutsApi } from '../lib/shortcuts.ts';
@@ -82,6 +83,7 @@
   const hints = $derived({
     grip: 'Drag to move this bar',
     switch: `Switch source: record another screen, window or area without stopping${keyHint('switch')}`,
+    notes: 'Show or hide your speaker notes',
     pause: paused ? `Resume recording${keyHint('pause')}` : `Pause recording; resume when you're ready${keyHint('pause')}`,
     stop: `Stop and save, then open it in the editor${keyHint('record')}`,
     restart: 'Restart: throw this take away and start again',
@@ -296,6 +298,9 @@
         <Icon name="switch" size={16} />
       </button>
     {/if}
+    <button class="hud round" onclick={() => act(notesApi.toggle)} title={hints.notes} aria-label="Speaker notes" {...tip('notes')}>
+      <Icon name="notes" size={14} />
+    </button>
     <button
       class="hud round"
       onclick={() => act(() => appCall(paused ? 'resume' : 'pause'))}

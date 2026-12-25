@@ -44,6 +44,7 @@
   import { rememberSource } from '../lib/recent.ts';
   import { beginPick, beginRegion, hideSelf, showWindow, systemPicker } from '../lib/windows.ts';
   import BackgroundEditor from '../components/BackgroundEditor.svelte';
+  import { notesApi } from '../lib/notes.ts';
   import Icon from '../components/Icon.svelte';
   import { call as appCall, linkApi, SHARING_NOTE, sharingNoteDue, sharingNoteSeen, type LinkCaptures } from '../lib/appinfo.ts';
   import { phoneOf, phoneOptions, phoneStatus, phoneValue, withoutPhone, type CapturePhone } from '../lib/capture.ts';
@@ -733,6 +734,10 @@
             <span class="glabel">Show the Preview window</span>
             <input class="switch" type="checkbox" bind:checked={settings.preview_shown} />
           </label>
+          <div class="grow">
+            <span class="glabel">Speaker notes</span>
+            <div class="gcontrol"><button onclick={() => run(() => notesApi.toggle())} title="Notes to read while you record; they are not in the recording">Show or Hide</button></div>
+          </div>
         </div>
         {#if portalOnly && settings.preview_shown}
           <p class="muted note">The Preview window shows up in a recording of the screen it's on.</p>

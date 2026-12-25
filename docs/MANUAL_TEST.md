@@ -1255,6 +1255,15 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | EL4 | Start playing in the middle, then from the beginning | The same place sounds the same |
 | EL5 | Export and listen | Same as the preview |
 
+## 10s. Speaker notes (ADR-108)
+
+| # | Do | Expect |
+|---|---|---|
+| SN1 | Recorder panel, Speaker notes, Show or Hide | The window opens at the top centre of the screen; you can type in it |
+| SN2 | Paste a page of text and record the whole screen for 20 seconds with "Start with the recording" on | The text scrolls from the top when the recording starts; pausing stops it; the window is not in the recording (Linux: it is, and the window says so) |
+| SN3 | Scroll by hand while it scrolls, change the speed and size | It goes on from where you left it |
+| SN4 | Hide and show it from the recording bar; quit and open the app | The notes are still there |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

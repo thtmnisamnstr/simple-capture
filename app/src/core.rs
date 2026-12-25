@@ -34,7 +34,7 @@ use crate::still::{self, StillCache};
 /// Windows that make the app a regular app (Dock icon, menu bar, focus) while they are open.
 pub const FULL_WINDOWS: [&str; 4] = ["editor", "library", "diagnostics", "about"];
 
-pub const WINDOWS: [(&str, OverlayRole); 13] = [
+pub const WINDOWS: [(&str, OverlayRole); 14] = [
     ("panel", OverlayRole::Panel),
     ("onboarding", OverlayRole::Onboarding),
     ("bar", OverlayRole::FloatingBar),
@@ -44,6 +44,7 @@ pub const WINDOWS: [(&str, OverlayRole); 13] = [
     ("pick", OverlayRole::PickOverlay),
     ("saved", OverlayRole::Saved),
     ("stage", OverlayRole::Stage),
+    ("notes", OverlayRole::Panel),
     ("editor", OverlayRole::Editor),
     ("library", OverlayRole::Editor),
     ("diagnostics", OverlayRole::Editor),
@@ -73,6 +74,7 @@ pub struct Core {
     pub data_dir: PathBuf,
     pub diagnostics_busy: std::sync::atomic::AtomicBool,
     projects_dir: PathBuf,
+    pub notes_placed: std::sync::atomic::AtomicBool,
     pub(crate) settings: SettingsStore,
     settings_write: Mutex<()>,
     phase: Mutex<Phase>,
@@ -149,6 +151,7 @@ impl Core {
             data_dir,
             diagnostics_busy: std::sync::atomic::AtomicBool::new(false),
             projects_dir,
+            notes_placed: std::sync::atomic::AtomicBool::new(false),
             phase: Mutex::new(Phase::Idle),
             session: Mutex::new(None),
             rec_started: Mutex::new(None),
@@ -2667,7 +2670,7 @@ impl Core {
             .outer_size()
             .ok()
             .map(|p| p.to_logical::<f64>(w.scale_factor().unwrap_or(1.0)))
-            .map_or((520.0, 56.0), |l| (l.width, l.height));
+            .map_or((560.0, 56.0), |l| (l.width, l.height));
         let on_screen = |p: &sc_geometry::PointF| {
             displays.iter().any(|d| {
                 let f = d.frame_pt;

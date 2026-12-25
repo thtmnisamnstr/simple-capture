@@ -178,6 +178,7 @@ impl Core {
                     .map_err(|e| e.to_string())
             }
             "diagnostics_run" => self.diagnostics_run(),
+            a if a.starts_with("notes") => self.notes_action(a, args),
             "pause" => self.pause_recording(),
             "resume" => self.resume_recording(),
             "toggle_pause" => self.toggle_pause(),

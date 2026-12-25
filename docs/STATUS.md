@@ -92,6 +92,8 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   Not run with a real microphone yet: MANUAL_TEST VO1 to VO9.
 - [x] Even loudness and less noise (ADR-107). Tests in `voice/tests.rs` and `timeline_audio.rs`, and on
   synthesized speech. By ear: MANUAL_TEST EL1 to EL5.
+- [x] Speaker notes on the desktop (ADR-108). Tests in `app/src/notes.rs` and `ui/tests/notes.test.ts`;
+  the window, bar and panel row looked at in a headless browser. In the app: MANUAL_TEST SN1 to SN4.
 
 ## iPhone and iPad companion
 

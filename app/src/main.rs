@@ -25,6 +25,7 @@ mod library;
 mod link;
 mod live;
 mod meter;
+mod notes;
 #[cfg(target_os = "macos")]
 mod objc;
 mod phone_cam;
@@ -373,9 +374,9 @@ fn context() -> tauri::Context<tauri::Wry> {
 #[cfg(target_os = "linux")]
 const LINUX_FIRST_WINDOW: &str = "panel";
 
-/// WebKitGTK gives every web view a web process of its own: thirteen windows made thirteen
+/// WebKitGTK gives every web view a web process of its own: fourteen windows made fourteen
 /// processes, about a gigabyte before anything was recorded, and each loaded GStreamer (a plugin
-/// rescan after an update ran thirteen times at once). Views related to the panel's share its
+/// rescan after an update ran fourteen times at once). Views related to the panel's share its
 /// process instead. All windows still exist from launch, so none misses an event.
 #[cfg(target_os = "linux")]
 fn linux_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {

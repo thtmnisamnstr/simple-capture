@@ -78,7 +78,6 @@ Stay safe:
 
 - **Show keyboard shortcuts** in a recording. First as keys you type in yourself, on every system.
   Then recorded for you: off by default, and shortcuts only, never what you type.
-- **Speaker notes** beside the camera that stay out of the recording.
 - **Windows out of experimental.** Test on real Windows computers and sign the installer.
 - **Open from Finder.** Double-click a recording that is already in the Library to open it.
 

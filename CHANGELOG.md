@@ -24,6 +24,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Your iPhone or iPad as a camera or microphone for a Mac recording, kept in sync, with a live
   low-rate picture of its camera in the preview bubble. Its recording is added to the project
   after you stop.
+- Speaker notes, on every system: a window to read from while you record, near the camera, that scrolls by itself. It
+  is not in the recording (on Linux it is, if it's on the screen you record).
 
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and

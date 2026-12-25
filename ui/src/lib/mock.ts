@@ -701,7 +701,20 @@ function mockLink(action: string, a: Record<string, unknown>): unknown {
   }
 }
 
+let mockNotes: unknown = {
+  text: 'Welcome. Today I will show how to trim a recording.\n\n1. Open the project.\n2. Press S to split.\n3. Delete the part you do not want.\n\nThank people for watching.',
+  font_px: 24,
+  lines_per_min: 20,
+  follow_recording: true,
+};
+
 function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action === 'notes') return mockNotes;
+  if (action === 'notes_save') {
+    mockNotes = a.notes;
+    return null;
+  }
+  if (action === 'notes_toggle') return { shown: true };
   if (action.startsWith('link_')) return mockLink(action, a);
   if (action.startsWith('cloud_')) return mockCloud(action, a);
   switch (action) {

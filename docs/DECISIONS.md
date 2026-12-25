@@ -4816,3 +4816,22 @@ they are not a substitute for an M1 run.
   on where playback started).
 - **Consequences:** only steady noise goes; typing and other people stay. Turning a switch on takes a few
   seconds for a long recording. The gain curve and filter may change only with a new cache version.
+
+## ADR-108: Speaker notes are a window of the app's own
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Speaker notes".
+- **Context:** people read from notes while recording. The notes must not be in the recording.
+- **Decision:**
+  - A resizable window that floats over other apps, opened from the recorder panel or the recording
+    bar. It starts at the top centre of the display, near a laptop's camera.
+  - It is configured at launch with the app's other windows, so it is left out of every recording on
+    macOS and Windows. Linux has no way to do that: the window says it shows up in a recording of the
+    screen it is on.
+  - The text scrolls at a steady speed, and can start with the recording and stop with a pause. Scrolling
+    by hand at any time is kept.
+  - One set of notes, in `notes.json` in the app's data folder. It is never part of a project, so it
+    cannot leave with one.
+- **Alternatives:** notes per project (there is no project before a recording); following the voice (the
+  part of teleprompter apps people complain about most).
+- **Consequences:** the window list, `tauri.conf.json` and the capability file have one more entry, and
+  the bar is 40 points wider.
