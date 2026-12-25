@@ -68,7 +68,7 @@
   import { bannerFor, waitingFor } from '../lib/capture.ts';
   import {
     fontFaceCss,
-    newTextItem,
+    newTextItem, newKeysItem,
     plainCopy,
     rememberStyle,
     snapAngle,
@@ -572,13 +572,15 @@
     lastStyle = plainCopy(item.style);
   }
 
-  function addText() {
-    const id = crypto.randomUUID();
-    const at = Math.min(Math.max(0, playhead), Math.max(0, duration - 100_000_000));
-    const item = newTextItem(id, at, lastStyle);
+  const textStart = () => Math.min(Math.max(0, playhead), Math.max(0, duration - 100_000_000));
+  const addText = () => placeText(newTextItem(crypto.randomUUID(), textStart(), lastStyle));
+  const addKeys = (keys: string) => placeText(newKeysItem(crypto.randomUUID(), textStart(), keys));
+
+  function placeText(item: TextItemFull) {
+    const at = item.start_tl_ns;
     item.end_tl_ns = Math.min(item.end_tl_ns, Math.max(duration, at + 100_000_000));
     void edit({ op: 'upsert_text', item: item as never });
-    selectedText = id;
+    selectedText = item.id;
     tab = 'text';
     if (playing) void editor.pause();
   }
@@ -1427,6 +1429,7 @@
           system={systemFonts}
           unresolved={textQuad?.unresolved ?? 0}
           onaddtext={addText}
+          onaddkeys={addKeys}
           onselecttext={selectText}
           ontext={textChange}
           ontextduplicate={duplicateText}

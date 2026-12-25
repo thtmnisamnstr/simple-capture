@@ -6,6 +6,7 @@
   import type { CameraKey } from '../../lib/types.ts';
   import { api, errorText } from '../../lib/api.ts';
   import { editor } from '../../lib/editor.ts';
+  import AddKeys from './AddKeys.svelte';
   import TextInspector from './TextInspector.svelte';
   import BlurInspector from './BlurInspector.svelte';
   import ZoomInspector from './ZoomInspector.svelte';
@@ -36,6 +37,7 @@
     system = [],
     unresolved = 0,
     onaddtext,
+    onaddkeys,
     onselecttext,
     ontext,
     ontextduplicate,
@@ -90,6 +92,7 @@
     system?: string[];
     unresolved?: number;
     onaddtext: () => void;
+    onaddkeys: (keys: string) => void;
     onselecttext: (id: string) => void;
     ontext: (item: TextItemFull, coalesce?: string) => void;
     ontextduplicate: () => void;
@@ -295,6 +298,7 @@
         <TextInspector item={text} {fonts} {system} {unresolved} onchange={ontext} onduplicate={ontextduplicate} onorder={ontextorder} ondelete={ontextdelete} {onpick} />
       {:else}
         <button class="primary add" onclick={onaddtext}>Add Text at Playhead</button>
+        <AddKeys onadd={onaddkeys} />
         <p class="empty">Or press T. Double-click text in the preview to type on it.</p>
         {#if doc.text.length}
           <div class="group">

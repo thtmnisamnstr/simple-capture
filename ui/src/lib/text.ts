@@ -235,6 +235,34 @@ export const PRESETS: Preset[] = [
   },
 ];
 
+const KEYS: Preset = {
+  name: 'Keys',
+  style: {
+    font_family: 'Inter',
+    weight: 600,
+    italic: false,
+    uppercase: false,
+    fill: { solid: WHITE },
+    outline: null,
+    shadow: null,
+    glow: null,
+    background: { kind: 'merged', color: [0.11, 0.11, 0.12, 0.88], radius_1080: 18, padding_1080: { x: 30, y: 14 } },
+  },
+  css: 'font: 600 13px Inter, system-ui; color: #fff; background: #1c1c1fe0; border-radius: 5px',
+};
+PRESETS.push(KEYS);
+
+export function newKeysItem(id: string, start: number, keys: string): TextItemFull {
+  const item = newTextItem(id, start, applyPreset({ ...defaultStyle(), size_1080: 64 }, KEYS));
+  return {
+    ...item,
+    content: keys,
+    end_tl_ns: Math.round(start + 2_000_000_000),
+    transform: { ...item.transform, center_norm: { x: 0.5, y: 0.86 } },
+    anim: { in: { kind: 'fade', duration_s: 0.12, easing: 'ease_out' }, out: { kind: 'fade', duration_s: 0.2, easing: 'ease_out' } },
+  };
+}
+
 export function applyPreset(style: TextStyle, p: Preset): TextStyle {
   return { ...style, ...plainCopy(p.style) };
 }

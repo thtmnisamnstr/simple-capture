@@ -28,6 +28,7 @@ directly on your local network, encrypted, and only after you pair them.
   is not in the recording (on Linux it is, if it's on the screen you record).
 
 ### Edit
+- Add Shortcut, in the Text tab: press a keyboard shortcut and it shows at the playhead as keys.
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text you can edit and
   restyle, and follows your cuts. Choose a language under "Caption new recordings" and every new
   recording gets them by itself. In a 9:16 frame they are short lines placed clear of the buttons

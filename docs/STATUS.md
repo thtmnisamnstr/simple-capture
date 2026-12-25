@@ -94,6 +94,8 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
   synthesized speech. By ear: MANUAL_TEST EL1 to EL5.
 - [x] Speaker notes on the desktop (ADR-108). Tests in `app/src/notes.rs` and `ui/tests/notes.test.ts`;
   the window, bar and panel row looked at in a headless browser. In the app: MANUAL_TEST SN1 to SN4.
+- [x] Add Shortcut in the Text tab: a pressed shortcut becomes a text item with the Keys style, so older
+  versions show it as it is. Tests in `ui/tests/shortcuts.test.ts`. In the app: MANUAL_TEST KS1, KS2.
 
 ## iPhone and iPad companion
 

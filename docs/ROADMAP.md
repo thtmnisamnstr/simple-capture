@@ -76,8 +76,8 @@ Stay safe:
 
 ### Next
 
-- **Show keyboard shortcuts** in a recording. First as keys you type in yourself, on every system.
-  Then recorded for you: off by default, and shortcuts only, never what you type.
+- **Record keyboard shortcuts** so they show in the video by themselves: off by default, and
+  shortcuts only, never what you type. (Adding them by hand is in 0.2.0.)
 - **Windows out of experimental.** Test on real Windows computers and sign the installer.
 - **Open from Finder.** Double-click a recording that is already in the Library to open it.
 

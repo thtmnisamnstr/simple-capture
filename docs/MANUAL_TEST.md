@@ -1264,6 +1264,13 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | SN3 | Scroll by hand while it scrolls, change the speed and size | It goes on from where you left it |
 | SN4 | Hide and show it from the recording bar; quit and open the app | The notes are still there |
 
+## 10t. Keyboard shortcuts shown by hand
+
+| # | Do | Expect |
+|---|---|---|
+| KS1 | Editor, Text tab, Add Shortcut, then press a shortcut with two modifiers | It shows at the playhead as keys, in the order the system writes them; it moves, restyles and exports like text |
+| KS2 | Add Shortcut, then Cancel, or click elsewhere | Nothing is added |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
