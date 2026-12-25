@@ -50,6 +50,7 @@
     drawingBlur = false,
     canDrawBlur = false,
     onaddblur = () => {},
+    onfindtext = undefined,
     ondrawblur = () => {},
     onselectblur = () => {},
     onblurstyle = () => {},
@@ -108,6 +109,7 @@
     drawingBlur?: boolean;
     canDrawBlur?: boolean;
     onaddblur?: () => void;
+    onfindtext?: () => void;
     ondrawblur?: (on: boolean) => void;
     onselectblur?: (id: string | null) => void;
     onblurstyle?: (box: Redaction, style: RedactStyle) => void;
@@ -332,6 +334,7 @@
         drawing={drawingBlur}
         canDraw={canDrawBlur}
         onadd={onaddblur}
+        onfind={onfindtext}
         ondraw={ondrawblur}
         onselect={onselectblur}
         onstyle={onblurstyle}

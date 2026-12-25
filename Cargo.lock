@@ -4066,6 +4066,8 @@ dependencies = [
  "simple-capture-core",
  "simple-capture-geometry",
  "simple-capture-platform",
+ "simple-capture-text",
+ "simple-capture-tracks",
  "tracing",
 ]
 

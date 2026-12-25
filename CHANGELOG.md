@@ -40,7 +40,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Markers show as flags on the ruler; `;` and `'` jump between them. Press M to add one, name them under
   Markers…, and copy the named ones as chapters for a video description.
 - Export only the part you marked with I and O, or save the frame you are on as a picture (F).
-- Blur boxes have their own tab, with Blur or Black.
+- Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
+  numbers, access keys and passwords on the screen, and suggests boxes for you to check (macOS and Windows).
 - The same tabs and names as the iPhone and iPad app.
 
 ### Library

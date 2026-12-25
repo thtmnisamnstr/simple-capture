@@ -18,6 +18,7 @@ pub mod markers;
 pub mod pointer;
 pub mod project;
 pub mod remote_capture;
+pub mod sensitive;
 pub mod sessionlog;
 pub mod sha;
 pub mod silence;

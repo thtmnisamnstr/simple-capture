@@ -7,6 +7,7 @@ pub mod icloud;
 pub mod import;
 pub mod pcm;
 pub mod reader;
+pub mod text;
 pub mod util;
 pub mod writer;
 

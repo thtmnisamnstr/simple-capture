@@ -13,6 +13,7 @@
     onselect,
     onstyle,
     ondelete,
+    onfind,
   }: {
     boxes: Redaction[];
     clips: Clip[];
@@ -26,6 +27,8 @@
     onselect: (id: string | null) => void;
     onstyle: (box: Redaction, style: RedactStyle) => void;
     ondelete: () => void;
+    /** Opens the search for text to hide, where this computer can do it. */
+    onfind?: () => void;
   } = $props();
 
   const rows = $derived(blurRows(clips, boxes));
@@ -73,6 +76,9 @@
     </div>
   {:else}
     <p class="empty">A box hides part of the screen with a mosaic or black. Drag it on the preview to move it, and its corners to resize it.</p>
+    {#if onfind}
+      <div class="actions"><button onclick={onfind} title="Look for email addresses, card numbers, access keys and passwords">Find Text to Hide…</button></div>
+    {/if}
     {#if rows.length}
       <h2>On the Timeline</h2>
       <div class="group" role="group" aria-label="Blur boxes">

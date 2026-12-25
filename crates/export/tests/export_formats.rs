@@ -425,8 +425,10 @@ fn a_part_holds_the_same_picture_and_sound_as_that_part_of_the_whole() {
 
     let frames = |f: &Path| -> Vec<Vec<u8>> {
         decoded(f, &["-an", "-f", "rawvideo", "-pix_fmt", "gray"])
-            .chunks_exact(640 * 360)
-            .map(<[u8]>::to_vec)
+            .as_chunks::<{ 640 * 360 }>()
+            .0
+            .iter()
+            .map(|f| f.to_vec())
             .collect()
     };
     let (all, some) = (frames(&whole), frames(&part));
@@ -451,8 +453,10 @@ fn a_part_holds_the_same_picture_and_sound_as_that_part_of_the_whole() {
         let wav = decoded(f, &["-vn", "-f", "wav", "-c:a", "pcm_s16le"]);
         let data = wav.windows(4).position(|w| w == b"data").expect("data") + 8;
         wav[data..]
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
             .collect()
     };
     let (all, some) = (sound(&whole), sound(&part));

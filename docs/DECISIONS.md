@@ -4905,3 +4905,24 @@ they are not a substitute for an M1 run.
     size, in the folder of the last export settings.
 - **Alternatives:** cutting a copy of the project down to the range (fades and loudness would differ);
   exporting the range by default when one is selected (the same selection is used for deleting).
+
+## ADR-113: Finding text to hide
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Find sensitive text".
+- **Context:** an address, a card number or a key that shows for a second is easy to miss, and the video
+  may already be public when someone sees it.
+- **Decision:**
+  - "Find Text to Hide" in the Blur tab looks at the recording every half second where the video shows it,
+    skips pictures that didn't change, and reads the text with what the system has: Apple's Vision, or
+    Windows' text recognition for the installed languages. Linux has none, so the button isn't there.
+  - `sc_core::sensitive` picks out email addresses, card numbers (with a valid check digit), access keys
+    (known beginnings, or long mixes of digits and both cases) and what follows a password label.
+  - A box starts at the look before the text was first seen and ends at the first one without it, and is
+    a little larger than the text.
+  - Everything found is a suggestion to look at and tick. The panel says something may be missing.
+  - Boxes are the ordinary blur boxes, so older versions show them. Where more than eight would show at
+    once, the closest new ones become one.
+- **Alternatives:** Tesseract on Linux (a large new dependency); hiding without asking (it would be
+  trusted); names and phone numbers (too many wrong hits to review).
+- **Consequences:** text that shows for less than half a second, or while it scrolls, can be missed. The
+  first search on a Mac takes up to a minute while macOS prepares its text recognition.

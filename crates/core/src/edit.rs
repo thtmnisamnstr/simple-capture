@@ -401,6 +401,10 @@ pub enum EditOp {
     UpsertRedaction {
         item: Redaction,
     },
+    /// Several at once; see [`crate::sensitive`].
+    AddRedactions {
+        items: Vec<Redaction>,
+    },
     DeleteRedactions {
         ids: Vec<String>,
     },
@@ -674,6 +678,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::DeleteSounds { ids } => d.sounds.retain(|s| !ids.contains(&s.id)),
         EditOp::SplitSound { id, at_tl_ns } => sounds::split(&mut d, id, *at_tl_ns)?,
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
+        EditOp::AddRedactions { items } => crate::sensitive::add_all(&mut d, items, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
         EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
         EditOp::UpsertAnnotation { item } => upsert_annotation(&mut d, item, lim)?,
@@ -813,7 +818,7 @@ fn delete_range(d: &mut Doc, a: i64, b: i64) {
 /// Blur boxes showing at one moment that the renderer draws.
 pub const MAX_REDACTIONS: usize = 8;
 
-fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: &Limits) -> Result<()> {
+pub(crate) fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: &Limits) -> Result<()> {
     let mut item = item.clone();
     item.start_rec_ns = item.start_rec_ns.clamp(0, lim.rec_len_ns);
     item.end_rec_ns = item.end_rec_ns.clamp(0, lim.rec_len_ns);

@@ -3,6 +3,7 @@ mod desktop;
 mod enumerate;
 mod keys;
 mod mf;
+mod ocr;
 mod overlays;
 mod sys;
 mod wgc;
@@ -217,6 +218,10 @@ impl Platform for WindowsPlatform {
 
     fn decoder(&self) -> Arc<dyn Decoder> {
         self.decoder.clone()
+    }
+
+    fn text_reader(&self) -> Option<Arc<dyn sc_platform::TextReader>> {
+        ocr::text_reader()
     }
 
     fn permissions(&self) -> &dyn Permissions {

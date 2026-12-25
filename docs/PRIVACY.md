@@ -73,7 +73,7 @@ Permissions window, and only for what you use:
   after you choose it in a macOS dialog.
 
 What the screen, camera and microphone capture is written only to files on your computer and
-processed only there: drawing waveforms, finding silences, making captions and encoding exports
+processed only there: drawing waveforms, finding silences, finding text to hide, making captions and encoding exports
 all happen on your computer. The app never uploads it. You can turn any permission off at any
 time in System Settings → Privacy & Security.
 
@@ -232,7 +232,7 @@ You can turn any of them off at any time in the Settings app.
 
 The app uses the cameras to show you the picture before you record, and records only after you start.
 What it records is written to files on the device and processed only there (the small preview
-pictures it sends the Mac it records for are the one thing sent while recording): drawing waveforms, finding silences, making captions and encoding exports
+pictures it sends the Mac it records for are the one thing sent while recording): drawing waveforms, finding silences, finding text to hide, making captions and encoding exports
 all happen on the device.
 
 ### Captions, Control Center and Live Activities

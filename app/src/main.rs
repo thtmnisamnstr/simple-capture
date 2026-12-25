@@ -34,6 +34,7 @@ mod protocol;
 mod remote;
 #[cfg(target_os = "macos")]
 mod sandbox;
+mod sensitive;
 mod settings;
 mod shortcuts;
 mod signals;

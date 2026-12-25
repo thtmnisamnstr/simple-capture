@@ -106,6 +106,7 @@ export interface EditorState {
   chapters?: Chapters;
   kept_take?: KeptTake | null;
   has_clicks?: boolean;
+  finds_text?: boolean;
   /** What this version can't show in the project (ADR-103). */
   newer?: string | null;
   revision: number;
@@ -169,6 +170,7 @@ export type EditOp =
   | { op: 'delete_sounds'; ids: string[] }
   | { op: 'split_sound'; id: string; at_tl_ns: number }
   | { op: 'upsert_redaction'; item: Redaction }
+  | { op: 'add_redactions'; items: Redaction[] }
   | { op: 'delete_redactions'; ids: string[] }
   | { op: 'upsert_zoom'; item: Zoom }
   | { op: 'delete_zooms'; ids: string[] }
@@ -183,6 +185,12 @@ export interface Redaction {
   end_rec_ns: number;
   rect_norm: { x: number; y: number; w: number; h: number };
   style: RedactStyle;
+}
+
+export interface Suggestion {
+  kind: 'email' | 'card' | 'key' | 'password';
+  text: string;
+  places: Pick<Redaction, 'start_rec_ns' | 'end_rec_ns' | 'rect_norm'>[];
 }
 
 export interface Zoom {
@@ -344,6 +352,18 @@ export function blurLabel(style: RedactStyle): string {
   return style === 'black' ? 'Black box' : 'Blur box';
 }
 
+const SENSITIVE_LABELS: Record<Suggestion['kind'], string> = {
+  email: 'Email address',
+  card: 'Card number',
+  key: 'Access key',
+  password: 'Password',
+};
+export const sensitiveLabel = (kind: Suggestion['kind']): string => SENSITIVE_LABELS[kind] ?? 'Private text';
+
+export function boxesFor(found: Suggestion[], style: RedactStyle): Redaction[] {
+  return found.flatMap((s) => s.places.map((p) => ({ ...p, id: crypto.randomUUID(), style })));
+}
+
 export function firstSpan(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'end_rec_ns'>): [number, number] | null {
   return onTimeline(clips, b)[0] ?? null;
 }
@@ -472,6 +492,8 @@ export const editor = {
   backgroundImage: (path: string) => call<Background>('background_image', { path }),
   fonts: () => call<{ bundled: import('./text.ts').FontInfo[]; system: string[] }>('fonts'),
   pickColor: () => call<[number, number, number, number] | null>('pick_color'),
+  sensitiveFind: () => call<Suggestion[] | null>('sensitive_find'),
+  sensitiveStop: () => call<void>('sensitive_stop'),
   exportOptions: () => call<unknown>('export_options'),
   exportEstimate: (settings: unknown, range: [number, number] | null) => call<unknown>('export_estimate', { settings, range }),
   exportStart: (settings: unknown, range: [number, number] | null) => call<string>('export_start', { settings, range }),

@@ -999,6 +999,18 @@ const MOCK_NEWER = q.has('newer')
   ? "This project uses music and pictures, which this version of simple-capture can't show or export. Update simple-capture to see everything in it."
   : null;
 
+async function mockSensitive(): Promise<unknown> {
+  for (let i = 1; i <= 4; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    busEmit('sensitive-progress', { fraction: i / 4 });
+  }
+  const place = (a: number, b: number, y: number) => ({ start_rec_ns: a * S, end_rec_ns: b * S, rect_norm: { x: 0.2, y, w: 0.18, h: 0.03 } });
+  return [
+    { kind: 'email', text: 'ana.berg@example.org', places: [place(3, 9, 0.2), place(40, 44, 0.5)] },
+    { kind: 'key', text: 'sk-0000000000000000demo', places: [place(10, 16, 0.6)] },
+  ];
+}
+
 function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   if (action.startsWith('captions_')) return mockCaptions(action, a);
   if (action === 'silences') {
@@ -1035,6 +1047,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       newer: MOCK_NEWER,
     };
   }
+  if (action === 'sensitive_find') return mockSensitive();
   if (action === 'export_frame') return `/Users/me/Movies/simple-capture/${editorTitle} at 0.12.0.png`;
   if (action === 'export_estimate') {
     const part = (a.range as [number, number] | null) ?? [0, 57 * S];
@@ -1089,6 +1102,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       chapters: { text: '0:00 Intro\n0:21 Intro done', youtube: false },
       kept_take: keptTake,
       has_clicks: true,
+      finds_text: true,
       newer: MOCK_NEWER,
       revision: mockRevision,
       can_undo: true,

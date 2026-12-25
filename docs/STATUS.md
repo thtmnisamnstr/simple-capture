@@ -107,6 +107,9 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 - [x] Export a part, and save a frame (ADR-112). Tests: `export_formats.rs` compares the part with the same
   part of the whole, picture and sound, through the real FFmpeg; `export_poster.rs`. The sheet and the bar
   looked at in a headless browser. In the app: MANUAL_TEST EP1 to EP4.
+- [x] Finding text to hide (ADR-113). Tests: `sensitive/tests.rs`, `decode/tests/sensitive.rs` with a
+  stand-in reader, and `av-apple/tests/text.rs` with Apple's real recognition on a drawn page. The panel
+  looked at in a headless browser. The Windows reader is only compiled. In the app: MANUAL_TEST FT1 to FT5.
 
 ## iPhone and iPad companion
 

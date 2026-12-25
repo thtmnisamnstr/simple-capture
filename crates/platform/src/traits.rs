@@ -177,6 +177,11 @@ pub trait Decoder: Send + Sync {
     }
 }
 
+/// Reads the text in a picture, on this device.
+pub trait TextReader: Send + Sync {
+    fn read(&self, frame: &crate::FrameBuffer) -> Result<Vec<sc_core::sensitive::TextLine>>;
+}
+
 pub trait Permissions: Send + Sync {
     /// NEVER prompts.
     fn status(&self, k: PermissionKind) -> PermissionStatus;
@@ -274,6 +279,9 @@ pub trait Platform: Send + Sync {
     fn picker(&self) -> &dyn SourcePicker;
     fn writers(&self) -> Arc<dyn WriterFactory>;
     fn decoder(&self) -> Arc<dyn Decoder>;
+    fn text_reader(&self) -> Option<Arc<dyn TextReader>> {
+        None
+    }
     fn permissions(&self) -> &dyn Permissions;
     fn overlays(&self) -> &dyn OverlayWindows;
     fn desktop(&self) -> &dyn Desktop;

@@ -37,6 +37,7 @@
     undoSteps,
     markerJump,
     type TimelineMarker,
+    type Suggestion,
     type Chapters,
     type Marker,
     type Redaction,
@@ -61,6 +62,7 @@
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import MarkersPanel from '../components/editor/MarkersPanel.svelte';
+  import SensitivePanel from '../components/editor/SensitivePanel.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { autoText, CAPTIONS_BUTTON, type CaptionsAuto } from '../lib/captions.ts';
@@ -87,6 +89,7 @@
   let doc = $state<Doc | null>(null);
   let markers = $state<TimelineMarker[]>([]);
   let chapters = $state<Chapters>({ text: '', youtube: false });
+  let looked = $state<Suggestion | null>(null);
   let newMarker = $state<string | null>(null);
   let revision = $state(0);
   let canUndo = $state(false);
@@ -132,7 +135,7 @@
     }
   }
   let titleDraft = $state<string | null>(null);
-  let panel = $state<'silences' | 'markers' | 'captions' | 'camera' | 'voice' | null>(null);
+  let panel = $state<'silences' | 'sensitive' | 'markers' | 'captions' | 'camera' | 'voice' | null>(null);
   const mac = hostOs() === 'macos';
   let takeBusy = $state(false);
   let autoCaptions = $state<string | null>(null);
@@ -569,6 +572,7 @@
     panel = next;
     newMarker = null;
     silenceMarks = [];
+    looked = null;
   }
 
   function split() {
@@ -1340,6 +1344,15 @@
         {#if frame?.screen && !playing && previewEl}
           {@const origin = previewEl.getBoundingClientRect()}
           {@const sc = frame.screen}
+          {#each looked?.places ?? [] as p (p.start_rec_ns)}
+            <div
+              class="looked"
+              style:left="{frame.rect.x - origin.left + sc.x + p.rect_norm.x * sc.w}px"
+              style:top="{frame.rect.y - origin.top + sc.y + p.rect_norm.y * sc.h}px"
+              style:width="{p.rect_norm.w * sc.w}px"
+              style:height="{p.rect_norm.h * sc.h}px"
+            ></div>
+          {/each}
           {#each shownBlurs as b (b.id)}
             {@const on = b.id === selectedBlur}
             <div
@@ -1484,6 +1497,7 @@
           {drawingBlur}
           canDrawBlur={!!frame?.screen}
           onaddblur={() => addBlur()}
+          onfindtext={st?.finds_text ? () => openPanel('sensitive') : undefined}
           ondrawblur={armDraw}
           onselectblur={(id) => selectItem('blur', id)}
           onblurstyle={(b, style) => void edit({ op: 'upsert_redaction', item: { ...b, style } })}
@@ -1534,6 +1548,20 @@
           const u = await editor.edit({ op: 'delete_ranges', ranges });
           absorb(u);
           range = null;
+        }}
+        onclose={() => openPanel(null)}
+      />
+    {/if}
+    {#if panel === 'sensitive'}
+      <SensitivePanel
+        {clips}
+        onlook={(s, tl) => {
+          looked = s;
+          seek(tl, true);
+        }}
+        onadd={async (items) => {
+          await edit({ op: 'add_redactions', items });
+          return !error;
         }}
         onclose={() => openPanel(null)}
       />
@@ -1812,6 +1840,12 @@
     position: absolute;
     border: 2px dashed var(--accent);
     background: color-mix(in srgb, var(--accent) 15%, transparent);
+    pointer-events: none;
+  }
+  .looked {
+    position: absolute;
+    border: 2px solid var(--orange);
+    border-radius: 3px;
     pointer-events: none;
   }
   .blurbox {

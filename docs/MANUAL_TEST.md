@@ -1309,6 +1309,16 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | EP3 | Press F | A bar names the PNG, with Show in Finder, Share, Copy and Open; the picture is what the preview shows, full size |
 | EP4 | App Store build, a folder outside Movies chosen in the export sheet, press F | The picture is saved there |
 
+## 10y. Find text to hide (ADR-113)
+
+| # | Do | Expect |
+|---|---|---|
+| FT1 | Record a page with an email address and a made-up card number (4111 1111 1111 1111), scroll it, then Blur › Find Text to Hide… | A bar moves; both are listed, with a time |
+| FT2 | Click a row | The preview goes there, with an orange frame on the text |
+| FT3 | Untick one, Hide | The other is blurred wherever it stands still; one undo takes all boxes away |
+| FT4 | Close the panel while it looks | It stops at once, and can be started again |
+| FT5 | The same on Windows | As above, or no button when Windows has no text recognition for your languages |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

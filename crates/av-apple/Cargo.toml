@@ -27,5 +27,9 @@ objc2-io-surface.workspace = true
 objc2-core-audio-types.workspace = true
 objc2-av-foundation.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+simple-capture-text.workspace = true
+simple-capture-tracks.workspace = true
+
 [lints]
 workspace = true

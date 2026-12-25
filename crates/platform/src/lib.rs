@@ -30,5 +30,5 @@ pub use sources::{
 pub use traits::{
     AudioReader, AudioSource, CameraSource, Decoder, Desktop, DeviceStream, FrameSink,
     OverlayWindows, Permissions, Platform, Pointer, ScreenSource, ScreenStream, SourcePicker,
-    SystemAudioSource, SystemAudioStream, TrackWriter, VideoReader, WriterFactory,
+    SystemAudioSource, SystemAudioStream, TextReader, TrackWriter, VideoReader, WriterFactory,
 };

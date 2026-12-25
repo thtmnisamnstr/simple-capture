@@ -249,6 +249,8 @@ impl Core {
             "background_image" => self.editor_background_image(&arg::<String>(args, "path")?),
             "fonts" => Ok(editor_fonts()),
             a if a.starts_with("captions_") => self.editor_captions(a, args),
+            "sensitive_find" => self.sensitive_find(),
+            "sensitive_stop" => self.sensitive_stop(),
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -359,6 +361,7 @@ impl Core {
                     "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
                     "voice": k.voice.is_some(),
                 })),
+                "finds_text": self.platform.text_reader().is_some(),
                 "has_clicks": sc_core::pointer::has_log(&s.project, &s.dir),
                 "newer": sc_core::uses::newer_notice(&s.project),
                 "revision": s.history.revision(),
