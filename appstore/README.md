@@ -66,8 +66,9 @@ logs how many. The rest becomes plain text: headings become plain lines, `- ` bu
   the release fails.
 - `check.py` checks that text (in CI, in the release workflow before the build, and again in
   `asc.py preflight`): at most 4000 characters, and no beta, x264, x265, gifski, price, prices,
-  pricing, `$` amounts, the word free (crash-free, free-form and free disk space are fine) or
-  "no network" without "connections".
+  pricing, `$` amounts, the word free (crash-free, free-form and free disk space are fine),
+  "no network" without "connections", or another platform's name in the text that is left (Linux,
+  Android, iOS, or Windows as in "for Windows" or "Windows and").
 
 ## Screenshots
 

@@ -196,9 +196,10 @@ go into the repository or a chat.
    built (in the plan job, and again in `asc.py preflight`), and the run fails if the section is
    missing or only about other platforms, is over 4000 characters, or contains beta, x264, x265,
    gifski, a price (price, prices, pricing, a `$` amount) or the word free (crash-free,
-   free-form and free disk space are fine), or says "no network" without "connections". The
-   workflow reads `CHANGELOG.md` at the tag, so check the section before tagging (Cutting a
-   version, step 2).
+   free-form and free disk space are fine), or says "no network" without "connections", or still
+   names another platform: Linux, Android, iOS, or Windows as in "for Windows" or "Windows and"
+   (give that sentence a bullet of its own, so it is left out). The workflow reads `CHANGELOG.md`
+   at the tag, so check the section before tagging (Cutting a version, step 2).
 3. App Review replies by email and in App Store Connect; answer there. Once approved, the
    version is released automatically: every run sets "Automatically release this version", so
    a manual-release choice made in App Store Connect is undone.
@@ -304,9 +305,12 @@ share:
 2. The version in `Cargo.toml`, `app/tauri.conf.json`, `ui/package.json` and the newest
    `<release>` in `app/linux/io.github.thtmnisamnstr.simple-capture.metainfo.xml` (the Snap takes
    its version from it) matches; `scripts/ci/version-check.sh` checks all four. `CHANGELOG.md` has
-   its `## <version>` section. Set the release date in both files. From the second store version on, that
-   section is also the App Store's What's New (Mac App Store, Each release, step 2), so
-   `python3 -I appstore/check.py` must pass (CI runs it on pull requests and on `main`).
+   its `## <version>` section. Before tagging, replace `(unreleased)` in that heading with the
+   release date, as in `## 0.2.0 (2027-01-15)`, and set the same date on the metainfo's
+   `<release>`. On a tag, `scripts/ci/version-check.sh <version>` fails without a dated heading.
+   From the second store version on, that section is also the App Store's What's New (Mac App
+   Store, Each release, step 2), so `python3 -I appstore/check.py` must pass (CI runs it on pull
+   requests and on `main`).
 3. Tag `main` (`git tag v0.1.0 && git push origin v0.1.0`). The package workflow checks the tag
    against the version, builds every installer and the helpers' source archive, and creates a
    **draft** GitHub release. Asset names are the ones GitHub would give them, with spaces and
