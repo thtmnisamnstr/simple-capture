@@ -1,8 +1,7 @@
 // The editor's document (mirrors sc_core::edit::Doc), timeline maths that match the Rust edit
 // model, and the `editor` command.
 
-import { invoke } from '@tauri-apps/api/core';
-import { inTauri, viaMock } from './api.ts';
+import { actionCall } from './api.ts';
 import type { Background, CameraKey, FrameStyle, PointF, Rgba } from './types.ts';
 import type { StagePhone } from './capture.ts';
 
@@ -21,7 +20,7 @@ export interface Clip {
   source?: string | null;
 }
 export interface CameraOverlay { id: string; track_id: string; keyframes: CameraKey[] }
-export interface AudioMixEntry { gain_db: number; muted: boolean }
+interface AudioMixEntry { gain_db: number; muted: boolean }
 export interface ProjectCanvas {
   aspect: 'original' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
   ratio: { num: number; den: number };
@@ -144,12 +143,16 @@ export interface DocUpdate {
   doc?: Doc;
   markers?: TimelineMarker[];
   chapters?: Chapters;
-  revision: number;
+  revision?: number;
   can_undo?: boolean;
   can_redo?: boolean;
   playhead_tl_ns?: number;
   clipboard_ns?: number;
 }
+
+/** An edit's answer and its event bring the same document; only the first to arrive is news. */
+export const isNews = (u: DocUpdate, revision: number): boolean => u.revision === undefined || u.revision > revision;
+
 export interface EditorFrame {
   text?: { id: string; quad: [number, number][]; unresolved: number }[];
   native: boolean;
@@ -164,8 +167,8 @@ export interface EditorFrame {
   phone?: StagePhone | null;
 }
 
-export interface SegmentFraming { fit: 'contain' | 'cover'; focus_norm: PointF }
-export type Track = 'screen' | 'camera';
+interface SegmentFraming { fit: 'contain' | 'cover'; focus_norm: PointF }
+type Track = 'screen' | 'camera';
 export type EditOp =
   | { op: 'split'; at_tl_ns: number; track?: Track | null }
   | { op: 'set_linked'; linked: boolean }
@@ -229,7 +232,7 @@ export interface Zoom {
 
 export const ZOOM_MIN = 1.1;
 export const ZOOM_MAX = 4;
-export const ZOOM_DEFAULT = 1.8;
+const ZOOM_DEFAULT = 1.8;
 const ZOOM_MIN_NS = 300_000_000;
 
 /** A new zoom at `rec`, three seconds long or to the next zoom or the end of the clip; `null`
@@ -263,10 +266,6 @@ export function panZoom(z: Zoom, dx: number, dy: number): Zoom {
 }
 
 export const zoomLabel = (z: Pick<Zoom, 'scale'>): string => `Zoom ${z.scale.toFixed(1)}×`;
-
-export function zoomRows(clips: Clip[], zooms: Zoom[]): { zoom: Zoom; label: string; at: number | null }[] {
-  return zooms.map((zoom) => ({ zoom, label: zoomLabel(zoom), at: firstSpan(clips, zoom)?.[0] ?? null }));
-}
 
 export type DrawKind = 'arrow' | 'box' | 'highlight';
 export interface Annotation {
@@ -328,12 +327,6 @@ export function reshape(a: Annotation, dx: number, dy: number, part: DrawPart): 
 
 export const drawLabel = (kind: Annotation['kind']): string => DRAW_KINDS.find((k) => k.kind === kind)?.label ?? 'Drawing';
 
-export function drawRows(clips: Clip[], items: Annotation[]): { item: Annotation; label: string; at: number | null }[] {
-  return [...items]
-    .sort((a, b) => a.start_rec_ns - b.start_rec_ns)
-    .map((item) => ({ item, label: drawLabel(item.kind), at: firstSpan(clips, item)?.[0] ?? null }));
-}
-
 export const FRAME_MAX = { padding_1080: 270, radius_1080: 120, shadow: 1 } as const;
 
 export function frameWith(frame: FrameStyle | null | undefined, patch: Partial<FrameStyle>): FrameStyle | null {
@@ -343,7 +336,7 @@ export function frameWith(frame: FrameStyle | null | undefined, patch: Partial<F
 
 export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0.3, h: 0.2 };
 
-export const BLUR_MIN_SIDE = 0.02;
+const BLUR_MIN_SIDE = 0.02;
 
 export function newSpan(rec: number, clipEnd: number): { start_rec_ns: number; end_rec_ns: number } {
   const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
@@ -393,10 +386,16 @@ export function firstSpan(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'en
   return onTimeline(clips, b)[0] ?? null;
 }
 
-export function blurRows(clips: Clip[], boxes: Redaction[]): { box: Redaction; label: string; at: number | null }[] {
-  return [...boxes]
+export interface ItemRow {
+  id: string;
+  label: string;
+  at: number | null;
+}
+
+export function itemRows<T extends Pick<Redaction, 'id' | 'start_rec_ns' | 'end_rec_ns'>>(clips: Clip[], items: T[], label: (item: T) => string): ItemRow[] {
+  return [...items]
     .sort((a, b) => a.start_rec_ns - b.start_rec_ns)
-    .map((box) => ({ box, label: blurLabel(box.style), at: firstSpan(clips, box)?.[0] ?? null }));
+    .map((it) => ({ id: it.id, label: label(it), at: firstSpan(clips, it)?.[0] ?? null }));
 }
 
 /** Where a blur box's recording span shows on the timeline: once per clip that plays it, with a
@@ -460,11 +459,9 @@ export function dragRect(
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-export interface Selection { ids?: string[]; a_tl_ns?: number; b_tl_ns?: number }
+interface Selection { ids?: string[]; a_tl_ns?: number; b_tl_ns?: number }
 
-function call<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
-  return inTauri() ? invoke<T>('editor', { action, args }) : viaMock<T>('editor', { action, ...args });
-}
+const call = actionCall('editor');
 
 /** Times are whole nanoseconds; values worked out from seconds can come out fractional. */
 export function wholeNs<T>(v: T): T {
@@ -691,7 +688,7 @@ export function starts(clips: Clip[]): number[] {
   return out;
 }
 
-export interface Located { index: number; start: number; end: number; rec_ns: number }
+interface Located { index: number; start: number; end: number; rec_ns: number }
 
 export function locate(clips: Clip[], st: number[], tl: number): Located | null {
   const total = st[st.length - 1] ?? 0;

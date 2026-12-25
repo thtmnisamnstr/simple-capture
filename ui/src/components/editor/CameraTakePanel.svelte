@@ -4,6 +4,7 @@
   import { onEvent } from '../../lib/events.ts';
   import { isObject } from '../../lib/guards.ts';
   import type { CaptureDevice } from '../../lib/types.ts';
+  import EditorPanel from './EditorPanel.svelte';
 
   let {
     voice = false,
@@ -137,24 +138,17 @@
     }
   }
 
-  function onkeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Escape') {
-      if (phase === 'setup') onclose();
-      else if (phase === 'countdown' || phase === 'starting') void cancel();
-    }
+  function onkey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && (phase === 'countdown' || phase === 'starting')) void cancel();
     if (e.key === ' ' && phase === 'recording') {
       e.preventDefault();
       void stop();
     }
+    return phase !== 'setup';
   }
 </script>
 
-<div class="panel" role="dialog" aria-label={voice ? 'Record Voice-over' : 'Record Camera'} tabindex="-1" {onkeydown}>
-  <header>
-    <h2>{voice ? 'Record Voice-over' : 'Record Camera'}</h2>
-    {#if phase === 'setup'}<button class="plain close" aria-label="Close" onclick={onclose}>✕</button>{/if}
-  </header>
+<EditorPanel title={voice ? 'Record Voice-over' : 'Record Camera'} closable={phase === 'setup'} stage={phase} {onkey} {onclose}>
   {#if phase === 'setup'}
     {#if voice}
       <p class="caption muted">
@@ -209,53 +203,9 @@
       <button disabled={canceling} onclick={() => void cancel()}>Cancel</button>
     {/if}
   </div>
-</div>
+</EditorPanel>
 
 <style>
-  .panel {
-    position: absolute;
-    right: 12px;
-    bottom: calc(100% + 6px);
-    width: 340px;
-    padding: 10px 12px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--window);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
-    z-index: 20;
-    outline: none;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2 {
-    margin: 0;
-    font-size: 13px;
-  }
-  p {
-    margin: 0;
-  }
-  .close {
-    min-height: 18px;
-    padding: 0 4px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .row label {
-    width: 84px;
-    flex: none;
-  }
-  .row select {
-    flex: 1;
-    min-width: 0;
-  }
   .check {
     display: flex;
     align-items: flex-start;
@@ -275,14 +225,6 @@
     width: 9px;
     height: 9px;
     border-radius: 50%;
-    background: var(--red, #d93025);
-  }
-  .err {
-    color: var(--red, #d93025);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+    background: var(--red);
   }
 </style>

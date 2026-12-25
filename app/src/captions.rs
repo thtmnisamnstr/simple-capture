@@ -348,7 +348,7 @@ impl crate::core::Core {
     ) -> crate::core::Reply {
         self.with_session(|s| {
             if made_for.is_some_and(|d| d != s.dir) {
-                return Err("The captions are ready. Open that recording again and choose Generate Again to add them.".into());
+                return Err("The captions are ready. To add them, open that recording again and generate its captions.".into());
             }
             let track = resolve_track(&s.project, track)?;
             let dir = s.dir.clone();

@@ -46,6 +46,5 @@
   .hint {
     margin: 6px 2px 0;
     font-size: 11px;
-    color: var(--text-2, inherit);
   }
 </style>

@@ -30,14 +30,18 @@
     type CaptionsProgress,
     type CaptionsStatus,
   } from '../../lib/captions.ts';
+  import EditorPanel from './EditorPanel.svelte';
 
   let {
     revision,
     onupdate,
+    onfailed,
     onclose,
   }: {
     revision: number;
     onupdate: (u: DocUpdate) => void;
+    /** What went wrong with work this panel started and did not stay open for. */
+    onfailed: (text: string) => void;
     onclose: () => void;
   } = $props();
 
@@ -52,6 +56,7 @@
   let last = $state<string | null>(null);
 
   let acting = false;
+  let gone = false;
 
   const busy = $derived(step !== null);
   const available = $derived(status?.available !== false && supported);
@@ -103,7 +108,10 @@
         if (c.state !== 'making') ended();
       }),
     ];
-    return () => offs.forEach((off) => off());
+    return () => {
+      gone = true;
+      offs.forEach((off) => off());
+    };
   });
 
   $effect(() => {
@@ -127,12 +135,14 @@
       const said = await work();
       if (said) last = said;
     } catch (e) {
-      error = captionsError(e, locale);
+      const text = captionsError(e, locale);
+      if (gone) onfailed(text);
+      else error = text;
     } finally {
       acting = false;
       step = null;
       fraction = null;
-      await refreshStatus();
+      if (!gone) await refreshStatus();
     }
   }
 
@@ -182,23 +192,14 @@
       error = captionsError(e, locale);
     }
   }
-
-  function onkeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Escape') onclose();
-  }
 </script>
 
-<div class="panel" role="dialog" aria-label={CAPTIONS} tabindex="-1" {onkeydown}>
-  <header>
-    <h2>{CAPTIONS}</h2>
-    <button class="plain close" aria-label="Close" onclick={onclose}>✕</button>
-  </header>
-  <p class="caption muted about">{ABOUT}</p>
+<EditorPanel title={CAPTIONS} width={360} stage={busy} {onclose}>
+  <p class="caption muted">{ABOUT}</p>
   {#if !available}
-    <p class="notice" role="status">{UNSUPPORTED}</p>
+    <p role="status">{UNSUPPORTED}</p>
   {:else if status && !hasSound}
-    <p class="notice" role="status">{NO_SOUND}</p>
+    <p role="status">{NO_SOUND}</p>
   {:else}
     <div class="row">
       <label for="captions-language">Language</label>
@@ -210,8 +211,8 @@
       </select>
     </div>
     {#if listed && !installed}
-      <p class="notice">{modelMissing(locale)}</p>
-      <div class="actions start">
+      <p>{modelMissing(locale)}</p>
+      <div class="actions" style:justify-content="flex-start">
         <button onclick={download} disabled={busy}>{DOWNLOAD}</button>
       </div>
     {/if}
@@ -222,7 +223,7 @@
       </label>
     {/if}
     {#if status?.regenerate}
-      <p class="notice">{CHANGED_CLIPS}</p>
+      <p>{CHANGED_CLIPS}</p>
     {/if}
   {/if}
   <p class="caption summary tnum" role="status" aria-live="polite">
@@ -244,61 +245,15 @@
       <button class={{ primary: !status?.regenerate }} onclick={generate} disabled={!canGenerate} title={count > 0 ? 'Replaces the current captions' : ''}>{count > 0 ? GENERATE_AGAIN : GENERATE}</button>
     </div>
   {/if}
-</div>
+</EditorPanel>
 
 <style>
-  .panel {
-    position: absolute;
-    right: 12px;
-    bottom: calc(100% + 6px);
-    width: 360px;
-    padding: 10px 12px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--window);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
-    z-index: 20;
-    outline: none;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2 {
-    margin: 0;
-    font-size: 13px;
-  }
-  .close {
-    min-height: 18px;
-    padding: 0 4px;
-  }
-  .about,
-  .notice {
-    margin: 0;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
   .check {
     display: flex;
     align-items: center;
     gap: 6px;
   }
-  .row label {
-    width: 84px;
-    flex: none;
-  }
-  .row select {
-    flex: 1;
-    min-width: 0;
-  }
   .summary {
-    margin: 0;
     min-height: 2.6em;
     display: flex;
     align-items: center;
@@ -306,17 +261,6 @@
   }
   progress {
     width: 90px;
-  }
-  .err {
-    color: var(--red, #d93025);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .actions.start {
-    justify-content: flex-start;
   }
   .spacer {
     flex: 1;

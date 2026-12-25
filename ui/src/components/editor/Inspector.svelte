@@ -11,6 +11,7 @@
   import BlurInspector from './BlurInspector.svelte';
   import ZoomInspector from './ZoomInspector.svelte';
   import DrawInspector from './DrawInspector.svelte';
+  import ItemList from './ItemList.svelte';
   import PointerRows from './PointerRows.svelte';
   import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
@@ -28,6 +29,7 @@
     tab = $bindable('clip'),
     onedit,
     voice = null,
+    onselectvoice,
     ondeletevoice,
     onfix,
     onsplit,
@@ -86,6 +88,7 @@
     tab?: 'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
     onedit: (op: EditOp, coalesce?: string) => void;
     voice?: Sound | null;
+    onselectvoice: (id: string) => void;
     ondeletevoice: () => void;
     onfix: (evenLoudness: boolean, lessNoise: boolean) => Promise<void>;
     onsplit: () => void;
@@ -140,6 +143,10 @@
   } = $props();
 
   let error = $state<string | null>(null);
+
+  const voiceRows = $derived(
+    (doc.sounds ?? []).map((s) => ({ id: s.id, label: voiceName(tracks, s.track_id), at: s.start_tl_ns })).sort((a, b) => a.at - b.at),
+  );
 
   const onCamera = (id: string) => !!doc.camera_edl?.clips.some((c) => c.id === id);
   const picked = $derived([...doc.edl.clips, ...(doc.camera_edl?.clips ?? [])].filter((c) => selected.includes(c.id)));
@@ -260,42 +267,44 @@
         </div>
       {:else}
         <h2>{chosen.length === 1 ? (onCamera(chosen[0].id) ? 'Camera clip' : doc.camera_edl ? 'Screen clip' : 'Clip') : `${chosen.length} clips`}</h2>
-        <div class="group">
-          <div class="grow stack">
-            <span class="glabel">Speed</span>
-            <div class="segmented" role="radiogroup" aria-label="Speed">
-              {#each SPEEDS as s (s.label)}
-                <button
-                  role="radio"
-                  aria-checked={playable.every((c) => sameSpeed(c.speed, s.speed))}
-                  onclick={() => onedit({ op: 'set_speed', ids: playable.map((c) => c.id), speed: s.speed })}>{s.label}</button
-                >
-              {/each}
-            </div>
-            <span class="caption">Pitch stays the same at every speed.</span>
-          </div>
-          <div class="grow">
-            <span class="glabel">Mute clip</span>
-            <span class="gcontrol"
-              ><input
-                type="checkbox"
-                class="switch"
-                checked={playable.every((c) => c.muted)}
-                onchange={(e) => onedit({ op: 'set_muted', ids: playable.map((c) => c.id), muted: e.currentTarget.checked })}
-              /></span
-            >
-          </div>
-          {#if chosen.length === 1}
-            <div class="grow">
-              <span class="glabel">Length</span>
-              <span class="gcontrol muted tnum">{formatTime(tlLen(chosen[0]))}{chosen[0].speed.num !== chosen[0].speed.den ? ` at ${speedLabel(chosen[0].speed)}` : ''}</span>
+        {#if playable.length}
+          <div class="group">
+            <div class="grow stack">
+              <span class="glabel">Speed</span>
+              <div class="segmented" role="radiogroup" aria-label="Speed">
+                {#each SPEEDS as s (s.label)}
+                  <button
+                    role="radio"
+                    aria-checked={playable.every((c) => sameSpeed(c.speed, s.speed))}
+                    onclick={() => onedit({ op: 'set_speed', ids: playable.map((c) => c.id), speed: s.speed })}>{s.label}</button
+                  >
+                {/each}
+              </div>
+              <span class="caption">Pitch stays the same at every speed.</span>
             </div>
             <div class="grow">
-              <span class="glabel">From the recording</span>
-              <span class="gcontrol muted tnum">{formatTime(chosen[0].src_in_rec_ns)} – {formatTime(chosen[0].src_out_rec_ns)}</span>
+              <span class="glabel">Mute clip</span>
+              <span class="gcontrol"
+                ><input
+                  type="checkbox"
+                  class="switch"
+                  checked={playable.every((c) => c.muted)}
+                  onchange={(e) => onedit({ op: 'set_muted', ids: playable.map((c) => c.id), muted: e.currentTarget.checked })}
+                /></span
+              >
             </div>
-          {/if}
-        </div>
+            {#if chosen.length === 1}
+              <div class="grow">
+                <span class="glabel">Length</span>
+                <span class="gcontrol muted tnum">{formatTime(tlLen(chosen[0]))}{chosen[0].speed.num !== chosen[0].speed.den ? ` at ${speedLabel(chosen[0].speed)}` : ''}</span>
+              </div>
+              <div class="grow">
+                <span class="glabel">From the recording</span>
+                <span class="gcontrol muted tnum">{formatTime(chosen[0].src_in_rec_ns)} – {formatTime(chosen[0].src_out_rec_ns)}</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <div class="actions">
           <button onclick={onsplit}>Split at Playhead</button>
           <button onclick={onduplicate}>Duplicate</button>
@@ -359,6 +368,7 @@
         onclicks={onzoomclicks}
         onselect={onselectzoom}
         onchange={onzoom}
+        onseal={() => onseal?.()}
         ondelete={ondeletezoom}
       />
     {:else if tab === 'camera'}
@@ -490,6 +500,8 @@
           <button onclick={onsplit}>Split at Playhead</button>
           <button class="destructive" onclick={ondeletevoice}>Delete</button>
         </div>
+      {:else}
+        <ItemList rows={voiceRows} name="Voice-overs" one="voice-over" onselect={onselectvoice} />
       {/if}
       {#if audio.length === 0}
         <p class="empty">This recording has no audio.</p>
@@ -726,17 +738,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-  }
-  .swatch {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 6px;
-    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-  }
-  .swatch[aria-pressed='true'] {
-    box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent);
   }
   .note {
     color: var(--label-2);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hostOs, kbd, revealLabel, scUrl } from '../lib/format.ts';
+  import { basename, hostOs, kbd, revealLabel, scUrl } from '../lib/format.ts';
   import { api, errorText } from '../lib/api.ts';
   import { onEvent } from '../lib/events.ts';
   import { focusSelect } from '../lib/focus.ts';
@@ -33,6 +33,8 @@
     recSpan,
     spanClip,
     isHold,
+    isNews,
+    stepKey,
     HOLD_DEFAULT_NS,
     starts,
     undoSteps,
@@ -52,12 +54,12 @@
     type EditorFrame,
     type EditorState,
   } from '../lib/editor.ts';
-  import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_ZOOM_MAX, clampCenter, shapeSize, snapCenter } from '../lib/geometry.ts';
-  import { shapeAspect } from '../lib/camera.ts';
+  import { dragCamera, wheelZoom } from '../lib/camera.ts';
   import { LiveView } from '../lib/live.ts';
   import { hashParams } from '../lib/router.ts';
   import { keyCommand, menuCommand, type EditorCommand } from '../lib/editorkeys.ts';
   import type { CameraKey, ExportProgressDto, ExportStateDto } from '../lib/types.ts';
+  import Handles from '../components/Handles.svelte';
   import Icon from '../components/Icon.svelte';
   import Timeline, { type ItemLane, type Thumbs } from '../components/editor/Timeline.svelte';
   import DrawOverlay from '../components/editor/DrawOverlay.svelte';
@@ -89,7 +91,7 @@
   import type { PointF, Rgba } from '../lib/types.ts';
 
   let st = $state<EditorState | null>(null);
-  let doc = $state<Doc | null>(null);
+  let doc = $state.raw<Doc | null>(null);
   let markers = $state<TimelineMarker[]>([]);
   let chapters = $state<Chapters>({ text: '', youtube: false });
   async function answerOffer(take: boolean) {
@@ -107,7 +109,8 @@
   let selected = $state<string[]>([]);
   let range = $state<[number, number] | null>(null);
   let clipboardNs = $state(0);
-  let frame = $state<EditorFrame | null>(null);
+  let frame = $state.raw<EditorFrame | null>(null);
+  let origin = $state.raw({ left: 0, top: 0 });
   let thumbs = $state<Thumbs | null>(null);
   let cameraThumbs = $state<Thumbs | null>(null);
   let timelineH = $state(150);
@@ -207,18 +210,15 @@
   const pct = $derived(exportProgress && exportProgress.frames_total > 0 ? Math.round((exportProgress.frames_done / exportProgress.frames_total) * 100) : 0);
 
   function absorb(u: DocUpdate) {
-    if (u.revision !== undefined && u.revision < revision) return;
-    // An edit's answer and its event bring the same document.
-    if (!doc || u.revision === undefined || u.revision > revision) {
-      if (u.doc) doc = u.doc;
-      if (u.markers) markers = u.markers;
-      if (u.chapters) chapters = u.chapters;
-    }
+    if (u.clipboard_ns !== undefined) clipboardNs = u.clipboard_ns;
+    if (doc && !isNews(u, revision)) return;
+    if (u.doc) doc = u.doc;
+    if (u.markers) markers = u.markers;
+    if (u.chapters) chapters = u.chapters;
     if (u.revision !== undefined) revision = u.revision;
     if (u.can_undo !== undefined) canUndo = u.can_undo;
     if (u.can_redo !== undefined) canRedo = u.can_redo;
-    if (u.playhead_tl_ns !== undefined && !playing) playhead = u.playhead_tl_ns;
-    if (u.clipboard_ns !== undefined) clipboardNs = u.clipboard_ns;
+    if (u.playhead_tl_ns !== undefined && !playing && !scrubbing) playhead = u.playhead_tl_ns;
     if (doc) selected = selected.filter((id) => [...doc!.edl.clips, ...(doc!.camera_edl?.clips ?? [])].some((c) => c.id === id));
   }
 
@@ -283,6 +283,20 @@
     frame = null;
   }
 
+  function leaveProject() {
+    panel = null;
+    looked = null;
+    newMarker = null;
+    silenceMarks = [];
+    exportSheet = false;
+    autoCaptions = toast = error = titleDraft = null;
+    commands.clear();
+    stopShuttle();
+    if (seekQueued !== null) cancelAnimationFrame(seekQueued);
+    seekQueued = null;
+    scrubbing = false;
+  }
+
   function fitZoom() {
     if (!timelineEl || duration <= 0) return;
     pxPerSec = Math.min(Math.max((timelineEl.clientWidth - 124) / (duration / NS), 2), 400);
@@ -296,6 +310,7 @@
   function sendRect() {
     if (!previewEl) return;
     const r = previewEl.getBoundingClientRect();
+    origin = { left: r.left, top: r.top };
     void editor.rect({ x: r.left, y: r.top, w: r.width, h: r.height }).catch(() => {});
   }
 
@@ -340,14 +355,7 @@
       }),
       onEvent('editor-open', isObject, (o) => {
         revision = -1;
-        if (o.project_dir !== st?.project_dir) {
-          panel = null;
-          looked = null;
-          newMarker = null;
-          silenceMarks = [];
-          exportSheet = false;
-          autoCaptions = null;
-        }
+        if (o.project_dir !== st?.project_dir) leaveProject();
         void load();
       }),
       onEvent('capture-changed', isObject, (c) => (capture = c as LinkCaptures)),
@@ -744,6 +752,8 @@
     tdrag = { kind, x: p.x, y: p.y, start: $state.snapshot(it) as TextItemFull, box: boxOf(q.quad) };
   }
 
+  const textFrames = perFrame<{ item: TextItemFull; step: string }>(({ item, step }) => textChange(item, step));
+
   function onTextMove(e: PointerEvent) {
     if (!tdrag || !frame) return;
     const p = previewPoint(e);
@@ -754,17 +764,17 @@
       const nx = snapPos(s.transform.center_norm.x + (p.x - tdrag.x) / r.w, 8 / r.w);
       const ny = snapPos(s.transform.center_norm.y + (p.y - tdrag.y) / r.h, 8 / r.h);
       guides = { x: nx.guide, y: ny.guide };
-      textChange({ ...s, transform: { ...s.transform, center_norm: { x: nx.v, y: ny.v } } }, 'text-move');
+      textFrames.push({ item: { ...s, transform: { ...s.transform, center_norm: { x: nx.v, y: ny.v } } }, step: 'text-move' });
     } else if (tdrag.kind === 'scale') {
       const d0 = Math.hypot(tdrag.x - tdrag.box.cx, tdrag.y - tdrag.box.cy);
       const d1 = Math.hypot(p.x - tdrag.box.cx, p.y - tdrag.box.cy);
       const scale = Math.min(Math.max(s.transform.scale * (d1 / Math.max(d0, 1)), 0.2), 6);
-      textChange({ ...s, transform: { ...s.transform, scale: Math.round(scale * 100) / 100 } }, 'text-scale');
+      textFrames.push({ item: { ...s, transform: { ...s.transform, scale: Math.round(scale * 100) / 100 } }, step: 'text-scale' });
     } else {
       const a0 = Math.atan2(tdrag.y - tdrag.box.cy, tdrag.x - tdrag.box.cx);
       const a1 = Math.atan2(p.y - tdrag.box.cy, p.x - tdrag.box.cx);
       const deg = snapAngle(s.transform.rotation_deg + ((a1 - a0) * 180) / Math.PI);
-      textChange({ ...s, transform: { ...s.transform, rotation_deg: Math.round(deg * 10) / 10 } }, 'text-rot');
+      textFrames.push({ item: { ...s, transform: { ...s.transform, rotation_deg: Math.round(deg * 10) / 10 } }, step: 'text-rot' });
     }
   }
 
@@ -772,6 +782,7 @@
     if (!tdrag) return;
     tdrag = null;
     guides = { x: null, y: null };
+    textFrames.flush();
     if (textSel) rememberStyle($state.snapshot(textSel.style) as TextStyle);
     void steps.seal();
   }
@@ -863,49 +874,47 @@
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    camDrag = { corner, x: e.clientX, y: e.clientY, start: $state.snapshot(camKey) as CameraKey };
+    camDrag = { corner, x: e.clientX, y: e.clientY, start: { ...camKey, zoom: camZoom ?? camKey.zoom } };
+    camSeal();
   }
 
   const camFrames = perFrame<CameraKey>((key) => {
-    if (overlay) void edit({ op: 'set_camera_key', overlay_id: overlay.id, key }, 'cam-drag');
+    if (overlay) void edit({ op: 'set_camera_key', overlay_id: overlay.id, key }, stepKey('cam-drag', overlay.id));
   });
 
   function camMove(e: PointerEvent) {
     if (!camDrag || !frame) return;
-    const s = camDrag.start;
-    const aspect = shapeAspect(s.shape);
-    const css = frame.rect;
-    const canvasPx = frame.canvas_px;
-    const dx = e.clientX - camDrag.x;
-    const dy = e.clientY - camDrag.y;
-    if (camDrag.corner) {
-      const [sx, sy] = camDrag.corner;
-      const { w: w0, h: h0 } = shapeSize(Math.min(css.w, css.h) * s.size_norm, aspect);
-      const size = Math.min(Math.max(s.size_norm * Math.max(1 + (dx * sx) / w0 + (dy * sy) / h0, 0.05), CAMERA_SIZE_MIN), CAMERA_SIZE_MAX);
-      camFrames.push({ ...s, size_norm: size, center_norm: clampCenter(canvasPx, aspect, size, s.center_norm) });
-      return;
-    }
-    const c = { x: s.center_norm.x + dx / css.w, y: s.center_norm.y + dy / css.h };
-    camFrames.push({ ...s, center_norm: snapCenter(canvasPx, aspect, s.size_norm, c, (12 * canvasPx.w) / css.w) });
+    const { start, corner, x, y } = camDrag;
+    camFrames.push({ ...start, ...dragCamera(start, corner, e.clientX - x, e.clientY - y, frame.rect, frame.canvas_px) });
+  }
+
+  /** The zoom the wheel has reached, ahead of the document until the edit is back. */
+  let camZoom: number | null = null;
+  let camTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function camSeal() {
+    clearTimeout(camTimer);
+    camZoom = null;
+    camFrames.flush();
+    void steps.seal();
   }
 
   function camUp() {
     if (!camDrag) return;
     camDrag = null;
-    camFrames.flush();
-    void steps.seal();
+    camSeal();
   }
 
   function camWheel(e: WheelEvent) {
-    if (!camKey || !overlay) return;
+    if (!camKey || camDrag) return;
     e.preventDefault();
-    void edit(
-      { op: 'set_camera_key', overlay_id: overlay.id, key: { ...camKey, zoom: Math.min(Math.max(camKey.zoom * Math.exp(-e.deltaY / 400), 1), CAMERA_ZOOM_MAX) } },
-      'cam-wheel',
-    );
+    camZoom = wheelZoom(camZoom ?? camKey.zoom, e.deltaY);
+    camFrames.push({ ...camKey, zoom: camZoom });
+    clearTimeout(camTimer);
+    camTimer = setTimeout(camSeal, 300);
   }
 
-  const camRect = $derived(frame?.camera && previewEl ? frame.camera : null);
+  const camRect = $derived(frame?.camera ?? null);
 
   const blurs = $derived(doc?.redactions ?? []);
   const shownBlurs = $derived(blurs.filter((b) => b.start_rec_ns <= recNs && recNs < b.end_rec_ns));
@@ -1166,6 +1175,13 @@
     blurFrames.flush();
     void steps.seal();
   }
+
+  function release() {
+    camUp();
+    onTextUp();
+    blurUp();
+    panUp();
+  }
 </script>
 
 <svelte:window
@@ -1176,12 +1192,8 @@
     blurMove(e);
     panMove(e);
   }}
-  onpointerup={() => {
-    camUp();
-    onTextUp();
-    blurUp();
-    panUp();
-  }}
+  onpointerup={release}
+  onpointercancel={release}
 />
 
 {#if exportSheet}
@@ -1254,28 +1266,25 @@
           <canvas
             bind:this={liveCanvas}
             class="live"
-            style:left="{frame.rect.x - (previewEl?.getBoundingClientRect().left ?? 0)}px"
-            style:top="{frame.rect.y - (previewEl?.getBoundingClientRect().top ?? 0)}px"
+            style:left="{frame.rect.x - origin.left}px"
+            style:top="{frame.rect.y - origin.top}px"
             style:width="{frame.rect.w}px"
             style:height="{frame.rect.h}px"
           ></canvas>
         {:else}
           <canvas bind:this={liveCanvas} class="live hidden"></canvas>
         {/if}
-        {#if frame && previewEl && guides.x !== null}
-          {const o = $derived(previewEl.getBoundingClientRect())}
-          <span class="guide v" style:left="{frame.rect.x - o.left + guides.x * frame.rect.w}px" style:top="{frame.rect.y - o.top}px" style:height="{frame.rect.h}px"></span>
+        {#if frame && guides.x !== null}
+          <span class="guide v" style:left="{frame.rect.x - origin.left + guides.x * frame.rect.w}px" style:top="{frame.rect.y - origin.top}px" style:height="{frame.rect.h}px"></span>
         {/if}
-        {#if frame && previewEl && guides.y !== null}
-          {const o = $derived(previewEl.getBoundingClientRect())}
-          <span class="guide h" style:top="{frame.rect.y - o.top + guides.y * frame.rect.h}px" style:left="{frame.rect.x - o.left}px" style:width="{frame.rect.w}px"></span>
+        {#if frame && guides.y !== null}
+          <span class="guide h" style:top="{frame.rect.y - origin.top + guides.y * frame.rect.h}px" style:left="{frame.rect.x - origin.left}px" style:width="{frame.rect.w}px"></span>
         {/if}
-        {#if zoomSel && zoomSel.start_rec_ns <= recNs && recNs < zoomSel.end_rec_ns && frame?.screen && !playing && previewEl}
-          {const o = $derived(previewEl.getBoundingClientRect())}
+        {#if zoomSel && zoomSel.start_rec_ns <= recNs && recNs < zoomSel.end_rec_ns && frame?.screen && !playing}
           <div
             class="pan"
-            style:left="{frame.rect.x - o.left}px"
-            style:top="{frame.rect.y - o.top}px"
+            style:left="{frame.rect.x - origin.left}px"
+            style:top="{frame.rect.y - origin.top}px"
             style:width="{frame.rect.w}px"
             style:height="{frame.rect.h}px"
             role="presentation"
@@ -1283,13 +1292,12 @@
             onpointerdown={panDown}
           ></div>
         {/if}
-        {#if textQuad && textSel && !playing && previewEl && frame}
-          {const o = $derived(previewEl.getBoundingClientRect())}
+        {#if textQuad && textSel && !playing && frame}
           {const bx = $derived(boxOf(textQuad.quad))}
           <div
             class="tbox"
-            style:left="{frame.rect.x - o.left + bx.cx}px"
-            style:top="{frame.rect.y - o.top + bx.cy}px"
+            style:left="{frame.rect.x - origin.left + bx.cx}px"
+            style:top="{frame.rect.y - origin.top + bx.cy}px"
             style:width="{bx.w + 12}px"
             style:height="{bx.h + 12}px"
             style:transform="translate(-50%, -50%) rotate({bx.angle}rad)"
@@ -1322,21 +1330,12 @@
                 {@attach focusSelect}
               ></textarea>
             {:else}
-              {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
-                <span
-                  class="handle"
-                  style:left={c[0] < 0 ? '0' : '100%'}
-                  style:top={c[1] < 0 ? '0' : '100%'}
-                  role="presentation"
-                  onpointerdown={(e) => startTextDrag(e, 'scale')}
-                ></span>
-              {/each}
+              <Handles ondown={(e) => startTextDrag(e, 'scale')} />
               <span class="rot" role="presentation" title="Rotate" onpointerdown={(e) => startTextDrag(e, 'rotate')}></span>
             {/if}
           </div>
         {/if}
-        {#if frame?.screen && !playing && previewEl}
-          {const origin = $derived(previewEl.getBoundingClientRect())}
+        {#if frame?.screen && !playing}
           {const sc = $derived(frame.screen)}
           {#each looked?.places ?? [] as p (p.start_rec_ns)}
             <div
@@ -1359,15 +1358,7 @@
               onpointerdown={(e) => blurDown(e, b, null)}
             >
               {#if on}
-                {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
-                  <span
-                    class="handle"
-                    style:left={c[0] < 0 ? '0' : '100%'}
-                    style:top={c[1] < 0 ? '0' : '100%'}
-                    role="presentation"
-                    onpointerdown={(e) => blurDown(e, b, [c[0], c[1]])}
-                  ></span>
-                {/each}
+                <Handles ondown={(e, corner) => blurDown(e, b, corner)} />
                 <div class="blurbar" role="toolbar" aria-label="Blur box" tabindex="-1" onpointerdown={(e) => e.stopPropagation()}>
                   <div class="segmented" role="radiogroup" aria-label="Look">
                     <button role="radio" aria-checked={b.style === 'pixelate'} onclick={() => void edit({ op: 'upsert_redaction', item: { ...b, style: 'pixelate' } })}>Blur</button>
@@ -1379,8 +1370,7 @@
             </div>
           {/each}
         {/if}
-        {#if frame?.screen && !playing && previewEl && (drawing || shownDrawings.length)}
-          {const origin = $derived(previewEl.getBoundingClientRect())}
+        {#if frame?.screen && !playing && (drawing || shownDrawings.length)}
           <div class="drawings" style:left="{frame.rect.x - origin.left + frame.screen.x}px" style:top="{frame.rect.y - origin.top + frame.screen.y}px">
             <DrawOverlay
               items={shownDrawings}
@@ -1395,8 +1385,7 @@
             />
           </div>
         {/if}
-        {#if drawingBlur && frame?.screen && !playing && previewEl}
-          {const origin = $derived(previewEl.getBoundingClientRect())}
+        {#if drawingBlur && frame?.screen && !playing}
           {const sc = $derived(frame.screen)}
           <div
             class="drawarea"
@@ -1422,8 +1411,7 @@
             {/if}
           </div>
         {/if}
-        {#if camRect && frame?.phone && previewEl}
-          {const origin = $derived(previewEl.getBoundingClientRect())}
+        {#if camRect && frame?.phone}
           <div
             class="stand-in"
             style:left="{frame.rect.x - origin.left + camRect.x}px"
@@ -1434,8 +1422,7 @@
             <PhoneBubbleLabel phone={frame.phone} />
           </div>
         {/if}
-        {#if camRect && camKey?.visible && !playing && previewEl}
-          {const origin = $derived(previewEl.getBoundingClientRect())}
+        {#if camRect && camKey?.visible && !playing}
           <div
             class={['cam', { round: camKey.shape === 'circle' }]}
             style:left="{frame!.rect.x - origin.left + camRect.x}px"
@@ -1446,15 +1433,7 @@
             onpointerdown={(e) => camDown(e, null)}
             onwheel={camWheel}
           >
-            {#each [[-1, -1], [1, -1], [-1, 1], [1, 1]] as c (c.join())}
-              <span
-                class="handle"
-                style:left={c[0] < 0 ? '0' : '100%'}
-                style:top={c[1] < 0 ? '0' : '100%'}
-                role="presentation"
-                onpointerdown={(e) => camDown(e, [c[0], c[1]])}
-              ></span>
-            {/each}
+            <Handles ondown={camDown} />
           </div>
         {/if}
       </div>
@@ -1507,6 +1486,7 @@
           ondeletezoom={deleteZoom}
           annotation={drawSel}
           voice={sounds.find((s) => s.id === selectedVoice) ?? null}
+          onselectvoice={(id) => selectItem('voice', id)}
           ondeletevoice={deleteVoice}
           onfix={soundFix}
           {drawing}
@@ -1576,7 +1556,7 @@
       />
     {/if}
     {#if panel === 'captions'}
-      <CaptionsPanel {revision} onupdate={absorb} onclose={() => openPanel(null)} />
+      <CaptionsPanel {revision} onupdate={absorb} onfailed={(text) => (error = text)} onclose={() => openPanel(null)} />
     {/if}
     <div class="tlbar">
       <button class="plain" onclick={split} title="Split at playhead (S)"><Icon name="scissors" size={14} /> Split</button>
@@ -1695,7 +1675,7 @@
         {#if error}<span class="err"><Icon name="warning" size={13} /> {error}</span>{/if}
         {#if toast && !error}
           {#if toast.startsWith('/') || /^[A-Z]:\\/.test(toast)}
-            <span>Exported {toast.split('/').pop()}.</span>
+            <span>Exported {basename(toast)}.</span>
             <button class="link" onclick={() => api.reveal(toast!)}>{revealLabel()}</button>
             {#if hostOs() === 'macos'}<button class="link" onclick={(e) => appApi.shareFile(toast!, 'editor', shareAt(e)).catch((x) => (error = errorText(x)))}>{SHARE}</button>{/if}
             <button class="link" onclick={() => editor.copyFile(toast!)}>Copy</button>
@@ -1887,16 +1867,6 @@
   .stand-in {
     position: absolute;
     pointer-events: none;
-  }
-  .handle {
-    position: absolute;
-    width: 10px;
-    height: 10px;
-    margin: -5px 0 0 -5px;
-    border-radius: 50%;
-    background: #fff;
-    border: 1px solid rgba(0, 0, 0, 0.4);
-    cursor: nwse-resize;
   }
   .tbox {
     position: absolute;

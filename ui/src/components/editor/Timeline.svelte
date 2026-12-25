@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
   import {
     NS,
     formatTime,
@@ -262,7 +263,7 @@
     return snapTo(time, snapTargets(), (8 / pxPerSec) * NS);
   }
 
-  function localX(e: PointerEvent): number {
+  function localX(e: MouseEvent): number {
     const r = scroller!.getBoundingClientRect();
     return e.clientX - r.left + scroller!.scrollLeft;
   }
@@ -442,15 +443,25 @@
     }
   }
 
+  function onCancel() {
+    if (drag?.kind === 'scrub') onseek(playhead, true);
+    drag = ghost = slide = textGhost = dropAt = null;
+  }
+
+  /** The wheel keeps the time under the pointer in place, not the playhead in view. */
+  let wheeled = false;
   function onwheel(e: WheelEvent) {
     if (!(e.ctrlKey || e.metaKey) || !scroller) return;
     e.preventDefault();
-    const anchor = localX(e as unknown as PointerEvent);
-    const atT = t(anchor);
+    const at = localX(e);
+    const under = at - scroller.scrollLeft;
+    const time = t(at);
     const next = Math.min(Math.max(pxPerSec * Math.exp(-e.deltaY / 200), 2), 600);
+    if (next === pxPerSec) return;
+    wheeled = true;
     pxPerSec = next;
-    requestAnimationFrame(() => {
-      if (scroller) scroller.scrollLeft = Math.max(0, PAD + (atT / NS) * next - (anchor - scroller.scrollLeft));
+    void tick().then(() => {
+      if (scroller) scroller.scrollLeft = Math.max(0, x(time) - under);
     });
   }
 
@@ -463,8 +474,11 @@
   });
 
   $effect(() => {
-    if (!scroller || drag) return;
     const px = x(playhead);
+    if (!scroller || untrack(() => drag) || wheeled) {
+      wheeled = false;
+      return;
+    }
     const left = scroller.scrollLeft;
     if (px > left + viewW - 40) scroller.scrollLeft = px - 80;
     else if (px < left) scroller.scrollLeft = Math.max(0, px - 80);
@@ -597,7 +611,7 @@
   {/each}
 {/snippet}
 
-<svelte:window onpointermove={onMove} onpointerup={onUp} />
+<svelte:window onpointermove={onMove} onpointerup={onUp} onpointercancel={onCancel} />
 
 <div class="tl">
   <div class="heads" aria-hidden={!cameraClips}>

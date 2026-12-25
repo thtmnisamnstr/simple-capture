@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { errorText } from '../../lib/api.ts';
   import { onEvent } from '../../lib/events.ts';
   import { isObject } from '../../lib/guards.ts';
   import { boxesFor, editor, firstSpan, formatTime, sensitiveLabel, type Clip, type Redaction, type RedactStyle, type Suggestion } from '../../lib/editor.ts';
+  import EditorPanel from './EditorPanel.svelte';
 
   let {
     clips,
@@ -39,20 +41,24 @@
     fraction = 0;
     try {
       const all = await editor.sensitiveFind();
+      if (gone) return;
       if (all === null) return onclose();
       found = all;
       chosen = all.map(() => true);
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       looking = false;
     }
   }
 
+  /** Closing stops the search, whose late answer must not close the panel opened next. */
+  let gone = false;
   onMount(() => {
     void look();
     const off = onEvent('sensitive-progress', isObject, (p) => (fraction = Number((p as { fraction?: number }).fraction ?? 0)));
     return () => {
+      gone = true;
       off();
       if (looking) void editor.sensitiveStop();
     };
@@ -71,18 +77,9 @@
     adding = false;
     if (ok) onclose();
   }
-
-  function onkeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Escape') onclose();
-  }
 </script>
 
-<div class="panel" role="dialog" aria-label="Find Text to Hide" tabindex="-1" {onkeydown}>
-  <header>
-    <h2>Find Text to Hide</h2>
-    <button class="plain close" aria-label="Close" onclick={onclose}>✕</button>
-  </header>
+<EditorPanel title="Find Text to Hide" stage={looking} {onclose}>
   {#if looking}
     <div class="bar" role="progressbar" aria-label="Looking" aria-valuenow={Math.round(fraction * 100)}><span style:width="{fraction * 100}%"></span></div>
     <p class="caption" role="status">
@@ -101,7 +98,7 @@
       {/each}
     </ul>
     <p class="caption" role="status">These are suggestions. Something may be missing, so watch the video before you share it.</p>
-    <div class="row">
+    <div>
       <span class="segmented" role="radiogroup" aria-label="Look">
         <button role="radio" aria-checked={style === 'pixelate'} onclick={() => (style = 'pixelate')}>Blur</button>
         <button role="radio" aria-checked={style === 'black'} onclick={() => (style = 'black')}>Black</button>
@@ -117,40 +114,9 @@
       <button class="primary" disabled={!count || adding} onclick={add}>Hide {count === shown.length ? 'All' : count}</button>
     {/if}
   </div>
-</div>
+</EditorPanel>
 
 <style>
-  .panel {
-    position: absolute;
-    right: 12px;
-    bottom: calc(100% + 6px);
-    width: 340px;
-    padding: 10px 12px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--window);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
-    z-index: 20;
-    outline: none;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2,
-  p {
-    margin: 0;
-  }
-  h2 {
-    font-size: 13px;
-  }
-  .close {
-    min-height: 18px;
-    padding: 0 4px;
-  }
   .bar {
     height: 4px;
     border-radius: 2px;
@@ -163,11 +129,7 @@
     background: var(--accent);
   }
   ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
     max-height: 260px;
-    overflow-y: auto;
   }
   li {
     display: flex;
@@ -186,13 +148,5 @@
   }
   .ell {
     max-width: 100%;
-  }
-  .err {
-    color: var(--red, #d93025);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

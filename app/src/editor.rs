@@ -367,8 +367,11 @@ impl Core {
         let kept = sc_core::takes::kept_take(&dir).filter(|_| !recording);
         let has_clicks = sc_core::pointer::has_log(&project, &dir);
         let knows_clicks = sc_core::pointer::knows_clicks(&dir);
-        self.with_session(|s| {
-            Ok(json!({
+        let state = self.with_session(|s| {
+            if s.dir != dir {
+                return Ok(None);
+            }
+            Ok(Some(json!({
                 "project_dir": s.dir,
                 "title": s.project.title,
                 "rec_len_ns": s.limits.rec_len_ns,
@@ -398,8 +401,13 @@ impl Core {
                 "clipboard_ns": s.clipboard.len(),
                 "frames_presented": self.editor.frames.load(Ordering::Relaxed),
                 "first_frame_ms": s.first_frame_ms,
-            }))
-        })
+            })))
+        })?;
+        match state {
+            Some(state) => Ok(state),
+            // Another project was opened while this one's files were read.
+            None => self.editor_state(),
+        }
     }
 
     pub(crate) fn doc_changed(&self, s: &mut Session) -> Value {

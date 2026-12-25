@@ -1,11 +1,10 @@
 // Captions in the editor (docs/IOS_PLAN.md D7.3, G.7, ADR-079): the `captions_*` editor actions
 // and the panel's wording, which matches the iPhone and iPad app's Captions panel.
 
-import { invoke } from '@tauri-apps/api/core';
-import { errorText, inTauri, viaMock } from './api.ts';
+import { actionCall, errorText } from './api.ts';
 import type { DocUpdate } from './editor.ts';
 
-export interface CaptionsMarker { v: number; track: string; locale: string; fingerprint: string }
+interface CaptionsMarker { v: number; track: string; locale: string; fingerprint: string }
 
 export interface CaptionsStatus {
   available: boolean;
@@ -20,7 +19,7 @@ export interface CaptionsStatus {
 
 export interface CaptionsLocale { id: string; installed: boolean }
 
-export interface CaptionsLocales {
+interface CaptionsLocales {
   available?: boolean;
   supported?: boolean;
   message?: string;
@@ -46,7 +45,7 @@ export function autoText(a: CaptionsAuto): string | null {
 
 export interface CaptionsProgress { stage: 'reading' | 'recognizing' | 'downloading'; fraction?: number }
 
-export interface CaptionsReady {
+interface CaptionsReady {
   kind: 'generate' | 'download';
   ok: boolean;
   locale: string;
@@ -56,12 +55,10 @@ export interface CaptionsReady {
   error?: string;
 }
 
-export type CaptionsApplied = DocUpdate & { count: number; locale: string; track: string };
-export type CaptionsRemoved = DocUpdate & { removed: number };
+type CaptionsApplied = DocUpdate & { count: number; locale: string; track: string };
+type CaptionsRemoved = DocUpdate & { removed: number };
 
-function call<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
-  return inTauri() ? invoke<T>('editor', { action, args }) : viaMock<T>('editor', { action, ...args });
-}
+const call = actionCall('editor');
 
 export const captionsApi = {
   status: () => call<CaptionsStatus>('captions_status'),

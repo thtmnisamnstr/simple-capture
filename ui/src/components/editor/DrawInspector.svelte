@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { DRAW_COLORS, DRAW_KINDS, drawLabel, drawRows, firstSpan, formatTime, type Annotation, type Clip, type DrawKind } from '../../lib/editor.ts';
+  import { DRAW_COLORS, DRAW_KINDS, drawLabel, firstSpan, formatTime, itemRows, type Annotation, type Clip, type DrawKind } from '../../lib/editor.ts';
   import { hexToRgba, rgbaToHex } from '../../lib/backgrounds.ts';
   import Icon from '../Icon.svelte';
+  import ItemList from './ItemList.svelte';
 
   let {
     items,
@@ -27,7 +28,7 @@
     ondelete: () => void;
   } = $props();
 
-  const rows = $derived(drawRows(clips, items));
+  const rows = $derived(itemRows(clips, items, (a) => drawLabel(a.kind)));
   const span = $derived(selected ? firstSpan(clips, selected) : null);
   const hex = $derived(selected ? rgbaToHex(selected.color) : '');
 </script>
@@ -85,22 +86,7 @@
     </div>
   {:else}
     <p class="empty">Point at something, box it or highlight it. Drawings stay on what they mark through cuts and zooms.</p>
-    {#if rows.length}
-      <h2>On the Timeline</h2>
-      <div class="group" role="group" aria-label="Drawings">
-        {#each rows as r (r.item.id)}
-          <button
-            class="grow listrow"
-            aria-label="{r.label}, {r.at === null ? 'not on the timeline' : `at ${formatTime(r.at)}`}"
-            title="Selects this drawing"
-            onclick={() => onselect(r.item.id)}
-          >
-            <span class="glabel">{r.label}</span>
-            <span class="gcontrol muted tnum">{r.at === null ? 'Not on the timeline' : formatTime(r.at)}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
+    <ItemList {rows} name="Drawings" one="drawing" {onselect} />
   {/if}
 </div>
 
@@ -142,17 +128,6 @@
     align-items: center;
     gap: 7px;
   }
-  .swatch {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 6px;
-    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-  }
-  .swatch[aria-checked='true'] {
-    box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent);
-  }
   input[type='color'] {
     width: 30px;
     height: 22px;
@@ -161,12 +136,5 @@
     border-radius: 6px;
     background: var(--control);
     box-shadow: var(--control-edge);
-  }
-  .listrow {
-    width: 100%;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
-    justify-content: space-between;
   }
 </style>

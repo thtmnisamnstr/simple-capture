@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { ZOOM_MAX, ZOOM_MIN, firstSpan, formatTime, zoomLabel, zoomRows, zoomView, type Clip, type Zoom } from '../../lib/editor.ts';
+  import { ZOOM_MAX, ZOOM_MIN, firstSpan, formatTime, itemRows, perFrame, zoomLabel, zoomView, type Clip, type Zoom } from '../../lib/editor.ts';
   import Icon from '../Icon.svelte';
+  import ItemList from './ItemList.svelte';
 
   let {
     zooms,
@@ -14,6 +15,7 @@
     onclicks,
     onselect,
     onchange,
+    onseal,
     ondelete,
   }: {
     zooms: Zoom[];
@@ -30,23 +32,31 @@
     onclicks: () => void;
     onselect: (id: string | null) => void;
     onchange: (zoom: Zoom, coalesce?: string) => void;
+    onseal: () => void;
     ondelete: () => void;
   } = $props();
 
   const toWhat = $derived(knowsClicks ? 'Zoom to Clicks' : 'Zoom to Pointer');
 
-  const rows = $derived(zoomRows(clips, zooms));
+  const rows = $derived(itemRows(clips, zooms, zoomLabel));
   const span = $derived(selected ? firstSpan(clips, selected) : null);
   const view = $derived(selected ? zoomView(selected) : null);
   const made = $derived(zooms.some((z) => z.auto));
 
   let map: HTMLDivElement | undefined = $state();
   let dragging = false;
+  const frames = perFrame<Zoom>((z) => onchange(z, 'zoom-focus'));
 
   function place(x: number, y: number) {
     if (!selected) return;
     const c = (v: number) => Math.min(Math.max(v, 0), 1);
-    onchange({ ...selected, focus_norm: { x: c(x), y: c(y) } }, 'zoom-focus');
+    frames.push({ ...selected, focus_norm: { x: c(x), y: c(y) } });
+  }
+
+  function placed() {
+    dragging = false;
+    frames.flush();
+    onseal();
   }
 
   function point(e: PointerEvent) {
@@ -104,6 +114,7 @@
           aria-valuenow={Math.round(selected.focus_norm.x * 100)}
           aria-valuetext="{Math.round(selected.focus_norm.x * 100)}% across, {Math.round(selected.focus_norm.y * 100)}% down"
           {onkeydown}
+          onkeyup={(e) => e.key.startsWith('Arrow') && placed()}
           onpointerdown={(e) => {
             if (e.button !== 0) return;
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -111,8 +122,8 @@
             point(e);
           }}
           onpointermove={(e) => dragging && point(e)}
-          onpointerup={() => (dragging = false)}
-          onpointercancel={() => (dragging = false)}
+          onpointerup={placed}
+          onpointercancel={placed}
         >
           <span class="view" style:left="{view.x * 100}%" style:top="{view.y * 100}%" style:width="{view.w * 100}%" style:height="{view.h * 100}%"></span>
         </div>
@@ -133,22 +144,7 @@
       A zoom shows part of the screen larger for a while.
       {hasClicks ? `${toWhat} makes them from ${knowsClicks ? 'the clicks' : 'where the pointer stops'} in this recording; ones you add or change are kept.` : ''}
     </p>
-    {#if rows.length}
-      <h2>On the Timeline</h2>
-      <div class="group" role="group" aria-label="Zooms">
-        {#each rows as r (r.zoom.id)}
-          <button
-            class="grow listrow"
-            aria-label="{r.label}, {r.at === null ? 'not on the timeline' : `at ${formatTime(r.at)}`}"
-            title="Selects this zoom"
-            onclick={() => onselect(r.zoom.id)}
-          >
-            <span class="glabel">{r.label}</span>
-            <span class="gcontrol muted tnum">{r.at === null ? 'Not on the timeline' : formatTime(r.at)}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
+    <ItemList {rows} name="Zooms" one="zoom" {onselect} />
   {/if}
 </div>
 
@@ -197,12 +193,5 @@
     border-radius: 2px;
     box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.35);
     pointer-events: none;
-  }
-  .listrow {
-    width: 100%;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
-    justify-content: space-between;
   }
 </style>

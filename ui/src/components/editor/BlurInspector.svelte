@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { blurLabel, blurRows, firstSpan, formatTime, type Clip, type RedactStyle, type Redaction } from '../../lib/editor.ts';
+  import { blurLabel, firstSpan, formatTime, itemRows, type Clip, type RedactStyle, type Redaction } from '../../lib/editor.ts';
   import Icon from '../Icon.svelte';
+  import ItemList from './ItemList.svelte';
 
   let {
     boxes,
@@ -31,7 +32,7 @@
     onfind?: () => void;
   } = $props();
 
-  const rows = $derived(blurRows(clips, boxes));
+  const rows = $derived(itemRows(clips, boxes, (b) => blurLabel(b.style)));
   const span = $derived(selected ? firstSpan(clips, selected) : null);
   const LOOKS: [RedactStyle, string][] = [
     ['pixelate', 'Blur'],
@@ -79,22 +80,7 @@
     {#if onfind}
       <div class="actions"><button onclick={onfind} title="Look for email addresses, card numbers, access keys and passwords">Find Text to Hide…</button></div>
     {/if}
-    {#if rows.length}
-      <h2>On the Timeline</h2>
-      <div class="group" role="group" aria-label="Blur boxes">
-        {#each rows as r (r.box.id)}
-          <button
-            class="grow listrow"
-            aria-label="{r.label}, {r.at === null ? 'not on the timeline' : `at ${formatTime(r.at)}`}"
-            title="Selects this box"
-            onclick={() => onselect(r.box.id)}
-          >
-            <span class="glabel">{r.label}</span>
-            <span class="gcontrol muted tnum">{r.at === null ? 'Not on the timeline' : formatTime(r.at)}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
+    <ItemList {rows} name="Blur boxes" one="box" {onselect} />
   {/if}
 </div>
 
@@ -126,12 +112,5 @@
   }
   .back {
     align-self: flex-start;
-  }
-  .listrow {
-    width: 100%;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
-    justify-content: space-between;
   }
 </style>

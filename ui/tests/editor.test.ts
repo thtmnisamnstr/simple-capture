@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BLUR_DEFAULT_RECT, isStacked, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, zoomRows, zoomView, blurLabel, blurRows, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, perFrame, undoSteps, type Clip, type ProjectCanvas } from '../src/lib/editor.ts';
+import { BLUR_DEFAULT_RECT, isStacked, isHold, onTimeline, recSpan, spanClip, NS, drawnShape, frameWith, newZoom, reshape, panZoom, isNews, itemRows, zoomLabel, zoomView, blurLabel, drawnRect, firstSpan, newRedaction, formatTime, keyAt, locate, markerJump, recToTl, snapTo, starts, tickStep, tlLen, wholeNs, stackRows, stepKey, perFrame, undoSteps, type Clip, type ProjectCanvas } from '../src/lib/editor.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
 const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
@@ -149,9 +149,9 @@ test('blur boxes: added, drawn and listed as on the phone', () => {
   const gone = newRedaction('gone', 6 * NS, 8 * NS);
   assert.deepEqual(firstSpan(clips, late), [4.5 * NS, 6 * NS]);
   assert.equal(firstSpan(clips, gone), null);
-  const rows = blurRows(clips, [late, gone, newRedaction('first', NS, 4 * NS)]);
+  const rows = itemRows(clips, [late, gone, newRedaction('first', NS, 4 * NS)], (b) => blurLabel(b.style));
   assert.deepEqual(
-    rows.map((r) => [r.box.id, r.label, r.at]),
+    rows.map((r) => [r.id, r.label, r.at]),
     [
       ['first', 'Blur box', NS],
       ['gone', 'Blur box', null],
@@ -178,7 +178,7 @@ test('zooms: added between their neighbours, kept inside the picture and panned 
   assert.deepEqual(panZoom(z, 0.9, -0.9).focus_norm, { x: 0.25, y: 0.75 });
 
   assert.deepEqual(
-    zoomRows([clip(0, 4), clip(10, 14)], [a, { ...a, id: 'gone', start_rec_ns: 6 * NS, end_rec_ns: 8 * NS }]).map((r) => [r.zoom.id, r.label, r.at]),
+    itemRows([clip(0, 4), clip(10, 14)], [a, { ...a, id: 'gone', start_rec_ns: 6 * NS, end_rec_ns: 8 * NS }], zoomLabel).map((r) => [r.id, r.label, r.at]),
     [
       ['a', 'Zoom 1.8×', 2 * NS],
       ['gone', 'Zoom 1.8×', null],
@@ -243,4 +243,12 @@ test('the screen goes above the camera only in a frame taller than wide', () => 
   assert.deepEqual((['original', '16:9', '4:3', '1:1', '4:5', '9:16'] as const).map((a) => isStacked(c(a))), [false, false, false, false, true, true]);
   assert.ok(isStacked(c('original', { num: 9, den: 19 })));
   assert.ok(!isStacked({ ...c('9:16'), screen_above: null }));
+});
+
+test('the second copy of an edit is no news, so it cannot move the playhead back', () => {
+  assert.ok(isNews({ revision: 4 }, 3));
+  assert.ok(!isNews({ revision: 3, playhead_tl_ns: 0 }, 3));
+  assert.ok(!isNews({ revision: 2 }, 3));
+  assert.ok(isNews({}, 3));
+  assert.ok(isNews({ revision: 0 }, -1), 'everything is news after another project opens');
 });

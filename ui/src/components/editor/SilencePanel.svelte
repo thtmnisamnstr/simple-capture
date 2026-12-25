@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { errorText } from '../../lib/api.ts';
   import { editor, formatTime, type Silences } from '../../lib/editor.ts';
+  import EditorPanel from './EditorPanel.svelte';
 
   let {
     revision,
@@ -45,7 +47,7 @@
           })
           .catch((e) => {
             if (mine !== seq) return;
-            error = String(e);
+            error = errorText(e);
             onpreview([]);
           })
           .finally(() => mine === seq && (busy = false));
@@ -62,25 +64,19 @@
       await onremove(found.ranges);
       onclose();
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
   }
 
-  function onkeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Escape') onclose();
+  function onkey(e: KeyboardEvent) {
     const onButton = (e.target as HTMLElement | null)?.tagName === 'BUTTON';
     if (e.key === 'Enter' && !busy && !onButton && found && found.removed_ns < found.duration_ns) void remove();
   }
 </script>
 
-<div class="panel" role="dialog" aria-label="Remove Silences" tabindex="-1" {onkeydown}>
-  <header>
-    <h2>Remove Silences</h2>
-    <button class="plain close" aria-label="Close" onclick={onclose}>✕</button>
-  </header>
+<EditorPanel title="Remove Silences" stage={busy} {onkey} {onclose}>
   <div class="row">
     <label for="quiet">Quieter than</label>
     <input
@@ -124,43 +120,9 @@
     <button onclick={onclose}>Cancel</button>
     <button class="primary" disabled={busy || !found?.ranges.length || found.removed_ns >= found.duration_ns} onclick={remove}>Remove</button>
   </div>
-</div>
+</EditorPanel>
 
 <style>
-  .panel {
-    position: absolute;
-    right: 12px;
-    bottom: calc(100% + 6px);
-    width: 340px;
-    padding: 10px 12px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--window);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
-    z-index: 20;
-    outline: none;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2 {
-    margin: 0;
-    font-size: 13px;
-  }
-  .close {
-    min-height: 18px;
-    padding: 0 4px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .row label,
   .lbl {
     width: 84px;
     flex: none;
@@ -174,15 +136,6 @@
     text-align: right;
   }
   .summary {
-    margin: 0;
     min-height: 2.6em;
-  }
-  .err {
-    color: var(--red, #d93025);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

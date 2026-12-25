@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { drawnShape, reshape, type Annotation, type DrawKind, type DrawPart } from '../../lib/editor.ts';
+  import { drawnShape, perFrame, reshape, type Annotation, type DrawKind, type DrawPart } from '../../lib/editor.ts';
   import type { PointF } from '../../lib/types.ts';
 
   let {
@@ -27,7 +27,7 @@
 
   let svg: SVGSVGElement | undefined = $state();
   let drag: { x: number; y: number; part: DrawPart; start: Annotation } | null = null;
-  let queued: Annotation | null = null;
+  const frames = perFrame<Annotation>((item) => onchange(item, 'draw-drag'));
   let stroke = $state<{ from: PointF; to: PointF } | null>(null);
 
   const at = (e: PointerEvent): PointF => {
@@ -49,14 +49,7 @@
       return;
     }
     if (!drag || w <= 0 || h <= 0) return;
-    const first = queued === null;
-    queued = reshape(drag.start, (e.clientX - drag.x) / w, (e.clientY - drag.y) / h, drag.part);
-    if (first)
-      requestAnimationFrame(() => {
-        const next = queued;
-        queued = null;
-        if (next) onchange(next, 'draw-drag');
-      });
+    frames.push(reshape(drag.start, (e.clientX - drag.x) / w, (e.clientY - drag.y) / h, drag.part));
   }
 
   function onup(e: PointerEvent) {
@@ -66,12 +59,14 @@
       if (drawing && drawnShape(drawing, s.from, s.to)) ondrawn(drawing, s.from, s.to);
       return;
     }
+    letGo();
+  }
+
+  function letGo() {
+    stroke = null;
     if (!drag) return;
     drag = null;
-    if (queued) {
-      onchange(queued, 'draw-drag');
-      queued = null;
-    }
+    frames.flush();
     onseal();
   }
 
@@ -86,7 +81,7 @@
   };
 </script>
 
-<svelte:window onpointermove={onmove} onpointerup={onup} onpointercancel={() => ((drag = null), (stroke = null))} />
+<svelte:window onpointermove={onmove} onpointerup={onup} onpointercancel={letGo} />
 
 <svg
   bind:this={svg}

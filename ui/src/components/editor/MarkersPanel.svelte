@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { errorText } from '../../lib/api.ts';
   import Icon from '../Icon.svelte';
+  import EditorPanel from './EditorPanel.svelte';
   import { formatTime, type Chapters, type TimelineMarker } from '../../lib/editor.ts';
 
   let {
@@ -25,6 +27,7 @@
   } = $props();
 
   let list = $state<HTMLElement>();
+  let panel = $state<EditorPanel>();
   let copied = $state(false);
   let error = $state<string | null>(null);
 
@@ -41,23 +44,16 @@
       copied = true;
       setTimeout(() => (copied = false), 2000);
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     }
   }
 
-  function onkeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    const input = (e.target as HTMLElement | null)?.tagName === 'INPUT';
-    if (e.key === 'Escape') onclose();
-    else if (e.key === 'Enter' && input) (e.target as HTMLElement).blur();
+  function onkey(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') panel?.focus();
   }
 </script>
 
-<div class="panel" role="dialog" aria-label="Markers and Chapters" tabindex="-1" {onkeydown}>
-  <header>
-    <h2>Markers and Chapters</h2>
-    <button class="plain close" aria-label="Close" onclick={onclose}>✕</button>
-  </header>
+<EditorPanel title="Markers and Chapters" bind:this={panel} {onkey} {onclose}>
   {#if markers.length}
     <ul bind:this={list}>
       {#each markers as m (`${m.id}@${m.tl_ns}`)}
@@ -94,43 +90,11 @@
     <button onclick={onadd}>Add at Playhead</button>
     <button class="primary" disabled={!chapters.text} onclick={copy}>{copied ? 'Copied' : 'Copy Chapters'}</button>
   </div>
-</div>
+</EditorPanel>
 
 <style>
-  .panel {
-    position: absolute;
-    right: 12px;
-    bottom: calc(100% + 6px);
-    width: 340px;
-    padding: 10px 12px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--window);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
-    z-index: 20;
-    outline: none;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2 {
-    margin: 0;
-    font-size: 13px;
-  }
-  .close {
-    min-height: 18px;
-    padding: 0 4px;
-  }
   ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
     max-height: 260px;
-    overflow-y: auto;
   }
   li {
     display: flex;
@@ -145,16 +109,5 @@
   li input {
     flex: 1;
     min-width: 0;
-  }
-  p {
-    margin: 0;
-  }
-  .err {
-    color: var(--red, #d93025);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

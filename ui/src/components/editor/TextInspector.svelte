@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hexToRgba, rgbaToHex, SOLID_PALETTE } from '../../lib/backgrounds.ts';
   import { formatTime, stepKey } from '../../lib/editor.ts';
+  import { hostOs } from '../../lib/format.ts';
   import {
     EASINGS,
     EMPHASIS,
@@ -154,7 +155,7 @@
             {#each fonts as f (f.name)}<option value={f.name}>{f.name} — {f.kind}</option>{/each}
           </optgroup>
           {#if system.length}
-            <optgroup label="On this Mac">
+            <optgroup label={hostOs() === 'macos' ? 'On this Mac' : 'On this computer'}>
               {#each system as name (name)}<option value={name}>{name}</option>{/each}
             </optgroup>
           {/if}
@@ -455,17 +456,8 @@
     align-items: center;
   }
   .swatch {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 6px;
-    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
     color: #000;
     font-size: 11px;
-  }
-  .swatch[aria-pressed='true'] {
-    box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent);
   }
   input[type='color'] {
     appearance: none;

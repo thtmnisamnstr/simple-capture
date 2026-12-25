@@ -144,15 +144,6 @@
     box-shadow: 0 0 0 0.5px var(--group-border);
   }
   .swatches { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
-  .swatch {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 6px;
-    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-  }
-  .swatch[aria-checked='true'] { box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent); }
   .custom { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); }
   input[type='color'] {
     appearance: none;
