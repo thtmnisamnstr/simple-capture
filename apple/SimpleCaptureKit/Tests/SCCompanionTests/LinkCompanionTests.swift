@@ -548,7 +548,7 @@ final class LinkCompanionTests: XCTestCase {
         let phone = FakePhone(deviceID: "5eed5eed00000000000000000000abcd", name: "New iPhone", key: Data((0..<32).map { UInt8($0) }))
         let shown = Locked<PairingCode?>(nil)
         let c = await companion { $0.pairRetry = .milliseconds(20) }
-        await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
+        await send(c, ["cmd": "pair_begin", "mac_name": "Ada's MacBook"])
         let qr = try await out.wait("pair_code")
         XCTAssertEqual(qr["expires_s"], 120)
         XCTAssertNil(qr["rows"], "no QR code (owner, 2026-12-03)")
@@ -559,8 +559,8 @@ final class LinkCompanionTests: XCTestCase {
         let code = try PairingCode.parse(text)
         let file = try PairingCode.parse(try XCTUnwrap(qr["text"]?.string))
         XCTAssertEqual(file.secret, code.secret, "a .scpair file holds the same code")
-        XCTAssertEqual(file.macName, "Gavin's MacBook")
-        XCTAssertEqual(qr["name"], "Gavin's MacBook")
+        XCTAssertEqual(file.macName, "Ada's MacBook")
+        XCTAssertEqual(qr["name"], "Ada's MacBook")
         let macID = try String(contentsOf: stateDir.appendingPathComponent("mac_id"), encoding: .utf8)
 
         // Another phone in pairing mode that did not scan this code is refused once and not retried.
@@ -601,12 +601,12 @@ final class LinkCompanionTests: XCTestCase {
         let offer = try XCTUnwrap(transport.pairOffers.get.last)
         XCTAssertEqual(offer.key, ownKey)
         XCTAssertEqual(offer.identity?.role, "mac")
-        XCTAssertEqual(offer.identity?.deviceName, "Gavin's MacBook")
+        XCTAssertEqual(offer.identity?.deviceName, "Ada's MacBook")
         XCTAssertEqual(offer.identity.map { String($0.deviceID.prefix(8)) }, macID)
         assertNoSecrets([ownKey])
 
         // A new code next time.
-        await send(c, ["cmd": "pair_begin", "mac_name": "Gavin's MacBook"])
+        await send(c, ["cmd": "pair_begin", "mac_name": "Ada's MacBook"])
         let again = try await out.wait("pair_code", count: 2)
         let code2 = try PairingCode.parse(try XCTUnwrap(again["code"]?.string))
         XCTAssertNotEqual(code2.secret, code.secret, "every pairing gets a new code")

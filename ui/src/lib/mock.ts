@@ -492,7 +492,7 @@ function mockServed() {
 const cloud = {
   on: q.get('icloud') === null,
   items: [
-    { name: 'c1', title: 'Whiteboard', created_at: '2026-12-22T10:12:00-08:00', duration_ns: 95e9, device_name: 'Gavin’s iPhone', mine: false, copied_at: 1_798_000_000, bytes: 184_000_000, here_bytes: 0, sent_bytes: 184_000_000, in_library: false, other: 'newer', usable: true },
+    { name: 'c1', title: 'Whiteboard', created_at: '2026-12-22T10:12:00-08:00', duration_ns: 95e9, device_name: 'Ada’s iPhone', mine: false, copied_at: 1_798_000_000, bytes: 184_000_000, here_bytes: 0, sent_bytes: 184_000_000, in_library: false, other: 'newer', usable: true },
     { name: 'c2', title: 'Weekly update', created_at: '2026-12-20T09:00:00-08:00', duration_ns: 312e9, device_name: 'This Mac', mine: true, copied_at: 1_797_900_000, bytes: 640_000_000, here_bytes: 640_000_000, sent_bytes: 256_000_000, in_library: true, usable: true },
   ] as Record<string, unknown>[],
   running: null as Record<string, unknown> | null,
@@ -1127,7 +1127,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       knows_clicks: q.get('os') !== 'linux',
       pointer_apart: true,
       finds_text: true,
-      offer: scenario().has('offer') ? 'This project was changed later on Gavin’s iPhone.' : null,
+      offer: scenario().has('offer') ? 'This project was changed later on Ada’s iPhone.' : null,
       newer: MOCK_NEWER,
       revision: mockRevision,
       can_undo: true,
