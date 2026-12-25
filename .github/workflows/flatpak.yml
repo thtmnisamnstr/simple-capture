@@ -70,6 +70,15 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder \
             org.gnome.Sdk//50 org.gnome.Platform//50 \
             org.freedesktop.Sdk.Extension.node26//25.08 org.freedesktop.Sdk.Extension.llvm21//25.08
+      - name: Sources
+        run: |
+          for wait in 15 60 0; do
+            dbus-run-session flatpak run org.flatpak.Builder --user --disable-rofiles-fuse \
+              --download-only --force-clean --state-dir="$RUNNER_TEMP/fp-state" \
+              "$RUNNER_TEMP/fp-build" "$MANIFEST" && exit 0
+            sleep "$wait"
+          done
+          exit 1
       - name: Build
         run: |
           dbus-run-session flatpak run org.flatpak.Builder --user --disable-rofiles-fuse \
