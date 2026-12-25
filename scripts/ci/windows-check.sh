@@ -4,10 +4,8 @@
 # linked, so no MSVC or Linux toolchain is needed. Skia/Tauri crates are only proven on CI.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-FAST=(-p simple-capture-geometry -p simple-capture-core -p simple-capture-platform
-    -p simple-capture-capture-macos -p simple-capture-av-apple -p simple-capture-capture-windows -p simple-capture-capture-linux
-    -p simple-capture-record -p simple-capture-decode -p simple-capture-render
-    -p simple-capture-helpers -p simple-capture-tracks -p simple-capture-capture-common -p sc-devtools)
+FAST=()
+while read -r p; do FAST+=(-p "$p"); done < scripts/ci/fast-packages.txt
 installed=$(rustup target list --installed)
 W=x86_64-pc-windows-msvc
 L=x86_64-unknown-linux-gnu

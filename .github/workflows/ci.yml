@@ -35,11 +35,6 @@ env:
   CARGO_INCREMENTAL: "0"
   NODE_VERSION: "26"
   PNPM_VERSION: "12.30.1"
-  FAST_PACKAGES: >-
-    -p simple-capture-geometry -p simple-capture-core -p simple-capture-platform
-    -p simple-capture-capture-macos -p simple-capture-av-apple -p simple-capture-capture-windows -p simple-capture-capture-linux
-    -p simple-capture-record -p simple-capture-decode -p simple-capture-render
-    -p simple-capture-helpers -p simple-capture-tracks -p simple-capture-capture-common -p sc-devtools
   # Plan §6.2: the record Session tests run a few real seconds with one-frame tolerances, so CI
   # runs tests with --test-threads=2 (hosted runners have 3-4 vCPUs). One invocation for the
   # whole selection keeps Cargo's feature unification, and so the build, identical.
@@ -59,6 +54,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - name: The crates that link neither Skia nor Tauri
+        shell: bash
+        run: |
+          echo "FAST_PACKAGES=$(tr -d '\r' < scripts/ci/fast-packages.txt | sed 's/^/-p /' | tr '\n' ' ')" >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
         uses: ./.github/actions/macos-helpers
       - name: fmt
@@ -108,28 +107,10 @@ jobs:
           npm install -g "pnpm@$PNPM_VERSION"
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui build
-      - name: Skia prebuilt fallback (Q10, Windows only, opt-in)
-        # Owner answer Q10: if the FreeType source build fails on the Windows runner, Windows CI
-        # may use skia-safe's prebuilt binaries until it is fixed (logged in STATUS as open).
-        # Enable with the repository variable SC_WINDOWS_SKIA_PREBUILT=1.
-        if: runner.os == 'Windows' && vars.SC_WINDOWS_SKIA_PREBUILT == '1'
-        shell: bash
-        run: |
-          sed -i '/^FORCE_SKIA_BUILD/d; /^SKIA_GN_ARGS/d' .cargo/config.toml
-          echo "::warning title=Skia::Windows CI uses skia-safe prebuilt binaries (Q10 fallback), not the FreeType source build"
       - id: skia
         uses: ./.github/actions/skia-cache
         with:
           mode: restore
-      - name: LLVM >= 22 for the Skia build (Windows)
-        # windows-2025's MSVC STL (VS 18, 14.5x) rejects clang-cl older than 22 (STL1000) and the
-        # image ships LLVM 20. Cargo can rebuild skia-bindings even on a Skia cache hit (run
-        # 44725678951 did), so upgrade on every Windows run.
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          choco upgrade llvm --version=22.1.8 --no-progress -y
-          "/c/Program Files/LLVM/bin/clang" --version
       - if: runner.os == 'macOS'
         uses: ./.github/actions/macos-helpers
       - name: clippy (builds Skia)

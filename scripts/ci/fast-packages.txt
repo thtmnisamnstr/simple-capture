@@ -1,0 +1,14 @@
+simple-capture-geometry
+simple-capture-core
+simple-capture-platform
+simple-capture-capture-macos
+simple-capture-av-apple
+simple-capture-capture-windows
+simple-capture-capture-linux
+simple-capture-record
+simple-capture-decode
+simple-capture-render
+simple-capture-helpers
+simple-capture-tracks
+simple-capture-capture-common
+sc-devtools

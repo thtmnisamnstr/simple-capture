@@ -630,7 +630,8 @@ they are not a substitute for an M1 run.
     evidently did not match this build's hash) and clang-cl 20 failed with STL1000. So the Windows
     Skia FreeType build has **not yet passed on a runner** with the current workspace; gating the
     LLVM upgrade on a cache miss is not enough (CI fix for the orchestrator). The Q10 prebuilt
-    fallback (repo variable `SC_WINDOWS_SKIA_PREBUILT=1`) exists and is unused.
+    fallback (repo variable `SC_WINDOWS_SKIA_PREBUILT=1`) was never used and is gone (2026-12-25):
+    the source build passes on the runner with the LLVM that `.github/actions/setup` installs.
   - Build time: a clean whole-workspace dev build including the Skia FreeType build took 4 min 17 s
     wall [M1:scaffold] and 233 s on a heavily loaded machine (Skia build script 118 s)
     [M1:ci-green].
