@@ -10,7 +10,8 @@ use sc_geometry::Ratio;
 
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
-    FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, Speed, TextItem, Zoom,
+    FrameStyle, Marker, Output, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem,
+    Zoom,
 };
 use crate::sounds::{self, Sound};
 use crate::{Error, Result};
@@ -42,6 +43,8 @@ pub struct Doc {
     pub annotations: Vec<Annotation>,
     #[serde(default)]
     pub sounds: Vec<Sound>,
+    #[serde(default)]
+    pub sound_fix: SoundFix,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -57,6 +60,7 @@ impl Doc {
             zooms: p.zooms.clone(),
             annotations: p.annotations.clone(),
             sounds: p.sounds.clone(),
+            sound_fix: p.sound_fix.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -71,6 +75,7 @@ impl Doc {
         p.zooms = self.zooms.clone();
         p.annotations = self.annotations.clone();
         p.sounds = self.sounds.clone();
+        p.sound_fix = self.sound_fix.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
@@ -367,6 +372,10 @@ pub enum EditOp {
         gain_db: f64,
         muted: bool,
     },
+    SetSoundFix {
+        even_loudness: bool,
+        less_noise: bool,
+    },
     SetCanvas {
         canvas: Canvas,
     },
@@ -627,6 +636,13 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                     extra: Extra::new(),
                 },
             );
+        }
+        EditOp::SetSoundFix {
+            even_loudness,
+            less_noise,
+        } => {
+            d.sound_fix.even_loudness = *even_loudness;
+            d.sound_fix.less_noise = *less_noise;
         }
         EditOp::SetCanvas { canvas } => {
             let (from, to) = (lim.shape(&d.output.canvas), lim.shape(canvas));

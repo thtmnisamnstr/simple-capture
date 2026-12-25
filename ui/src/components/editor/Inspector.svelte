@@ -27,6 +27,7 @@
     onedit,
     voice = null,
     ondeletevoice,
+    onfix,
     onsplit,
     onduplicate,
     ondelete,
@@ -80,6 +81,7 @@
     onedit: (op: EditOp, coalesce?: string) => void;
     voice?: Sound | null;
     ondeletevoice: () => void;
+    onfix: (evenLoudness: boolean, lessNoise: boolean) => Promise<void>;
     onsplit: () => void;
     onduplicate: () => void;
     ondelete: () => void;
@@ -147,6 +149,17 @@
   function setKey(patch: Partial<CameraKey>, coalesce?: string) {
     if (!overlay || !key) return;
     onedit({ op: 'set_camera_key', overlay_id: overlay.id, key: { ...key, ...patch } }, coalesce && stepKey(coalesce, overlay.id));
+  }
+
+  const fix = $derived(doc.sound_fix ?? { even_loudness: false, less_noise: false });
+  let fixing = $state<'even_loudness' | 'less_noise' | null>(null);
+
+  async function setFix(k: 'even_loudness' | 'less_noise', box: HTMLInputElement) {
+    const want = { ...fix, [k]: box.checked };
+    fixing = k;
+    await onfix(want.even_loudness, want.less_noise);
+    fixing = null;
+    box.checked = fix[k];
   }
 
   function addKey() {
@@ -479,7 +492,26 @@
             </div>
           {/each}
         </div>
-        <p class="caption note">Cuts get short fades so they never click.</p>
+        <div class="group">
+          {#each [['even_loudness', 'Even loudness', 'Quiet and loud speech play equally loud.'], ['less_noise', 'Less noise', 'Turns down a steady hum, hiss or fan.']] as const as [k, label, what] (k)}
+            <div class="grow stack">
+              <span class="row">
+                <span class="glabel">{label}</span>
+                {#if fixing === k}<span class="muted" role="status">Listening…</span>{/if}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  aria-label={label}
+                  checked={fix[k]}
+                  disabled={fixing !== null}
+                  onchange={(e) => void setFix(k, e.currentTarget)}
+                />
+              </span>
+              <span class="caption muted">{what}</span>
+            </div>
+          {/each}
+        </div>
+        <p class="caption note">Both work on voices and leave the recording itself unchanged. Cuts get short fades so they never click.</p>
       {/if}
     {:else}
       <h2>Frame shape</h2>

@@ -43,6 +43,8 @@ pub struct ProjectV1 {
     pub sound_tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<crate::sounds::Sound>,
+    #[serde(default, skip_serializing_if = "SoundFix::is_off")]
+    pub sound_fix: SoundFix,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -671,6 +673,23 @@ pub struct AudioMixEntry {
     pub extra: Extra,
 }
 
+/// What is done to the voices when they play (ADR-107). The recorded files stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundFix {
+    #[serde(default)]
+    pub even_loudness: bool,
+    #[serde(default)]
+    pub less_noise: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl SoundFix {
+    pub fn is_off(&self) -> bool {
+        *self == SoundFix::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Output {
     pub canvas: Canvas,
@@ -937,6 +956,7 @@ impl ProjectV1 {
             annotations: Vec::new(),
             sound_tracks: Vec::new(),
             sounds: Vec::new(),
+            sound_fix: SoundFix::default(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,

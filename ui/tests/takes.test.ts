@@ -112,3 +112,9 @@ test('dragging a voice-over moves it, and its ends stop at its file', () => {
   assert.deepEqual(dragSound(it, 6 * NS, 0, 8 * NS), { ...it, start_tl_ns: 4 * NS, src_in_ns: 0 });
   assert.deepEqual(dragSound(it, 6 * NS, 5 * NS, 99 * NS), { ...it, src_out_ns: 6 * NS });
 });
+
+test('the voice switches are kept in the project', async () => {
+  await mockInvoke('editor', { action: 'sound_fix', even_loudness: true, less_noise: false });
+  const s = await mockInvoke<EditorState>('editor', { action: 'state' });
+  assert.deepEqual(s.doc.sound_fix, { even_loudness: true, less_noise: false });
+});

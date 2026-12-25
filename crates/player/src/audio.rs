@@ -3,14 +3,15 @@
 //! (ARCHITECTURE §7).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use sc_core::edit::{Doc, starts};
 use sc_core::project::{Clip, Edl, ProjectV1, TrackKind};
-use sc_decode::TrackAudio;
 use sc_platform::{Decoder, Result};
 use signalsmith_stretch::Stretch;
+
+use crate::voice::{Reader, Tracks};
 
 pub const CHANNELS: u16 = 2;
 pub const CUT_FADE_NS: i64 = 5_000_000;
@@ -49,7 +50,7 @@ struct ClipAudio {
     index: usize,
     end_frame: u64,
     /// Each track the clip plays, with its gain.
-    readers: Vec<(TrackAudio, f32)>,
+    readers: Vec<(Reader, f32)>,
     stretch: Option<Stretched>,
 }
 
@@ -89,9 +90,7 @@ impl LaneKind {
 
 /// Pulls the mixed timeline audio, interleaved stereo f32 at `rate`, from any timeline position.
 pub struct TimelineAudio {
-    project: Arc<ProjectV1>,
-    dir: PathBuf,
-    decoder: Arc<dyn Decoder>,
+    tracks: Arc<Tracks>,
     rate: u32,
     lanes: Vec<Lane>,
     sounds: SoundLane,
@@ -107,9 +106,7 @@ impl TimelineAudio {
         rate: u32,
     ) -> TimelineAudio {
         let mut a = TimelineAudio {
-            project,
-            dir: dir.to_path_buf(),
-            decoder,
+            tracks: Arc::new(Tracks::new(project, dir, decoder, rate)),
             rate: rate.max(1),
             lanes: Vec::new(),
             sounds: SoundLane::default(),
@@ -124,6 +121,7 @@ impl TimelineAudio {
             return vec![LaneKind::All];
         }
         let mic = self
+            .tracks
             .project
             .recording
             .tracks
@@ -165,14 +163,7 @@ impl TimelineAudio {
             self.lanes = kinds
                 .into_iter()
                 .map(|k| {
-                    let mut l = Lane::new(
-                        self.project.clone(),
-                        &self.dir,
-                        self.decoder.clone(),
-                        doc.clone(),
-                        self.rate,
-                        k,
-                    );
+                    let mut l = Lane::new(self.tracks.clone(), doc.clone(), k);
                     l.pos = pos;
                     l
                 })
@@ -208,21 +199,8 @@ impl TimelineAudio {
         }
         let left = usize::try_from(end.saturating_sub(from)).unwrap_or(usize::MAX);
         let n = (out.len() / usize::from(CHANNELS)).min(left);
-        self.sounds.mix_into(
-            &mut out[..n * usize::from(CHANNELS)],
-            from,
-            &mut |id, src_ns| {
-                TrackAudio::open_at(
-                    &self.project,
-                    &self.dir,
-                    id,
-                    self.decoder.clone(),
-                    self.rate,
-                    CHANNELS,
-                    src_ns,
-                )
-            },
-        )
+        self.sounds
+            .mix_into(&mut out[..n * usize::from(CHANNELS)], from, &self.tracks)
     }
 }
 
@@ -230,9 +208,10 @@ impl TimelineAudio {
 #[derive(Default)]
 struct SoundLane {
     rate: u32,
+    doc: Option<Doc>,
     items: Vec<SoundItem>,
     /// The sounds playing now, by their place in `items`, and the frame each reads next.
-    readers: BTreeMap<usize, (TrackAudio, u64)>,
+    readers: BTreeMap<usize, (Reader, u64)>,
     buf: Vec<f32>,
 }
 
@@ -243,6 +222,7 @@ struct SoundItem {
     end: u64,
     src_in_ns: i64,
     gain: f32,
+    fixes: (bool, bool),
 }
 
 impl SoundLane {
@@ -257,21 +237,21 @@ impl SoundLane {
                 end: frame(s.end_tl_ns()),
                 src_in_ns: s.src_in_ns,
                 gain: mix_gain(doc, &s.track_id),
+                fixes: (doc.sound_fix.even_loudness, doc.sound_fix.less_noise),
             })
             .collect();
         self.rate = rate;
+        self.doc = Some(doc.clone());
         if items != self.items {
             self.items = items;
             self.readers.clear();
         }
     }
 
-    fn mix_into(
-        &mut self,
-        out: &mut [f32],
-        from: u64,
-        open: &mut dyn FnMut(&str, i64) -> Result<TrackAudio>,
-    ) -> Result<()> {
+    fn mix_into(&mut self, out: &mut [f32], from: u64, tracks: &Tracks) -> Result<()> {
+        let Some(doc) = &self.doc else {
+            return Ok(());
+        };
         let ch = usize::from(CHANNELS);
         let to = from + (out.len() / ch) as u64;
         let fade = (CUT_FADE_NS as f64 * f64::from(self.rate) / 1e9).max(1.0);
@@ -285,7 +265,7 @@ impl SoundLane {
                 Some((r, next)) if next == a => r,
                 _ => {
                     let into = i128::from(a - s.start) * 1_000_000_000 / i128::from(self.rate);
-                    open(&s.track_id, s.src_in_ns + into as i64)?
+                    tracks.open(doc, &s.track_id, s.src_in_ns + into as i64)?
                 }
             };
             self.buf.resize((b - a) as usize * ch, 0.0);
@@ -309,9 +289,7 @@ impl SoundLane {
 
 struct Lane {
     kind: LaneKind,
-    project: Arc<ProjectV1>,
-    dir: PathBuf,
-    decoder: Arc<dyn Decoder>,
+    files: Arc<Tracks>,
     doc: Doc,
     /// The lane's tracks: id, gain, and the camera take they belong to.
     tracks: Vec<(String, f32, Option<String>)>,
@@ -325,22 +303,13 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(
-        project: Arc<ProjectV1>,
-        dir: &Path,
-        decoder: Arc<dyn Decoder>,
-        doc: Doc,
-        rate: u32,
-        kind: LaneKind,
-    ) -> Lane {
+    fn new(files: Arc<Tracks>, doc: Doc, kind: LaneKind) -> Lane {
         let mut a = Lane {
             kind,
-            project,
-            dir: dir.to_path_buf(),
-            decoder,
+            rate: files.rate,
+            files,
             doc: doc.clone(),
             tracks: Vec::new(),
-            rate: rate.max(1),
             starts_frames: Vec::new(),
             cuts: Vec::new(),
             pos: 0,
@@ -367,6 +336,7 @@ impl Lane {
     fn set_doc(&mut self, doc: Doc) {
         let kind = self.kind;
         self.tracks = self
+            .files
             .project
             .recording
             .tracks
@@ -471,25 +441,14 @@ impl Lane {
     }
 
     /// Readers for the tracks `clip` plays: the recording's own, or its take's microphone.
-    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(TrackAudio, f32)>> {
+    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(Reader, f32)>> {
         if clip.hidden || clip.is_hold() {
             return Ok(Vec::new());
         }
         self.tracks
             .iter()
             .filter(|(_, _, take)| *take == clip.source)
-            .map(|(id, gain, _)| {
-                let r = TrackAudio::open_at(
-                    &self.project,
-                    &self.dir,
-                    id,
-                    self.decoder.clone(),
-                    self.rate,
-                    CHANNELS,
-                    rec,
-                )?;
-                Ok((r, *gain))
-            })
+            .map(|(id, gain, _)| Ok((self.files.open(&self.doc, id, rec)?, *gain)))
             .collect()
     }
 

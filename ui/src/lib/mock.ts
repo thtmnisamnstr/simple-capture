@@ -1151,6 +1151,11 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     });
     return null;
   }
+  if (action === 'sound_fix') {
+    (mockDoc as { sound_fix?: unknown }).sound_fix = { even_loudness: a.even_loudness, less_noise: a.less_noise };
+    mockRevision += 1;
+    return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
+  }
   if (action === 'zoom_to_clicks') {
     const zoomed = mockDoc as { zooms?: Zoom[] };
     const made = [4, 15].map((s, i) => ({ id: `auto-${i}`, start_rec_ns: s * S, end_rec_ns: (s + 4) * S, scale: 1.8, focus_norm: { x: 0.3 + i * 0.4, y: 0.4 }, auto: true }));

@@ -8,25 +8,30 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 1] = [VOICE_OVER];
+const KNOWN: [&str; 3] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE];
 const VOICE_OVER: &str = "voice-over";
+const EVEN_LOUDNESS: &str = "even-loudness";
+const LESS_NOISE: &str = "less-noise";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
-    let wanted = !p.sounds.is_empty();
+    let ours = [
+        (VOICE_OVER, "a voice-over", !p.sounds.is_empty()),
+        (EVEN_LOUDNESS, "even loudness", p.sound_fix.even_loudness),
+        (LESS_NOISE, "less noise", p.sound_fix.less_noise),
+    ];
     let mut list = match p.extra.get(KEY) {
         Some(Value::Array(l)) => l.clone(),
         Some(_) => return,
         None => Vec::new(),
     };
-    let is_ours = |u: &Value| u.get("id").and_then(Value::as_str) == Some(VOICE_OVER);
-    if wanted == list.iter().any(is_ours) {
-        return;
-    }
-    if wanted {
-        list.push(serde_json::json!({ "id": VOICE_OVER, "name": "a voice-over" }));
-    } else {
-        list.retain(|u| !is_ours(u));
+    for (id, name, wanted) in ours {
+        let is_it = |u: &Value| u.get("id").and_then(Value::as_str) == Some(id);
+        if !wanted {
+            list.retain(|u| !is_it(u));
+        } else if !list.iter().any(is_it) {
+            list.push(serde_json::json!({ "id": id, "name": name }));
+        }
     }
     if list.is_empty() {
         p.extra.remove(KEY);

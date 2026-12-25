@@ -4,6 +4,7 @@ pub mod audio;
 #[cfg(feature = "output")]
 pub mod output;
 pub mod video;
+pub mod voice;
 
 use sc_core::edit::Doc;
 use sc_core::project::ProjectV1;

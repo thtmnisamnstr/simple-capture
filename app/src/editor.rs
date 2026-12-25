@@ -191,7 +191,15 @@ impl Core {
         if self.take_active()
             && matches!(
                 action,
-                "edit" | "undo" | "redo" | "cut" | "paste" | "seek" | "play" | "silences"
+                "edit"
+                    | "sound_fix"
+                    | "undo"
+                    | "redo"
+                    | "cut"
+                    | "paste"
+                    | "seek"
+                    | "play"
+                    | "silences"
             )
         {
             return Err("Stop recording the camera first.".into());
@@ -206,6 +214,9 @@ impl Core {
                 opt::<String>(args, "coalesce")?.as_deref(),
             ),
             "zoom_to_clicks" => self.editor_zoom_to_clicks(),
+            "sound_fix" => {
+                self.editor_sound_fix(arg(args, "even_loudness")?, arg(args, "less_noise")?)
+            }
             "undo" => self.editor_history(|h| h.undo()),
             "redo" => self.editor_history(|h| h.redo()),
             "seal" => self.editor_history(|h| {
@@ -408,6 +419,26 @@ impl Core {
                 json!({ "revision": s.history.revision() })
             })
         })
+    }
+
+    /// Measures the voices first, which takes a few seconds the first time.
+    fn editor_sound_fix(&self, even_loudness: bool, less_noise: bool) -> Reply {
+        let op = EditOp::SetSoundFix {
+            even_loudness,
+            less_noise,
+        };
+        let (dir, project, doc) = self.with_session(|s| {
+            let mut doc = s.history.doc().clone();
+            doc.sound_fix.even_loudness = even_loudness;
+            doc.sound_fix.less_noise = less_noise;
+            Ok((s.dir.clone(), s.project.clone(), doc))
+        })?;
+        sc_player::voice::prepare(&project, &dir, &self.platform.decoder(), &doc)
+            .map_err(|e| e.to_string())?;
+        if self.editor_dir().as_deref() != Some(&*dir) {
+            return Err("The project was closed first.".into());
+        }
+        self.editor_edit(&op, None)
     }
 
     fn editor_history(&self, f: impl FnOnce(&mut History) -> bool) -> Reply {

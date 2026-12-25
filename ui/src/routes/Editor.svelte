@@ -878,6 +878,11 @@
     },
   ]);
 
+  async function soundFix(evenLoudness: boolean, lessNoise: boolean) {
+    const u = await run(editor.soundFix(evenLoudness, lessNoise));
+    if (u) absorb(u);
+  }
+
   function deleteVoice() {
     if (!selectedVoice) return;
     void edit({ op: 'delete_sounds', ids: [selectedVoice] });
@@ -1450,6 +1455,7 @@
           annotation={drawSel}
           voice={sounds.find((s) => s.id === selectedVoice) ?? null}
           ondeletevoice={deleteVoice}
+          onfix={soundFix}
           {drawing}
           ondraw={armShape}
           onselectdraw={(id) => selectItem('draw', id)}

@@ -49,6 +49,7 @@ export interface Doc {
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
   sounds?: Sound[];
+  sound_fix?: { even_loudness: boolean; less_noise: boolean };
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
 export interface EditorTrack {
@@ -461,6 +462,7 @@ export const editor = {
   copyFile: (path: string) => call<void>('copy_file', { path }),
   openFile: (path: string) => call<void>('open_file', { path }),
   rename: (title: string) => call<string>('rename', { title }),
+  soundFix: (even_loudness: boolean, less_noise: boolean) => call<DocUpdate>('sound_fix', { even_loudness, less_noise }),
   silences: (thresholdDb: number | null, minMs: number) =>
     call<Silences>('silences', { threshold_db: thresholdDb, min_ms: minMs }),
   /** Starts the camera and microphone for a take at the playhead; resolves once they record. */

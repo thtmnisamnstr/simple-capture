@@ -37,6 +37,8 @@ directly on your local network, encrypted, and only after you pair them.
   clicks" in the recorder does that for every new recording (macOS and Windows).
 - Record a voice-over: play the video from the playhead and talk over it, without a camera. It gets
   its own lane, where you can move, trim and split it, and its own volume. Cuts leave it whole.
+- Even loudness and less noise: two switches in the Audio tab bring quiet and loud speech to the same
+  level and turn down a steady hum, hiss or fan. The recording itself is not changed.
 - Hold a frame: press H and the picture stays still at the playhead while you explain it. Drag its
   edge to change how long.
 - Point things out with arrows, boxes and highlights: press D and drag on the preview. They stay on

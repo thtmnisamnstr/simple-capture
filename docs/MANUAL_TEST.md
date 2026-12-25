@@ -1245,6 +1245,16 @@ iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same A
 | VO8 | Remove Silences on a part you talked over | That part stays |
 | VO9 | Export and listen | Same as the preview |
 
+## 10r. Even loudness and less noise (ADR-107)
+
+| # | Do | Expect |
+|---|---|---|
+| EL1 | Record yourself close to the microphone, then from across the room; turn on Even loudness | "Listening…" for a moment, then both parts are equally loud; pauses are not noisier than before |
+| EL2 | Record next to a fan or a loud laptop; turn on Less noise | The fan is much quieter; your voice sounds the same, without tinkling |
+| EL3 | Turn both off and on again; undo | At once this time; undo puts the switch back |
+| EL4 | Start playing in the middle, then from the beginning | The same place sounds the same |
+| EL5 | Export and listen | Same as the preview |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

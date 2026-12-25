@@ -229,7 +229,7 @@ fn a_voice_over_plays_from_its_place_and_runs_on_across_a_cut() {
         src_out_ns: 1250 * MS,
         extra: Extra::new(),
     });
-    let mut open = |doc: &Doc| {
+    let open = |doc: &Doc| {
         let dec = Arc::new(SctrkDecoder);
         TimelineAudio::new(Arc::new(p.clone()), dir.path(), dec, doc.clone(), RATE)
     };
@@ -290,4 +290,102 @@ fn a_voice_over_stops_where_the_timeline_ends() {
     let mut a = TimelineAudio::new(Arc::new(p), dir.path(), dec, doc, RATE);
     let out = read(&mut a, 60_000);
     assert!(out[47_000] > 0.5 && out[48_000..].iter().all(|v| *v == 0.0));
+}
+
+/// Speech-like bursts of a tone at `level(second)`, 0.7 s on and 0.3 s off, over steady noise.
+fn speech(secs: usize, hiss: f32, level: impl Fn(usize) -> f32) -> Vec<f32> {
+    let mut seed = 12_345u32;
+    (0..secs * 48_000)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let n = (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32 * hiss;
+            let on = i % 48_000 < 33_600;
+            let tone = (i as f32 * std::f32::consts::TAU * 400.0 / 48_000.0).sin();
+            n + if on { tone * level(i / 48_000) } else { 0.0 }
+        })
+        .collect()
+}
+
+fn rms(v: &[f32]) -> f32 {
+    (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt()
+}
+
+fn fixed(secs: usize, samples: &[f32], even: bool, clean: bool) -> (TempDir, ProjectV1) {
+    let dir = TempDir::new("tl-voice");
+    let mut p = project();
+    write_audio(dir.path(), &mut p, "mic", RATE, 1, 0, samples);
+    p.sound_fix.even_loudness = even;
+    p.sound_fix.less_noise = clean;
+    p.edl.clips = vec![clip(0, secs as i64 * 1000)];
+    (dir, p)
+}
+
+fn heard(dir: &TempDir, p: &ProjectV1, from_s: usize, secs: usize) -> Vec<f32> {
+    let mut a = timeline(dir, p, p.edl.clips.clone());
+    a.seek(from_s as i64 * 1000 * MS);
+    read(&mut a, secs * 48_000)
+}
+
+#[test]
+fn even_loudness_brings_a_quiet_and_a_loud_half_together() {
+    let samples = speech(40, 0.0, |s| if s < 20 { 0.03 } else { 0.15 });
+    let (dir, p) = fixed(40, &samples, true, false);
+    let all = heard(&dir, &p, 0, 40);
+    let at = |s: usize| rms(&all[s * 48_000..][..33_600]);
+    let (quiet, loud) = (at(8), at(32));
+    assert!((quiet / loud - 1.0).abs() < 0.1, "{quiet} {loud}");
+    assert!(quiet > 0.1, "{quiet}");
+    let later = heard(&dir, &p, 31, 3);
+    let diff = later
+        .iter()
+        .zip(&all[31 * 48_000..])
+        .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff < 1e-3, "the same wherever playback starts: {diff}");
+}
+
+#[test]
+fn less_noise_turns_down_the_pauses_and_keeps_the_voice() {
+    let samples = speech(20, 0.01, |_| 0.2);
+    let (dir, p) = fixed(20, &samples, false, true);
+    let all = heard(&dir, &p, 0, 20);
+    let pause = |v: &[f32]| rms(&v[10 * 48_000 + 36_000..][..9_600]);
+    let voice = |v: &[f32]| rms(&v[10 * 48_000 + 2_400..][..28_800]);
+    let drop_db = 20.0 * (pause(&samples) / pause(&all)).log10();
+    assert!(drop_db > 12.0, "the noise went down by {drop_db} dB");
+    assert!((voice(&all) / voice(&samples) - 1.0).abs() < 0.05);
+    let shift = all[10 * 48_000 + 5_000..][..4_800]
+        .iter()
+        .zip(&samples[10 * 48_000 + 5_000..])
+        .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(shift < 0.03, "in step with the recording: {shift}");
+    let later = heard(&dir, &p, 7, 2);
+    let diff = later
+        .iter()
+        .zip(&all[7 * 48_000..])
+        .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff < 0.005, "the same wherever playback starts: {diff}");
+}
+
+#[test]
+fn system_audio_is_left_alone_next_to_a_voice() {
+    let mic = speech(6, 0.0, |_| 0.05);
+    let (dir, mut p) = fixed(6, &mic, true, true);
+    let other = vec![0.02f32; 6 * 48_000];
+    write_audio(dir.path(), &mut p, "system_audio", RATE, 1, 0, &other);
+    let sys = p.recording.tracks.len() - 1;
+    p.recording.tracks[sys].kind = sc_core::project::TrackKind::SystemAudio;
+    let doc = Doc::of(&p);
+    assert_eq!(sc_player::voice::fixed_tracks(&p, &doc), ["mic"]);
+    let mut alone = doc.clone();
+    alone.audio_mix.insert(
+        "mic".into(),
+        AudioMixEntry {
+            gain_db: 0.0,
+            muted: true,
+            extra: Extra::new(),
+        },
+    );
+    assert_eq!(sc_player::voice::fixed_tracks(&p, &alone), ["system_audio"]);
 }

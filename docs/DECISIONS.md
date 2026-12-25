@@ -4785,3 +4785,34 @@ they are not a substitute for an M1 run.
   replace the microphone there); a track in `recording.tracks` with an offset (wrong in 0.1.x).
 - **Consequences:** splitting, trimming and moving are edits of `sounds`; the file is never changed,
   and it stays in the project when its last sound is deleted, so undo works.
+
+## ADR-107: Even loudness and less noise, measured once per track
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Even loudness, then less noise".
+- **Context:** a voice that drifts from the microphone is quiet and then loud, and laptops add hiss and
+  fan noise. Preview and export have to match on every system, wherever playback starts, and nothing may
+  need a new dependency.
+- **Evidence:** `crates/player/src/voice/tests.rs` checks the loudness meter against BS.1770's
+  reference tone. `timeline_audio.rs`: halves 14 dB apart end within 10%; steady noise in pauses drops by
+  more than 12 dB; starting in the middle gives the same samples. On 15 s of synthesized speech (not
+  kept in the repo) the signal-to-distortion ratio went from 22.5 to 28.6 dB with white noise and from
+  19.8 to 28.7 dB with hum, and stayed at 47 dB with no noise. Measuring and mixing ran about 180 times
+  faster than real time.
+- **Decision:**
+  - `project.json` gets an optional `sound_fix` with `even_loudness` and `less_noise`, both off to begin
+    with, and the `uses` entries of the same names (ADR-103). 0.1.x plays the original sound.
+  - Each track is measured once from end to end: K-weighted loudness and peak every 0.1 s, and the
+    average spectrum of its quietest tenth (30 s at most). The result is kept in `thumbs/`, made again
+    when missing.
+  - Even loudness: a gain curve that brings speech to -16 LUFS over 4 s windows. Pauses take the gain of
+    the speech around them, so noise is not pumped up. It keeps peaks under -1.5 dBFS and stays within
+    15 dB of the track's overall gain.
+  - Less noise: a Wiener filter with that spectrum as the noise, at most 17 dB down. It leaves a track
+    alone when its quiet parts are less than 6 dB below the voice.
+  - They work on microphones and voice-overs. When none can be heard they work on the other tracks
+    (an imported video). The volume sliders come after them.
+- **Alternatives:** RNNoise (a dependency and a model; better with keyboards and voices nearby); Apple's
+  voice isolation (Mac only, so exports would differ); a gain that follows the sound as it plays (depends
+  on where playback started).
+- **Consequences:** only steady noise goes; typing and other people stay. Turning a switch on takes a few
+  seconds for a long recording. The gain curve and filter may change only with a new cache version.

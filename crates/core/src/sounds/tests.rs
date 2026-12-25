@@ -199,3 +199,32 @@ fn a_recorded_voice_over_moves_into_the_project() {
     assert_eq!(p.missing_files(&dir), ["tracks/voice-1.mov"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_voice_switches_are_saved_and_named_for_older_versions() {
+    let mut p = crate::project::ProjectV1::new_recording(
+        "id".into(),
+        "Title".into(),
+        "2026-12-24T10:00:00+00:00".into(),
+        "0.2.0".into(),
+        crate::ClockKind::MachHost,
+    );
+    let off = serde_json::to_value(&p).expect("json");
+    assert!(off.get("sound_fix").is_none());
+    let mut d = Doc::of(&p);
+    d.sound_fix.even_loudness = true;
+    d.sound_fix.less_noise = true;
+    d.apply_to(&mut p);
+    let v = serde_json::to_value(&p).expect("json");
+    assert_eq!(v["sound_fix"]["even_loudness"], true);
+    let ids: Vec<&str> = v["uses"]
+        .as_array()
+        .expect("uses")
+        .iter()
+        .filter_map(|u| u["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["even-loudness", "less-noise"]);
+    d.sound_fix = Default::default();
+    d.apply_to(&mut p);
+    assert_eq!(serde_json::to_value(&p).expect("json"), off);
+}

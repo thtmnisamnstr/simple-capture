@@ -131,6 +131,11 @@ impl TrackAudio {
         Ok(frames)
     }
 
+    /// Everything has been read; more reads give silence.
+    pub fn ended(&self) -> bool {
+        self.reader.is_none()
+    }
+
     fn skip_leading(&mut self) -> Result<()> {
         const CHUNK: usize = 4096;
         let ch = self.channels;
