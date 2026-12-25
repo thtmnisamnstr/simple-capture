@@ -1,11 +1,10 @@
 // The `app` command: About, licenses, the self-test and the Library.
 
-import { invoke } from '@tauri-apps/api/core';
-import { inTauri, viaMock } from './api.ts';
+import { actionCall } from './api.ts';
 import { basename, formatBytes, scUrl } from './format.ts';
 
 export interface LicenseFile { name: string; path: string; html: boolean }
-export interface LicenseEntry { title: string; license: string; note: string; files: LicenseFile[]; source?: boolean }
+interface LicenseEntry { title: string; license: string; note: string; files: LicenseFile[]; source?: boolean }
 export interface AboutInfo { version: string; os: string; arch: string; licenses: LicenseEntry[] }
 export interface DiagnosticsDone {
   passed: number;
@@ -32,9 +31,7 @@ export interface LibraryItem {
 }
 export interface Library { root: string; free_bytes: number | null; items: LibraryItem[] }
 
-export function call<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
-  return inTauri() ? invoke<T>('app', { action, args }) : viaMock<T>('app', { action, ...args });
-}
+export const call = actionCall('app');
 
 export interface RecordingDevices {
   camera: string | null;
@@ -68,8 +65,8 @@ export const appApi = {
   shareFile: (path: string, window: ShareWindow, at: SharePoint) => call<null>('share_file', { path, window, ...at }),
 };
 
-export type ShareWindow = 'library' | 'editor';
-export interface SharePoint { x: number; y: number }
+type ShareWindow = 'library' | 'editor';
+interface SharePoint { x: number; y: number }
 /** The macOS-only button that opens the share menu. */
 export const SHARE = 'Share…';
 
@@ -82,7 +79,7 @@ export function shareAt(e: MouseEvent): SharePoint {
 /** What the Library says after a `.sc` package was opened (double-click or AirDrop). */
 export function openedText(v: { dir?: string; error?: string; path?: string }): string | null {
   if (v.dir) return null;
-  const name = v.path ? (v.path.split('/').pop() ?? v.path).replace(/\.sc$/, '') : 'This recording';
+  const name = v.path ? basename(v.path).replace(/\.sc$/, '') : 'This recording';
   return `“${name}” couldn’t be added: ${v.error ?? 'it can’t be read.'}`;
 }
 
@@ -120,12 +117,17 @@ export function importFailedText(v: { name?: string; error?: string }): string {
   return v.name ? `“${v.name}”: ${why}` : why;
 }
 
+export function keyTargets(items: LibraryItem[], selected: string[], tabbed?: string): LibraryItem[] {
+  const at = items.find((i) => i.dir === tabbed);
+  return at && !selected.includes(at.dir) ? [at] : items.filter((i) => selected.includes(i.dir));
+}
+
 /** Files a drop on the Library can take: videos to import and `.sc` projects to add. */
 export function droppable(path: string): boolean {
   return /\.(mp4|mov|m4v|sc)\/?$/i.test(path);
 }
 
-export type LineKind = 'pass' | 'fail' | 'skip' | 'head' | 'info';
+type LineKind = 'pass' | 'fail' | 'skip' | 'head' | 'info';
 
 export function lineKind(line: string): LineKind {
   const t = line.trimStart();
@@ -204,7 +206,7 @@ export function clickSelect(
 // The device link (docs/IOS_PLAN.md D6.3, ADR-074, ADR-075, ADR-076): copy projects and exported
 // videos both ways between this Mac and every paired iPhone, iPad and Mac.
 
-export type OtherCopy = 'same' | 'newer' | 'older' | 'both';
+type OtherCopy = 'same' | 'newer' | 'older' | 'both';
 
 export function otherCopyText(other: OtherCopy | null | undefined): string | null {
   if (other === 'newer') return 'Changed later than the copy in your Library';
@@ -213,7 +215,7 @@ export function otherCopyText(other: OtherCopy | null | undefined): string | nul
   return null;
 }
 
-export interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string; pair_key?: boolean }
+interface LinkDevice { id: string; name: string; model: string; online: boolean; role?: 'phone' | 'mac' | 'peer' | string; pair_key?: boolean }
 export interface LinkProject {
   id: string;
   name: string;
@@ -231,8 +233,8 @@ export interface LinkProject {
 export interface LinkExport { id: string; name: string; bytes: number; created_at: string; kind: 'video' | 'gif' | string }
 export interface LinkListing<T> { device: string; items: T[]; error: { code: string; message: string } | null }
 /** `receive`: another device sent something to this Mac while it was sharing (ADR-076). */
-export type LinkOp = 'pull' | 'pull_export' | 'push' | 'receive';
-export interface LinkTransfer {
+type LinkOp = 'pull' | 'pull_export' | 'push' | 'receive';
+interface LinkTransfer {
   op: LinkOp;
   device: string;
   id: string;
@@ -262,8 +264,8 @@ export interface LinkResult {
   from?: string | null;
 }
 /** Pairing on screen: `show` is this Mac's typed code (never a QR code), `enter` waits for the device whose code was typed. */
-export interface LinkPairing { mode?: 'show' | 'enter'; code?: string | null; name?: string; expires_s: number }
-export interface LinkSharing {
+interface LinkPairing { mode?: 'show' | 'enter'; code?: string | null; name?: string; expires_s: number }
+interface LinkSharing {
   on: boolean;
   active: boolean;
   port?: number | null;
@@ -345,7 +347,7 @@ export interface LinkCaptures {
   devices?: { id: string; name: string; online: boolean; capture?: string | null }[];
 }
 
-export interface LinkStatus {
+interface LinkStatus {
   available: boolean;
   on?: boolean;
   keep?: boolean;
@@ -407,7 +409,7 @@ export interface CloudItem {
   problem?: string;
   usable: boolean;
 }
-export interface CloudOutcome {
+interface CloudOutcome {
   op: 'put' | 'take';
   title: string;
   ok: boolean;
@@ -480,7 +482,7 @@ export const SEND_CODE = 'Send Code with AirDrop…';
 /** Where the phone app enters a code. */
 export const PHONE_ENTER_CODE = 'Settings › Your Devices › Enter a Code';
 /** Where videos from other devices land: the Library folder, which this Mac also shares. */
-export const VIDEO_PLACE = 'the simple-capture folder';
+const VIDEO_PLACE = 'the simple-capture folder';
 export const SEND_VIDEO = 'Send a video…';
 export const LOCAL_NETWORK_DENIED = 'To look for them, simple-capture needs Local Network, which you can change in System Settings under Privacy & Security > Local Network. Then open this sheet again.';
 export const SHARING_NOTE =
@@ -528,7 +530,7 @@ export function deviceKind(model: string | undefined | null, role?: string | nul
 }
 
 /** The kind of a listed device, by id. */
-export function kindOf(devices: LinkDevice[], id: string | null | undefined): 'iPhone' | 'iPad' | 'Mac' {
+function kindOf(devices: LinkDevice[], id: string | null | undefined): 'iPhone' | 'iPad' | 'Mac' {
   const d = devices.find((x) => x.id === id);
   return deviceKind(d?.model, d?.role);
 }

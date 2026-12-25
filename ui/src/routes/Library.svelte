@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, errorText } from '../lib/api.ts';
+  import { api, errorText, mergeCalls } from '../lib/api.ts';
   import {
     ADD_FROM_FOLDER,
     CLOUD,
@@ -21,6 +21,7 @@
     folderName,
     isEditable,
     itemLength,
+    keyTargets,
     linkApi,
     LIBRARY_SORTS,
     PAIR_ASK_BODY,
@@ -38,6 +39,7 @@
   import { formatBytes, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { isObject } from '../lib/guards.ts';
   import Icon from '../components/Icon.svelte';
+  import Modal from '../components/Modal.svelte';
   import CloudSheet from '../components/library/CloudSheet.svelte';
   import LinkSheet from '../components/library/LinkSheet.svelte';
 
@@ -49,6 +51,7 @@
   let query = $state('');
   let selected = $state<string[]>([]);
   let anchor: string | null = null;
+  let tabbed: string | null = null;
   let confirming = $state<LibraryItem[] | null>(null);
   let recoveryOf = $state<LibraryItem | null>(null);
   const TRACK_NAMES: Record<string, string> = { mic: 'Microphone', camera: 'Camera', system_audio: 'System audio', device_audio: 'Device sound' };
@@ -112,7 +115,7 @@
     }
   });
 
-  async function load() {
+  const load = mergeCalls(async () => {
     try {
       lib = await appApi.library();
       const dirs = new Set(lib.items.map((i) => i.dir));
@@ -121,7 +124,7 @@
     } catch (e) {
       loadError = errorText(e);
     }
-  }
+  });
 
   $effect(() => {
     load();
@@ -181,6 +184,8 @@
   const trashable = (i: LibraryItem) => !!i.unreadable || i.state !== 'recording';
 
   function pick(e: MouseEvent, i: LibraryItem) {
+    clearTimeout(renameTimer);
+    tabbed = null;
     if (renaming) return;
     const r = clickSelect(
       items.map((x) => x.dir),
@@ -237,6 +242,7 @@
 
   function onImport(v: VideoImport) {
     if (v.state === 'preparing') {
+      if (!importing) error = null;
       importing = { name: v.name, fraction: v.fraction ?? 0, waiting: v.waiting ?? 0 };
     } else if (v.state === 'queued') {
       if (importing) importing = { ...importing, waiting: v.waiting ?? importing.waiting };
@@ -252,34 +258,24 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (pairAsk) {
-      if (e.key === 'Escape') pairAsk = null;
-      return;
-    }
-    if (linkSheet) {
-      if (e.key === 'Escape') linkSheet = null;
-      return;
-    }
-    if (cloudSheet) {
-      if (e.key === 'Escape') cloudSheet = null;
-      return;
-    }
-    if (confirming || renaming || (e.target as HTMLElement)?.tagName === 'INPUT') return;
+    const el = e.target as HTMLElement;
+    if (document.querySelector('dialog') || renaming || el.tagName === 'INPUT') return;
+    clearTimeout(renameTimer);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault();
       selected = items.map((i) => i.dir);
       return;
     }
     if (e.key === 'Escape') selected = [];
-    if (!chosen.length) return;
+    const at = el.dataset.dir;
+    const targets = keyTargets(items, selected, at === tabbed ? at : undefined);
     if ((e.key === 'Backspace' || e.key === 'Delete') && (e.metaKey || e.ctrlKey)) {
-      const list = chosen.filter(trashable);
+      const list = targets.filter(trashable);
       if (list.length) confirming = list;
     }
-    if (!current) return;
-    const onControl = !!(e.target as HTMLElement | null)?.closest('button, select, [role="dialog"]');
-    if (e.key === 'Enter' && !onControl && editable(current)) run(() => editor.open(current!.dir));
-    if (e.key === 'F2') startRename(current);
+    if (targets.length !== 1) return;
+    if (e.key === 'Enter' && !el.closest('button, select')) open(targets[0]);
+    if (e.key === 'F2') startRename(targets[0]);
   }
 </script>
 
@@ -320,6 +316,8 @@
           class={{ selected: on, unreadable: !!i.unreadable }}
           title={i.unreadable}
           tabindex="0"
+          data-dir={i.dir}
+          onkeyup={(e) => e.key === 'Tab' && (tabbed = i.dir)}
           onclick={(e) => pick(e, i)}
           ondblclick={() => open(i)}
           onkeydown={(e) => e.key === ' ' && (selected = [i.dir])}
@@ -436,8 +434,7 @@
 
   {#if recoveryOf}
     {const r = $derived(recoveryOf)}
-    <div class="scrim" role="presentation" onclick={() => (recoveryOf = null)}></div>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rec-h">
+    <Modal kind="ask" labelledby="rec-h" width={380} onclose={() => (recoveryOf = null)}>
       <h2 id="rec-h">{r.state === 'damaged' ? `“${r.title}” is damaged` : `“${r.title}” was recovered`}</h2>
       <p class="caption">
         {r.state === 'damaged'
@@ -463,26 +460,24 @@
         <button onclick={() => ((confirming = [r]), (recoveryOf = null))}><Icon name="trash" size={14} />Move to Trash</button>
         <button class="primary" disabled={!(r.duration_ns ?? 0)} onclick={() => run(() => editor.open(r.dir)).then(() => (recoveryOf = null))}>Edit</button>
       </div>
-    </div>
+    </Modal>
   {/if}
 
   {#if pairAsk}
     {const ask = $derived(pairAsk)}
-    <div class="scrim" role="presentation" onclick={() => (pairAsk = null)}></div>
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="pair-ask-h">
+    <Modal kind="ask" role="alertdialog" labelledby="pair-ask-h" width={380} onclose={() => (pairAsk = null)}>
       <h2 id="pair-ask-h">{pairAskTitle(ask.name)}</h2>
       <p class="caption">{PAIR_ASK_BODY}</p>
       <div class="row">
         <button onclick={() => (pairAsk = null)}>Cancel</button>
         <button class="primary" onclick={() => pairFromFile(ask.code)}>Pair</button>
       </div>
-    </div>
+    </Modal>
   {/if}
 
   {#if confirming && confirming.length}
     {const list = $derived(confirming)}
-    <div class="scrim" role="presentation" onclick={() => (confirming = null)}></div>
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="trash-h">
+    <Modal kind="ask" role="alertdialog" labelledby="trash-h" width={380} onclose={() => (confirming = null)}>
       <h2 id="trash-h">{list.length === 1 ? `Move “${list[0].title}” to the Trash?` : `Move ${list.length} recordings to the Trash?`}</h2>
       <p class="caption">
         {list.length === 1 ? 'Its recording and edits go' : `Their recordings and edits (${formatBytes(list.reduce((n, i) => n + i.bytes, 0))}) go`} to the Trash, where you
@@ -492,7 +487,7 @@
         <button onclick={() => (confirming = null)}>Cancel</button>
         <button class="primary danger" onclick={() => trashAll(list)}>Move to Trash</button>
       </div>
-    </div>
+    </Modal>
   {/if}
 </div>
 
@@ -571,7 +566,7 @@
     aspect-ratio: 16 / 10;
     border-radius: 7px;
     overflow: hidden;
-    background: var(--fill-3, #0002);
+    background: #0002;
   }
   .poster img {
     width: 100%;
@@ -602,7 +597,7 @@
   }
   .state.live,
   .state.damaged {
-    background: var(--red, #d93025);
+    background: var(--red);
   }
   .state.bad {
     background: var(--label-2);
@@ -684,34 +679,18 @@
   .warn {
     margin: 8px 16px 0;
   }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: #0004;
-  }
-  .dialog {
-    position: fixed;
-    left: 50%;
-    top: 30%;
-    transform: translate(-50%, -30%);
-    width: min(380px, 90vw);
-    padding: 16px;
-    border-radius: 12px;
-    background: var(--window-bg, var(--bg));
-    box-shadow: 0 12px 40px #0006;
-  }
-  .dialog h2 {
+  h2 {
     margin: 0 0 6px;
     font-size: 14px;
   }
-  .dialog .row {
+  .row {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 12px;
   }
   .danger {
-    background: var(--red, #d93025);
+    background: var(--red);
   }
   .plainlist {
     margin: 0 0 10px;

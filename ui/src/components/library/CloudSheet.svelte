@@ -21,6 +21,7 @@
   import { formatBytes } from '../../lib/format.ts';
   import { isObject } from '../../lib/guards.ts';
   import Icon from '../Icon.svelte';
+  import Modal from '../Modal.svelte';
 
   /** `put`: a recording to copy as soon as iCloud is on. */
   let { put = null, onclose }: { put?: LibraryItem | null; onclose: () => void } = $props();
@@ -89,8 +90,7 @@
   }
 </script>
 
-<div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="cloud-h">
+<Modal kind="sheet" labelledby="cloud-h" width={560} height={440} {onclose}>
   <header>
     <h2 id="cloud-h"><Icon name="cloud" size={16} />{CLOUD_TITLE}</h2>
     {#if st?.on && st.items?.length}<span class="caption tnum">{formatBytes(used)} in iCloud</span>{/if}
@@ -151,28 +151,9 @@
       <button disabled={busy} onclick={() => run(() => cloudApi.enable(false))}>Turn Off</button>
     {/if}
   </footer>
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: #0004;
-  }
-  .sheet {
-    position: fixed;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: min(560px, 94vw);
-    height: min(440px, 90vh);
-    display: flex;
-    flex-direction: column;
-    border-radius: 12px;
-    background: var(--window-bg, var(--bg));
-    box-shadow: 0 12px 40px #0006;
-    overflow: hidden;
-  }
   header,
   footer {
     display: flex;

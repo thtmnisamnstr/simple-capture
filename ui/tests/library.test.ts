@@ -26,6 +26,7 @@ import {
   etaText,
   folderName,
   isEditable,
+  keyTargets,
   linkApi,
   linkPosterUrl,
   listingErrorText,
@@ -354,6 +355,7 @@ test('Share… (macOS only) opens the share menu for a recording or an exported 
   await assert.rejects(appApi.shareProject('nope.sc', 'library', { x: 1, y: 1 }), /no such recording/);
   assert.equal(openedText({ dir: '/x/a.sc' }), null);
   assert.equal(openedText({ path: '/Users/me/Downloads/Trip.sc', error: 'Already on this Mac' }), '“Trip” couldn’t be added: Already on this Mac');
+  assert.equal(openedText({ path: 'C:\\Users\\me\\Trip.sc', error: 'No' }), '“Trip” couldn’t be added: No');
 });
 
 test('one vocabulary with the phone; codes travel by AirDrop; sharing can be kept (ADR-078)', async () => {
@@ -443,4 +445,13 @@ test('remote control: on by default, a switch in Your Devices, a Remote chip in 
   assert.match(bar, /onEvent\('remote-peer'/, 'the chip follows the helper');
   assert.match(bar, /remote_connected/, 'and starts from the link status');
   assert.match(bar, />Remote<\/span>/);
+});
+
+test('a key acts on the recording Tab reached, else on the selected ones', () => {
+  const dirs = (list: LibraryItem[]) => list.map((i) => i.dir);
+  assert.deepEqual(dirs(keyTargets(items, ['b', 'c'])), dirs(items.filter((i) => ['b', 'c'].includes(i.dir))));
+  assert.deepEqual(dirs(keyTargets(items, ['b'], 'c')), ['c']);
+  assert.deepEqual(dirs(keyTargets(items, ['b', 'c'], 'c')).sort(), ['b', 'c'], 'one of the selected ones: all of them');
+  assert.deepEqual(keyTargets(items, []), []);
+  assert.deepEqual(keyTargets(items, [], 'gone'), []);
 });

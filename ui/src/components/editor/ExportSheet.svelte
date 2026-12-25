@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorText } from '../../lib/api.ts';
   import { editor, formatTime } from '../../lib/editor.ts';
   import { formatBytes } from '../../lib/format.ts';
   import {
@@ -19,6 +20,7 @@
     type ExportSettings,
     type Format,
   } from '../../lib/exporting.ts';
+  import Modal from '../Modal.svelte';
 
   let {
     onclose,
@@ -63,7 +65,7 @@
       opts = (await editor.exportOptions()) as ExportOptions;
       st = { ...st };
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       reshaping = false;
     }
@@ -86,7 +88,7 @@
       const f = opts.store.last_format ?? 'mp4';
       st = opts.store.per_format[f] ? { ...forFormat(f), ...opts.store.per_format[f] } : forFormat(f);
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     }
   }
 
@@ -102,24 +104,30 @@
     if (opts && st.encoder === 'best' && !avail(st.video, 'best') && avail(st.video, 'fast')) st.encoder = 'fast';
   });
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const snap = JSON.stringify(st);
+    const snap = $state.snapshot(st);
     const wanted = part;
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
+    let stale = false;
+    const timer = setTimeout(async () => {
       try {
-        est = (await editor.exportEstimate(JSON.parse(snap), wanted)) as ExportEstimate;
+        const next = (await editor.exportEstimate(snap, wanted)) as ExportEstimate;
+        if (stale) return;
+        est = next;
         error = null;
         if (st.size.kind !== 'width' && st.size.kind !== 'height') {
           customW = est.canvas.w;
           customH = est.canvas.h;
         }
       } catch (e) {
+        if (stale) return;
         est = null;
-        error = String(e);
+        error = errorText(e);
       }
     }, 120);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
   });
 
   function setFormat(f: Format) {
@@ -146,25 +154,36 @@
     st.size = { kind: 'height', value: h };
   }
 
-  async function chooseFolder() {
-    const p = await editor.chooseFolder();
-    if (p) st.out_dir = p;
+  async function attempt(f: () => Promise<void>) {
+    try {
+      await f();
+    } catch (e) {
+      error = errorText(e);
+    }
   }
 
-  async function savePreset() {
-    if (!presetName.trim()) return;
-    opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
-    presetName = '';
-  }
+  const chooseFolder = () =>
+    attempt(async () => {
+      const p = await editor.chooseFolder();
+      if (p) st.out_dir = p;
+    });
 
-  async function usePreset(name: string) {
+  const savePreset = () =>
+    attempt(async () => {
+      if (!presetName.trim()) return;
+      opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
+      presetName = '';
+    });
+
+  function usePreset(name: string) {
     const p = opts?.store.presets.find((x) => x.name === name);
-    if (p) st = { ...forFormat(p.settings.format), ...structuredClone(p.settings) };
+    if (p) st = { ...forFormat(p.settings.format), ...$state.snapshot(p.settings) };
   }
 
-  async function deletePreset(name: string) {
-    opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
-  }
+  const deletePreset = (name: string) =>
+    attempt(async () => {
+      opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
+    });
 
   async function start() {
     busy = true;
@@ -173,7 +192,7 @@
       onstarted(job);
       onclose();
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
@@ -185,20 +204,9 @@
   }
 
   const sizes = $derived(sizeOptions(isAnim, opts?.reference ?? null, st.size));
-
-  let sheet: HTMLDivElement | undefined = $state();
-  $effect(() => sheet?.focus());
-
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onclose();
-    }
-  }
 </script>
 
-<div class="scrim" role="presentation" onpointerdown={onclose}></div>
-<div class="sheet" role="dialog" aria-label="Export" tabindex="-1" bind:this={sheet} {onkeydown}>
+<Modal kind="hanging" label="Export" width={520} {onclose}>
   <header>
     <h1>Export</h1>
     {#if opts?.store.presets.length}
@@ -466,30 +474,9 @@
     <button onclick={onclose}>Cancel</button>
     <button class="primary" onclick={start} disabled={busy || !est || est.too_large_for_fast}>Export</button>
   </footer>
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.25);
-    z-index: 20;
-  }
-  .sheet {
-    outline: none;
-    position: fixed;
-    top: 52px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 520px;
-    max-height: calc(100vh - 70px);
-    display: flex;
-    flex-direction: column;
-    background: var(--window);
-    border-radius: 0 0 12px 12px;
-    box-shadow: var(--shadow-pop);
-    z-index: 21;
-  }
   header {
     display: flex;
     align-items: center;

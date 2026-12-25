@@ -42,6 +42,7 @@
   import { formatBytes, formatElapsed, revealLabel } from '../../lib/format.ts';
   import { isObject } from '../../lib/guards.ts';
   import Icon from '../Icon.svelte';
+  import Modal from '../Modal.svelte';
 
   let {
     send = null,
@@ -211,8 +212,7 @@
   }
 </script>
 
-<div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="link-h">
+<Modal kind="sheet" labelledby="link-h" width={760} height={560} {onclose}>
   <header>
     <h2 id="link-h"><Icon name="devices" size={15} />{YOUR_DEVICES}</h2>
     <span class="spacer"></span>
@@ -422,28 +422,9 @@
       {/if}
     </footer>
   {/if}
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: #0004;
-  }
-  .sheet {
-    position: fixed;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: min(760px, 94vw);
-    height: min(560px, 90vh);
-    display: flex;
-    flex-direction: column;
-    border-radius: 12px;
-    background: var(--window-bg, var(--bg));
-    box-shadow: 0 12px 40px #0006;
-    overflow: hidden;
-  }
   header {
     display: flex;
     align-items: center;
@@ -603,7 +584,7 @@
     aspect-ratio: 16 / 10;
     border-radius: 7px;
     overflow: hidden;
-    background: var(--fill-3, #0002);
+    background: #0002;
   }
   .poster img {
     width: 100%;
