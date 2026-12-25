@@ -119,7 +119,7 @@ pub(crate) mod tests {
         let mut fill = GapFiller::new(RATE, 2_000_000);
         fill.feed(7_000_000_000, 480);
         let hour = 3_600 * u64::from(RATE) + 7;
-        let r = append_silence(&mut w, &mut fill, hour, LIVE_WAIT).expect("append");
+        let r = append_silence(&mut w, &mut fill, hour, TAIL_WAIT).expect("append");
         assert_eq!(r, Append::Written);
         let t = tape.lock().expect("tape");
         let mut at = 480;
