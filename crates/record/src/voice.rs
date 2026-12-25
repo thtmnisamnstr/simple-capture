@@ -15,7 +15,9 @@ use sc_platform::{
 };
 
 use crate::session::Tuning;
-use crate::session::gapfill::{GapFiller, ns_to_frames};
+use crate::session::append::{LIVE_WAIT, TAIL_WAIT, append_retry, append_silence};
+use crate::session::convert::{Fit, mic_channels};
+use crate::session::gapfill::GapFiller;
 use crate::{Error, Result};
 
 const FIRST_SOUND: Duration = Duration::from_secs(5);
@@ -65,6 +67,7 @@ struct Writing {
 
 struct Open {
     w: Box<dyn TrackWriter>,
+    fit: Fit,
     fill: GapFiller,
     voice: VoiceFile,
 }
@@ -93,18 +96,19 @@ impl Writing {
     }
 
     fn open(&mut self, a: &AudioBuffer) -> std::result::Result<(), String> {
+        let channels = mic_channels(a.channels);
         let voice = VoiceFile {
             file: format!("voice.{}", self.writers.extension()),
             first_host_ns: a.pts.0,
             sample_rate: a.sample_rate,
-            channels: a.channels,
+            channels,
             duration_ns: None,
             device: self.device.clone(),
         };
         let spec = AudioWriterSpec {
             sample_rate: a.sample_rate,
-            channels: a.channels,
-            bitrate: AudioWriterSpec::aac_bitrate(a.sample_rate, a.channels),
+            channels,
+            bitrate: AudioWriterSpec::aac_bitrate(a.sample_rate, channels),
             fragment_interval_s: self.tuning.fragment_interval_s,
         };
         let w = self
@@ -114,6 +118,7 @@ impl Writing {
         voice.save(&self.dir).map_err(|e| e.to_string())?;
         self.out = Some(Open {
             w,
+            fit: Fit::new(a.sample_rate, channels, true),
             fill: GapFiller::new(a.sample_rate, self.tuning.gap_threshold_ns),
             voice,
         });
@@ -122,16 +127,26 @@ impl Writing {
 
     fn append(&mut self, a: &AudioBuffer) {
         let Some(o) = self.out.as_mut() else { return };
+        let a = match o.fit.fit(a) {
+            Ok(Some(b)) => b,
+            Ok(None) => return,
+            Err(e) => return tracing::warn!("voice-over: {e}"),
+        };
         let step = o.fill.plan(a.pts.0, a.frames);
-        if step.silence_frames > 0 {
-            if !write(|| {
-                o.w.append_silence(step.silence_file_ns, step.silence_frames)
-            }) {
-                return;
-            }
-            o.fill.commit_silence(step.silence_frames);
+        let silence = u64::from(step.silence_frames);
+        if !written(append_silence(
+            o.w.as_mut(),
+            &mut o.fill,
+            silence,
+            LIVE_WAIT,
+        )) {
+            return;
         }
-        if step.drop || write(|| o.w.append_audio(a, step.buffer_file_ns, step.skip_frames)) {
+        if step.drop
+            || written(append_retry(o.w.as_mut(), LIVE_WAIT, |w| {
+                w.append_audio(&a, step.buffer_file_ns, step.skip_frames)
+            }))
+        {
             o.fill.commit_buffer(&step);
         }
     }
@@ -140,16 +155,18 @@ impl Writing {
         let Some(mut o) = self.out else {
             return Err("the microphone delivered no sound".into());
         };
-        let (Some(first), Some(written)) = (o.fill.anchor(), o.fill.expected_host()) else {
+        let (Some(first), Some(so_far)) = (o.fill.anchor(), o.fill.expected_host()) else {
             return Err("the microphone delivered no sound".into());
         };
-        let mut end = end.unwrap_or(written).max(first);
-        let missing = ns_to_frames(end - written, o.fill.rate());
-        if missing > 0 {
-            let frames = u32::try_from(missing).unwrap_or(u32::MAX);
-            if !write(|| o.w.append_silence(written - first, frames)) {
-                end = written;
-            }
+        let mut end = end.unwrap_or(so_far).max(first);
+        let missing = o.fill.missing(end);
+        if !written(append_silence(
+            o.w.as_mut(),
+            &mut o.fill,
+            missing,
+            TAIL_WAIT,
+        )) {
+            end = o.fill.expected_host().unwrap_or(so_far);
         }
         let done = o.w.finish(Some(end - first)).map_err(|e| e.to_string())?;
         o.voice.duration_ns = done.duration_ns.or(Some(end - first));
@@ -158,19 +175,12 @@ impl Writing {
     }
 }
 
-fn write(mut f: impl FnMut() -> sc_platform::Result<Append>) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(20);
-    loop {
-        match f() {
-            Ok(Append::Written) => return true,
-            Ok(Append::NotReady) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Ok(Append::NotReady) => return false,
-            Err(e) => {
-                tracing::warn!("voice-over: {e}");
-                return false;
-            }
+fn written(r: sc_platform::Result<Append>) -> bool {
+    match r {
+        Ok(a) => a == Append::Written,
+        Err(e) => {
+            tracing::warn!("voice-over: {e}");
+            false
         }
     }
 }
@@ -284,5 +294,90 @@ impl VoiceRecorder {
 impl Drop for VoiceRecorder {
     fn drop(&mut self) {
         let _ = self.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::append::tests::{Tape, TapeWriter};
+    use sc_geometry::SizePx;
+    use sc_platform::{AudioData, HostTime, VideoCodec, VideoWriterSpec};
+
+    struct Tapes(Arc<Mutex<Tape>>);
+
+    impl WriterFactory for Tapes {
+        fn extension(&self) -> &'static str {
+            "tape"
+        }
+        fn video(
+            &self,
+            _: &Path,
+            _: &VideoWriterSpec,
+        ) -> sc_platform::Result<Box<dyn TrackWriter>> {
+            Err(sc_platform::Error::Unsupported("video"))
+        }
+        fn audio(
+            &self,
+            _: &Path,
+            _: &AudioWriterSpec,
+        ) -> sc_platform::Result<Box<dyn TrackWriter>> {
+            Ok(Box::new(TapeWriter {
+                tape: self.0.clone(),
+                refused: 0,
+            }))
+        }
+        fn encode_benchmark(
+            &self,
+            _: SizePx,
+            _: u32,
+            _: u32,
+            _: VideoCodec,
+        ) -> sc_platform::Result<f64> {
+            Err(sc_platform::Error::Unsupported("benchmark"))
+        }
+    }
+
+    fn third_input(at_ns: i64) -> AudioBuffer {
+        AudioBuffer {
+            pts: HostTime(at_ns),
+            sample_rate: 48_000,
+            channels: 4,
+            frames: 480,
+            data: AudioData::F32Interleaved([0.0, 0.0, 0.5, 0.0].repeat(480).into()),
+        }
+    }
+
+    #[test]
+    fn any_input_is_heard_and_an_hour_without_sound_is_written_in_pieces() {
+        let dir = std::env::temp_dir().join(format!("sc-voice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let tape = Arc::new(Mutex::new(Tape::default()));
+        let mut w = Writing {
+            dir: dir.clone(),
+            writers: Arc::new(Tapes(tape.clone())),
+            device: None,
+            tuning: Tuning::default(),
+            started: Arc::default(),
+            out: None,
+        };
+        const HOUR: i64 = 3_600_000_000_000;
+        let first = third_input(1_000);
+        w.open(&first).expect("open");
+        w.append(&first);
+        w.append(&third_input(1_000 + HOUR));
+        let v = w.finish(Some(1_000 + 2 * HOUR)).expect("finish");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!((v.channels, v.duration_ns), (1, Some(2 * HOUR)));
+        let t = tape.lock().expect("tape");
+        assert_eq!((t.sound.len(), t.end), (2, Some(2 * HOUR)));
+        for a in &t.sound {
+            assert_eq!(a.channels, 1);
+            assert!(a.data.samples().expect("samples").iter().all(|s| *s == 0.5));
+        }
+        assert!(t.silence.iter().all(|(_, frames)| *frames <= 4 * 48_000));
+        let silence: u64 = t.silence.iter().map(|(_, n)| u64::from(*n)).sum();
+        assert_eq!(silence, 2 * 3_600 * 48_000 - 2 * 480);
     }
 }

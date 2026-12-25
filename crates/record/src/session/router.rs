@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sc_core::journal::JournalEvent;
 use sc_core::project::{
@@ -18,6 +18,7 @@ use sc_platform::{
     Append, FinishedTrack, StreamTag, TrackWriter, VideoFrame, VideoWriterSpec, WriterFactory,
 };
 
+use super::append::append_retry;
 use super::shared::{Ctl, Shared, TrackStats, bump, lock};
 use crate::testhooks::{HoldPoint, hold};
 
@@ -565,26 +566,18 @@ impl Router {
     }
 }
 
-fn append_retry(w: &mut dyn TrackWriter, f: &VideoFrame, file_ns: i64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match w.append_video(f, file_ns) {
-            Ok(Append::Written) => return true,
-            Ok(Append::NotReady) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            _ => return false,
-        }
-    }
-}
-
 fn finisher(sh: &Shared, rx: Receiver<FinishJob>) -> Vec<Finished> {
     let mut out = Vec::new();
     for mut job in rx {
         let hold_at = job.end_file_ns - job.frame_ns;
         if let Some(f) = &job.last
             && hold_at > job.last_file_ns
-            && !append_retry(job.writer.as_mut(), f, hold_at)
+            && !matches!(
+                append_retry(job.writer.as_mut(), Duration::from_millis(500), |w| {
+                    w.append_video(f, hold_at)
+                }),
+                Ok(Append::Written)
+            )
         {
             sh.rec.log(
                 Level::Warn,

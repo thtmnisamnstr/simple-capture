@@ -14,7 +14,6 @@ pub struct Gap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub silence_frames: u32,
-    pub silence_file_ns: i64,
     /// File time of the buffer's first sample; writing starts `skip_frames` later.
     pub buffer_file_ns: i64,
     pub skip_frames: u32,
@@ -23,19 +22,6 @@ pub struct Step {
     pts_ns: i64,
     frames: u32,
     advance: u64,
-}
-
-impl Step {
-    /// The silence in pieces of a few seconds, each with its file time: a microphone can be gone
-    /// for hours.
-    pub fn silence(&self, rate: u32) -> impl Iterator<Item = (i64, u32)> + use<> {
-        let (at, all) = (self.silence_file_ns, self.silence_frames);
-        let piece = rate.max(1).saturating_mul(4);
-        (0..all).step_by(piece as usize).map(move |i| {
-            let file_ns = at + frames_to_ns(u64::from(i), rate);
-            (file_ns, piece.min(all - i))
-        })
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,7 +62,6 @@ impl GapFiller {
         self.rate
     }
 
-    #[cfg(test)]
     pub fn written_frames(&self) -> u64 {
         self.written
     }
@@ -84,6 +69,12 @@ impl GapFiller {
     pub fn expected_host(&self) -> Option<i64> {
         self.anchor
             .map(|a| a + frames_to_ns(self.written, self.rate))
+    }
+
+    /// Frames from what is written to host time `end`.
+    pub fn missing(&self, end: i64) -> u64 {
+        self.expected_host()
+            .map_or(0, |at| ns_to_frames(end - at, self.rate))
     }
 
     /// Count-based end minus host-time end of the last committed buffer.
@@ -97,7 +88,6 @@ impl GapFiller {
     pub fn plan(&self, pts_ns: i64, frames: u32) -> Step {
         let mut s = Step {
             silence_frames: 0,
-            silence_file_ns: 0,
             buffer_file_ns: 0,
             skip_frames: 0,
             drop: false,
@@ -114,7 +104,6 @@ impl GapFiller {
         if diff > self.threshold_ns {
             let silence = ns_to_frames(diff, self.rate).clamp(1, u64::from(u32::MAX)) as u32;
             s.silence_frames = silence;
-            s.silence_file_ns = frames_to_ns(pos, self.rate);
             s.buffer_file_ns = frames_to_ns(pos + u64::from(silence), self.rate);
             s.gap = Some(Gap {
                 kind: GapKind::Gap,
@@ -234,7 +223,7 @@ mod tests {
             .find(|s| s.silence_frames > 0)
             .expect("silence");
         assert_eq!(filled.silence_frames, 1920);
-        assert_eq!(filled.buffer_file_ns - filled.silence_file_ns, 40_000_000);
+        assert_eq!(filled.buffer_file_ns, 1_040_000_000);
         assert!(worst <= 1, "worst {worst}");
         assert_eq!(g.written_frames(), 300 * 480 + 1920);
     }

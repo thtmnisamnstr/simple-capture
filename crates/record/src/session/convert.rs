@@ -77,10 +77,53 @@ fn plane<const N: usize>(
 const HALF: f64 = 16.0;
 const JUMP_NS: i64 = 5_000_000;
 
-/// Sound at one rate and channel count, whatever the microphone gives.
+/// The channels a microphone's track gets. An audio interface gives all its inputs, and any of
+/// them can be the one with the microphone in it, so more than two are mixed into one.
+pub fn mic_channels(given: u16) -> u16 {
+    if given > 2 { 1 } else { given.max(1) }
+}
+
+/// Sound as its file takes it: untouched while the device gives just that.
+pub struct Fit {
+    rate: u32,
+    channels: u16,
+    mic: bool,
+    by: Option<Resampler>,
+}
+
+impl Fit {
+    pub fn new(rate: u32, channels: u16, mic: bool) -> Fit {
+        Fit {
+            rate,
+            channels,
+            mic,
+            by: None,
+        }
+    }
+
+    /// What follows comes from another device.
+    pub fn switched(&mut self) {
+        self.by = Some(Resampler::new(self.rate, self.channels, self.mic));
+    }
+
+    /// `None` until enough has come for a first sample.
+    pub fn fit(&mut self, a: &AudioBuffer) -> Result<Option<AudioBuffer>> {
+        if self.by.is_none() && (a.sample_rate, a.channels) != (self.rate, self.channels) {
+            self.switched();
+        }
+        match &mut self.by {
+            None => Ok(Some(a.clone())),
+            Some(r) => r.convert(a),
+        }
+    }
+}
+
+/// Sound at one rate and channel count, whatever the device gives.
 pub struct Resampler {
     rate: u32,
     channels: usize,
+    /// Any of the inputs can be the one that matters.
+    mic: bool,
     from: u32,
     held: Vec<f32>,
     /// Frames before `held` since the last jump, and frames received and given since then.
@@ -93,10 +136,11 @@ pub struct Resampler {
 }
 
 impl Resampler {
-    pub fn new(rate: u32, channels: u16) -> Resampler {
+    pub fn new(rate: u32, channels: u16, mic: bool) -> Resampler {
         Resampler {
             rate: rate.max(1),
             channels: usize::from(channels.max(1)),
+            mic,
             from: 0,
             held: Vec::new(),
             before: 0,
@@ -174,7 +218,8 @@ impl Resampler {
     fn mix(&mut self, samples: &[f32], from: usize) -> Vec<f32> {
         // An audio interface gives all its inputs, most of them with nothing plugged in.
         const SOUND: f32 = 0.003;
-        if self.channels == 1 {
+        let one = self.channels == 1 || (self.mic && from > 2);
+        if one {
             self.heard.resize(from, false);
             for f in samples.chunks_exact(from) {
                 for (h, v) in self.heard.iter_mut().zip(f) {
@@ -186,9 +231,10 @@ impl Resampler {
         let count = self.heard.iter().filter(|h| **h || !some).count().max(1);
         let mut out = Vec::with_capacity(samples.len() / from * self.channels);
         for f in samples.chunks_exact(from) {
-            if self.channels == 1 {
+            if one {
                 let used = f.iter().zip(&self.heard).filter(|(_, h)| **h || !some);
-                out.push(used.map(|(v, _)| v).sum::<f32>() / count as f32);
+                let v = used.map(|(v, _)| v).sum::<f32>() / count as f32;
+                out.extend(std::iter::repeat_n(v, self.channels));
             } else {
                 out.extend((0..self.channels).map(|c| f[c.min(from - 1)]));
             }
@@ -214,7 +260,7 @@ mod tests {
 
     #[test]
     fn unused_inputs_do_not_make_the_voice_quieter() {
-        let mut r = Resampler::new(48_000, 1);
+        let mut r = Resampler::new(48_000, 1, true);
         let mut say = |frame: [f32; 4]| {
             let a = AudioBuffer {
                 pts: HostTime(0),
@@ -229,6 +275,29 @@ mod tests {
         assert_eq!(say([0.0, 0.5, 0.0001, 0.0]), 0.5);
         assert_eq!(say([0.0, 0.25, 0.0, 0.0]), 0.25);
         assert_eq!(say([0.0, 0.5, 0.0, 0.25]), 0.375);
+    }
+
+    #[test]
+    fn a_microphone_in_any_input_is_heard() {
+        let third = AudioBuffer {
+            pts: HostTime(0),
+            sample_rate: 48_000,
+            channels: 4,
+            frames: 10,
+            data: AudioData::F32Interleaved([0.0, 0.0, 0.5, 0.0].repeat(10).into()),
+        };
+        assert_eq!([1, 2, 4].map(mic_channels), [1, 2, 1]);
+        for channels in [mic_channels(4), 2] {
+            let b = Fit::new(48_000, channels, true).fit(&third).unwrap();
+            let b = b.expect("sound");
+            assert_eq!((b.channels, b.frames), (channels, 10));
+            assert!(b.data.samples().unwrap().iter().all(|v| *v == 0.5));
+        }
+        let b = Fit::new(48_000, 2, false).fit(&third).unwrap().unwrap();
+        assert!(
+            b.data.samples().unwrap().iter().all(|v| *v == 0.0),
+            "surround sound keeps its front left and right"
+        );
     }
 
     fn tone(rate: u32, channels: u16, at: usize, frames: usize) -> AudioBuffer {
@@ -250,7 +319,7 @@ mod tests {
     #[test]
     fn another_rate_keeps_the_sound_and_its_time() {
         for (from, channels) in [(44_100, 2), (16_000, 1), (96_000, 2)] {
-            let mut r = Resampler::new(48_000, 1);
+            let mut r = Resampler::new(48_000, 1, true);
             let mut frames = 0;
             for k in 0..100 {
                 let Some(b) = r

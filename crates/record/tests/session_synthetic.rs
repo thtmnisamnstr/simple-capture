@@ -1489,6 +1489,72 @@ fn audio_tracks_reach_the_stop() {
     );
 }
 
+/// `(file time, frames)` of every silence written to a `.sctrk` track.
+fn silences(file: &Path) -> Vec<(i64, u32)> {
+    let bytes = std::fs::read(file).expect("track");
+    let mut rest = &bytes[bytes.iter().position(|b| *b == b'\n').expect("header") + 1..];
+    let mut out = Vec::new();
+    while let Some((len, body)) = rest.split_first_chunk::<4>() {
+        let (body, next) = body.split_at(u32::from_le_bytes(*len) as usize);
+        if body[0] == 3 {
+            let at = i64::from_le_bytes(body[1..9].try_into().expect("time"));
+            let frames = u32::from_le_bytes(body[9..13].try_into().expect("frames"));
+            out.push((at, frames));
+        }
+        rest = next;
+    }
+    out
+}
+
+#[test]
+fn stopping_after_a_long_pause_fills_the_sound_in_pieces() {
+    let dir = tmp("pause_then_stop");
+    let p = platform(
+        Scenario::new()
+            .time_scale(10.0)
+            .screen(
+                "main",
+                ScreenScript {
+                    size: size(320, 180),
+                    ..Default::default()
+                },
+            )
+            .mic(Some(AudioScript {
+                channels: 4,
+                buffer_frames: 4_800,
+                ..mic()
+            })),
+    );
+    let mut req = request(&dir, display_spec("main", None));
+    req.mic = Some(sc_platform::synthetic::MIC_DEVICE_ID.into());
+    let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 1_000 * MS);
+    s.pause().expect("pause");
+    sleep_host(&*p, 14_000 * MS);
+    s.stop(StopReason::User).expect("stop");
+
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let track = proj
+        .recording
+        .tracks
+        .iter()
+        .find(|t| t.id == "mic")
+        .expect("mic track");
+    assert_eq!(
+        track.audio.as_ref().map(|a| a.channels),
+        Some(1),
+        "an interface's inputs are mixed"
+    );
+    let silent = silences(&pdir.join(&track.file));
+    let whole: u64 = silent.iter().map(|(_, n)| u64::from(*n)).sum();
+    assert!(whole > 13 * 48_000, "{silent:?}");
+    assert!(silent.iter().all(|(_, n)| *n <= 4 * 48_000), "{silent:?}");
+    let end = track.first_sample_offset_ns + track.duration_ns.expect("mic duration");
+    let stop = proj.duration_ns().expect("duration");
+    assert!((end - stop).abs() <= MS, "mic ends at {end}, want {stop}");
+}
+
 /// Invariant behind two live bugs (wp-e2e-cli, `just e2e` steps 4 and 14): s0 started at the
 /// first frame's offset instead of 0, and frames arriving after the stop time pushed the last
 /// segment past the recording's end. The synthetic platform cannot produce either race, so this

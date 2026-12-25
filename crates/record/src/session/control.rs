@@ -672,7 +672,8 @@ impl Control {
                     )
                 }
                 _ => {
-                    let (rate, ch) = firsts.mic.unwrap_or((48_000, 1));
+                    let (rate, given) = firsts.mic.unwrap_or((48_000, 1));
+                    let ch = super::convert::mic_channels(given);
                     (
                         writers.audio(&path, &audio_spec(rate, ch, &self.req))?,
                         self.track(track_id, kind, &file, None, Some((rate, ch))),

@@ -4,8 +4,9 @@
 //! finisher, one writer per continuous track, health (1 Hz). Capture callbacks only `try_send`
 //! into bounded queues.
 
+pub(crate) mod append;
 mod control;
-mod convert;
+pub(crate) mod convert;
 pub mod gapfill;
 mod health;
 mod pointer;

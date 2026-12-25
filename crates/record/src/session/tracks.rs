@@ -13,8 +13,9 @@ use sc_geometry::SizePx;
 use sc_platform::{Append, AudioBuffer, AudioTrackKind, FinishedTrack, TrackWriter, VideoFrame};
 
 use super::Notice;
-use super::convert::{self, Resampler};
-use super::gapfill::{GapFiller, ns_to_frames};
+use super::append::{LIVE_WAIT, TAIL_WAIT, append_retry, append_silence};
+use super::convert::{self, Fit};
+use super::gapfill::{GapFiller, frames_to_ns};
 use super::shared::{Shared, TrackStats, bump};
 use super::sink::TrackIn;
 
@@ -51,8 +52,7 @@ struct Worker {
     errors: u32,
     last_gap_notice: Option<Instant>,
     seen_resumes: u64,
-    /// Another device feeds the track now: its sound goes through here.
-    other: Option<Resampler>,
+    fit: Option<Fit>,
     just_switched: bool,
 }
 
@@ -61,6 +61,10 @@ pub(crate) fn spawn(
     rx: Receiver<TrackIn>,
 ) -> std::io::Result<JoinHandle<TrackResult>> {
     let name = format!("sc-record-{}", c.track_id);
+    let fit = match c.format {
+        Format::Audio(rate, channels) => Some(Fit::new(rate, channels, c.kind == TrackKind::Mic)),
+        Format::Video(_) => None,
+    };
     let mut w = Worker {
         c,
         first: None,
@@ -70,7 +74,7 @@ pub(crate) fn spawn(
         errors: 0,
         last_gap_notice: None,
         seen_resumes: 0,
-        other: None,
+        fit,
         just_switched: false,
     };
     std::thread::Builder::new().name(name).spawn(move || {
@@ -131,49 +135,27 @@ impl Worker {
 
     /// Audio is never dropped silently: a buffer the writer cannot take is not committed, so the
     /// next one shows up as a gap and is preceded by silence.
-    fn write(
-        &mut self,
-        what: &str,
-        f: impl Fn(&mut dyn TrackWriter) -> sc_platform::Result<Append>,
-    ) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(20);
-        loop {
-            match f(self.c.writer.as_mut()) {
-                Ok(Append::Written) => return true,
-                Ok(Append::NotReady) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Ok(Append::NotReady) => {
-                    bump(&self.c.stats.writer_not_ready);
-                    return false;
-                }
-                Err(e) => {
-                    self.error(what, &e);
-                    return false;
-                }
-            }
+    fn written(&mut self, what: &str, r: sc_platform::Result<Append>) -> bool {
+        match r {
+            Ok(Append::Written) => return true,
+            Ok(Append::NotReady) => bump(&self.c.stats.writer_not_ready),
+            Err(e) => self.error(what, &e),
         }
+        false
     }
 
     fn switched(&mut self) {
         self.just_switched = true;
-        if let Format::Audio(rate, channels) = self.c.format {
-            self.other = Some(Resampler::new(rate, channels));
+        if let Some(f) = &mut self.fit {
+            f.switched();
         }
     }
 
     fn sound(&mut self, a: &AudioBuffer) {
-        if self.other.is_none()
-            && let Format::Audio(rate, channels) = self.c.format
-            && (a.sample_rate, a.channels) != (rate, channels)
-        {
-            self.other = Some(Resampler::new(rate, channels));
-        }
-        match self.other.as_mut().map(|r| r.convert(a)) {
-            None => self.audio(a),
+        match self.fit.as_mut().map(|f| f.fit(a)) {
             Some(Ok(Some(b))) => self.audio(&b),
-            Some(Ok(None)) => {}
             Some(Err(e)) => self.error("read sound", &e),
+            Some(Ok(None)) | None => {}
         }
     }
 
@@ -183,24 +165,22 @@ impl Worker {
             return;
         }
         let threshold = self.c.sh.tuning.gap_threshold_ns;
-        let step = self
+        let filler = self
             .filler
-            .get_or_insert_with(|| GapFiller::new(a.sample_rate, threshold))
-            .plan(a.pts.0, a.frames);
-        for (file_ns, frames) in step.silence(a.sample_rate) {
-            if !self.write("append silence", |w| w.append_silence(file_ns, frames)) {
-                return;
-            }
-            if let Some(g) = self.filler.as_mut() {
-                g.commit_silence(frames);
-            }
+            .get_or_insert_with(|| GapFiller::new(a.sample_rate, threshold));
+        let step = filler.plan(a.pts.0, a.frames);
+        let w = self.c.writer.as_mut();
+        let r = append_silence(w, filler, u64::from(step.silence_frames), LIVE_WAIT);
+        if !self.written("append silence", r) {
+            return;
         }
-        let written = step.drop
-            || self.write("append audio", |w| {
+        if !step.drop {
+            let r = append_retry(self.c.writer.as_mut(), LIVE_WAIT, |w| {
                 w.append_audio(a, step.buffer_file_ns, step.skip_frames)
             });
-        if !written {
-            return;
+            if !self.written("append audio", r) {
+                return;
+            }
         }
         if let Some(g) = self.filler.as_mut() {
             g.commit_buffer(&step);
@@ -267,28 +247,21 @@ impl Worker {
     /// Audio still in flight when the source stops never arrives (system audio ended 40–60 ms
     /// early on the M3 Pro); the tail up to the stop is filled with silence, like any other gap.
     fn pad_tail(&mut self, end_host: Option<i64>) -> bool {
-        let Some(g) = self.filler.as_ref() else {
+        let (Some(g), Some(end)) = (self.filler.as_mut(), end_host) else {
             return false;
         };
-        let (Some(end), Some(anchor), Some(at)) = (end_host, g.anchor(), g.expected_host()) else {
-            return false;
-        };
-        let frames = ns_to_frames(end - at, g.rate());
-        if end <= at || frames == 0 {
+        let missing = g.missing(end);
+        if missing == 0 {
             return false;
         }
-        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
-        let file_ns = at - anchor;
-        if !self.write("append tail silence", |w| w.append_silence(file_ns, frames)) {
+        let ms = frames_to_ns(missing, g.rate()) as f64 / 1e6;
+        let r = append_silence(self.c.writer.as_mut(), g, missing, TAIL_WAIT);
+        if !self.written("append tail silence", r) {
             return false;
         }
         self.c.sh.rec.log(
             Level::Info,
-            &format!(
-                "{}: {:.1} ms of silence up to the stop",
-                self.c.track_id,
-                (end - at) as f64 / 1e6
-            ),
+            &format!("{}: {ms:.1} ms of silence up to the stop", self.c.track_id),
         );
         true
     }
