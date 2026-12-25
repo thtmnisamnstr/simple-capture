@@ -8,8 +8,8 @@ SITE=$(cd "$1" && pwd)
 # After the install, in each container: the app and helpers are there, run, and link.
 SMOKE='
     test -x /usr/bin/simple-capture-app && test -x /usr/bin/sc-ffmpeg
-    /usr/bin/sc-ffmpeg -hide_banner -version | head -n 1
-    ! ldd /usr/bin/simple-capture-app | grep "not found"'
+    /usr/bin/sc-ffmpeg -hide_banner -version >/dev/null
+    if ldd /usr/bin/simple-capture-app | grep "not found"; then exit 1; fi'
 apt_check() {
   docker run --rm -v "$SITE:/site:ro" "$1" bash -euxc '
     sed "s#^URIs: .*#URIs: file:///site/apt#; s#^Signed-By: .*#Signed-By: /site/simple-capture.gpg#" \
