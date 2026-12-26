@@ -23,6 +23,8 @@ export interface ExportSettings {
   out_dir: string | null;
   name: string;
   audio_kbps?: number | null;
+  /** A folder with the screen, the camera and each sound as files of their own (ADR-125). */
+  separate?: boolean;
 }
 
 export interface ExportOptions {
@@ -51,6 +53,7 @@ export interface ExportEstimate {
   audio: boolean;
   less_compatible: string | null;
   too_large_for_fast: boolean;
+  files?: string[];
 }
 
 export const VIDEO_FPS = [15, 24, 25, 30, 50, 60];
@@ -99,6 +102,7 @@ export function forFormat(format: Format): ExportSettings {
     out_dir: null,
     name: '{title}',
     audio_kbps: null,
+    separate: false,
   };
   switch (format) {
     case 'mp4':

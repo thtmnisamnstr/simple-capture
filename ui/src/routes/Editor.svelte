@@ -27,8 +27,10 @@
     takeIds,
     dragSound,
     soundLen,
-    voiceName,
-    voiceTracks,
+    soundName,
+    soundTracks,
+    isMusic,
+    type Adding,
     type Sound,
     recSpan,
     spanClip,
@@ -55,6 +57,7 @@
     type EditorState,
   } from '../lib/editor.ts';
   import { dragCamera, wheelZoom } from '../lib/camera.ts';
+  import { PICTURE_SIZE, newLayer, type Picture } from '../lib/pictures.ts';
   import { LiveView } from '../lib/live.ts';
   import { hashParams } from '../lib/router.ts';
   import { keyCommand, menuCommand, type EditorCommand } from '../lib/editorkeys.ts';
@@ -65,6 +68,8 @@
   import DrawOverlay from '../components/editor/DrawOverlay.svelte';
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
+  import JoinSheet from '../components/editor/JoinSheet.svelte';
+  import SocialGuide from '../components/editor/SocialGuide.svelte';
   import MarkersPanel from '../components/editor/MarkersPanel.svelte';
   import VersionsPanel from '../components/editor/VersionsPanel.svelte';
   import SensitivePanel from '../components/editor/SensitivePanel.svelte';
@@ -120,11 +125,11 @@
   let pxPerSec = $state(40);
   let fitted = false;
   const initial = hashParams(window.location.hash);
-  let tab = $state<'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame'>((initial.get('tab') as 'clip') ?? 'clip');
+  let tab = $state<'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame' | 'picture'>((initial.get('tab') as 'clip') ?? 'clip');
   let selectedText = $state<string | null>(initial.get('text'));
   let fonts = $state<FontInfo[]>([]);
   let systemFonts = $state<string[]>([]);
-  let textClipboard: TextItemFull | null = null;
+  let itemClipboard: { kind: 'text'; item: TextItemFull } | { kind: 'picture'; item: Picture } | null = null;
   let lastStyle: TextStyle | undefined;
   let guides = $state<{ x: number | null; y: number | null }>({ x: null, y: null });
   let editingText = $state<string | null>(null);
@@ -152,11 +157,12 @@
   let autoCaptions = $state<string | null>(null);
   let takeThumbs = $state<Record<string, Thumbs>>({});
   let takePeaks = $state<Record<string, Uint8Array>>({});
-  type ItemKind = 'blur' | 'zoom' | 'draw' | 'voice';
+  type ItemKind = 'blur' | 'zoom' | 'draw' | 'voice' | 'music' | 'picture';
   let selectedItem = $state<{ kind: ItemKind; id: string } | null>(null);
   const selectedBlur = $derived(selectedItem?.kind === 'blur' ? selectedItem.id : null);
   const selectedDraw = $derived(selectedItem?.kind === 'draw' ? selectedItem.id : null);
-  const selectedVoice = $derived(selectedItem?.kind === 'voice' ? selectedItem.id : null);
+  const selectedVoice = $derived(selectedItem?.kind === 'voice' || selectedItem?.kind === 'music' ? selectedItem.id : null);
+  const selectedPicture = $derived(selectedItem?.kind === 'picture' ? selectedItem.id : null);
   const selectedZoom = $derived(selectedItem?.kind === 'zoom' ? selectedItem.id : null);
   /** Draw Box is armed: the next drag on the preview's screen picture draws a blur box. */
   let drawingBlur = $state(false);
@@ -183,6 +189,11 @@
   let exportProgress = $state<ExportProgressDto | null>(null);
   let exportState = $state<ExportStateDto | null>(null);
   let exportSheet = $state(initial.get('export') === '1');
+  let joinSheet = $state(false);
+  let adding = $state<string | null>(null);
+  /** Whether the export that runs makes a folder, and the last one made. */
+  let toFolder = false;
+  let folder = $state<string | null>(null);
   let previewEl: HTMLDivElement | undefined = $state();
   let liveCanvas: HTMLCanvasElement | undefined = $state();
   let timelineEl: HTMLDivElement | undefined = $state();
@@ -193,7 +204,9 @@
   const fps = $derived(st?.fps ?? 30);
   const takes = $derived(st ? takeIds(st.tracks) : []);
   const sounds = $derived(doc?.sounds ?? []);
-  const voices = $derived(voiceTracks(st?.tracks ?? [], sounds));
+  const voices = $derived(soundTracks(st?.tracks ?? [], sounds));
+  const pictures = $derived(doc?.pictures ?? []);
+  const pictureSel = $derived(pictures.find((p) => p.id === selectedPicture) ?? null);
   const overlay = $derived(doc && st ? overlayAt(doc, st.tracks, Math.min(playhead, duration - 1), frame?.camera_overlay) : null);
   const hasCamera = $derived(!!doc?.camera_layout.overlays.length);
   const linked = $derived(!doc?.camera_edl);
@@ -206,6 +219,10 @@
   const textItems = $derived((doc?.text ?? []) as unknown as TextItemFull[]);
   const textSel = $derived(textItems.find((t) => t.id === selectedText) ?? null);
   const textQuad = $derived(frame?.text?.find((t) => t.id === selectedText) ?? null);
+  const pictureQuad = $derived(frame?.pictures?.find((t) => t.id === selectedPicture) ?? null);
+  const vertical = $derived(!!frame && Math.abs(frame.canvas_px.w / frame.canvas_px.h - 9 / 16) < 0.01);
+  let guide = $state(remembered('sc.editor.guide') ?? '');
+  const guided = $derived(vertical ? (st?.social ?? []).filter((a) => guide === 'all' || a.id === guide) : []);
   const exporting = $derived(!!exportJob && !!exportState && ['preparing', 'rendering', 'finalizing'].includes(exportState.state));
   const pct = $derived(exportProgress && exportProgress.frames_total > 0 ? Math.round((exportProgress.frames_done / exportProgress.frames_total) * 100) : 0);
 
@@ -288,8 +305,8 @@
     looked = null;
     newMarker = null;
     silenceMarks = [];
-    exportSheet = false;
-    autoCaptions = toast = error = titleDraft = null;
+    exportSheet = joinSheet = false;
+    adding = autoCaptions = toast = error = titleDraft = null;
     commands.clear();
     stopShuttle();
     if (seekQueued !== null) cancelAnimationFrame(seekQueued);
@@ -370,9 +387,15 @@
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
       onEvent('editor-export-sheet', isObject, () => (exportSheet = true)),
+      onEvent('editor-add', isObject, (v) => {
+        const a = v as unknown as Adding;
+        adding = a.state === 'adding' ? `Adding “${a.name}”…` : null;
+        if (a.state === 'failed') error = a.error ?? null;
+        if (a.state === 'added') void showAdded(a);
+      }),
       onEvent('editor-command', isObject, (p) => {
         const cmd = menuCommand(p);
-        if (cmd && !exportSheet) commands[cmd]();
+        if (cmd && !exportSheet && !joinSheet) commands[cmd]();
       }),
       onEvent('export-progress', isExportProgress, (p) => {
         if (p.id === exportJob) exportProgress = p;
@@ -381,6 +404,7 @@
         if (s.id !== exportJob) return;
         exportState = s;
         if (s.state === 'done') toast = s.path;
+        if (s.state === 'done' && toFolder) folder = s.path;
         if (s.state === 'failed') error = s.error;
       }),
     ];
@@ -442,23 +466,46 @@
     }
   }
 
-  let snapping = $state(readSnapping());
+  let snapping = $state(remembered('sc.editor.snapping') !== '0');
 
-  function readSnapping(): boolean {
+  function remembered(key: string): string | null {
     try {
-      return localStorage.getItem('sc.editor.snapping') !== '0';
+      return localStorage.getItem(key);
     } catch {
-      return true;
+      return null;
+    }
+  }
+
+  function remember(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* only remembered when storage works */
     }
   }
 
   function toggleSnapping() {
     snapping = !snapping;
-    try {
-      localStorage.setItem('sc.editor.snapping', snapping ? '1' : '0');
-    } catch {
-      /* only remembered when storage works */
-    }
+    remember('sc.editor.snapping', snapping ? '1' : '0');
+  }
+
+  function showGuide(id: string) {
+    guide = id;
+    remember('sc.editor.guide', id);
+  }
+
+  async function add(p: Promise<unknown>) {
+    if (playing) void editor.pause();
+    await run(p);
+    adding = null;
+  }
+
+  async function showAdded({ item }: Adding) {
+    await load();
+    if (item?.picture) selectItem('picture', item.picture);
+    const sound = sounds.find((s) => s.id === item?.sound);
+    if (sound) selectItem(isMusic(st?.tracks ?? [], sound) ? 'music' : 'voice', sound.id);
+    if (item?.recording) toast = `“${item.recording}” is part of this video now (${kbd('⌘Z')} to undo)`;
   }
 
   let shuttleRate = $state(0);
@@ -675,6 +722,49 @@
     textChange({ ...(plainCopy($state.snapshot(textSel)) as TextItemFull), layer });
   }
 
+  function changePicture(item: Picture, coalesce?: string) {
+    void edit({ op: 'upsert_picture', item }, coalesce && stepKey(coalesce, item.id));
+  }
+
+  function putPicture(item: Picture) {
+    changePicture(item);
+    selectItem('picture', item.id);
+  }
+
+  function deletePicture() {
+    if (!selectedPicture) return;
+    void edit({ op: 'delete_pictures', ids: [selectedPicture] });
+    selectedItem = null;
+  }
+
+  function orderPicture(dir: 1 | -1) {
+    const others = pictures.filter((p) => p.id !== pictureSel?.id);
+    if (pictureSel && others.length) changePicture({ ...($state.snapshot(pictureSel) as Picture), layer: newLayer(others, dir) });
+  }
+
+  function duplicatePicture() {
+    if (!pictureSel) return;
+    const p = $state.snapshot(pictureSel) as Picture;
+    const off = (v: number) => (v < 0.9 ? v + 0.05 : v - 0.05);
+    putPicture({ ...p, id: crypto.randomUUID(), layer: newLayer(pictures, 1), center_norm: { x: off(p.center_norm.x), y: off(p.center_norm.y) } });
+  }
+
+  function pastePicture(src: Picture) {
+    const at = Math.round(textStart());
+    const end = Math.min(at + src.end_tl_ns - src.start_tl_ns, Math.round(duration));
+    putPicture({ ...src, id: crypto.randomUUID(), layer: newLayer(pictures, 1), start_tl_ns: at, end_tl_ns: end });
+  }
+
+  function copyItem() {
+    if (textSel) itemClipboard = { kind: 'text', item: $state.snapshot(textSel) as TextItemFull };
+    else if (pictureSel) itemClipboard = { kind: 'picture', item: $state.snapshot(pictureSel) as Picture };
+  }
+
+  function pasteItem() {
+    if (itemClipboard?.kind === 'text') pasteText(itemClipboard.item);
+    else if (itemClipboard) pastePicture(itemClipboard.item);
+  }
+
   function duplicateText() {
     if (!textSel) return;
     const len = textSel.end_tl_ns - textSel.start_tl_ns;
@@ -718,8 +808,32 @@
     return Math.abs(lx) <= bx.w / 2 + 6 && Math.abs(ly) <= bx.h / 2 + 6;
   }
 
-  type TDrag = { kind: 'move' | 'scale' | 'rotate'; x: number; y: number; start: TextItemFull; box: Box };
+  /** A text or a picture on the preview. */
+  type Laid = { what: 'text'; start: TextItemFull } | { what: 'picture'; start: Picture };
+  type TDrag = Laid & { kind: 'move' | 'scale' | 'rotate'; x: number; y: number; box: Box };
+  type Place = { center_norm: PointF; scale: number; rotation_deg: number };
   let tdrag: TDrag | null = null;
+
+  const placeOf = (d: Laid): Place =>
+    d.what === 'text' ? d.start.transform : { center_norm: d.start.center_norm, scale: d.start.size_norm, rotation_deg: d.start.rotation_deg };
+
+  function putAt(d: Laid, at: Place, step: string) {
+    if (d.what === 'text') textChange({ ...d.start, transform: { ...d.start.transform, ...at } }, `text-${step}`);
+    else changePicture({ ...d.start, center_norm: at.center_norm, size_norm: at.scale, rotation_deg: at.rotation_deg }, `picture-${step}`);
+  }
+
+  const quads = (what: Laid['what']) => (what === 'text' ? frame?.text : frame?.pictures) ?? [];
+
+  /** The topmost text or picture under the pointer. */
+  function laidUnder(e: PointerEvent): { what: Laid['what']; id: string } | null {
+    const p = previewPoint(e);
+    if (!p) return null;
+    for (const what of ['text', 'picture'] as const) {
+      const hit = [...quads(what)].reverse().find((t) => inBox(boxOf(t.quad), p.x, p.y));
+      if (hit) return { what, id: hit.id };
+    }
+    return null;
+  }
 
   function previewPoint(e: PointerEvent | MouseEvent): { x: number; y: number } | null {
     if (!frame) return null;
@@ -727,13 +841,12 @@
   }
 
   function onPreviewDown(e: PointerEvent) {
-    if (e.button !== 0 || !frame?.text) return;
-    const p = previewPoint(e);
-    if (!p) return;
-    const hit = [...frame.text].reverse().find((t) => inBox(boxOf(t.quad), p.x, p.y));
+    if (e.button !== 0 || !frame) return;
+    const hit = laidUnder(e);
     if (hit) {
-      if (hit.id !== selectedText) selectText(hit.id);
-      startTextDrag(e, 'move', hit.id);
+      if (hit.what === 'text' && hit.id !== selectedText) selectText(hit.id);
+      if (hit.what === 'picture' && hit.id !== selectedPicture) selectItem('picture', hit.id);
+      startLaidDrag(e, 'move', hit.what, hit.id);
     } else {
       selectedText = null;
       selectedItem = null;
@@ -741,48 +854,53 @@
     }
   }
 
-  function startTextDrag(e: PointerEvent, kind: TDrag['kind'], id = selectedText) {
-    const it = textItems.find((t) => t.id === id);
-    const q = frame?.text?.find((t) => t.id === id);
+  function startLaidDrag(e: PointerEvent, kind: TDrag['kind'], what: Laid['what'], id: string | null) {
+    const q = quads(what).find((t) => t.id === id);
     const p = previewPoint(e);
-    if (!it || !q || !p || playing) return;
+    const text = what === 'text' && textItems.find((t) => t.id === id);
+    const picture = what === 'picture' && pictures.find((t) => t.id === id);
+    if (!q || !p || playing || !(text || picture)) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    tdrag = { kind, x: p.x, y: p.y, start: $state.snapshot(it) as TextItemFull, box: boxOf(q.quad) };
+    const at = { kind, x: p.x, y: p.y, box: boxOf(q.quad) };
+    if (text) tdrag = { ...at, what: 'text', start: $state.snapshot(text) as TextItemFull };
+    if (picture) tdrag = { ...at, what: 'picture', start: $state.snapshot(picture) as Picture };
   }
 
-  const textFrames = perFrame<{ item: TextItemFull; step: string }>(({ item, step }) => textChange(item, step));
+  const laidFrames = perFrame<{ of: Laid; at: Place; step: string }>(({ of, at, step }) => putAt(of, at, step));
 
-  function onTextMove(e: PointerEvent) {
+  function onLaidMove(e: PointerEvent) {
     if (!tdrag || !frame) return;
     const p = previewPoint(e);
     if (!p) return;
-    const s = tdrag.start;
+    const of = tdrag;
+    const s = placeOf(of);
     const r = frame.rect;
     if (tdrag.kind === 'move') {
-      const nx = snapPos(s.transform.center_norm.x + (p.x - tdrag.x) / r.w, 8 / r.w);
-      const ny = snapPos(s.transform.center_norm.y + (p.y - tdrag.y) / r.h, 8 / r.h);
+      const nx = snapPos(s.center_norm.x + (p.x - tdrag.x) / r.w, 8 / r.w);
+      const ny = snapPos(s.center_norm.y + (p.y - tdrag.y) / r.h, 8 / r.h);
       guides = { x: nx.guide, y: ny.guide };
-      textFrames.push({ item: { ...s, transform: { ...s.transform, center_norm: { x: nx.v, y: ny.v } } }, step: 'text-move' });
+      laidFrames.push({ of, at: { ...s, center_norm: { x: nx.v, y: ny.v } }, step: 'move' });
     } else if (tdrag.kind === 'scale') {
       const d0 = Math.hypot(tdrag.x - tdrag.box.cx, tdrag.y - tdrag.box.cy);
       const d1 = Math.hypot(p.x - tdrag.box.cx, p.y - tdrag.box.cy);
-      const scale = Math.min(Math.max(s.transform.scale * (d1 / Math.max(d0, 1)), 0.2), 6);
-      textFrames.push({ item: { ...s, transform: { ...s.transform, scale: Math.round(scale * 100) / 100 } }, step: 'text-scale' });
+      const { min, max } = of.what === 'text' ? { min: 0.2, max: 6 } : PICTURE_SIZE;
+      const scale = Math.min(Math.max(s.scale * (d1 / Math.max(d0, 1)), min), max);
+      laidFrames.push({ of, at: { ...s, scale: Math.round(scale * 100) / 100 }, step: 'scale' });
     } else {
       const a0 = Math.atan2(tdrag.y - tdrag.box.cy, tdrag.x - tdrag.box.cx);
       const a1 = Math.atan2(p.y - tdrag.box.cy, p.x - tdrag.box.cx);
-      const deg = snapAngle(s.transform.rotation_deg + ((a1 - a0) * 180) / Math.PI);
-      textFrames.push({ item: { ...s, transform: { ...s.transform, rotation_deg: Math.round(deg * 10) / 10 } }, step: 'text-rot' });
+      const deg = snapAngle(s.rotation_deg + ((a1 - a0) * 180) / Math.PI);
+      laidFrames.push({ of, at: { ...s, rotation_deg: Math.round(deg * 10) / 10 }, step: 'rot' });
     }
   }
 
-  function onTextUp() {
+  function onLaidUp() {
     if (!tdrag) return;
     tdrag = null;
     guides = { x: null, y: null };
-    textFrames.flush();
+    laidFrames.flush();
     if (textSel) rememberStyle($state.snapshot(textSel.style) as TextStyle);
     void steps.seal();
   }
@@ -793,7 +911,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (exportSheet || reloading || (typing(e) && e.key !== 'Escape')) return;
+    if (exportSheet || joinSheet || reloading || (typing(e) && e.key !== 'Escape')) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
     const handled = () => {
@@ -801,10 +919,10 @@
       e.stopPropagation();
     };
     if (mod && k === 'z') return handled(), e.shiftKey ? void redo() : void undo();
-    if (mod && k === 'c' && textSel) return handled(), (textClipboard = $state.snapshot(textSel) as TextItemFull);
-    if (mod && k === 'x' && textSel) return handled(), (textClipboard = $state.snapshot(textSel) as TextItemFull), deleteText();
-    if (mod && k === 'v' && textClipboard && !selected.length && !range) return handled(), pasteText(textClipboard);
-    if (mod && k === 'd' && textSel) return handled(), duplicateText();
+    if (mod && k === 'c' && (textSel || pictureSel)) return handled(), copyItem();
+    if (mod && k === 'x' && (textSel || pictureSel)) return handled(), copyItem(), textSel ? deleteText() : deletePicture();
+    if (mod && k === 'v' && itemClipboard && !selected.length && !range) return handled(), pasteItem();
+    if (mod && k === 'd' && (textSel || pictureSel)) return handled(), textSel ? duplicateText() : duplicatePicture();
     if (mod && k === 'x') return handled(), void copy(true);
     if (mod && k === 'c') return handled(), void copy(false);
     if (mod && k === 'v') return handled(), void paste();
@@ -839,6 +957,7 @@
       else if (selectedZoom && !selected.length && !range) deleteZoom();
       else if (selectedDraw && !selected.length && !range) deleteDraw();
       else if (selectedVoice && !selected.length && !range) deleteVoice();
+      else if (selectedPicture && !selected.length && !range) deletePicture();
       else if (selectedText && !selected.length && !range) deleteText();
       else void deleteSelection();
     },
@@ -857,6 +976,13 @@
     add_blur: () => addBlur(),
     add_zoom: () => addZoom(),
     add_marker: () => void addMarker(),
+    add_picture: () => void (doc && !takeBusy && add(editor.addPicture())),
+    add_music: () => void (doc && !takeBusy && add(editor.addMusic())),
+    join_recording: () => {
+      if (!doc || takeBusy) return;
+      if (playing) void editor.pause();
+      joinSheet = true;
+    },
     draw: () => armShape(drawing ? null : lastShape),
     zoom_in: () => (pxPerSec = Math.min(pxPerSec * 1.4, 600)),
     zoom_out: () => (pxPerSec = Math.max(pxPerSec / 1.4, 2)),
@@ -870,7 +996,7 @@
   const camKey = $derived(overlay ? keyAt(overlay.keyframes, camRecNs) : null);
 
   function camDown(e: PointerEvent, corner: [number, number] | null) {
-    if (e.button !== 0 || !camKey || playing) return;
+    if (e.button !== 0 || !camKey || playing || (!corner && laidUnder(e))) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -925,22 +1051,22 @@
   const drawings = $derived(doc?.annotations ?? []);
   const drawSel = $derived(drawings.find((a) => a.id === selectedDraw) ?? null);
   const shownDrawings = $derived(drawings.filter((a) => a.start_rec_ns <= recNs && recNs < a.end_rec_ns));
+  const soundLane = (list: Sound[]) =>
+    list.map((s) => ({
+      id: s.id,
+      label: soundName(st?.tracks ?? [], s.track_id),
+      start_tl_ns: s.start_tl_ns,
+      end_tl_ns: s.start_tl_ns + soundLen(s),
+      src_in_ns: s.src_in_ns,
+      peaks: takePeaks[s.track_id] ?? null,
+    }));
   const lanes = $derived<ItemLane[]>([
+    { kind: 'picture', name: 'Picture', items: pictures.map((p) => ({ id: p.id, label: 'Picture', start_tl_ns: p.start_tl_ns, end_tl_ns: p.end_tl_ns })) },
     { kind: 'draw', name: 'Draw', items: drawings.map((a) => ({ ...a, label: drawLabel(a.kind) })) },
     { kind: 'zoom', name: 'Zoom', items: zooms.map((z) => ({ ...z, label: zoomLabel(z) })) },
     { kind: 'blur', name: 'Blur', items: blurs.map((b) => ({ ...b, label: blurLabel(b.style) })) },
-    {
-      kind: 'voice',
-      name: 'Voice',
-      items: sounds.map((s) => ({
-        id: s.id,
-        label: voiceName(st?.tracks ?? [], s.track_id),
-        start_tl_ns: s.start_tl_ns,
-        end_tl_ns: s.start_tl_ns + soundLen(s),
-        src_in_ns: s.src_in_ns,
-        peaks: takePeaks[s.track_id] ?? null,
-      })),
-    },
+    { kind: 'voice', name: 'Voice', items: soundLane(sounds.filter((s) => !isMusic(st?.tracks ?? [], s))) },
+    { kind: 'music', name: 'Music', items: soundLane(sounds.filter((s) => isMusic(st?.tracks ?? [], s))) },
   ]);
 
   async function soundFix(evenLoudness: boolean, lessNoise: boolean) {
@@ -955,7 +1081,12 @@
   }
 
   function moveItem(kind: string, id: string, s: number, e: number) {
-    if (kind === 'voice') {
+    if (kind === 'picture') {
+      const p = pictures.find((x) => x.id === id);
+      if (p) changePicture({ ...p, start_tl_ns: s, end_tl_ns: e });
+      return;
+    }
+    if (kind === 'voice' || kind === 'music') {
       const it = sounds.find((x) => x.id === id);
       const file = st?.tracks.find((t) => t.id === it?.track_id)?.duration_ns;
       if (it) void edit({ op: 'upsert_sound', item: dragSound($state.snapshot(it) as Sound, file ?? it.src_out_ns, s, e) });
@@ -978,10 +1109,12 @@
       return;
     }
     selectedItem = { kind, id };
-    tab = kind === 'voice' ? 'audio' : kind;
+    tab = kind === 'voice' || kind === 'music' ? 'audio' : kind;
     selectedText = null;
     editingText = null;
     selected = [];
+    const p = pictures.find((x) => x.id === id);
+    if (p && (playhead < p.start_tl_ns || playhead >= p.end_tl_ns)) seek(p.start_tl_ns + Math.min(500_000_000, (p.end_tl_ns - p.start_tl_ns) / 2), true);
     const b = [...blurs, ...zooms, ...drawings].find((x) => x.id === id);
     const first = b ? onTimeline(clips, b)[0] : undefined;
     if (b && first && (recNs < b.start_rec_ns || recNs >= b.end_rec_ns)) seek(first[0] + Math.min(500_000_000, (first[1] - first[0]) / 2), true);
@@ -1042,9 +1175,7 @@
   const panFrames = perFrame<Zoom>((z) => changeZoom(z, 'zoom-pan'));
 
   function panDown(e: PointerEvent) {
-    if (e.button !== 0 || !zoomSel) return;
-    const p = previewPoint(e);
-    if (p && frame?.text?.some((t) => inBox(boxOf(t.quad), p.x, p.y))) return;
+    if (e.button !== 0 || !zoomSel || laidUnder(e)) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -1150,9 +1281,7 @@
   let blurDrag: BlurDrag | null = null;
 
   function blurDown(e: PointerEvent, b: Redaction, corner: [number, number] | null) {
-    if (e.button !== 0 || playing) return;
-    const p = previewPoint(e);
-    if (!corner && p && frame?.text?.some((t) => inBox(boxOf(t.quad), p.x, p.y))) return;
+    if (e.button !== 0 || playing || (!corner && laidUnder(e))) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -1178,7 +1307,7 @@
 
   function release() {
     camUp();
-    onTextUp();
+    onLaidUp();
     blurUp();
     panUp();
   }
@@ -1188,7 +1317,7 @@
   {onkeydown}
   onpointermove={(e) => {
     camMove(e);
-    onTextMove(e);
+    onLaidMove(e);
     blurMove(e);
     panMove(e);
   }}
@@ -1202,13 +1331,18 @@
     onframe={(shape) => edit({ op: 'set_canvas', canvas: { ...doc!.output.canvas, aspect: shape } })}
     range={exportRange}
     onclose={() => (exportSheet = false)}
-    onstarted={(job) => {
+    onstarted={(job, separate) => {
+      toFolder = separate;
       exportProgress = null;
       toast = null;
       exportJob = job;
       exportState = { id: job, state: 'preparing' };
     }}
   />
+{/if}
+
+{#if joinSheet && st}
+  <JoinSheet open={st.project_dir} {playhead} {duration} onclose={() => (joinSheet = false)} />
 {/if}
 
 <div class="editor" inert={reloading}>
@@ -1292,6 +1426,27 @@
             onpointerdown={panDown}
           ></div>
         {/if}
+        {#if frame && guided.length}
+          <div class="covered" style:left="{frame.rect.x - origin.left}px" style:top="{frame.rect.y - origin.top}px" style:width="{frame.rect.w}px" style:height="{frame.rect.h}px">
+            <SocialGuide apps={guided} />
+          </div>
+        {/if}
+        {#if pictureQuad && pictureSel && !playing && frame}
+          {const bx = $derived(boxOf(pictureQuad.quad))}
+          <div
+            class="tbox"
+            style:left="{frame.rect.x - origin.left + bx.cx}px"
+            style:top="{frame.rect.y - origin.top + bx.cy}px"
+            style:width="{bx.w}px"
+            style:height="{bx.h}px"
+            style:transform="translate(-50%, -50%) rotate({bx.angle}rad)"
+            role="presentation"
+            onpointerdown={(e) => startLaidDrag(e, 'move', 'picture', selectedPicture)}
+          >
+            <Handles ondown={(e) => startLaidDrag(e, 'scale', 'picture', selectedPicture)} />
+            <span class="rot" role="presentation" title="Rotate" onpointerdown={(e) => startLaidDrag(e, 'rotate', 'picture', selectedPicture)}></span>
+          </div>
+        {/if}
         {#if textQuad && textSel && !playing && frame}
           {const bx = $derived(boxOf(textQuad.quad))}
           <div
@@ -1302,7 +1457,7 @@
             style:height="{bx.h + 12}px"
             style:transform="translate(-50%, -50%) rotate({bx.angle}rad)"
             role="presentation"
-            onpointerdown={(e) => startTextDrag(e, 'move')}
+            onpointerdown={(e) => startLaidDrag(e, 'move', 'text', selectedText)}
             ondblclick={() => (editingText = textSel.id)}
           >
             {#if editingText === textSel.id}
@@ -1330,8 +1485,8 @@
                 {@attach focusSelect}
               ></textarea>
             {:else}
-              <Handles ondown={(e) => startTextDrag(e, 'scale')} />
-              <span class="rot" role="presentation" title="Rotate" onpointerdown={(e) => startTextDrag(e, 'rotate')}></span>
+              <Handles ondown={(e) => startLaidDrag(e, 'scale', 'text', selectedText)} />
+              <span class="rot" role="presentation" title="Rotate" onpointerdown={(e) => startLaidDrag(e, 'rotate', 'text', selectedText)}></span>
             {/if}
           </div>
         {/if}
@@ -1486,8 +1641,24 @@
           ondeletezoom={deleteZoom}
           annotation={drawSel}
           voice={sounds.find((s) => s.id === selectedVoice) ?? null}
-          onselectvoice={(id) => selectItem('voice', id)}
+          onselectvoice={(id) => {
+            const s = sounds.find((x) => x.id === id);
+            if (s) selectItem(isMusic(st?.tracks ?? [], s) ? 'music' : 'voice', id);
+          }}
           ondeletevoice={deleteVoice}
+          onvoice={(item, c) => void edit({ op: 'upsert_sound', item }, c && stepKey(c, item.id))}
+          onaddmusic={commands.add_music}
+          picture={pictureSel}
+          onaddpicture={commands.add_picture}
+          onselectpicture={(id) => selectItem('picture', id)}
+          onpicture={changePicture}
+          onorderpicture={orderPicture}
+          onduplicatepicture={duplicatePicture}
+          ondeletepicture={deletePicture}
+          joined={st.joined}
+          social={vertical ? st.social : []}
+          {guide}
+          onguide={showGuide}
           onfix={soundFix}
           {drawing}
           ondraw={armShape}
@@ -1584,6 +1755,23 @@
         aria-expanded={panel === 'voice'}
         disabled={!doc || takeBusy}
         title="Record a voice-over from the playhead while the video plays"><Icon name="mic" size={14} /> Record Voice…</button>
+      <select
+        class="adder"
+        aria-label="Add"
+        title="Add a picture, music or another recording"
+        value=""
+        disabled={!doc || takeBusy || !!adding}
+        onchange={(e) => {
+          const cmd = e.currentTarget.value as EditorCommand;
+          e.currentTarget.value = '';
+          commands[cmd]();
+        }}
+      >
+        <option value="" disabled hidden>Add…</option>
+        <option value="add_picture">Picture…</option>
+        <option value="add_music">Music…</option>
+        <option value="join_recording">Recording…</option>
+      </select>
       <span class="spacer"></span>
       {#if range}<span class="badge">Range {formatTime(Math.abs(range[1] - range[0]))}</span>{/if}
       {#if selected.length}<span class="badge">{selected.length} selected</span>{/if}
@@ -1648,9 +1836,9 @@
         />
       {/if}
     </div>
-    {#if autoCaptions}
-      <div class="status" role="status"><span>{autoCaptions}</span></div>
-    {/if}
+    {#each [adding, autoCaptions] as doing, i (i)}
+      {#if doing}<div class="status" role="status"><span>{doing}</span></div>{/if}
+    {/each}
     {#if st?.newer}
       <div class="status" role="status"><Icon name="warning" size={13} /><span>{st.newer}</span></div>
     {/if}
@@ -1677,8 +1865,10 @@
           {#if toast.startsWith('/') || /^[A-Z]:\\/.test(toast)}
             <span>Exported {basename(toast)}.</span>
             <button class="link" onclick={() => api.reveal(toast!)}>{revealLabel()}</button>
-            {#if hostOs() === 'macos'}<button class="link" onclick={(e) => appApi.shareFile(toast!, 'editor', shareAt(e)).catch((x) => (error = errorText(x)))}>{SHARE}</button>{/if}
-            <button class="link" onclick={() => editor.copyFile(toast!)}>Copy</button>
+            {#if toast !== folder}
+              {#if hostOs() === 'macos'}<button class="link" onclick={(e) => appApi.shareFile(toast!, 'editor', shareAt(e)).catch((x) => (error = errorText(x)))}>{SHARE}</button>{/if}
+              <button class="link" onclick={() => editor.copyFile(toast!)}>Copy</button>
+            {/if}
             <button class="link" onclick={() => editor.openFile(toast!)}>Open</button>
           {:else}
             <span>{toast}</span>
@@ -1872,6 +2062,7 @@
     position: absolute;
     outline: 1.5px solid var(--yellow);
     cursor: move;
+    z-index: 1;
   }
   .rot {
     position: absolute;
@@ -1908,6 +2099,13 @@
     outline: none;
     -webkit-user-select: text;
     user-select: text;
+  }
+  .covered {
+    position: absolute;
+    pointer-events: none;
+  }
+  .adder {
+    min-width: 0;
   }
   .guide {
     position: absolute;

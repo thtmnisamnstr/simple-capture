@@ -297,3 +297,43 @@ fn the_voice_switches_are_saved_and_named_for_older_versions() {
     d.apply_to(&mut p);
     assert_eq!(serde_json::to_value(&p).expect("json"), off);
 }
+
+#[test]
+fn a_sound_repeats_to_the_end() {
+    let song = Sound {
+        src_in_ns: S,
+        src_out_ns: 7 * S,
+        fade_in_ns: S,
+        fade_out_ns: 2 * S,
+        duck_db: 12.0,
+        ..sound("a", 2 * S, 0)
+    };
+    let lim = Limits {
+        sounds: BTreeMap::from([("voice-1".to_string(), 9 * S)]),
+        ..lim()
+    };
+    let op = EditOp::RepeatSound { id: "a".into() };
+    let d = apply(&doc(vec![song]), &op, &lim).expect("repeat");
+    let got: Vec<_> = d
+        .sounds
+        .iter()
+        .map(|s| (s.start_tl_ns / S, s.src_in_ns / S, s.src_out_ns / S))
+        .collect();
+    assert_eq!(got, [(2, 1, 7), (8, 1, 7), (14, 1, 7)]);
+    let fades: Vec<_> = d
+        .sounds
+        .iter()
+        .map(|s| (s.fade_in_ns / S, s.fade_out_ns / S))
+        .collect();
+    assert_eq!(fades, [(1, 0), (0, 0), (0, 2)]);
+    assert!(d.sounds.iter().all(|s| s.duck_db == 12.0));
+
+    let last = d.sounds[2].id.clone();
+    let again = apply(&d, &EditOp::RepeatSound { id: last }, &lim);
+    assert!(again.is_err(), "it already plays to the end");
+    let blip = doc(vec![Sound {
+        src_out_ns: MIN_SOUND_NS / 4,
+        ..sound("a", 0, 0)
+    }]);
+    assert!(apply(&blip, &op, &lim).is_err());
+}

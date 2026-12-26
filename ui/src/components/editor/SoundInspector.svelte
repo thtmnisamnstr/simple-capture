@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { formatTime, isMusic, soundLen, soundName, type EditorTrack, type Sound } from '../../lib/editor.ts';
+
+  const FADE_MAX_NS = 10_000_000_000;
+  const DUCK_DB = 12;
+
+  let {
+    sound,
+    tracks,
+    total,
+    onchange,
+    onsplit,
+    onrepeat,
+    ondelete,
+  }: {
+    sound: Sound;
+    tracks: EditorTrack[];
+    /** How long the video is. */
+    total: number;
+    onchange: (item: Sound, coalesce?: string) => void;
+    onsplit: () => void;
+    onrepeat: () => void;
+    ondelete: () => void;
+  } = $props();
+
+  const music = $derived(isMusic(tracks, sound));
+  const end = $derived(sound.start_tl_ns + soundLen(sound));
+</script>
+
+<h2>{soundName(tracks, sound.track_id)}</h2>
+<div class="group">
+  <div class="grow">
+    <span class="glabel">Length</span>
+    <span class="gcontrol muted tnum">{formatTime(soundLen(sound))}</span>
+  </div>
+  {#each [['fade_in_ns', 'Fade in'], ['fade_out_ns', 'Fade out']] as const as [k, label] (k)}
+    {const v = $derived(sound[k] ?? 0)}
+    <div class="grow">
+      <span class="glabel">{label}</span>
+      <span class="gcontrol">
+        <input type="range" min="0" max={FADE_MAX_NS} step={100_000_000} value={v} aria-label={label} oninput={(e) => onchange({ ...sound, [k]: Number(e.currentTarget.value) }, `sound-${k}`)} />
+        <span class="num tnum">{v ? `${(v / 1e9).toFixed(1)} s` : 'Off'}</span>
+      </span>
+    </div>
+  {/each}
+  {#if music}
+    <div class="grow">
+      <span class="glabel">Quieter while someone speaks</span>
+      <span class="gcontrol">
+        <input
+          type="checkbox"
+          class="switch"
+          aria-label="Quieter while someone speaks"
+          checked={(sound.duck_db ?? 0) > 0}
+          onchange={(e) => onchange({ ...sound, duck_db: e.currentTarget.checked ? DUCK_DB : 0 })}
+        />
+      </span>
+    </div>
+  {/if}
+</div>
+<div class="actions">
+  <button onclick={onsplit}>Split at Playhead</button>
+  {#if music}<button onclick={onrepeat} disabled={total - end < 100_000_000} title="Plays it again and again until the video ends">Repeat to the End</button>{/if}
+  <button class="destructive" onclick={ondelete}>Delete</button>
+</div>
+
+<style>
+  h2 {
+    margin: 6px 0 -4px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .gcontrol input[type='range'] {
+    width: 120px;
+  }
+  .num {
+    min-width: 38px;
+    text-align: right;
+    color: var(--label-2);
+    font-size: 11px;
+  }
+</style>

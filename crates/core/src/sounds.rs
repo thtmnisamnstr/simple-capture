@@ -42,10 +42,9 @@ fn none<T: Default + PartialEq>(v: &T) -> bool {
 /// On a sound track's `extra`: what it is called.
 const NAME_KEY: &str = "name";
 
-/// What to call a file in `sound_tracks`: the name of the file it came from, or of its microphone.
+/// What a file in `sound_tracks` came from; a voice-over has no name.
 pub fn name_of(t: &Track) -> Option<&str> {
-    let named = t.extra.get(NAME_KEY).and_then(|v| v.as_str());
-    named.or_else(|| t.device.as_ref().map(|d| d.name.as_str()))
+    t.extra.get(NAME_KEY)?.as_str()
 }
 
 impl Sound {
@@ -132,6 +131,49 @@ pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
             ..s
         },
     );
+    Ok(())
+}
+
+const MAX_REPEATS: i64 = 500;
+
+/// Plays the sound again and again after itself, to the end of the timeline. Its fade out moves
+/// to the last one.
+pub(crate) fn repeat(d: &mut Doc, id: &str) -> Result<()> {
+    let i = d
+        .sounds
+        .iter()
+        .position(|s| s.id == id)
+        .ok_or_else(|| Error::Invalid(format!("no sound {id}")))?;
+    let first = d.sounds[i].clone();
+    let total = d.duration();
+    let room = total - first.end_tl_ns();
+    if room < MIN_SOUND_NS {
+        return Err(Error::Invalid("this sound already plays to the end".into()));
+    }
+    if room / first.len() >= MAX_REPEATS {
+        return Err(Error::Invalid(
+            "this sound is too short to repeat to the end".into(),
+        ));
+    }
+    let mut copies = Vec::new();
+    let mut at = first.end_tl_ns();
+    while total - at >= MIN_SOUND_NS {
+        let len = first.len().min(total - at);
+        copies.push(Sound {
+            id: crate::ids::new_id(),
+            start_tl_ns: at,
+            src_out_ns: first.src_in_ns + len,
+            fade_in_ns: 0,
+            fade_out_ns: 0,
+            ..first.clone()
+        });
+        at += len;
+    }
+    if let Some(last) = copies.last_mut() {
+        last.fade_out_ns = first.fade_out_ns;
+        d.sounds[i].fade_out_ns = 0;
+    }
+    d.sounds.splice(i + 1..i + 1, copies);
     Ok(())
 }
 

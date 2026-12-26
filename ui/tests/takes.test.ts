@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NS, dragSound, voiceTracks, keptTakeText, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
+import { NS, dragSound, soundTracks, keptTakeText, mainOverlay, overlayAt, takeIds, takeLabel, trackLabel, type Clip, type Doc, type EditorTrack, type EditorState } from '../src/lib/editor.ts';
 import { mockInvoke, mockKeepNextTake } from '../src/lib/mock.ts';
 import type { CameraKey } from '../src/lib/types.ts';
 
@@ -100,8 +100,8 @@ test('a voice-over is recorded onto its own lane', async () => {
   await mockInvoke('editor', { action: 'pause' });
   const sound = s.doc.sounds![0];
   assert.equal(sound.start_tl_ns, at);
-  assert.deepEqual(voiceTracks(s.tracks, s.doc.sounds!).map((t) => trackLabel(t, s.tracks)), ['Voice-over']);
-  assert.deepEqual(voiceTracks(s.tracks, []), []);
+  assert.deepEqual(soundTracks(s.tracks, s.doc.sounds!).map((t) => trackLabel(t, s.tracks)), ['Voice-over']);
+  assert.deepEqual(soundTracks(s.tracks, []), []);
   assert.match(keptTakeText({ at_tl_ns: 0, duration_ns: null, voice: true }), /A voice-over recorded/);
 });
 

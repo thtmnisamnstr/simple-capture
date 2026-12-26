@@ -45,11 +45,12 @@ function runner() {
 test('every Playback and Timeline item runs the same action as its key', () => {
   assert.equal(items.length, EDITOR_COMMANDS.length);
   for (const [id, title, accel] of items) {
-    const byKey = runner();
-    byKey.run(keyCommand(press(accel)));
     const byMenu = runner();
     byMenu.run(menuCommand({ command: id }));
     assert.deepEqual(byMenu.ran, [id], title);
+    if (!accel) continue;
+    const byKey = runner();
+    byKey.run(keyCommand(press(accel)));
     assert.deepEqual(byKey.ran, byMenu.ran, `${title} (${accel})`);
   }
 });

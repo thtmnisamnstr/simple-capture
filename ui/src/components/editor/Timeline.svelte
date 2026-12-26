@@ -20,6 +20,7 @@
   } from '../../lib/editor.ts';
   import { scUrl } from '../../lib/format.ts';
   import type { CameraKey } from '../../lib/types.ts';
+  import { transitionTitle } from '../../lib/transitions.ts';
   import Icon from '../Icon.svelte';
 
   /** A lane of items in recording time above the clips: blur boxes, zooms. */
@@ -28,7 +29,7 @@
     name: string;
     items: (
       | { id: string; label: string; start_rec_ns: number; end_rec_ns: number }
-      | { id: string; label: string; start_tl_ns: number; end_tl_ns: number; peaks: Uint8Array | null; src_in_ns: number }
+      | { id: string; label: string; start_tl_ns: number; end_tl_ns: number; peaks?: Uint8Array | null; src_in_ns?: number }
     )[];
   }
 
@@ -152,9 +153,9 @@
   type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number; wave?: string };
   const waves = new WeakMap<Uint8Array, Map<string, string>>();
   /** The sound of a voice-over as bars, in a box 100 high and one unit wide for each 10 ms. */
-  function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns: number; peaks: Uint8Array | null }): string {
+  function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns?: number; peaks?: Uint8Array | null }): string {
     if (!b.peaks) return '';
-    const from = Math.floor(b.src_in_ns / 1e7);
+    const from = Math.floor((b.src_in_ns ?? 0) / 1e7);
     const n = Math.ceil((b.end_tl_ns - b.start_tl_ns) / 1e7);
     const step = Math.max(1, Math.round(200 / pxPerSec));
     const known = waves.get(b.peaks) ?? new Map<string, string>();
@@ -706,6 +707,19 @@
     <div class="track main" style:height="{TRACK_H}px" role="presentation" onpointerdown={onTrackDown}>
       <canvas class="paint" bind:this={canvas} style:left="{scrollX}px" style:width="{viewW}px" style:height="{TRACK_H}px"></canvas>
       {@render boxes('screen', clips, st)}
+      {#each clips as c, i (c.id)}
+        {#if c.transition && i > 0}
+          <button
+            class={['turn', { sel: selected.includes(c.id) }]}
+            style:left="{x(st[i])}px"
+            tabindex="-1"
+            title={transitionTitle(c.transition)}
+            aria-label="Transition: {transitionTitle(c.transition)}"
+            onpointerdown={(e) => e.stopPropagation()}
+            onclick={() => onselect([c.id])}
+          ></button>
+        {/if}
+      {/each}
       {#if !cameraClips}
         {#each keyMarks as k, i (i)}
           <span class="key" style:left="{x(k)}px" title="Camera keyframe"></span>
@@ -899,6 +913,29 @@
   .clip.sel .edge.r {
     right: 0;
   }
+  .turn {
+    position: absolute;
+    top: 5px;
+    width: 16px;
+    min-width: 16px;
+    height: 14px;
+    min-height: 14px;
+    margin-left: -8px;
+    padding: 0;
+    border-radius: 3px;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  }
+  .turn::before {
+    content: '';
+    position: absolute;
+    inset: 2px;
+    background: #3a3a3c;
+    clip-path: polygon(0 0, 50% 50%, 0 100%, 100% 100%, 50% 50%, 100% 0);
+  }
+  .turn.sel {
+    background: var(--yellow);
+  }
   .key {
     position: absolute;
     bottom: -4px;
@@ -960,6 +997,12 @@
   }
   .titem.voice {
     background: #1f7a5c;
+  }
+  .titem.music {
+    background: #2d63b8;
+  }
+  .titem.picture {
+    background: #a13d6e;
   }
   .titem.zoom {
     background: #8a4fb5;

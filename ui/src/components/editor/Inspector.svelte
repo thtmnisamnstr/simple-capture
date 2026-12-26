@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, voiceTracks, voiceName, soundLen, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, soundName, joinedAt, type SocialApp, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -11,11 +11,16 @@
   import BlurInspector from './BlurInspector.svelte';
   import ZoomInspector from './ZoomInspector.svelte';
   import DrawInspector from './DrawInspector.svelte';
+  import PictureInspector from './PictureInspector.svelte';
+  import SoundInspector from './SoundInspector.svelte';
+  import TransitionRows from './TransitionRows.svelte';
   import ItemList from './ItemList.svelte';
   import PointerRows from './PointerRows.svelte';
   import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
   import type { Rgba } from '../../lib/types.ts';
+  import type { Picture } from '../../lib/pictures.ts';
+  import { cuts, FADE_MAX_NS } from '../../lib/transitions.ts';
 
   let {
     doc,
@@ -31,6 +36,8 @@
     voice = null,
     onselectvoice,
     ondeletevoice,
+    onvoice,
+    onaddmusic,
     onfix,
     onsplit,
     onduplicate,
@@ -75,6 +82,17 @@
     onselectdraw = () => {},
     onannotation = () => {},
     ondeletedraw = () => {},
+    picture = null,
+    onaddpicture,
+    onselectpicture,
+    onpicture,
+    onorderpicture,
+    onduplicatepicture,
+    ondeletepicture,
+    joined = [],
+    social = [],
+    guide = '',
+    onguide,
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -85,11 +103,13 @@
     cameraOverlay?: CameraOverlay | null;
     segmentId?: string | null;
     segmentCount?: number;
-    tab?: 'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame';
+    tab?: 'clip' | 'text' | 'draw' | 'blur' | 'zoom' | 'camera' | 'audio' | 'frame' | 'picture';
     onedit: (op: EditOp, coalesce?: string) => void;
     voice?: Sound | null;
     onselectvoice: (id: string) => void;
     ondeletevoice: () => void;
+    onvoice: (item: Sound, coalesce?: string) => void;
+    onaddmusic: () => void;
     onfix: (evenLoudness: boolean, lessNoise: boolean) => Promise<void>;
     onsplit: () => void;
     onduplicate: () => void;
@@ -140,18 +160,36 @@
     onselectdraw?: (id: string | null) => void;
     onannotation?: (item: Annotation, coalesce?: string) => void;
     ondeletedraw?: () => void;
+    /** The selected picture. */
+    picture?: Picture | null;
+    onaddpicture: () => void;
+    onselectpicture: (id: string | null) => void;
+    onpicture: (item: Picture, coalesce?: string) => void;
+    onorderpicture: (dir: 1 | -1) => void;
+    onduplicatepicture: () => void;
+    ondeletepicture: () => void;
+    joined?: { start_rec_ns: number; title: string }[];
+    /** The apps whose buttons can be shown over the preview; empty when the video isn't 9:16. */
+    social?: SocialApp[];
+    /** The id of the one shown, `all`, or nothing. */
+    guide?: string;
+    onguide?: (id: string) => void;
   } = $props();
 
   let error = $state<string | null>(null);
 
   const voiceRows = $derived(
-    (doc.sounds ?? []).map((s) => ({ id: s.id, label: voiceName(tracks, s.track_id), at: s.start_tl_ns })).sort((a, b) => a.at - b.at),
+    (doc.sounds ?? []).map((s) => ({ id: s.id, label: soundName(tracks, s.track_id), at: s.start_tl_ns })).sort((a, b) => a.at - b.at),
   );
 
   const onCamera = (id: string) => !!doc.camera_edl?.clips.some((c) => c.id === id);
   const picked = $derived([...doc.edl.clips, ...(doc.camera_edl?.clips ?? [])].filter((c) => selected.includes(c.id)));
   const chosen = $derived(picked.filter((c) => !c.hidden));
   const gaps = $derived(picked.length - chosen.length);
+  const allCuts = $derived(cuts(doc.edl.clips));
+  const cutsHere = $derived(allCuts.filter((c) => selected.includes(c.id)));
+  const total = $derived(doc.edl.clips.reduce((n, c) => n + tlLen(c), 0));
+  const fades = $derived(doc.fades ?? { in_ns: 0, out_ns: 0 });
   const held = $derived(chosen.length === 1 && isHold(chosen[0]) ? chosen[0] : null);
   const playable = $derived(chosen.filter((c) => !isHold(c)));
   const overlay = $derived(cameraOverlay === undefined ? (doc.camera_layout.overlays[0] ?? null) : cameraOverlay);
@@ -160,7 +198,7 @@
   const keyHere = $derived(!!overlay && overlay.keyframes.some((k) => Math.abs(k.t_rec_ns - recNs) < 1_000_000));
   const audio = $derived([
     ...tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'),
-    ...voiceTracks(tracks, doc.sounds ?? []),
+    ...soundTracks(tracks, doc.sounds ?? []),
   ]);
   const canvas = $derived(doc.output.canvas);
   const stacked = $derived(isStacked(canvas));
@@ -221,7 +259,7 @@
 
 <div class="inspector" onchange={() => onseal?.()}>
   <div class="segmented tabs" role="tablist" aria-label="Inspector">
-    {#each [['clip', 'Clip'], ['text', 'Text'], ['draw', 'Draw'], ['blur', 'Blur'], ['zoom', 'Zoom'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
+    {#each [['clip', 'Clip'], ['text', 'Text'], ['picture', 'Picture'], ['draw', 'Draw'], ['blur', 'Blur'], ['zoom', 'Zoom'], ['camera', 'Camera'], ['frame', 'Frame'], ['audio', 'Audio']] as [id, label] (id)}
       <button role="tab" aria-selected={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
     {/each}
   </div>
@@ -237,7 +275,7 @@
         <p class="empty">Select a clip on the timeline to change its speed or mute it. Split at the playhead with S.</p>
         <div class="group">
           <div class="grow"><span class="glabel">Clips</span><span class="gcontrol muted tnum">{doc.edl.clips.length}</span></div>
-          <div class="grow"><span class="glabel">Length</span><span class="gcontrol muted tnum">{formatTime(doc.edl.clips.reduce((n, c) => n + tlLen(c), 0))}</span></div>
+          <div class="grow"><span class="glabel">Length</span><span class="gcontrol muted tnum">{formatTime(total)}</span></div>
         </div>
       {:else if held}
         <h2>Held frame</h2>
@@ -298,9 +336,11 @@
                 <span class="glabel">Length</span>
                 <span class="gcontrol muted tnum">{formatTime(tlLen(chosen[0]))}{chosen[0].speed.num !== chosen[0].speed.den ? ` at ${speedLabel(chosen[0].speed)}` : ''}</span>
               </div>
+              {const part = $derived(chosen[0].source ? null : joinedAt(joined, chosen[0].src_in_rec_ns))}
+              {const from = $derived(part?.start_rec_ns ?? 0)}
               <div class="grow">
-                <span class="glabel">From the recording</span>
-                <span class="gcontrol muted tnum">{formatTime(chosen[0].src_in_rec_ns)} – {formatTime(chosen[0].src_out_rec_ns)}</span>
+                <span class="glabel ell">From {part ? `“${part.title}”` : 'the recording'}</span>
+                <span class="gcontrol muted tnum">{formatTime(chosen[0].src_in_rec_ns - from)} – {formatTime(chosen[0].src_out_rec_ns - from)}</span>
               </div>
             {/if}
           </div>
@@ -311,6 +351,34 @@
           <button class="destructive" onclick={ondelete}>Delete</button>
         </div>
       {/if}
+      {#if cutsHere.length}
+        <TransitionRows clips={cutsHere} all={allCuts} {onedit} />
+      {/if}
+      <h2>Whole Video</h2>
+      <div class="group">
+        {#each [['in_ns', 'Fade in from black'], ['out_ns', 'Fade out to black']] as const as [k, label] (k)}
+          <div class="grow">
+            <span class="glabel">{label}</span>
+            <span class="gcontrol">
+              <input type="range" min="0" max={FADE_MAX_NS} step={100_000_000} value={fades[k]} aria-label={label} oninput={(e) => onedit({ op: 'set_fades', in_ns: fades.in_ns, out_ns: fades.out_ns, [k]: Number(e.currentTarget.value) }, `fades-${k}`)} />
+              <span class="num tnum">{fades[k] ? `${(fades[k] / 1e9).toFixed(1)} s` : 'Off'}</span>
+            </span>
+          </div>
+        {/each}
+      </div>
+    {:else if tab === 'picture'}
+      <PictureInspector
+        items={doc.pictures ?? []}
+        selected={picture}
+        canvas={canvasPx}
+        onadd={onaddpicture}
+        onselect={onselectpicture}
+        onchange={onpicture}
+        onorder={onorderpicture}
+        onduplicate={onduplicatepicture}
+        onwhole={() => picture && onpicture({ ...picture, start_tl_ns: 0, end_tl_ns: total })}
+        ondelete={ondeletepicture}
+      />
     {:else if tab === 'text'}
       {#if text}
         <TextInspector item={text} {fonts} {system} {unresolved} onchange={ontext} onduplicate={ontextduplicate} onorder={ontextorder} ondelete={ontextdelete} {onpick} />
@@ -489,19 +557,12 @@
       {/if}
     {:else if tab === 'audio'}
       {#if voice}
-        <h2>{voiceName(tracks, voice.track_id)}</h2>
-        <div class="group">
-          <div class="grow">
-            <span class="glabel">Length</span>
-            <span class="gcontrol muted tnum">{formatTime(soundLen(voice))}</span>
-          </div>
-        </div>
-        <div class="actions">
-          <button onclick={onsplit}>Split at Playhead</button>
-          <button class="destructive" onclick={ondeletevoice}>Delete</button>
-        </div>
+        <SoundInspector sound={voice} {tracks} {total} onchange={onvoice} {onsplit} onrepeat={() => voice && onedit({ op: 'repeat_sound', id: voice.id })} ondelete={ondeletevoice} />
       {:else}
-        <ItemList rows={voiceRows} name="Voice-overs" one="voice-over" onselect={onselectvoice} />
+        <div class="actions">
+          <button onclick={onaddmusic} title="Adds a sound file at the playhead">Add Music…</button>
+        </div>
+        <ItemList rows={voiceRows} name="Music and voice-overs" one="sound" onselect={onselectvoice} />
       {/if}
       {#if audio.length === 0}
         <p class="empty">This recording has no audio.</p>
@@ -594,6 +655,22 @@
           {/if}
         {/if}
       </div>
+      {#if social.length}
+        <h2>Room for the App</h2>
+        <div class="group">
+          <div class="grow">
+            <label class="glabel" for="social-guide">Show what covers it</label>
+            <span class="gcontrol">
+              <select id="social-guide" value={guide} onchange={(e) => onguide?.(e.currentTarget.value)}>
+                <option value="">Nothing</option>
+                {#each social as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+                <option value="all">All of Them</option>
+              </select>
+            </span>
+          </div>
+        </div>
+        <p class="caption note">Marks where the app puts its own buttons and captions. You see it here only; it is never in the video.</p>
+      {/if}
       {#if pointerApart}
         <h2>Pointer</h2>
         <PointerRows style={doc.pointer} {knowsClicks} {onedit} />
@@ -683,7 +760,8 @@
     display: flex;
   }
   .tabs button {
-    padding: 1px 4px;
+    padding: 1px 3px;
+    font-size: 11px;
   }
   .body {
     flex: 1;
@@ -724,6 +802,12 @@
   }
   .gcontrol input[type='range'] {
     width: 110px;
+  }
+  .num {
+    min-width: 38px;
+    text-align: right;
+    color: var(--label-2);
+    font-size: 11px;
   }
   .segmented.wide {
     display: flex;

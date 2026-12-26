@@ -24,6 +24,7 @@ export interface LibraryItem {
   edited_ns: number;
   bytes: number;
   has_camera: boolean;
+  has_sound?: boolean;
   modified_s: number;
   recovery?: { dropped?: { track_id?: string; segment_id?: string; reason?: string }[]; notes?: string[] };
   /** Set when project.json can't be read (damaged, or made by a newer version): only Show and Move to Trash apply. */

@@ -4,6 +4,8 @@
 import { actionCall } from './api.ts';
 import type { Background, CameraKey, FrameStyle, PointF, Rgba } from './types.ts';
 import type { StagePhone } from './capture.ts';
+import type { Picture } from './pictures.ts';
+import type { Transition } from './transitions.ts';
 
 export const NS = 1_000_000_000;
 
@@ -18,6 +20,7 @@ export interface Clip {
   /** On the camera lane, the camera take this clip plays (its camera track id); absent for the
    *  recording's own camera (ADR-080). */
   source?: string | null;
+  transition?: Transition | null;
 }
 export interface CameraOverlay { id: string; track_id: string; keyframes: CameraKey[] }
 interface AudioMixEntry { gain_db: number; muted: boolean }
@@ -75,13 +78,16 @@ export interface Doc {
   camera_layout: { overlays: CameraOverlay[] };
   audio_mix: Record<string, AudioMixEntry>;
   sounds?: Sound[];
+  pictures?: Picture[];
+  fades?: { in_ns: number; out_ns: number };
   sound_fix?: { even_loudness: boolean; less_noise: boolean };
   pointer?: PointerStyle;
   output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
 }
 export interface EditorTrack {
   id: string;
-  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio' | 'voice_over';
+  kind: 'screen' | 'camera' | 'mic' | 'system_audio' | 'device_audio' | 'voice_over' | 'music';
+  name?: string | null;
   /** The camera take this track belongs to (its camera track id). */
   take?: string | null;
   duration_ns?: number | null;
@@ -92,6 +98,16 @@ export interface Sound {
   start_tl_ns: number;
   src_in_ns: number;
   src_out_ns: number;
+  fade_in_ns?: number;
+  fade_out_ns?: number;
+  /** How much quieter it gets while someone speaks. */
+  duck_db?: number;
+}
+/** What an app puts over a vertical video, as fractions of it (ADR-120). */
+export interface SocialApp {
+  id: string;
+  name: string;
+  covered: { x: number; y: number; w: number; h: number }[];
 }
 /** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
 export interface TimelineMarker {
@@ -126,6 +142,9 @@ export interface EditorState {
   offer?: string | null;
   /** What this version can't show in the project (ADR-103). */
   newer?: string | null;
+  social?: SocialApp[];
+  /** Where each recording joined to this one starts (ADR-124). */
+  joined?: { start_rec_ns: number; title: string }[];
   revision: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -155,6 +174,7 @@ export const isNews = (u: DocUpdate, revision: number): boolean => u.revision ==
 
 export interface EditorFrame {
   text?: { id: string; quad: [number, number][]; unresolved: number }[];
+  pictures?: { id: string; quad: [number, number][] }[];
   native: boolean;
   canvas_px: { w: number; h: number };
   rect: { x: number; y: number; w: number; h: number };
@@ -197,6 +217,11 @@ export type EditOp =
   | { op: 'upsert_sound'; item: Sound }
   | { op: 'delete_sounds'; ids: string[] }
   | { op: 'split_sound'; id: string; at_tl_ns: number }
+  | { op: 'repeat_sound'; id: string }
+  | { op: 'upsert_picture'; item: Picture }
+  | { op: 'delete_pictures'; ids: string[] }
+  | { op: 'set_transition'; ids: string[]; transition: Transition | null }
+  | { op: 'set_fades'; in_ns: number; out_ns: number }
   | { op: 'upsert_redaction'; item: Redaction }
   | { op: 'add_redactions'; items: Redaction[] }
   | { op: 'delete_redactions'; ids: string[] }
@@ -566,7 +591,20 @@ export const editor = {
   takeCancel: () => call<void>('take_cancel'),
   takeAdd: () => call<EditorState>('take_add'),
   takeDelete: () => call<EditorState>('take_delete'),
+  /** These three resolve to `null` when the person cancels; what was added comes as `editor-add`. */
+  addPicture: () => call<unknown>('add_picture'),
+  addMusic: () => call<unknown>('add_music'),
+  addRecording: (dir: string, part: JoinPart, at_tl_ns: number) => call<unknown>('add_recording', { project_dir: dir, part, at_tl_ns: Math.round(at_tl_ns) }),
 };
+
+export type JoinPart = 'all' | 'screen' | 'camera' | 'sound';
+
+export interface Adding {
+  state: 'adding' | 'added' | 'failed';
+  name?: string;
+  error?: string;
+  item?: { picture?: string; sound?: string; recording?: string };
+}
 
 export function keptTakeText(t: KeptTake): string {
   const long = t.duration_ns ? ` (${formatTime(t.duration_ns)} long)` : '';
@@ -585,13 +623,25 @@ export function dragSound(it: Sound, fileLen: number, s: number, e: number): Sou
   return { ...it, start_tl_ns: Math.max(0, s) };
 }
 
-export function voiceTracks(tracks: EditorTrack[], sounds: Sound[]): EditorTrack[] {
-  return tracks.filter((t) => t.kind === 'voice_over' && sounds.some((s) => s.track_id === t.id));
+const laidOver = (t: EditorTrack): boolean => t.kind === 'voice_over' || t.kind === 'music';
+
+export function soundTracks(tracks: EditorTrack[], sounds: Sound[]): EditorTrack[] {
+  return tracks.filter((t) => laidOver(t) && sounds.some((s) => s.track_id === t.id));
 }
 
-export function voiceName(tracks: EditorTrack[], id: string): string {
-  const all = tracks.filter((t) => t.kind === 'voice_over');
-  return all.length > 1 ? `Voice-over ${all.findIndex((t) => t.id === id) + 1}` : 'Voice-over';
+export const isMusic = (tracks: EditorTrack[], s: Sound): boolean => tracks.some((t) => t.id === s.track_id && t.kind === 'music');
+
+export function soundName(tracks: EditorTrack[], id: string): string {
+  const t = tracks.find((x) => x.id === id);
+  if (t?.name) return t.name;
+  if (t?.kind === 'music') return 'Music';
+  const all = tracks.filter((x) => x.kind === 'voice_over' && !x.name);
+  return all.length > 1 ? `Voice-over ${all.findIndex((x) => x.id === id) + 1}` : 'Voice-over';
+}
+
+/** The recording joined to this one that plays at `rec`, and where it starts there. */
+export function joinedAt(joined: { start_rec_ns: number; title: string }[], rec: number): { start_rec_ns: number; title: string } | null {
+  return [...joined].reverse().find((j) => j.start_rec_ns <= rec) ?? null;
 }
 
 /** The camera tracks of the takes recorded in the editor, in the order they were added. */
@@ -607,7 +657,7 @@ export function takeLabel(tracks: EditorTrack[], take: string): string {
 
 /** A track's name in the Audio list: a take's microphone says which take. */
 export function trackLabel(t: EditorTrack, tracks: EditorTrack[]): string {
-  if (t.kind === 'voice_over') return voiceName(tracks, t.id);
+  if (laidOver(t)) return soundName(tracks, t.id);
   return t.take ? `${takeLabel(tracks, t.take)} ${trackName(t.kind).toLowerCase()}` : trackName(t.kind);
 }
 
@@ -765,7 +815,7 @@ export function tickStep(pxPerSec: number, minPx = 70): number {
 }
 
 export function trackName(kind: EditorTrack['kind']): string {
-  return { screen: 'Screen', camera: 'Camera', mic: 'Microphone', system_audio: 'System audio', device_audio: 'Device sound', voice_over: 'Voice-over' }[kind];
+  return { screen: 'Screen', camera: 'Camera', mic: 'Microphone', system_audio: 'System audio', device_audio: 'Device sound', voice_over: 'Voice-over', music: 'Music' }[kind];
 }
 
 /** Rows for timeline items: each goes on the first row that is free at its start, so items that

@@ -467,6 +467,10 @@ pub enum EditOp {
         id: String,
         at_tl_ns: i64,
     },
+    /// Again and again, to the end of the timeline.
+    RepeatSound {
+        id: String,
+    },
     UpsertRedaction {
         item: Redaction,
     },
@@ -783,6 +787,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::UpsertSound { item } => sounds::upsert(&mut d, item, lim)?,
         EditOp::DeleteSounds { ids } => d.sounds.retain(|s| !ids.contains(&s.id)),
         EditOp::SplitSound { id, at_tl_ns } => sounds::split(&mut d, id, *at_tl_ns)?,
+        EditOp::RepeatSound { id } => sounds::repeat(&mut d, id)?,
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::AddRedactions { items } => crate::sensitive::add_all(&mut d, items, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),

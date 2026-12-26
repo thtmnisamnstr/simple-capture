@@ -30,7 +30,8 @@
     range = null,
   }: {
     onclose: () => void;
-    onstarted: (job: string) => void;
+    /** `separate`: it makes a folder of files. */
+    onstarted: (job: string, separate: boolean) => void;
     frame?: FrameShape;
     onframe?: (shape: FrameShape) => Promise<void>;
     /** The part of the timeline selected with I and O. */
@@ -54,7 +55,7 @@
   let reshaping = $state(false);
 
   function useDestination(d: Destination) {
-    st = { ...d.settings(), out_dir: st.out_dir, name: st.name };
+    st = { ...d.settings(), out_dir: st.out_dir, name: st.name, separate: st.separate };
   }
 
   async function switchFrame(shape: FrameShape) {
@@ -189,7 +190,7 @@
     busy = true;
     try {
       const job = await editor.exportStart($state.snapshot(st), part);
-      onstarted(job);
+      onstarted(job, !!st.separate && !isAnim);
       onclose();
     } catch (e) {
       error = errorText(e);
@@ -432,6 +433,17 @@
           </span>
         </span>
       </div>
+      {#if !isAnim}
+        <div class="grow">
+          <span class="glabel">Files</span>
+          <span class="gcontrol">
+            <span class="segmented" role="radiogroup" aria-label="Files">
+              <button role="radio" aria-checked={!st.separate} onclick={() => (st.separate = false)}>One Video</button>
+              <button role="radio" aria-checked={!!st.separate} title="A folder with the screen, the camera and each sound on its own, for another editor" onclick={() => (st.separate = true)}>Separate Files</button>
+            </span>
+          </span>
+        </div>
+      {/if}
       <div class="grow">
         <span class="glabel">Save to</span>
         <span class="gcontrol path">
@@ -452,6 +464,10 @@
       {#if est}
         <span class="tnum">{est.canvas.w} × {est.canvas.h} · {formatTime(est.duration_ns)} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
         <span class="caption ell">{est.file}</span>
+        {#if est.files?.length}
+          <span class="caption">{est.files.join(' · ')}</span>
+          <span class="caption muted">All start together and have the same length. Text, pictures, transitions and fades are only in the one video.</span>
+        {/if}
         {#if est.less_compatible}<span class="warn small">{est.less_compatible}</span>{/if}
         {#if est.too_large_for_fast}<span class="warn small">The hardware H.264 encoder stops at 4096 pixels; choose a smaller size, HEVC, or Best Quality.</span>{/if}
       {/if}
