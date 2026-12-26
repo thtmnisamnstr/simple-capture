@@ -11,7 +11,7 @@ directly on your local network, encrypted, and only after you pair them.
   way from Library › Your Devices. Copies resume after a dropped connection.
 - Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, which goes
   to the Trash. If both changed, both are kept.
-- Paired devices can copy while simple-capture is open, unless you turn that off. macOS asks once for
+- Paired devices can copy while the app is open, unless you turn that off. macOS asks once for
   Local Network access.
 - Handoff continues a project open in the editor on your other device, and Share… sends one with AirDrop,
   Messages or Mail.
@@ -46,20 +46,18 @@ directly on your local network, encrypted, and only after you pair them.
 - Export only the part you marked with I and O, or save the frame you are on as a picture (F).
 - Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
   numbers, keys and passwords on the screen, and suggests boxes for you to check.
-- When a project is on two devices, simple-capture says which copy was changed later, and can bring the
-  other copy here next to yours.
+- When a project is on two devices, the app says which copy was changed later, and can bring the other
+  here next to yours.
 - Duplicate a project in the Library, and go back to an earlier version of it in the editor.
 
 ### Library
-- Import Video… turns a video you already have into a project. You can also drag videos and `.sc`
-  projects onto the Library.
+- Import Video… turns any video into a project. Or drag videos and `.sc` projects onto the Library.
 - Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
 - Double-click a recording in Finder to open it in the editor.
 - The editor says when a project has something from a later version that this one can't show.
 
 ### Changed
-- Stop is offered only once a recording has started.
-- Stopping right after a recording starts, or right after changing the source, keeps the last part.
+- Stop is offered only once a recording has started, and an early Stop keeps the last part.
 - Quick export and the vertical export keep the recording's frame rate.
 - System audio goes on when you change the output device, and any input of an audio interface is heard.
 - Canceling an export stops it at once, and a frozen editor preview recovers by itself.

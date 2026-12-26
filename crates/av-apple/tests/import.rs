@@ -237,7 +237,6 @@ fn a_portrait_clip_with_sound_comes_out_upright_at_a_constant_rate() {
         &mut |p| seen.push(p),
     )
     .expect("transcode");
-    assert_eq!(done.video_frames, FRAMES as u64);
     let audio = done.audio_frames.expect("a sound track");
     assert!(
         (audio as i64 - 96_000).abs() < 2_048,
@@ -260,7 +259,11 @@ fn a_portrait_clip_with_sound_comes_out_upright_at_a_constant_rate() {
         }
         times.push(f.file_ns);
     }
-    assert_eq!(times.len(), FRAMES as usize);
+    assert_eq!(
+        (done.video_frames, times.len()),
+        (FRAMES as u64, FRAMES as usize),
+        "pictures at {times:?}"
+    );
     for (i, t) in times.iter().enumerate() {
         let want = i as i64 * S / FPS;
         assert!(
