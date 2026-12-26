@@ -93,8 +93,11 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 - [x] Recorded keyboard shortcuts, off by default (ADR-109). Tests in `keys/tests.rs`,
   `session_synthetic.rs` and both watchers; the Windows one is only compiled here. With the owner's
   Input Monitoring grant (2026-12-25), `just test-live simple-capture-capture-macos sck_ sck_shortcuts` passes:
-  one enabled tap that only listens to key presses, gone when the recording stops. The keys themselves:
-  MANUAL_TEST KR1 to KR5.
+  one enabled tap that only listens to key presses, gone when the recording stops. Simulated key presses
+  (2026-12-26, a temporary program on GitHub's macos-26 and windows-2025 machines: a real `Session` with
+  synthetic pictures and the system's own listener): the shortcuts of KR2, KR3 (French) and KR5 became
+  text; typing, the app's own shortcut, AltGr+E and a press after the stop did not. macOS 3 of 3 and
+  1 of 1 (French), Windows 3 of 3. Still by hand: KR1, KR4, a password field, a real keyboard.
 - [x] The screen above the camera (ADR-110). Tests in `takes.rs`, `uses.rs` and `ui/tests/editor.test.ts`;
   the panels looked at in a headless browser. In the app: MANUAL_TEST SA1 to SA5.
 - [x] Markers that can be added and named, and a chapter list (ADR-111). Tests in `markers.rs`,
