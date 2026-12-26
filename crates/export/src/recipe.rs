@@ -144,8 +144,8 @@ impl FrameRenderer {
             w: r.w.round() as u32,
             h: r.h.round() as u32,
         });
-        let layers = c.text_layers();
-        let job = c.job(self.canvas, &bg, Some(Arc::as_ptr(&bg) as u64), &layers);
+        let layers = c.layers();
+        let job = c.job(&bg, Some(Arc::as_ptr(&bg) as u64), &layers);
         Ok((self.compositor.render(&job, self.format)?, dst))
     }
 }

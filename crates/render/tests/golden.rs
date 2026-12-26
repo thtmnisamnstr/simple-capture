@@ -204,6 +204,7 @@ fn gpu_matches_cpu_every_aspect_and_scale() {
                     redact: &[],
                     style: Default::default(),
                 }),
+                mix: None,
             };
             let label = format!(
                 "{} x{scale} {}x{} dst {dst:?}",
@@ -268,6 +269,7 @@ fn worked_examples_7680x2160() {
                 redact: &[],
                 style: Default::default(),
             }),
+            mix: None,
         };
         for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
             compare(
@@ -305,6 +307,7 @@ fn full_range_input_matches() {
             redact: &[],
             style: Default::default(),
         }),
+        mix: None,
     };
     compare(&mut gpu, &job, OutputFormat::Rgba8, "full range 641x361");
 }
@@ -321,6 +324,7 @@ fn background_only_is_copied_exactly() {
         background: &bg,
         screen: None,
         pointer: None,
+        mix: None,
     };
     let c = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     for r in 0..canvas.h as usize {
@@ -379,6 +383,7 @@ fn round_trip(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
             redact: &[],
             style: Default::default(),
         }),
+        mix: None,
     };
     let out = r(&job);
     assert_eq!(out.data.len(), w * h * 3 / 2);
@@ -492,6 +497,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
                 redact: &[],
                 style: Default::default(),
             }),
+            mix: None,
         };
         let one = FrameJob {
             pointer: None,
@@ -517,6 +523,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
                 redact: &[],
                 style: Default::default(),
             }),
+            mix: None,
         };
         let reference = cpu::render_cpu(&one, OutputFormat::Rgba8).expect("cpu");
         let rgb = [reference.data[0], reference.data[1], reference.data[2]];
@@ -574,6 +581,7 @@ fn cpu_only_backend_renders_the_reference() {
             redact: &[],
             style: Default::default(),
         }),
+        mix: None,
     };
     let a = c
         .render(&job, OutputFormat::I420Bt709Limited)
@@ -593,6 +601,7 @@ fn invalid_jobs_are_errors() {
         background: &bg,
         screen: None,
         pointer: None,
+        mix: None,
     };
     assert!(
         cpu::render_cpu(&odd, OutputFormat::Rgba8).is_err(),
@@ -607,6 +616,7 @@ fn invalid_jobs_are_errors() {
         background: &bg,
         screen: None,
         pointer: None,
+        mix: None,
     };
     assert!(cpu::render_cpu(&odd, OutputFormat::Rgba8).is_ok());
     assert!(
@@ -652,6 +662,7 @@ fn bench_render_readback() {
                 redact: &[],
                 style: Default::default(),
             }),
+            mix: None,
         };
         for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
             for _ in 0..5 {
@@ -710,6 +721,7 @@ fn integer_box_matches_float_average() {
             redact: &[],
             style: Default::default(),
         }),
+        mix: None,
     };
     let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     let w = content.w as usize;
@@ -797,6 +809,7 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         canvas,
         background: &bg,
         screen: Some(layer(redact)),
+        mix: None,
     };
     let plain = cpu::render_cpu(&job(&[]), OutputFormat::Rgba8).expect("plain");
     let hidden = cpu::render_cpu(&job(&boxes), OutputFormat::Rgba8).expect("redacted");
@@ -850,6 +863,7 @@ fn zoomed(style: sc_render::ScreenStyle, src: SizePx, canvas: SizePx, dst: RectP
             style,
         }),
         camera: None,
+        mix: None,
     };
     let reference = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     let Some(mut gpu) = gpu() else {
@@ -915,6 +929,7 @@ fn a_view_shows_that_part_of_the_picture_and_nothing_outside_dst() {
                 },
             }),
             camera: None,
+            mix: None,
         };
         cpu::render_cpu(&job, OutputFormat::Rgba8)
             .expect("cpu")
@@ -959,6 +974,7 @@ fn a_slow_zoom_moves_between_pixels() {
     let bg = background(size);
     let mean = |x: f64| -> f64 {
         let job = FrameJob {
+            mix: None,
             pointer: None,
             text: &[],
             background_key: None,

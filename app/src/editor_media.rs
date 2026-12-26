@@ -487,6 +487,7 @@ fn render_thumbs(
             screen,
             pointer: None,
             camera: None,
+            mix: None,
         };
         let png = compositor
             .render(&job, OutputFormat::Rgba8)

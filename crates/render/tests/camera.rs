@@ -172,6 +172,7 @@ fn gpu_matches_cpu_for_every_camera_option() {
                     style: Default::default(),
                 }),
                 camera: Some(cam_layer.clone()),
+                mix: None,
             };
             for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
                 let a = g.render(&job, out).expect("gpu");
@@ -209,6 +210,7 @@ fn circle_shows_the_camera_inside_and_the_background_outside() {
         screen: None,
         pointer: None,
         camera: Some(layer(&red, rect(100, 100, 200, 200), 100)),
+        mix: None,
     };
     let f = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("render");
     let centre = px(&f, 200, 200);
@@ -242,6 +244,7 @@ fn mirror_flips_the_camera_horizontally() {
     let bg = background(canvas, 255);
     let draw = |mirror| {
         let job = FrameJob {
+            mix: None,
             text: &[],
             background_key: None,
             canvas,
@@ -266,6 +269,7 @@ fn border_sits_inside_the_edge_and_shadow_falls_below() {
     let black = frame(sz(64, 64), |_, _| (16, 128, 128));
     let bg = background(canvas, 255);
     let job = FrameJob {
+        mix: None,
         text: &[],
         background_key: None,
         canvas,
@@ -341,6 +345,7 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
             background_key: key,
             screen: Some(screen(frame, dst)),
             camera: Some(layer(&cam, rect(400, 150, 180, 180), 90)),
+            mix: None,
         };
         let s = diff(
             &g.render(&job, OutputFormat::Rgba8).expect("gpu"),
@@ -449,6 +454,7 @@ fn iosurface_camera_frames_match_uploaded_copies() {
                     screen: None,
                     pointer: None,
                     camera: Some(l(f)),
+                    mix: None,
                 };
                 let before = g.camera_frames_read_in_place();
                 let a = g.render(&job(&surface), out).expect("iosurface");

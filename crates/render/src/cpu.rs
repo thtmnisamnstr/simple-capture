@@ -11,30 +11,19 @@ use crate::{CameraLayer, FrameJob, OutputFormat, RenderedFrame};
 pub fn render_cpu(job: &FrameJob, out: OutputFormat) -> Result<RenderedFrame> {
     let canvas = job.canvas;
     check_job(job, out)?;
-    let mut rgba = pack_background(job.background, canvas);
-    if let Some(layer) = &job.screen {
-        let mut result = Ok(());
-        layer.frame.0.with_nv12(&mut |view| {
-            result = draw_screen(&mut rgba, canvas, layer, &view);
-        })?;
-        result?;
-    }
-    if let Some(layer) = &job.pointer
-        && let Some(plan) = maths::plan_text(canvas, layer)
-    {
-        draw_text(&mut rgba, canvas, layer.image, &plan);
-    }
-    if let Some(layer) = &job.camera {
-        let mut result = Ok(());
-        layer.frame.0.with_nv12(&mut |view| {
-            result = draw_camera(&mut rgba, canvas, layer, &view);
-        })?;
-        result?;
-    }
-    for layer in job.text {
-        if let Some(plan) = maths::plan_text(canvas, layer) {
-            draw_text(&mut rgba, canvas, layer.image, &plan);
+    let mut rgba = draw_job(job)?;
+    if let Some(mix) = &job.mix {
+        let from = draw_job(&mix.from)?;
+        rgba = blend(
+            &from,
+            &rgba,
+            canvas,
+            maths::plan_mix(canvas, mix.kind, mix.amount),
+        );
+        if let Some(layer) = &mix.camera {
+            draw_camera_layer(&mut rgba, canvas, layer)?;
         }
+        draw_layers(&mut rgba, canvas, mix.over);
     }
     let data = match out {
         OutputFormat::Rgba8 => rgba,
@@ -47,8 +36,77 @@ pub fn render_cpu(job: &FrameJob, out: OutputFormat) -> Result<RenderedFrame> {
     })
 }
 
+fn draw_job(job: &FrameJob) -> Result<Vec<u8>> {
+    let canvas = job.canvas;
+    let mut rgba = pack_background(job.background, canvas);
+    if let Some(layer) = &job.screen {
+        let mut result = Ok(());
+        layer.frame.0.with_nv12(&mut |view| {
+            result = draw_screen(&mut rgba, canvas, layer, &view);
+        })?;
+        result?;
+    }
+    draw_layers(&mut rgba, canvas, job.pointer.as_slice());
+    if let Some(layer) = &job.camera {
+        draw_camera_layer(&mut rgba, canvas, layer)?;
+    }
+    draw_layers(&mut rgba, canvas, job.text);
+    Ok(rgba)
+}
+
+fn draw_camera_layer(rgba: &mut [u8], canvas: SizePx, layer: &CameraLayer<'_>) -> Result<()> {
+    let mut result = Ok(());
+    layer.frame.0.with_nv12(&mut |view| {
+        result = draw_camera(rgba, canvas, layer, &view);
+    })?;
+    result
+}
+
+fn draw_layers(rgba: &mut [u8], canvas: SizePx, layers: &[crate::TextLayer<'_>]) {
+    for layer in layers {
+        if let Some(plan) = maths::plan_text(canvas, layer) {
+            draw_text(rgba, canvas, layer.image, &plan);
+        }
+    }
+}
+
+fn blend(from: &[u8], to: &[u8], canvas: SizePx, [kind, n]: [i32; 2]) -> Vec<u8> {
+    let (w, h) = (canvas.w as i32, canvas.h as i32);
+    let mut out = Vec::with_capacity(to.len());
+    let at = |v: &[u8], x: i32, y: i32| {
+        let o = (y * w + x) as usize * 4;
+        [v[o], v[o + 1], v[o + 2], v[o + 3]]
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let v = match kind {
+                0 => {
+                    let (a, b) = (at(from, x, y), at(to, x, y));
+                    std::array::from_fn(|i| maths::mix256(b[i].into(), a[i].into(), n) as u8)
+                }
+                1 if x < w - n => at(from, x + n, y),
+                1 => at(to, x - (w - n), y),
+                2 if y < h - n => at(from, x, y + n),
+                2 => at(to, x, y - (h - n)),
+                _ if x < n => at(to, x, y),
+                _ => at(from, x, y),
+            };
+            out.extend_from_slice(&v);
+        }
+    }
+    out
+}
+
 pub(crate) fn check_job(job: &FrameJob, out: OutputFormat) -> Result<()> {
     let canvas = job.canvas;
+    if let Some(mix) = &job.mix {
+        if mix.from.canvas != canvas || mix.from.mix.is_some() {
+            return Err(Error::Other(
+                "sc_render: a mix needs two plain pictures of one size".into(),
+            ));
+        }
+        check_job(&mix.from, out)?;
+    }
     maths::check_size("canvas", canvas)?;
     if out == OutputFormat::I420Bt709Limited
         && (!canvas.w.is_multiple_of(2) || !canvas.h.is_multiple_of(2))

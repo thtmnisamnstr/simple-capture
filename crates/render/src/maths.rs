@@ -458,6 +458,23 @@ pub(crate) fn plan_text(canvas: SizePx, layer: &crate::TextLayer<'_>) -> Option<
 
 /// Where canvas pixel `(x, y)` samples the image: the top-left texel and the 8-bit weights.
 #[inline]
+/// A [`crate::Mix`] in whole numbers: which kind, and how far it is, in 256ths for a dissolve and
+/// in pixels otherwise.
+pub(crate) fn plan_mix(canvas: SizePx, kind: crate::MixKind, amount: f32) -> [i32; 2] {
+    let amount = if amount.is_finite() {
+        amount.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let of = |n: u32| (amount * n as f32 + 0.5).floor() as i32;
+    match kind {
+        crate::MixKind::Dissolve => [0, of(256)],
+        crate::MixKind::SlideLeft => [1, of(canvas.w)],
+        crate::MixKind::SlideUp => [2, of(canvas.h)],
+        crate::MixKind::Wipe => [3, of(canvas.w)],
+    }
+}
+
 pub(crate) fn text_sample(inv: &[f32; 6], x: i32, y: i32) -> (i32, i32, i32, i32) {
     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
     let u = inv[0] * px + inv[2] * py + inv[4];

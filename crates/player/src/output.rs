@@ -250,11 +250,7 @@ fn run(
     let stream = open_stream(&shared);
     shared.device.store(stream.is_some(), Ordering::SeqCst);
     let rate = shared.rate.load(Ordering::SeqCst) as u32;
-    let plain = Doc {
-        sound_fix: SoundFix::default(),
-        ..doc.clone()
-    };
-    let mut audio = TimelineAudio::new(project, dir, decoder, plain, rate);
+    let mut audio = TimelineAudio::new(project, dir, decoder, crate::audio::unmeasured(&doc), rate);
     audio.set_doc_now(doc);
     let mut block = vec![0f32; BLOCK_FRAMES * usize::from(CHANNELS)];
     let ahead = (AHEAD.as_secs_f64() * f64::from(rate)) as usize * usize::from(CHANNELS);

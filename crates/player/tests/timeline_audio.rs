@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use common::{MS, TempDir, project, write_audio};
 use sc_core::edit::Doc;
-use sc_core::project::{AudioMixEntry, Clip, Extra, ProjectV1, Speed};
+use sc_core::project::{AudioMixEntry, Clip, Extra, ProjectV1, Speed, TrackKind};
+use sc_core::sounds::Sound;
 use sc_platform::synthetic::SctrkDecoder;
 use sc_player::audio::TimelineAudio;
 
@@ -228,6 +229,9 @@ fn a_voice_over_plays_from_its_place_and_runs_on_across_a_cut() {
         start_tl_ns: 500 * MS,
         src_in_ns: 250 * MS,
         src_out_ns: 1250 * MS,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
         extra: Extra::new(),
     });
     let open = |doc: &Doc| {
@@ -288,6 +292,9 @@ fn a_split_voice_over_plays_on_and_a_muted_half_fades() {
         start_tl_ns: a * MS,
         src_in_ns: a * MS,
         src_out_ns: b * MS,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
         extra: Extra::new(),
     };
     doc.sounds = vec![piece("b", 700, 1500), piece("a", 100, 700)];
@@ -336,6 +343,9 @@ fn a_voice_over_stops_where_the_timeline_ends() {
         start_tl_ns: 0,
         src_in_ns: 0,
         src_out_ns: 2000 * MS,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
         extra: Extra::new(),
     });
     let dec = Arc::new(SctrkDecoder);
@@ -494,4 +504,145 @@ fn muting_the_voice_plays_on_while_the_other_track_is_measured() {
     let after = level(&mut a);
     assert!(after > 3.0 * before, "{before} {after}");
     assert!(!a.measured(), "only once");
+}
+
+fn sound(track: &str, at_ms: i64, len_ms: i64) -> Sound {
+    Sound {
+        id: format!("on-{track}"),
+        track_id: track.into(),
+        start_tl_ns: at_ms * MS,
+        src_in_ns: 0,
+        src_out_ns: len_ms * MS,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
+        extra: Extra::new(),
+    }
+}
+
+fn add_sound(dir: &TempDir, p: &mut ProjectV1, id: &str, kind: TrackKind, samples: &[f32]) {
+    write_audio(dir.path(), p, id, RATE, 1, 0, samples);
+    let mut t = p.recording.tracks.pop().unwrap();
+    t.kind = kind;
+    p.sound_tracks.push(t);
+}
+
+#[test]
+fn the_whole_mix_fades_with_the_video() {
+    let (dir, mut p) = setup(0);
+    p.recording.tracks.clear();
+    write_audio(dir.path(), &mut p, "mic", RATE, 1, 0, &vec![0.5; 96_000]);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 2000)];
+    doc.fades.in_ns = 500 * MS;
+    doc.fades.out_ns = 1000 * MS;
+    let dec = Arc::new(SctrkDecoder);
+    let mut a = TimelineAudio::new(Arc::new(p), dir.path(), dec, doc, RATE);
+    let mut out = Vec::new();
+    for n in [100, 50_000, 45_900] {
+        out.extend(read(&mut a, n));
+    }
+    assert!(out[0] < 1e-6 && out[95_999] < 1e-6);
+    assert!((out[12_000] - 0.25).abs() < 1e-3, "{}", out[12_000]);
+    assert!((out[36_000] - 0.5).abs() < 1e-6);
+    assert!((out[72_000] - 0.25).abs() < 1e-3, "{}", out[72_000]);
+}
+
+#[test]
+fn music_fades_and_gets_quieter_while_someone_speaks() {
+    let dir = TempDir::new("tl-music");
+    let mut p = project();
+    let mut mic = vec![0f32; 12 * 48_000];
+    mic[4 * 48_000..7 * 48_000].copy_from_slice(&speech(3, 0.0, |_| 0.1));
+    write_audio(dir.path(), &mut p, "mic", RATE, 1, 0, &mic);
+    let steady = vec![0.2f32; 20 * 48_000];
+    add_sound(&dir, &mut p, "music-1", TrackKind::Music, &steady);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 2000), clip(3000, 12_000)];
+    let mut music = sound("music-1", 0, 20_000);
+    music.fade_in_ns = 1000 * MS;
+    music.fade_out_ns = 2000 * MS;
+    music.duck_db = 20.0;
+    doc.sounds = vec![music];
+    let dec: Arc<dyn sc_platform::Decoder> = Arc::new(SctrkDecoder);
+    let only = |ids: &[&str], doc: &Doc| {
+        TimelineAudio::with_tracks(
+            Arc::new(p.clone()),
+            dir.path(),
+            dec.clone(),
+            doc.clone(),
+            RATE,
+            Some(ids.iter().map(|s| s.to_string()).collect()),
+        )
+    };
+    let out = read(&mut only(&["music-1"], &doc), 11 * 48_000);
+    let at = |ms: usize| out[ms * 48];
+    assert!(at(0) < 1e-3 && (at(500) - 0.1).abs() < 1e-3);
+    assert!((at(2000) - 0.2).abs() < 1e-4, "before anyone speaks");
+    assert!((at(3300) - 0.02).abs() < 1e-3, "down while they do");
+    assert!((at(4900) - 0.02).abs() < 1e-3, "and between sentences");
+    assert!(at(2850) < 0.19 && at(2850) > 0.02, "on its way there");
+    assert!((at(7500) - 0.2).abs() < 1e-4, "back up");
+    assert!((at(10_000) - 0.1).abs() < 1e-3, "out by the timeline's end");
+    assert!(at(10_999) < 1e-3);
+
+    let mut late = only(&["music-1"], &doc);
+    late.seek(4900 * MS);
+    let sought = read(&mut late, 480);
+    assert!((sought[100] - out[4900 * 48 + 100]).abs() < 1e-4);
+
+    let mut a = only(&["mic"], &doc);
+    a.seek(3300 * MS);
+    let voice = read(&mut a, 4800);
+    assert!((rms(&voice) - 0.07).abs() < 0.01, "only the voice");
+
+    doc.audio_mix.insert(
+        "mic".into(),
+        AudioMixEntry {
+            gain_db: 0.0,
+            muted: true,
+            extra: Extra::new(),
+        },
+    );
+    let out = read(&mut only(&["music-1"], &doc), 4 * 48_000);
+    assert!((out[3300 * 48] - 0.2).abs() < 1e-4, "a muted voice is none");
+}
+
+#[test]
+fn music_plays_at_once_and_ducks_when_the_voice_is_measured() {
+    let dir = TempDir::new("tl-music-now");
+    let mut p = project();
+    write_audio(
+        dir.path(),
+        &mut p,
+        "mic",
+        RATE,
+        1,
+        0,
+        &speech(4, 0.0, |_| 0.1),
+    );
+    let steady = vec![0.2f32; 4 * 48_000];
+    add_sound(&dir, &mut p, "music-1", TrackKind::Music, &steady);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 4000)];
+    let plain = doc.clone();
+    let mut music = sound("music-1", 0, 4000);
+    music.duck_db = 20.0;
+    doc.sounds = vec![music];
+    let mut a = TimelineAudio::with_tracks(
+        Arc::new(p),
+        dir.path(),
+        Arc::new(SctrkDecoder),
+        plain,
+        RATE,
+        Some(vec!["music-1".into()]),
+    );
+    a.set_doc_now(doc);
+    assert!((read(&mut a, 48_000)[24_000] - 0.2).abs() < 1e-4);
+    let t = std::time::Instant::now();
+    while !a.measured() {
+        assert!(t.elapsed().as_secs() < 20, "it never measured the voice");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!((read(&mut a, 48_000)[24_000] - 0.02).abs() < 1e-3);
 }

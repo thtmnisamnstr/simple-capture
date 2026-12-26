@@ -96,7 +96,9 @@ pub fn render_loop(core: Weak<Core>) {
             main_camera = sc_player::video::main_camera_track(&snap.project, &doc);
             match video.as_mut() {
                 Some((id, v)) if *id == snap.id => {
-                    v.set_project(&snap.project);
+                    if let Err(e) = v.set_project(&snap.project) {
+                        tracing::warn!("editor preview: {e}");
+                    }
                     v.set_doc(doc);
                 }
                 _ => {
@@ -221,8 +223,8 @@ pub fn render_loop(core: Weak<Core>) {
                 continue;
             }
         };
-        let layers = composed.text_layers();
-        let job = composed.job(canvas, &bg, Some(Arc::as_ptr(&bg) as u64), &layers);
+        let layers = composed.layers();
+        let job = composed.job(&bg, Some(Arc::as_ptr(&bg) as u64), &layers);
         match sink.show(&core, compositor, &job, drawable, Some(at), CLEAR) {
             Ok(true) => {
                 shown = Some(now_showing);
@@ -244,19 +246,20 @@ pub fn render_loop(core: Weak<Core>) {
                 let screen = composed
                     .screen_dst()
                     .map(|r| json!({ "x": r.x * s, "y": r.y * s, "w": r.w * s, "h": r.h * s }));
-                let text: Vec<serde_json::Value> = composed
-                    .text
-                    .iter()
-                    .map(|t| {
-                        json!({
-                            "id": t.id,
-                            "quad": t.quad.iter().map(|(x, y)| [f64::from(*x) * s, f64::from(*y) * s]).collect::<Vec<_>>(),
-                            "unresolved": t.unresolved,
+                let placed = |all: &[sc_text::TextFrame]| -> Vec<serde_json::Value> {
+                    all.iter()
+                        .map(|t| {
+                            json!({
+                                "id": t.id,
+                                "quad": t.quad.iter().map(|(x, y)| [f64::from(*x) * s, f64::from(*y) * s]).collect::<Vec<_>>(),
+                                "unresolved": t.unresolved,
+                            })
                         })
-                    })
-                    .collect();
+                        .collect()
+                };
                 let frame = json!({
-                    "text": text,
+                    "text": placed(&composed.text),
+                    "pictures": placed(&composed.pictures),
                     "native": sink.native(),
                     "canvas_px": { "w": canvas.w, "h": canvas.h },
                     "rect": {

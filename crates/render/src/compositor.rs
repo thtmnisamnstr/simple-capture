@@ -139,6 +139,31 @@ pub struct FrameJob<'a> {
     pub camera: Option<CameraLayer<'a>>,
     /// Drawn over the camera, in order.
     pub text: &'a [TextLayer<'a>],
+    /// All of this comes in over another picture.
+    pub mix: Option<Mix<'a>>,
+}
+
+/// A change from one picture to another, both the size of the canvas.
+#[derive(Debug, Clone)]
+pub struct Mix<'a> {
+    /// The picture that goes. The job that has the mix is the one that comes.
+    pub from: Box<FrameJob<'a>>,
+    pub kind: MixKind,
+    /// 0 shows the one that goes, 1 the one that comes.
+    pub amount: f32,
+    /// Drawn over both, then `over`, in order.
+    pub camera: Option<CameraLayer<'a>>,
+    pub over: &'a [TextLayer<'a>],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixKind {
+    Dissolve,
+    /// The one that comes pushes the other out to the left.
+    SlideLeft,
+    SlideUp,
+    /// The one that comes is uncovered from the left.
+    Wipe,
 }
 
 /// A premultiplied RGBA image (a text item) placed by an affine map, image pixel to canvas

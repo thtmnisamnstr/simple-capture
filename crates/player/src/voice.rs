@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sc_core::edit::Doc;
-use sc_core::project::{ProjectV1, Track, TrackKind};
+use sc_core::project::{Clip, ProjectV1, Track, TrackKind};
 use sc_decode::TrackAudio;
 use sc_platform::{Decoder, Error, Result};
 
@@ -49,6 +49,8 @@ struct Measured {
 struct Voice {
     gains_db: Vec<f32>,
     noise: Vec<f32>,
+    /// When someone speaks, in the track's own time.
+    speech: Vec<(i64, i64)>,
 }
 
 /// The tracks `doc.sound_fix` works on: the voices, or everything when nobody speaks into a
@@ -57,29 +59,45 @@ pub fn fixed_tracks(project: &ProjectV1, doc: &Doc) -> Vec<String> {
     if !(doc.sound_fix.even_loudness || doc.sound_fix.less_noise) {
         return Vec::new();
     }
-    let heard = |t: &&Track| !doc.audio_mix.get(&t.id).is_some_and(|m| m.muted);
-    let voices: Vec<String> = project
-        .recording
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Mic && in_use(t, doc))
-        .chain(
-            project
-                .sound_tracks
-                .iter()
-                .filter(|t| doc.sounds.iter().any(|s| s.track_id == t.id)),
-        )
-        .filter(heard)
-        .map(|t| t.id.clone())
-        .collect();
+    let voices = voices(project, doc);
     if !voices.is_empty() {
         return voices;
     }
     let all = project.recording.tracks.iter();
-    all.filter(|t| t.kind.is_audio() && in_use(t, doc))
-        .filter(heard)
+    all.filter(|t| t.kind.is_audio() && in_use(t, doc) && heard(t, doc))
         .map(|t| t.id.clone())
         .collect()
+}
+
+fn heard(t: &Track, doc: &Doc) -> bool {
+    !doc.audio_mix.get(&t.id).is_some_and(|m| m.muted)
+}
+
+/// The tracks someone speaks on: microphones and voice-overs, not music.
+fn voices(project: &ProjectV1, doc: &Doc) -> Vec<String> {
+    let recorded = project.recording.tracks.iter();
+    let laid_over = project.sound_tracks.iter();
+    let laid_over = laid_over.filter(|t| doc.sounds.iter().any(|s| s.track_id == t.id));
+    recorded
+        .filter(|t| in_use(t, doc))
+        .chain(laid_over)
+        .filter(|t| t.kind == TrackKind::Mic && heard(t, doc))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+/// The voices some music in `doc` gets quieter for.
+fn ducked_for(project: &ProjectV1, doc: &Doc) -> Vec<String> {
+    if doc.sounds.iter().any(|s| s.duck_db > 0.0) {
+        voices(project, doc)
+    } else {
+        Vec::new()
+    }
+}
+
+fn to_measure(project: &ProjectV1, doc: &Doc) -> std::collections::BTreeSet<String> {
+    let fixed = fixed_tracks(project, doc).into_iter();
+    fixed.chain(ducked_for(project, doc)).collect()
 }
 
 /// Measures the tracks `doc` needs and keeps the result, so turning a switch on does not hold up
@@ -101,7 +119,7 @@ pub fn prepare_unless(
     doc: &Doc,
     canceled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    for id in fixed_tracks(project, doc) {
+    for id in to_measure(project, doc) {
         measured(project, dir, &id, decoder, canceled)?;
     }
     Ok(())
@@ -112,6 +130,8 @@ pub(crate) struct Tracks {
     pub dir: PathBuf,
     pub decoder: Arc<dyn Decoder>,
     pub rate: u32,
+    /// The only tracks played; the others still count for how these sound.
+    pub only: Option<Vec<String>>,
     voices: Mutex<BTreeMap<String, Arc<Voice>>>,
 }
 
@@ -121,8 +141,10 @@ impl Tracks {
         dir: &Path,
         decoder: Arc<dyn Decoder>,
         rate: u32,
+        only: Option<Vec<String>>,
     ) -> Tracks {
         Tracks {
+            only,
             project,
             dir: dir.to_path_buf(),
             decoder,
@@ -131,16 +153,34 @@ impl Tracks {
         }
     }
 
+    pub fn plays(&self, track: &str) -> bool {
+        self.only
+            .as_ref()
+            .is_none_or(|only| only.iter().any(|t| t == track))
+    }
+
+    /// When someone speaks on `doc`'s timeline, in order and apart.
+    pub fn speech(&self, doc: &Doc) -> Result<Vec<(i64, i64)>> {
+        let mut spans = Vec::new();
+        for id in ducked_for(&self.project, doc) {
+            let voice = self.voice(&id, &|| false)?;
+            for part in played(&self.project, doc, &id) {
+                spans.extend(voice.speech.iter().filter_map(|s| part.on_timeline(*s)));
+            }
+        }
+        Ok(near_as_one(spans, SENTENCE_GAP_NS))
+    }
+
     /// Whether playing `doc` needs no measuring first.
     pub fn ready(&self, doc: &Doc) -> bool {
         let known = self.voices.lock().unwrap_or_else(PoisonError::into_inner);
-        fixed_tracks(&self.project, doc).iter().all(|id| {
+        to_measure(&self.project, doc).iter().all(|id| {
             known.contains_key(id) || cache_path(&self.dir, id).is_some_and(|c| c.exists())
         })
     }
 
     pub fn measure(&self, doc: &Doc, canceled: &dyn Fn() -> bool) -> Result<()> {
-        for id in fixed_tracks(&self.project, doc) {
+        for id in to_measure(&self.project, doc) {
             self.voice(&id, canceled)?;
         }
         Ok(())
@@ -189,6 +229,7 @@ impl Tracks {
         let m = measured(&self.project, &self.dir, track, &self.decoder, canceled)?;
         let v = Arc::new(Voice {
             gains_db: gains_db(&m.blocks),
+            speech: speech_in(&m.blocks),
             noise: m.noise,
         });
         known().insert(track.to_string(), v.clone());
@@ -269,6 +310,79 @@ fn momentary(blocks: &[Block]) -> Vec<f64> {
         .collect()
 }
 
+/// Speech this close together ducks the music once.
+const SENTENCE_GAP_NS: i64 = 1_000_000_000;
+/// A microphone quieter than this from end to end recorded nobody, in LUFS.
+const NOBODY: f64 = -50.0;
+/// How far below the whole track's loudness speech still counts.
+const SPEECH_RANGE: f64 = 18.0;
+
+fn speech_in(blocks: &[Block]) -> Vec<(i64, i64)> {
+    let m = momentary(blocks);
+    let Some(whole) = integrated(&m).filter(|w| *w > NOBODY) else {
+        return Vec::new();
+    };
+    let ns = |block: usize| block as i64 * (1_000_000_000 / BLOCKS_PER_S as i64);
+    let speaking = (0..m.len()).filter(|i| lufs(m[*i]) > whole - SPEECH_RANGE);
+    near_as_one(speaking.map(|i| (ns(i), ns(i + 1))).collect(), 1)
+}
+
+/// `spans` in order, those less than `gap` apart as one.
+fn near_as_one(mut spans: Vec<(i64, i64)>, gap: i64) -> Vec<(i64, i64)> {
+    spans.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (a, b) in spans {
+        match out.last_mut() {
+            Some(last) if a < last.1 + gap => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Where the timeline plays a part of a track: `from..to` of its own time, from `at` on.
+struct Played {
+    from: i64,
+    to: i64,
+    at: i64,
+    speed: f64,
+}
+
+impl Played {
+    fn on_timeline(&self, (a, b): (i64, i64)) -> Option<(i64, i64)> {
+        let (a, b) = (a.max(self.from), b.min(self.to));
+        let tl = |t: i64| self.at + ((t - self.from) as f64 / self.speed) as i64;
+        (a < b).then(|| (tl(a), tl(b)))
+    }
+}
+
+fn played(project: &ProjectV1, doc: &Doc, id: &str) -> Vec<Played> {
+    let Some(t) = project.recording.tracks.iter().find(|t| t.id == id) else {
+        let of_track = doc.sounds.iter().filter(|s| s.track_id == id);
+        return of_track
+            .map(|s| Played {
+                from: s.src_in_ns,
+                to: s.src_out_ns,
+                at: s.start_tl_ns,
+                speed: 1.0,
+            })
+            .collect();
+    };
+    let edl = doc.camera_clips();
+    let starts = sc_core::edit::starts(edl);
+    let heard = |c: &Clip| !(c.hidden || c.muted || c.is_hold()) && c.source == t.take;
+    let clips = edl.clips.iter().zip(starts);
+    clips
+        .filter(|(c, _)| heard(c))
+        .map(|(c, at)| Played {
+            from: c.src_in_rec_ns,
+            to: c.src_out_rec_ns,
+            at,
+            speed: c.speed.factor(),
+        })
+        .collect()
+}
+
 /// The gain in dB at the middle of each block. Pauses take the gain of the speech around them.
 fn gains_db(blocks: &[Block]) -> Vec<f32> {
     const NEAR: usize = 20;
@@ -281,7 +395,7 @@ fn gains_db(blocks: &[Block]) -> Vec<f32> {
     let base = (TARGET - whole).clamp(GAIN_RANGE.0, GAIN_RANGE.1);
     let mut sums = vec![(0u32, 0.0f64); n + 1];
     for i in 0..n {
-        let speaks = lufs(m[i]) > whole - 18.0;
+        let speaks = lufs(m[i]) > whole - SPEECH_RANGE;
         let (c, s) = sums[i];
         sums[i + 1] = if speaks {
             (c + 1, s + f64::from(blocks[i].loud))

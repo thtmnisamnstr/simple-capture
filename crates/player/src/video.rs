@@ -7,47 +7,129 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sc_core::camera::{CameraPlacement, camera_at};
-use sc_core::edit::{Doc, locate_in, starts};
+use sc_core::edit::{Doc, crossing, locate_in, starts};
 use sc_core::image::RgbaImage;
-use sc_core::pointer::{LOOKS_DIR, Log, Look, is_apart, section_rect};
-use sc_core::project::{Annotation, Canvas, Fit, FrameStyle, PointerStyle, ProjectV1};
+use sc_core::pointer::{LOOKS_DIR, Log, Look, Mode, mode_of, section_rect};
+use sc_core::project::{
+    Annotation, Background, Canvas, Fit, FrameStyle, PointerStyle, ProjectV1, Rgba, Transition,
+};
 use sc_core::zoom::{sections, view_at};
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
 use sc_geometry::{
     PointF, Ratio, RectF, RectPx, SizePx, camera_rects, contain_fit, cover_src_rect,
 };
 use sc_platform::{Decoder, Error, FrameBuffer, Result};
-use sc_render::{FrameJob, Redact, ScreenLayer, ScreenStyle, TextLayer};
+use sc_render::{CameraLayer, FrameJob, Mix, MixKind, Redact, ScreenLayer, ScreenStyle, TextLayer};
 use sc_text::shape::{Shape, rasterize_shape};
-use sc_text::{BackgroundCache, TextEngine, TextFrame};
+use sc_text::{BackgroundCache, PictureCache, TextEngine, TextFrame};
 
 pub struct TimelineVideo {
-    source: SegmentFrameSource,
-    /// Camera tracks by id, opened when first shown (`None`: the project has no such track).
-    cameras: std::collections::HashMap<String, Option<TrackFrameSource>>,
-    /// The recording's own camera track (ADR-080: not a take), shown by clips without a source.
-    main_camera: Option<String>,
+    main: Sources,
+    /// The other clip's pictures while a transition plays.
+    aside: Sources,
+    /// The cut whose coming clip `aside` is ready to play.
+    ready: Option<usize>,
     project: ProjectV1,
     decoder: Arc<dyn Decoder>,
     doc: Doc,
+    show: Show,
     starts: Vec<i64>,
     camera_starts: Vec<i64>,
     backgrounds: BackgroundCache,
+    pictures: PictureCache,
     project_dir: PathBuf,
     segment_sizes: Vec<SizePx>,
     text: Option<TextEngine>,
     text_failed: bool,
     pointer: Log,
-    /// Rings were asked for before recording, where the system could not draw them.
-    own_clicks: bool,
-    looks: Option<Looks>,
-    /// When each section began and where its picture was on screen then.
-    sections: std::collections::HashMap<String, (i64, sc_geometry::RectPt)>,
+    looks: Looks,
+    sections: std::collections::HashMap<String, Section>,
     /// Drawn in place of the recording's own camera while its track is not in the project yet
     /// (a phone's camera before the merge, ADR-088). The editor sets it; exports never do.
     stand_in: Option<FrameBuffer>,
     /// The last frame's annotations, so one that has not moved is not drawn again.
     marks: std::collections::HashMap<u64, Arc<RgbaImage>>,
+}
+
+/// What of the video is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    All,
+    /// The screen on its background, and what belongs to it: zooms, blur, drawings, the pointer.
+    Screen,
+    /// The camera's whole picture, black where there is none.
+    Camera,
+}
+
+struct Sources {
+    screen: SegmentFrameSource,
+    /// Camera tracks by id, opened when first shown (`None`: the project has no such track).
+    cameras: std::collections::HashMap<String, Option<TrackFrameSource>>,
+}
+
+impl Sources {
+    fn open(project: &ProjectV1, dir: &Path, decoder: &Arc<dyn Decoder>) -> Result<Sources> {
+        Ok(Sources {
+            screen: SegmentFrameSource::open(project, dir, decoder.clone())?,
+            cameras: std::collections::HashMap::new(),
+        })
+    }
+
+    fn camera(
+        &mut self,
+        project: &ProjectV1,
+        dir: &Path,
+        decoder: &Arc<dyn Decoder>,
+        track: &str,
+    ) -> Result<Option<&mut TrackFrameSource>> {
+        if !self.cameras.contains_key(track) {
+            let src = TrackFrameSource::open(project, dir, decoder.clone(), track)?;
+            self.cameras.insert(track.to_string(), src);
+        }
+        Ok(self.cameras.get_mut(track).and_then(Option::as_mut))
+    }
+}
+
+/// A section of the screen: when it began, where its picture was on screen then, and what is
+/// drawn over it from the pointer log.
+#[derive(Clone, Copy)]
+struct Section {
+    since: i64,
+    on: sc_geometry::RectPt,
+    mode: Mode,
+}
+
+fn sections_of(project: &ProjectV1) -> std::collections::HashMap<String, Section> {
+    let segments = project.recording.screen.segments.iter();
+    segments
+        .filter_map(|s| {
+            let section = Section {
+                since: s.start_rec_ns,
+                on: section_rect(s)?,
+                mode: mode_of(project, s),
+            };
+            Some((s.id.clone(), section))
+        })
+        .collect()
+}
+
+fn pointer_log(sections: &std::collections::HashMap<String, Section>, dir: &Path) -> Log {
+    if sections.values().any(|s| s.mode != Mode::InPicture) {
+        Log::read(dir)
+    } else {
+        Log::default()
+    }
+}
+
+fn first_sizes(project: &ProjectV1) -> Vec<SizePx> {
+    let sections = project.first_sections();
+    sections
+        .map(|s| SizePx {
+            w: s.content_px.w,
+            h: s.content_px.h,
+        })
+        .collect()
 }
 
 /// How long a click's ring shows after the press.
@@ -61,7 +143,8 @@ pub struct ClickMark {
     pub age: f32,
 }
 
-pub struct Composed {
+/// One moment of the recording, placed on the canvas.
+pub struct Scene {
     pub rec_ns: i64,
     /// Recording time of the camera picture (a take's own time for a take); `None` in a gap on
     /// an unlinked camera track.
@@ -72,7 +155,6 @@ pub struct Composed {
     pub camera: Option<(FrameBuffer, CameraPlacement)>,
     /// `camera` is the stand-in set with [`TimelineVideo::set_camera_stand_in`] (ADR-088).
     pub camera_stand_in: bool,
-    pub text: Vec<TextFrame>,
     pub marks: Vec<Mark>,
     pub redact: Vec<Redact>,
     /// Where `screen` is drawn; `None` when there is nothing to draw.
@@ -81,7 +163,54 @@ pub struct Composed {
     pub pointer: Option<Drawn>,
     /// The part of the canvas the camera fills, below the screen, instead of being a bubble.
     pub camera_panel: Option<RectPx>,
-    canvas_short: u32,
+}
+
+/// A frame of the edited timeline: the scene the playhead is on, and what is laid over it.
+pub struct Composed {
+    pub scene: Scene,
+    /// The other clip's, while one comes in over the other.
+    other: Option<Other>,
+    /// A plain colour over the scene, as in a dip to black, and how much of it.
+    cover: Option<(&'static RgbaImage, u64, f32)>,
+    pub pictures: Vec<TextFrame>,
+    pub text: Vec<TextFrame>,
+    /// How dark the whole frame is: the video fading in or out.
+    pub dark: f32,
+    canvas: SizePx,
+}
+
+struct Other {
+    scene: Scene,
+    kind: MixKind,
+    amount: f32,
+    before_cut: bool,
+    /// The camera has a track of its own and plays on over both.
+    camera_over: bool,
+}
+
+impl std::ops::Deref for Composed {
+    type Target = Scene;
+
+    fn deref(&self) -> &Scene {
+        &self.scene
+    }
+}
+
+/// What [`Composed::job`] draws from: each scene's own images, and those over everything.
+#[derive(Default)]
+pub struct Layers<'a> {
+    scene: Vec<TextLayer<'a>>,
+    other: Vec<TextLayer<'a>>,
+    over: Vec<TextLayer<'a>>,
+}
+
+/// A moment of one clip.
+struct Moment {
+    rec: i64,
+    screen_shown: bool,
+    /// The camera track shown and its time.
+    camera: Option<(String, i64)>,
+    camera_rec: Option<i64>,
 }
 
 /// An annotation drawn for one frame, at `at` on the canvas.
@@ -100,54 +229,37 @@ impl TimelineVideo {
         decoder: Arc<dyn Decoder>,
         doc: Doc,
     ) -> Result<TimelineVideo> {
-        let mut cameras = std::collections::HashMap::new();
-        let main_camera = main_camera_track(project, &doc);
-        if let Some(id) = &main_camera {
-            cameras.insert(
-                id.clone(),
-                TrackFrameSource::open(project, dir, decoder.clone(), id)?,
-            );
+        let mut main = Sources::open(project, dir, &decoder)?;
+        if let Some(id) = main_camera_track(project, &doc) {
+            main.camera(project, dir, &decoder, &id)?;
         }
+        let sections = sections_of(project);
         Ok(TimelineVideo {
-            source: SegmentFrameSource::open(project, dir, decoder.clone())?,
-            cameras,
-            main_camera,
+            main,
+            aside: Sources::open(project, dir, &decoder)?,
+            ready: None,
             project: project.clone(),
             decoder,
             starts: starts(&doc.edl),
             camera_starts: starts(doc.camera_clips()),
             doc,
+            show: Show::All,
             backgrounds: BackgroundCache::new(2),
+            pictures: PictureCache::default(),
             project_dir: dir.to_path_buf(),
-            segment_sizes: project
-                .recording
-                .screen
-                .segments
-                .iter()
-                .map(|s| SizePx {
-                    w: s.content_px.w,
-                    h: s.content_px.h,
-                })
-                .collect(),
+            segment_sizes: first_sizes(project),
             text: None,
             text_failed: false,
-            own_clicks: own_clicks(project),
-            looks: is_apart(project).then(|| Looks::new(project, dir)),
-            pointer: if own_clicks(project) || is_apart(project) {
-                Log::read(dir)
-            } else {
-                Log::default()
-            },
-            sections: project
-                .recording
-                .screen
-                .segments
-                .iter()
-                .filter_map(|s| Some((s.id.clone(), (s.start_rec_ns, section_rect(s)?))))
-                .collect(),
+            looks: Looks::new(project, dir),
+            pointer: pointer_log(&sections, dir),
+            sections,
             stand_in: None,
             marks: std::collections::HashMap::new(),
         })
+    }
+
+    pub fn set_show(&mut self, show: Show) {
+        self.show = show;
     }
 
     /// A frame to show, placed by the recording's own camera overlay, while that camera's track
@@ -156,17 +268,27 @@ impl TimelineVideo {
         self.stand_in = frame;
     }
 
-    /// Takes up a project whose tracks changed (a camera take was added); cameras reopen when
-    /// next shown.
-    pub fn set_project(&mut self, project: &ProjectV1) {
-        if self.project.recording.tracks != project.recording.tracks {
-            self.project = project.clone();
-            self.cameras.clear();
+    /// Takes up a project whose recording changed (a camera take was added, another recording
+    /// joined); its files reopen when next shown.
+    pub fn set_project(&mut self, project: &ProjectV1) -> Result<()> {
+        if self.project.recording == project.recording {
+            return Ok(());
         }
+        let dir = &self.project_dir;
+        self.main = Sources::open(project, dir, &self.decoder)?;
+        self.aside = Sources::open(project, dir, &self.decoder)?;
+        self.ready = None;
+        self.segment_sizes = first_sizes(project);
+        self.sections = sections_of(project);
+        self.looks = Looks::new(project, dir);
+        self.pointer = pointer_log(&self.sections, dir);
+        self.project = project.clone();
+        Ok(())
     }
 
     pub fn set_doc(&mut self, doc: Doc) {
-        self.main_camera = main_camera_track(&self.project, &doc);
+        self.ready = None;
+        self.pictures.retry();
         self.starts = starts(&doc.edl);
         self.camera_starts = starts(doc.camera_clips());
         self.doc = doc;
@@ -191,38 +313,135 @@ impl TimelineVideo {
         let tl = tl_ns.clamp(0, end - 1);
         let loc = locate_in(&self.doc.edl, &self.starts, tl)
             .ok_or_else(|| Error::Other(format!("sc_player: no clip at {tl} ns")))?;
-        let rec = loc.rec_ns;
-        let screen_shown = !self.doc.edl.clips[loc.index].hidden;
-        let mut screen = if screen_shown {
-            self.source.frame_at(rec)?
+        let all = self.show == Show::All;
+        let crossing = crossing(&self.doc.edl, &self.starts, tl)
+            .filter(|_| all)
+            .map(|c| {
+                (
+                    c.index,
+                    mixing(c.kind, c.amount),
+                    c.before_cut,
+                    covering(c.kind, c.amount),
+                )
+            });
+        let own_camera = self.doc.camera_edl.is_none();
+        if let Some((index, Some(_), false, _)) = crossing
+            && self.ready.take() == Some(index)
+        {
+            // The coming clip was waiting aside on its first frame and plays on from there, and
+            // the one before is on its last: neither file has to be opened again at the cut.
+            std::mem::swap(&mut self.main.screen, &mut self.aside.screen);
+            if own_camera {
+                std::mem::swap(&mut self.main.cameras, &mut self.aside.cameras);
+            }
+        }
+        let last_marks = std::mem::take(&mut self.marks);
+        let here = self.moment(loc.index, loc.rec_ns, tl);
+        let scene = self.scene(false, here, canvas, &last_marks)?;
+        let mut other = None;
+        let mut cover = None;
+        match crossing {
+            Some((index, Some((kind, amount)), before_cut, _)) => {
+                let clips = &self.doc.edl.clips;
+                let (at, rec) = if before_cut {
+                    (index, clips[index].rec_at(0))
+                } else {
+                    let c = &clips[index - 1];
+                    (index - 1, c.rec_at((c.tl_len() - 1).max(0)))
+                };
+                let there = self.moment(at, rec, tl);
+                other = Some(Other {
+                    scene: self.scene(true, there, canvas, &last_marks)?,
+                    kind,
+                    amount,
+                    before_cut,
+                    camera_over: !own_camera,
+                });
+                self.ready = before_cut.then_some(index);
+            }
+            Some((_, None, _, Some((white, much)))) => {
+                let (image, key) = plain(white);
+                cover = Some((image, key, much));
+            }
+            _ => {}
+        }
+        let at = tl_ns.clamp(0, end);
+        let (mut text, mut pictures) = (Vec::new(), Vec::new());
+        if all {
+            text = self.text_at(at, canvas);
+            pictures =
+                self.pictures
+                    .frames(&self.doc.pictures, tl, canvas, &self.project_dir, |p, e| {
+                        tracing::warn!("sc_player: picture {}: {e}", p.file);
+                    });
+        }
+        let dark = if all {
+            1.0 - self.doc.fades.at(at, end) as f32
         } else {
-            None
+            0.0
         };
-        let shown = match &self.doc.camera_edl {
-            None => self.main_camera.clone().map(|t| (t, rec)),
+        Ok(Composed {
+            scene,
+            other,
+            cover,
+            pictures,
+            text,
+            dark,
+            canvas,
+        })
+    }
+
+    /// Clip `index` of the screen at recording time `rec`, with the camera at timeline time `tl`.
+    fn moment(&self, index: usize, rec: i64, tl: i64) -> Moment {
+        let own = |rec| self.project.camera_track_at(&self.doc.camera_layout, rec);
+        let camera = match &self.doc.camera_edl {
+            None => own(rec).map(|t| (t, rec)),
             Some(cam) => locate_in(cam, &self.camera_starts, tl)
                 .filter(|l| !cam.clips[l.index].hidden)
                 .and_then(|l| {
-                    let track = cam.clips[l.index]
-                        .source
-                        .clone()
-                        .or_else(|| self.main_camera.clone())?;
-                    Some((track, l.rec_ns))
+                    let track = cam.clips[l.index].source.clone();
+                    Some((track.or_else(|| own(l.rec_ns))?, l.rec_ns))
                 }),
         };
-        let camera_rec = match &self.doc.camera_edl {
-            None => Some(rec),
-            Some(_) => shown.as_ref().map(|s| s.1),
+        Moment {
+            rec,
+            screen_shown: !self.doc.edl.clips[index].hidden,
+            camera_rec: match &self.doc.camera_edl {
+                None => Some(rec),
+                Some(_) => camera.as_ref().map(|c| c.1),
+            },
+            camera,
+        }
+    }
+
+    fn scene(
+        &mut self,
+        aside: bool,
+        at: Moment,
+        canvas: SizePx,
+        last_marks: &std::collections::HashMap<u64, Arc<RgbaImage>>,
+    ) -> Result<Scene> {
+        let Moment {
+            rec, camera_rec, ..
+        } = at;
+        let sources = if aside {
+            &mut self.aside
+        } else {
+            &mut self.main
+        };
+        let screen_shown = at.screen_shown && self.show != Show::Camera;
+        let shown = at.camera.filter(|_| self.show != Show::Screen);
+        let mut screen = if screen_shown {
+            sources.screen.frame_at(rec)?
+        } else {
+            None
         };
         let overlay = shown.as_ref().and_then(|(track, _)| {
-            self.doc
-                .camera_layout
-                .overlays
-                .iter()
-                .find(|o| &o.track_id == track)
+            let mut all = self.doc.camera_layout.overlays.iter();
+            all.find(|o| &o.track_id == track)
         });
         let camera_overlay = overlay.map(|o| o.id.clone());
-        let keys = overlay.map(|o| o.keyframes.clone());
+        let keys = overlay.map(|o| &o.keyframes);
         let mut camera = None;
         let mut camera_stand_in = false;
         let mut camera_panel = None;
@@ -230,35 +449,45 @@ impl TimelineVideo {
         if let Some((_, cam_rec)) = &shown
             && screen_shown
             && let Some((above, below)) = halves(&self.doc.output.canvas, canvas)
-            && keys
-                .as_ref()
-                .is_some_and(|k| camera_at(k, *cam_rec).is_some())
+            && keys.is_some_and(|k| camera_at(k, *cam_rec).is_some())
         {
             (area, camera_panel) = (above, Some(below));
         }
-        let stand_in = shown
-            .as_ref()
-            .filter(|(t, _)| self.main_camera.as_ref() == Some(t))
-            .and_then(|_| self.stand_in.clone());
-        if let Some((track, cam_rec)) = shown
-            && let Some((f, standing_in)) = match self.camera_source(&track)? {
+        if let Some((track, cam_rec)) = shown {
+            let source = sources.camera(&self.project, &self.project_dir, &self.decoder, &track)?;
+            let frame = match source {
                 Some(src) => src.frame_at(cam_rec)?.map(|f| (f, false)),
-                None => stand_in.map(|f| (f, true)),
-            }
-        {
-            let placement = keys.and_then(|k| camera_at(&k, cam_rec));
-            if screen_shown {
-                camera = placement.map(|p| (f, p));
-                camera_stand_in = standing_in && camera.is_some();
-            } else {
-                screen = Some(full_frame(f));
+                None => {
+                    let layout = &self.doc.camera_layout;
+                    let own = self.project.camera_track_at(layout, cam_rec) == Some(track);
+                    let frame = self.stand_in.clone().filter(|_| own);
+                    frame.map(|f| (f, true))
+                }
+            };
+            if let Some((f, standing_in)) = frame {
+                if screen_shown {
+                    let placement = keys.and_then(|k| camera_at(k, cam_rec));
+                    camera = placement.map(|p| (f, p));
+                    camera_stand_in = standing_in && camera.is_some();
+                } else {
+                    screen = Some(full_frame(f));
+                }
             }
         }
-        let text = self.text_at(tl_ns.clamp(0, end), canvas);
         let placed = screen
             .as_ref()
             .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
             .map(|f| {
+                if self.show == Show::Camera {
+                    let mid = PointF { x: 0.5, y: 0.5 };
+                    let (src, dst) = place(Fit::Contain, mid, None, canvas, f.content_px);
+                    return Placed {
+                        content: f.content_px,
+                        src,
+                        dst,
+                        style: ScreenStyle::default(),
+                    };
+                }
                 let mut p = Placed::new(&self.doc, &f.segment_id, rec, canvas, area, f.content_px);
                 if !screen_shown {
                     p.style.view = None;
@@ -266,57 +495,40 @@ impl TimelineVideo {
                 p
             });
         let on_screen = placed.filter(|_| screen_shown);
-        let clicks = match (screen.as_ref(), &on_screen) {
-            (Some(f), Some(p)) => self.click_marks(rec, &f.segment_id, p),
-            _ => Vec::new(),
-        };
-        let pointer = match (screen.as_ref(), &on_screen) {
-            (Some(f), Some(p)) => self.pointer_at(rec, &f.segment_id, p),
-            _ => None,
-        };
-        let marks = on_screen.map_or_else(Vec::new, |p| self.marks_at(rec, &p, canvas));
+        let (mut clicks, mut pointer) = (Vec::new(), None);
+        if let (Some(f), Some(p)) = (screen.as_ref(), &on_screen)
+            && let Some(section) = self.sections.get(&f.segment_id).copied()
+        {
+            clicks = self.click_marks(rec, section, p);
+            pointer = self.pointer_at(rec, section, p);
+        }
+        let marks = on_screen.map_or_else(Vec::new, |p| self.marks_at(rec, &p, canvas, last_marks));
         let redact = on_screen.map_or_else(Vec::new, |p| {
             recrop(&redactions_at(&self.doc, rec), p.content, p.src)
         });
-        Ok(Composed {
+        Ok(Scene {
             rec_ns: rec,
             camera_rec_ns: camera_rec,
             camera_overlay,
             screen,
             camera,
             camera_stand_in,
-            text,
             marks,
             redact,
             placed,
             clicks,
             pointer,
             camera_panel,
-            canvas_short: canvas.w.min(canvas.h),
         })
     }
 
-    fn camera_source(&mut self, track: &str) -> Result<Option<&mut TrackFrameSource>> {
-        if !self.cameras.contains_key(track) {
-            let src = TrackFrameSource::open(
-                &self.project,
-                &self.project_dir,
-                self.decoder.clone(),
-                track,
-            )?;
-            self.cameras.insert(track.to_string(), src);
-        }
-        Ok(self.cameras.get_mut(track).and_then(Option::as_mut))
-    }
-
     /// Rings for the presses of the last [`CLICK_SHOW_NS`] that fall inside this picture.
-    fn click_marks(&self, rec: i64, segment: &str, placed: &Placed) -> Vec<ClickMark> {
-        let Some((since, on)) = self.sections.get(segment) else {
-            return Vec::new();
-        };
-        let wanted = match self.looks {
-            Some(_) => self.doc.pointer.click == PointerStyle::RING,
-            None => self.own_clicks,
+    fn click_marks(&self, rec: i64, section: Section, placed: &Placed) -> Vec<ClickMark> {
+        let Section { since, on, mode } = section;
+        let wanted = match mode {
+            Mode::Apart => self.doc.pointer.click == PointerStyle::RING,
+            Mode::Rings => true,
+            Mode::InPicture => false,
         };
         if !wanted {
             return Vec::new();
@@ -327,7 +539,7 @@ impl TimelineVideo {
             .iter()
             .take_while(|c| c.t_rec_ns <= rec)
             .filter_map(|c| {
-                let p = placed.point(self.pointer.press_in(c, *since, *on)?)?;
+                let p = placed.point(self.pointer.press_in(c, since, on)?)?;
                 Some(ClickMark {
                     x: p.x as f32,
                     y: p.y as f32,
@@ -338,15 +550,15 @@ impl TimelineVideo {
     }
 
     /// The pointer as the project draws it, when it was recorded apart from the picture.
-    fn pointer_at(&mut self, rec: i64, segment: &str, placed: &Placed) -> Option<Drawn> {
+    fn pointer_at(&mut self, rec: i64, section: Section, placed: &Placed) -> Option<Drawn> {
         let style = self.doc.pointer.checked();
-        let looks = self.looks.as_mut()?;
-        if !style.shown {
+        let Section { since, on, mode } = section;
+        if !style.shown || mode != Mode::Apart {
             return None;
         }
-        let (since, on) = *self.sections.get(segment)?;
         let look = self.pointer.look(rec)?;
-        let span = looks
+        let span = self
+            .looks
             .spans
             .iter()
             .find(|s| s.0 <= rec && rec < s.1)
@@ -369,7 +581,7 @@ impl TimelineVideo {
         let whole = placed.whole();
         let k = style.size * (1.0 - PRESS_SHRINK * pressed);
         let (px, py) = (whole.w / on.w * k, whole.h / on.h * k);
-        let (key, image) = looks.image(&look, look.w * px)?;
+        let (key, image) = self.looks.image(&look, look.w * px)?;
         Some(Drawn {
             to_canvas: [
                 (look.w * px / f64::from(image.size.w)) as f32,
@@ -385,8 +597,13 @@ impl TimelineVideo {
         })
     }
 
-    fn marks_at(&mut self, rec: i64, placed: &Placed, canvas: SizePx) -> Vec<Mark> {
-        let mut drawn = std::collections::HashMap::new();
+    fn marks_at(
+        &mut self,
+        rec: i64,
+        placed: &Placed,
+        canvas: SizePx,
+        last: &std::collections::HashMap<u64, Arc<RgbaImage>>,
+    ) -> Vec<Mark> {
         let mut out = Vec::new();
         for a in &self.doc.annotations {
             if rec < a.start_rec_ns || a.end_rec_ns <= rec {
@@ -397,7 +614,7 @@ impl TimelineVideo {
                 continue;
             };
             let key = mark_key(&shape, area);
-            let image = match self.marks.get(&key) {
+            let image = match last.get(&key) {
                 Some(i) => i.clone(),
                 None => match rasterize_shape(&shape, area) {
                     Ok(i) => Arc::new(i),
@@ -407,7 +624,7 @@ impl TimelineVideo {
                     }
                 },
             };
-            drawn.insert(key, image.clone());
+            self.marks.insert(key, image.clone());
             let edge = (rec - a.start_rec_ns).min(a.end_rec_ns - rec);
             out.push(Mark {
                 image,
@@ -416,7 +633,6 @@ impl TimelineVideo {
                 opacity: ((edge + 1) as f32 / MARK_FADE_NS as f32).min(1.0),
             });
         }
-        self.marks = drawn;
         out
     }
 
@@ -446,30 +662,74 @@ impl TimelineVideo {
     }
 
     pub fn background(&mut self, canvas: SizePx) -> Result<Arc<RgbaImage>> {
+        let black = Background::Solid {
+            color: Rgba([0.0, 0.0, 0.0, 1.0]),
+        };
+        let shown = match self.show {
+            Show::Camera => &black,
+            _ => &self.doc.output.canvas.background,
+        };
         self.backgrounds
-            .get(
-                &self.doc.output.canvas.background,
-                canvas,
-                &self.project_dir,
-            )
+            .get(shown, canvas, &self.project_dir)
             .map_err(|e| Error::Other(format!("sc_player: background: {e}")))
+    }
+}
+
+/// How `kind` puts one clip's picture over the other's and how far it is; `None` for one that
+/// covers both.
+fn mixing(kind: &str, amount: f64) -> Option<(MixKind, f32)> {
+    let kind = match kind {
+        Transition::DISSOLVE => return Some((MixKind::Dissolve, amount as f32)),
+        Transition::SLIDE => MixKind::SlideLeft,
+        Transition::SLIDE_UP => MixKind::SlideUp,
+        Transition::WIPE => MixKind::Wipe,
+        _ => return None,
+    };
+    Some((kind, (amount * amount * (3.0 - 2.0 * amount)) as f32))
+}
+
+/// Black or white over the picture and how much of it, all of it at the cut.
+fn covering(kind: &str, amount: f64) -> Option<(bool, f32)> {
+    let much = (1.0 - (2.0 * amount - 1.0).abs()) as f32;
+    match kind {
+        Transition::BLACK => Some((false, much)),
+        Transition::WHITE => Some((true, much)),
+        _ => None,
+    }
+}
+
+const PLAIN_PX: u32 = 4;
+
+fn plain(white: bool) -> (&'static RgbaImage, u64) {
+    static PLAIN: std::sync::OnceLock<[RgbaImage; 2]> = std::sync::OnceLock::new();
+    let both = PLAIN.get_or_init(|| {
+        [0, 255].map(|v| RgbaImage {
+            size: SizePx {
+                w: PLAIN_PX,
+                h: PLAIN_PX,
+            },
+            stride: PLAIN_PX as usize * 4,
+            data: [v, v, v, 255].repeat((PLAIN_PX * PLAIN_PX) as usize),
+        })
+    });
+    (&both[usize::from(white)], 0x5c_f1a7 + u64::from(white))
+}
+
+/// `plain` over all of the canvas, its own soft edges outside.
+fn cover_layer<'a>(image: &'a RgbaImage, key: u64, much: f32, canvas: SizePx) -> TextLayer<'a> {
+    let k = canvas.w.max(canvas.h) as f32 / 2.0;
+    TextLayer {
+        image,
+        key,
+        to_canvas: [k, 0.0, 0.0, k, -k, -k],
+        opacity: much,
+        clip: None,
     }
 }
 
 /// The recording's own camera track: the track of the first overlay that is not a camera take's.
 pub fn main_camera_track(project: &ProjectV1, doc: &Doc) -> Option<String> {
-    let is_take = |id: &str| {
-        project
-            .recording
-            .tracks
-            .iter()
-            .any(|t| t.id == id && t.take.is_some())
-    };
-    doc.camera_layout
-        .overlays
-        .iter()
-        .find(|o| !is_take(&o.track_id))
-        .map(|o| o.track_id.clone())
+    project.camera_track_at(&doc.camera_layout, 0)
 }
 
 /// How much smaller the pointer gets while a button is down.
@@ -602,11 +862,6 @@ fn ring_image() -> &'static RgbaImage {
             data,
         }
     })
-}
-
-fn own_clicks(project: &ProjectV1) -> bool {
-    let screen = &project.recording.screen;
-    screen.click_highlight && screen.extra.get("own_clicks") == Some(&serde_json::Value::Bool(true))
 }
 
 /// The framing of the section `segment`: its own, or the canvas default with a centred crop.
@@ -863,9 +1118,9 @@ pub fn redactions_at(doc: &Doc, rec: i64) -> Vec<Redact> {
         .collect()
 }
 
-impl Composed {
-    /// The annotations, then the text, then any click rings on top.
-    pub fn text_layers(&self) -> Vec<TextLayer<'_>> {
+impl Scene {
+    /// The annotations, then any click rings on top.
+    fn layers(&self, canvas: SizePx) -> Vec<TextLayer<'_>> {
         let marks = self.marks.iter().map(|m| TextLayer {
             image: &m.image,
             key: m.key,
@@ -873,37 +1128,34 @@ impl Composed {
             opacity: m.opacity,
             clip: None,
         });
-        let text = self.text.iter().map(|t| TextLayer {
-            image: &t.image,
-            key: t.key,
-            to_canvas: t.to_canvas,
-            opacity: t.opacity,
-            clip: None,
-        });
-        let mut layers: Vec<TextLayer<'_>> = marks.chain(text).collect();
-        if !self.clicks.is_empty() {
-            let canvas = self.canvas_short;
-            let ring = ring_image();
-            for c in &self.clicks {
-                let d = canvas as f32 * 0.05 * (0.6 + 0.4 * c.age.min(1.0));
-                let s = d / RING_PX as f32;
-                layers.push(TextLayer {
-                    image: ring,
-                    key: RING_KEY,
-                    to_canvas: [s, 0.0, 0.0, s, c.x - d / 2.0, c.y - d / 2.0],
-                    opacity: (1.0 - c.age).clamp(0.0, 1.0),
-                    clip: self.placed.map(|p| p.dst),
-                });
+        let rings = self.clicks.iter().map(|c| {
+            let short = canvas.w.min(canvas.h);
+            let d = short as f32 * 0.05 * (0.6 + 0.4 * c.age.min(1.0));
+            let s = d / RING_PX as f32;
+            TextLayer {
+                image: ring_image(),
+                key: RING_KEY,
+                to_canvas: [s, 0.0, 0.0, s, c.x - d / 2.0, c.y - d / 2.0],
+                opacity: (1.0 - c.age).clamp(0.0, 1.0),
+                clip: self.placed.map(|p| p.dst),
             }
-        }
-        layers
+        });
+        marks.chain(rings).collect()
     }
 
-    pub fn job<'a>(
+    fn camera_layer(&self, canvas: SizePx) -> Option<CameraLayer<'_>> {
+        let (f, p) = self.camera.as_ref()?;
+        if let Some(panel) = self.camera_panel {
+            return Some(sc_render::camera_panel(p, f, panel));
+        }
+        let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
+        Some(sc_render::camera_layer(p, f, rects.dst))
+    }
+
+    fn job<'a>(
         &'a self,
         canvas: SizePx,
-        background: &'a RgbaImage,
-        background_key: Option<u64>,
+        (background, background_key): (&'a RgbaImage, Option<u64>),
         text: &'a [TextLayer<'a>],
     ) -> FrameJob<'a> {
         let screen = self
@@ -917,13 +1169,6 @@ impl Composed {
                 redact: &self.redact,
                 style: p.style,
             });
-        let camera = self.camera.as_ref().map(|(f, p)| {
-            if let Some(panel) = self.camera_panel {
-                return sc_render::camera_panel(p, f, panel);
-            }
-            let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
-            sc_render::camera_layer(p, f, rects.dst)
-        });
         let pointer = self.pointer.as_ref().map(|p| TextLayer {
             image: &p.image,
             key: p.key,
@@ -937,9 +1182,79 @@ impl Composed {
             background_key,
             screen,
             pointer,
-            camera,
+            camera: self.camera_layer(canvas),
             text,
+            mix: None,
         }
+    }
+}
+
+fn placed_layer(t: &TextFrame) -> TextLayer<'_> {
+    TextLayer {
+        image: &t.image,
+        key: t.key,
+        to_canvas: t.to_canvas,
+        opacity: t.opacity,
+        clip: None,
+    }
+}
+
+impl Composed {
+    /// Each scene's own, then over them a colour that covers them, the pictures, the text, and
+    /// black while the video fades in or out.
+    pub fn layers(&self) -> Layers<'_> {
+        let mut over = Vec::new();
+        if let Some((image, key, much)) = self.cover {
+            over.push(cover_layer(image, key, much, self.canvas));
+        }
+        over.extend(self.pictures.iter().chain(&self.text).map(placed_layer));
+        if self.dark > 0.0 {
+            let (image, key) = plain(false);
+            over.push(cover_layer(image, key, self.dark, self.canvas));
+        }
+        let mut layers = Layers {
+            scene: self.scene.layers(self.canvas),
+            other: Vec::new(),
+            over,
+        };
+        match &self.other {
+            Some(o) => layers.other = o.scene.layers(self.canvas),
+            None => layers.scene.append(&mut layers.over),
+        }
+        layers
+    }
+
+    pub fn job<'a>(
+        &'a self,
+        background: &'a RgbaImage,
+        background_key: Option<u64>,
+        layers: &'a Layers<'a>,
+    ) -> FrameJob<'a> {
+        let bg = (background, background_key);
+        let here = self.scene.job(self.canvas, bg, &layers.scene);
+        let Some(o) = &self.other else {
+            return here;
+        };
+        let there = o.scene.job(self.canvas, bg, &layers.other);
+        let (mut from, mut to) = if o.before_cut {
+            (here, there)
+        } else {
+            (there, here)
+        };
+        let mut camera = None;
+        if o.camera_over {
+            from.camera = None;
+            to.camera = None;
+            camera = self.scene.camera_layer(self.canvas);
+        }
+        to.mix = Some(Mix {
+            from: Box::new(from),
+            kind: o.kind,
+            amount: o.amount,
+            camera,
+            over: &layers.over,
+        });
+        to
     }
 
     /// Where the whole screen picture lands on the canvas; with Fill or a zoom it reaches past

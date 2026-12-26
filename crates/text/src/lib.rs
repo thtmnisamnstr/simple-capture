@@ -10,10 +10,12 @@ pub mod anim;
 pub mod engine;
 pub mod fonts;
 pub mod item;
+pub mod pictures;
 pub mod shape;
 
 pub use background::{BackgroundCache, rasterize_background};
 pub use build::{BuildInfo, build_info};
 pub use codec::{decode_image, encode_png};
 pub use engine::{TextEngine, TextFrame};
+pub use pictures::PictureCache;
 pub use sc_core::{Error, Result};

@@ -240,7 +240,7 @@ fn draw_image(canvas: &Canvas, image: &Image, size: SizePx, fit: Fit, focus: Poi
 }
 
 /// Mipmapped trilinear when shrinking (cubic aliases there), Mitchell cubic when enlarging.
-fn sampling(scale: f32) -> SamplingOptions {
+pub(crate) fn sampling(scale: f32) -> SamplingOptions {
     if scale < 1.0 {
         SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear)
     } else {

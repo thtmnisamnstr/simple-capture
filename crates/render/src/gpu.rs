@@ -271,6 +271,40 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Mirrors `blend` in `cpu.rs`.
+const MIX: &str = r#"
+@group(0) @binding(0) var<uniform> u: vec4<i32>;
+@group(0) @binding(1) var going: texture_2d<f32>;
+@group(0) @binding(2) var coming: texture_2d<f32>;
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<i32>(pos.xy);
+  let n = u.y;
+  if (u.x == 0) {
+    let a = vec4<i32>(round(textureLoad(going, p, 0) * 255.0));
+    let b = vec4<i32>(round(textureLoad(coming, p, 0) * 255.0));
+    return vec4<f32>((b * n + a * (256 - n) + vec4<i32>(128)) >> vec4<u32>(8u)) / 255.0;
+  }
+  if (u.x == 3) {
+    if (p.x < n) {
+      return textureLoad(coming, p, 0);
+    }
+    return textureLoad(going, p, 0);
+  }
+  var by = vec2<i32>(n, 0);
+  var left = u.z - n - p.x;
+  if (u.x == 2) {
+    by = vec2<i32>(0, n);
+    left = u.w - n - p.y;
+  }
+  if (left > 0) {
+    return textureLoad(going, p + by, 0);
+  }
+  return textureLoad(coming, p + by - select(vec2<i32>(u.z, 0), vec2<i32>(0, u.w), u.x == 2), 0);
+}
+"#;
+
 const BLIT: &str = r#"
 @group(0) @binding(0) var<uniform> origin: vec4<i32>;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -309,6 +343,10 @@ pub(crate) struct Gpu {
     to_uv: wgpu::RenderPipeline,
     camera: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
+    mix: wgpu::RenderPipeline,
+    mix_ubuf: wgpu::Buffer,
+    /// The picture that goes in a mix.
+    going: Option<Tex>,
     text_tex: std::collections::HashMap<u64, Tex>,
     pre_ubuf: wgpu::Buffer,
     comp_ubuf: wgpu::Buffer,
@@ -749,6 +787,17 @@ impl Gpu {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         );
+        let mix = pipeline(
+            &device,
+            "sc_render mix",
+            MIX,
+            "fs",
+            &[Some(wgpu::ColorTargetState {
+                format: TARGET,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        );
         let ubuf = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -763,6 +812,7 @@ impl Gpu {
         let cam_ubuf = ubuf("sc_render camera uniforms");
         let framed_ubuf = ubuf("sc_render framed screen uniforms");
         let blit_ubuf = ubuf("sc_render blit uniforms");
+        let mix_ubuf = ubuf("sc_render mix uniforms");
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(other("pipeline setup", e));
         }
@@ -788,6 +838,9 @@ impl Gpu {
             to_uv,
             camera,
             text,
+            mix,
+            mix_ubuf,
+            going: None,
             text_tex: std::collections::HashMap::new(),
             pre_ubuf,
             comp_ubuf,
@@ -990,8 +1043,87 @@ impl Gpu {
         }
     }
 
-    /// Background, screen and camera into `self.target`, recorded but not submitted.
+    /// The whole job into `self.target`, its last part recorded but not submitted.
     fn compose(&mut self, job: &FrameJob) -> Result<wgpu::CommandEncoder> {
+        let layers =
+            |j: &FrameJob| -> Vec<u64> { j.text.iter().chain(&j.pointer).map(|l| l.key).collect() };
+        let mut keep = layers(job);
+        if let Some(mix) = &job.mix {
+            keep.extend(layers(&mix.from));
+            keep.extend(mix.over.iter().map(|l| l.key));
+        }
+        self.text_tex.retain(|k, _| keep.contains(k));
+        match &job.mix {
+            None => self.compose_one(job),
+            Some(mix) => self.compose_mix(job, mix),
+        }
+    }
+
+    /// Uniforms and uploads are written when an encoder is submitted, so each picture has its own.
+    fn compose_mix(
+        &mut self,
+        job: &FrameJob,
+        mix: &crate::Mix<'_>,
+    ) -> Result<wgpu::CommandEncoder> {
+        let canvas = job.canvas;
+        let whole = [0, 0, canvas.w as i32, canvas.h as i32];
+        let mut enc = self.compose_one(&mix.from)?;
+        ensure_tex(
+            &self.device,
+            &mut self.going,
+            "sc_render going",
+            (canvas.w, canvas.h),
+            TARGET,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        copy_region(&mut enc, tex_of(&self.target)?, tex_of(&self.going)?, whole);
+        self.queue.submit([enc.finish()]);
+
+        let mut enc = self.compose_one(job)?;
+        self.ensure_under(canvas);
+        let (target, under) = (tex_of(&self.target)?, tex_of(&self.under)?);
+        copy_region(&mut enc, target, under, whole);
+        let [kind, n] = maths::plan_mix(canvas, mix.kind, mix.amount);
+        self.queue
+            .write_buffer(&self.mix_ubuf, 0, &i32s(&[kind, n, whole[2], whole[3]]));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.mix.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.mix_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tex_of(&self.going)?.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&under.view),
+                },
+            ],
+        });
+        {
+            let mut p = pass(&mut enc, &[&target.view], true);
+            p.set_pipeline(&self.mix);
+            p.set_bind_group(0, &bind, &[]);
+            p.draw(0..3, 0..1);
+        }
+        if let Some(layer) = &mix.camera {
+            self.queue.submit([enc.finish()]);
+            enc = self.device.create_command_encoder(&Default::default());
+            self.cam_imported = None;
+            if let Some(plan) = self.camera_plan(canvas, layer)? {
+                self.encode_camera(&mut enc, canvas, &plan)?;
+            }
+        }
+        self.encode_text(&mut enc, canvas, mix.over)?;
+        Ok(enc)
+    }
+
+    /// Background, screen, camera and text into `self.target`, recorded but not submitted.
+    fn compose_one(&mut self, job: &FrameJob) -> Result<wgpu::CommandEncoder> {
         let canvas = job.canvas;
         let rw = wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1103,9 +1235,6 @@ impl Gpu {
                 .and_then(|l| maths::plan_framed(canvas, plan, &l.style));
             self.encode_screen(&mut enc, canvas, plan, &rects, framed.as_ref())?;
         }
-        let drawn = job.text.iter().chain(&job.pointer);
-        let keep: std::collections::HashSet<u64> = drawn.map(|l| l.key).collect();
-        self.text_tex.retain(|k, _| keep.contains(k));
         self.encode_text(&mut enc, canvas, job.pointer.as_slice())?;
         if let Some(plan) = &cam_plan {
             self.encode_camera(&mut enc, canvas, plan)?;

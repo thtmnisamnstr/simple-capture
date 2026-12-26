@@ -87,6 +87,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
         screen: None,
         pointer: None,
         camera: None,
+        mix: None,
     };
     let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     let px = |x: usize, y: usize| out.data[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].to_vec();
@@ -130,6 +131,7 @@ fn the_pointer_goes_under_the_camera_the_same_way_on_both() {
         shadow: 0,
     };
     let job = FrameJob {
+        mix: None,
         canvas,
         background: &bg,
         background_key: None,
@@ -192,6 +194,7 @@ fn gpu_matches_cpu_for_placed_scaled_rotated_and_faded_text() {
                 screen: None,
                 pointer: None,
                 camera: None,
+                mix: None,
             };
             let want = cpu::render_cpu(&job, out).expect("cpu");
             let got = g.render(&job, out).expect("gpu");

@@ -13,7 +13,7 @@ use sc_core::pointer::{APART_KEY, FILE_NAME, LOOKS_DIR, SECTION_KEY};
 use sc_core::project::{Clip, Extra, ProjectV1, Speed};
 use sc_geometry::{RectPt, SizePx};
 use sc_platform::synthetic::SctrkDecoder;
-use sc_player::video::{Composed, TimelineVideo};
+use sc_player::video::{Composed, Layers, TimelineVideo};
 use sc_render::OutputFormat;
 use sc_render::cpu::render_cpu;
 
@@ -85,7 +85,8 @@ fn drawn(f: &Composed) -> Option<[usize; 4]> {
         data: [0, 0, 0, 255].repeat((CANVAS.w * CANVAS.h) as usize),
     };
     let render = |f: &Composed, pointer: bool| {
-        let mut job = f.job(CANVAS, &bg, None, &[]);
+        let layers = Layers::default();
+        let mut job = f.job(&bg, None, &layers);
         if !pointer {
             job.pointer = None;
         }
@@ -123,7 +124,7 @@ fn it_is_drawn_with_its_hot_spot_where_the_pointer_was() {
 #[test]
 fn a_compositor_that_outlives_the_project_never_mixes_up_two_pointers() {
     let (dir, p, doc) = setup();
-    let key = |dir: &TempDir| at(dir, &p, &doc, 600).pointer.expect("a pointer").key;
+    let key = |dir: &TempDir| at(dir, &p, &doc, 600).scene.pointer.expect("a pointer").key;
     let red = key(&dir);
     assert_eq!(key(&dir), red);
     let blue = RgbaImage {
@@ -167,7 +168,7 @@ fn clicks_show_as_the_project_says() {
     let (dir, p, mut doc) = setup();
     assert!(at(&dir, &p, &doc, 320).clicks.is_empty());
     doc.pointer.click = "ring".into();
-    let rings = at(&dir, &p, &doc, 320).clicks;
+    let rings = at(&dir, &p, &doc, 320).scene.clicks;
     assert_eq!((rings[0].x, rings[0].y), (320.0, 180.0));
     doc.pointer.click = "press".into();
     let f = at(&dir, &p, &doc, 320);
@@ -183,5 +184,5 @@ fn a_missing_picture_of_the_pointer_leaves_the_rest() {
     std::fs::remove_file(dir.path().join("pointers/0.png")).expect("remove");
     let f = at(&dir, &p, &doc, 600);
     assert!(f.pointer.is_none());
-    assert_eq!(identify(&f.screen.expect("the screen").frame).1, 600);
+    assert_eq!(identify(&f.scene.screen.expect("the screen").frame).1, 600);
 }

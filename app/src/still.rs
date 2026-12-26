@@ -146,6 +146,7 @@ pub fn compose_png(
         background: &bg,
         screen,
         pointer: None,
+        mix: None,
     };
     let out = sc_render::cpu::render_cpu(&job, OutputFormat::Rgba8)
         .map_err(|e| format!("still render: {e}"))?;
