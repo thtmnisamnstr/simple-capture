@@ -148,10 +148,13 @@ impl FrameSink for SessionSink {
             *lock(&self.held) = Some(f);
             return;
         }
-        if let Err(TrySendError::Full(_)) = self.router.try_send(RouterIn::Frame(f))
-            && let Some(s) = lock(&self.sh.screen_stats).as_ref()
-        {
-            bump(&s.dropped);
+        let at = f.pts.0;
+        if let Err(TrySendError::Full(_)) = self.router.try_send(RouterIn::Frame(f)) {
+            match lock(&self.sh.screen_stats).as_ref() {
+                Some(s) => bump(&s.dropped),
+                None if at >= self.sh.start_host() => bump(&self.sh.missed_frames),
+                None => {}
+            }
         }
     }
 

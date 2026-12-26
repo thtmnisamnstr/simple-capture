@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -92,6 +93,8 @@ pub(crate) struct Closed {
 pub(crate) type Finished = (String, std::result::Result<FinishedTrack, String>);
 
 pub(crate) struct RouterDone {
+    /// Every section of the recording with its file: a stop can overtake the `Ctl::Cut` of one.
+    pub opened: Vec<(ScreenSegment, String)>,
     pub closed: Vec<Closed>,
     pub finished: Vec<Finished>,
     pub recreated: u32,
@@ -143,6 +146,7 @@ struct Router {
     pending: Option<Prepared>,
     active: Option<Seg>,
     closing: Vec<Closing>,
+    opened: Vec<(ScreenSegment, String)>,
     finisher: Option<(Sender<FinishJob>, JoinHandle<Vec<Finished>>)>,
     recreated: u32,
 }
@@ -171,6 +175,7 @@ pub(crate) fn spawn(
         pending: None,
         active: None,
         closing: Vec::new(),
+        opened: Vec::new(),
         finisher: Some((ftx, finisher)),
         recreated: 0,
     };
@@ -369,7 +374,12 @@ impl Router {
             errors: 0,
         };
         append(&self.sh, &mut seg, &f, 0);
-        *lock(&self.sh.screen_stats) = Some(stats);
+        {
+            let mut current = lock(&self.sh.screen_stats);
+            let missed = self.sh.missed_frames.swap(0, Ordering::Relaxed);
+            stats.dropped.fetch_add(missed, Ordering::Relaxed);
+            *current = Some(stats);
+        }
         let mut old_passed = None;
         let old_tag = self.active.replace(seg).map(|old| {
             let tag = old.tag;
@@ -399,6 +409,7 @@ impl Router {
             content_px: content,
             extra: Extra::new(),
         };
+        self.opened.push((segment.clone(), file.clone()));
         self.sh.send(Ctl::Cut(Opened {
             tag: p.tag,
             segment,
@@ -555,6 +566,7 @@ impl Router {
                     None => Vec::new(),
                 };
                 let _ = reply.send(RouterDone {
+                    opened: std::mem::take(&mut self.opened),
                     closed,
                     finished,
                     recreated: self.recreated,

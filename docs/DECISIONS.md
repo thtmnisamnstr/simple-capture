@@ -5084,6 +5084,9 @@ they are not a substitute for an M1 run.
     40 ms apart, because readers join them only that far. Presses and looks stay exact.
   - **A picture that fails** is asked for again with a newly opened file, the first one of a project too, so
     the preview can't stay empty. A video file that is missing is still told when the project is opened.
+  - **A stop asks the thread that writes the picture which sections it opened.** It used to know them only from
+    messages, which a stop could overtake while an encoder was still starting: the file was written, but the
+    project had no section for it. Frames that find no room before the first section is open count as dropped.
   - **Helpers:** an export's FFmpeg ends on SIGTERM. A recording's keeps it blocked, because a logout sends it
     to every process and the track must be finished then.
   - **gifski's `gifsicle` code** stays, under gifsicle's alternative license (docs/LICENSES.md §3.2).

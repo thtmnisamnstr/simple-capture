@@ -399,6 +399,7 @@ pub(crate) fn start(
         tuning: req.tuning.clone(),
         ctl: ctl_tx,
         screen_stats: Mutex::new(None),
+        missed_frames: 0.into(),
         paused: std::sync::atomic::AtomicBool::new(false),
         resumes: std::sync::atomic::AtomicU64::new(0),
     });
@@ -1231,8 +1232,19 @@ impl Control {
         {
             self.apply_closed(&closed);
         }
-        let seg = o.segment;
-        self.active = Some((o.tag, seg.id.clone()));
+        self.active = Some((o.tag, o.segment.id.clone()));
+        self.add_section(o.segment, &o.file);
+        self.save();
+        self.follow_app();
+        if settling {
+            self.settle_with(restored_from.map(|error| Notice::SwitchFailed {
+                error,
+                restored: true,
+            }));
+        }
+    }
+
+    fn add_section(&mut self, mut seg: ScreenSegment, file: &str) {
         let first = self.project.recording.screen.segments.is_empty();
         if first && self.project.output.canvas.aspect == Aspect::Original {
             self.project.output.canvas.ratio = Ratio::of(SizePx {
@@ -1243,7 +1255,7 @@ impl Control {
         let mut t = self.track(
             &seg.track_id,
             TrackKind::Screen,
-            &o.file,
+            file,
             Some(video_info(seg.frame_px, self.req.fps)),
             None,
         );
@@ -1251,7 +1263,6 @@ impl Control {
         t.first_sample_offset_ns = seg.start_rec_ns;
         self.project.recording.tracks.push(t);
         self.active_px = Some(seg.frame_px);
-        let mut seg = seg;
         if let Some(log) = &self.pointer {
             log.follow(&seg.source);
         }
@@ -1262,14 +1273,6 @@ impl Control {
                 .insert(sc_core::pointer::SECTION_KEY.into(), serde_json::json!(r));
         }
         self.project.recording.screen.segments.push(seg);
-        self.save();
-        self.follow_app();
-        if settling {
-            self.settle_with(restored_from.map(|error| Notice::SwitchFailed {
-                error,
-                restored: true,
-            }));
-        }
     }
 
     /// Back to recording, then `notice`, then any queued switch: an observer that hears how a
@@ -1849,7 +1852,17 @@ impl Control {
         if let Some(w) = self.watch.take() {
             let _ = w.stop();
         }
-        let done = self.router_rpc(|reply| RouterCmd::Stop { stop_host, reply });
+        let mut done = self.router_rpc(|reply| RouterCmd::Stop { stop_host, reply });
+        for (seg, file) in done.iter_mut().flat_map(|d| std::mem::take(&mut d.opened)) {
+            let known = &self.project.recording.screen.segments;
+            if known.iter().all(|s| s.id != seg.id) {
+                self.log(
+                    Level::Info,
+                    &format!("{}: opened as the recording stopped", seg.id),
+                );
+                self.add_section(seg, &file);
+            }
+        }
         if let Some(j) = self.router.take() {
             let _ = j.join();
         }

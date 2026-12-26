@@ -1,19 +1,22 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sc_core::journal::{GapKind, JournalEvent, StopReason, SwitchNext, read_journal};
 use sc_core::project::{
-    EndReason, ProjectState, ProjectV1, SourceDescriptor, StartReason, TrackKind, Via,
+    EndReason, ProjectState, ProjectV1, SourceDescriptor, StartReason, TrackHealth, TrackKind, Via,
 };
 use sc_geometry::{Aspect, PointF, Ratio, RectPt, SizePx};
 use sc_platform::synthetic::{
-    AudioScript, DiskScript, Scenario, ScreenScript, ScriptedEvent, StartFailure,
-    SyntheticPlatform, VideoScript, display_spec, read_code, source_hash,
+    AudioScript, DiskScript, Scenario, ScreenScript, ScriptedEvent, SctrkDecoder,
+    SctrkWriterFactory, StartFailure, SyntheticPlatform, VideoScript, display_spec, read_code,
+    source_hash,
 };
 use sc_platform::{
-    AppRef, AudioTrackKind, DeviceKind, DisplayId, Error as PError, PermissionKind,
-    PermissionStatus, Platform, Resolution, SourceSpec, SystemAudioMode, WindowId,
+    AppRef, AudioTrackKind, AudioWriterSpec, DeviceKind, DisplayId, Error as PError,
+    PermissionKind, PermissionStatus, Platform, Resolution, Result as PResult, SourceSpec,
+    SystemAudioMode, TrackWriter, VideoCodec, VideoWriterSpec, WindowId, WriterFactory,
 };
 use sc_record::recovery::{Outcome, recover_project};
 use sc_record::{
@@ -300,7 +303,7 @@ fn records_every_track_and_finalizes() {
     assert_eq!(s0.end_reason, Some(EndReason::RecordStop));
     assert_eq!(s0.start_reason, StartReason::RecordStart);
     let frames = check_segments(&proj, &pdir, &*p.decoder());
-    let health = &proj.recording.tracks[0].health;
+    let health = screen_health(&proj);
     // A stalled CI runner overfills the frame queue: those frames must be reported, not lost.
     let reported = if std::env::var_os("CI").is_some() {
         health.dropped + health.writer_not_ready
@@ -1681,6 +1684,177 @@ fn duration_is_exact_when_the_stop_comes_late() {
     for r in runs {
         r.join().expect("run");
     }
+}
+
+fn screen_health(p: &ProjectV1) -> TrackHealth {
+    p.recording
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Screen)
+        .expect("a screen track")
+        .health
+        .clone()
+}
+
+/// Track files whose encoder takes `delay` to start, as a cold hardware encoder can.
+struct SlowVideo {
+    delay: Duration,
+    /// Video files asked for so far.
+    asked: AtomicUsize,
+}
+
+impl SlowVideo {
+    fn platform(delay: Duration, s: Scenario) -> (Arc<SlowVideo>, Arc<SyntheticPlatform>) {
+        let w = Arc::new(SlowVideo {
+            delay,
+            asked: AtomicUsize::new(0),
+        });
+        let p = SyntheticPlatform::with_writers(s, w.clone(), Arc::new(SctrkDecoder));
+        (w, p)
+    }
+
+    fn wait_asked(&self, n: usize) {
+        assert!(
+            wait_for(Duration::from_secs(10), || self
+                .asked
+                .load(Ordering::SeqCst)
+                == n),
+            "{n} video files were never asked for"
+        );
+    }
+}
+
+impl WriterFactory for SlowVideo {
+    fn extension(&self) -> &'static str {
+        SctrkWriterFactory.extension()
+    }
+    fn video(&self, path: &Path, spec: &VideoWriterSpec) -> PResult<Box<dyn TrackWriter>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        SctrkWriterFactory.video(path, spec)
+    }
+    fn audio(&self, path: &Path, spec: &AudioWriterSpec) -> PResult<Box<dyn TrackWriter>> {
+        SctrkWriterFactory.audio(path, spec)
+    }
+    fn encode_benchmark(
+        &self,
+        size: SizePx,
+        fps: u32,
+        frames: u32,
+        codec: VideoCodec,
+    ) -> PResult<f64> {
+        SctrkWriterFactory.encode_benchmark(size, fps, frames, codec)
+    }
+}
+
+#[test]
+fn a_stop_while_the_first_encoder_starts_keeps_the_section() {
+    let dir = tmp("stop_before_section");
+    let (slow, p) = SlowVideo::platform(
+        Duration::from_millis(500),
+        Scenario::new().screen(
+            "main",
+            ScreenScript {
+                size: size(320, 180),
+                ..Default::default()
+            },
+        ),
+    );
+    let s = Session::start(
+        as_dyn(&p),
+        request(&dir, display_spec("main", None)),
+        Arc::new(Obs::default()),
+    )
+    .expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    slow.wait_asked(1);
+    sleep_host(&*p, 100 * MS);
+    let sum = s.stop(StopReason::User).expect("stop");
+    assert_eq!(sum.segments, 1);
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let seg = &proj.recording.screen.segments[0];
+    assert_eq!(
+        (seg.start_rec_ns, seg.end_rec_ns, seg.end_reason),
+        (0, proj.duration_ns(), Some(EndReason::RecordStop))
+    );
+    check_segments(&proj, &pdir, &*p.decoder());
+}
+
+#[test]
+fn a_stop_while_a_switched_source_opens_keeps_both_sections() {
+    let dir = tmp("stop_before_second_section");
+    let (slow, p) = SlowVideo::platform(
+        Duration::from_millis(400),
+        Scenario::new()
+            .screen(
+                "a",
+                ScreenScript {
+                    size: size(320, 180),
+                    ..Default::default()
+                },
+            )
+            .screen(
+                "b",
+                ScreenScript {
+                    size: size(256, 144),
+                    first_frame_size: Some(size(320, 240)),
+                    ..Default::default()
+                },
+            ),
+    );
+    let s = Session::start(
+        as_dyn(&p),
+        request(&dir, display_spec("a", None)),
+        Arc::new(Obs::default()),
+    )
+    .expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 700 * MS);
+    s.switch_source(display_spec("b", None), Via::OwnChooser)
+        .expect("switch");
+    // The third file is the second source's again, at the size its frames really have.
+    slow.wait_asked(3);
+    sleep_host(&*p, 100 * MS);
+    let sum = s.stop(StopReason::User).expect("stop");
+    assert_eq!(sum.segments, 2);
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let segs = &proj.recording.screen.segments;
+    assert_eq!(segs[0].end_rec_ns, Some(segs[1].start_rec_ns));
+    assert_eq!(segs[0].end_reason, Some(EndReason::UserSwitch));
+    assert_eq!(segs[1].end_rec_ns, proj.duration_ns());
+    check_segments(&proj, &pdir, &*p.decoder());
+}
+
+#[test]
+fn frames_that_arrive_while_the_first_encoder_starts_are_counted() {
+    let dir = tmp("slow_first_encoder");
+    let (_, p) = SlowVideo::platform(
+        Duration::from_millis(500),
+        Scenario::new().screen(
+            "main",
+            ScreenScript {
+                size: size(320, 180),
+                ..Default::default()
+            },
+        ),
+    );
+    let s = Session::start(
+        as_dyn(&p),
+        request(&dir, display_spec("main", None)),
+        Arc::new(Obs::default()),
+    )
+    .expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    sleep_host(&*p, 1000 * MS);
+    s.stop(StopReason::User).expect("stop");
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let frames = check_segments(&proj, &pdir, &*p.decoder()) as i64;
+    let health = screen_health(&proj);
+    let dur = proj.duration_ns().expect("duration");
+    assert!(
+        health.dropped >= 5 && frames + health.dropped as i64 >= (dur - ci_slack_ns()) / (34 * MS),
+        "{frames} screen frames in {dur} ns, health {health:?}"
+    );
 }
 
 /// A stop before the requested length ends the recording at the stop.

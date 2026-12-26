@@ -59,6 +59,7 @@ directly on your local network, encrypted, and only after you pair them.
 
 ### Changed
 - Stop is offered only once a recording has started.
+- Stopping right after a recording starts, or right after changing the source, keeps the last part.
 - Quick export and the vertical export keep the recording's frame rate.
 - System audio goes on when you change the output device, and any input of an audio interface is heard.
 - Canceling an export stops it at once, and a frozen editor preview recovers by itself.

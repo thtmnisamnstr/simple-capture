@@ -180,6 +180,9 @@ pub(crate) struct Shared {
     pub tuning: Tuning,
     pub ctl: Sender<Ctl>,
     pub screen_stats: Mutex<Option<Arc<TrackStats>>>,
+    /// Frames of the recording the router had no room for while no section was open. The next
+    /// section counts them; changed only under `screen_stats`' lock.
+    pub missed_frames: AtomicU64,
     /// While set, the sink drops every frame and buffer; the writers see a gap, which the
     /// finished project's clips leave out.
     pub paused: std::sync::atomic::AtomicBool,
