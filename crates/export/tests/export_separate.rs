@@ -125,6 +125,19 @@ fn names(paths: impl IntoIterator<Item = std::path::PathBuf>) -> Vec<String> {
 }
 
 #[test]
+fn a_camera_that_does_not_say_its_size_still_gets_a_file() {
+    let t = TempDir::new("separate-unknown");
+    let mut p = project(&t);
+    for t in &mut p.project.recording.tracks {
+        t.video = None;
+    }
+    let dir = p.save();
+    let s = separate(&p.project, &request(&dir), platform().local_now()).expect("plan");
+    let camera = s.videos.iter().find(|v| v.show == Show::Camera);
+    assert_eq!(camera.map(|v| v.canvas), Some(SizePx { w: 1280, h: 720 }));
+}
+
+#[test]
 fn it_plans_only_what_the_edit_uses() {
     let t = TempDir::new("separate-plan");
     let mut p = project(&t);

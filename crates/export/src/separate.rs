@@ -31,6 +31,9 @@ pub struct SoundFile {
     pub tracks: Vec<String>,
 }
 
+/// What a camera track that doesn't say its size is exported at.
+const CAMERA_PX: SizePx = SizePx { w: 1280, h: 720 };
+
 /// The pixel size of the biggest camera the timeline shows.
 fn camera_size(project: &ProjectV1, doc: &Doc) -> Option<SizePx> {
     let own = |rec| project.camera_track_at(&doc.camera_layout, rec);
@@ -43,9 +46,9 @@ fn camera_size(project: &ProjectV1, doc: &Doc) -> Option<SizePx> {
     tracks
         .filter_map(|id| {
             let t = project.recording.tracks.iter().find(|t| t.id == id)?;
-            t.video.as_ref().map(|v| v.size_px)
+            let known = t.video.as_ref().map(|v| v.size_px);
+            Some(known.filter(|s| s.w > 1 && s.h > 1).unwrap_or(CAMERA_PX))
         })
-        .filter(|s| s.w > 1 && s.h > 1)
         .max_by_key(|s| u64::from(s.w) * u64::from(s.h))
 }
 
