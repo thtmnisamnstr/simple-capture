@@ -45,6 +45,7 @@ fn clip(a: i64, b: i64) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Default::default(),
     }
 }

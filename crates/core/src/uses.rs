@@ -2,18 +2,34 @@
 
 use serde_json::Value;
 
-use crate::project::ProjectV1;
+use crate::project::{ProjectV1, TrackKind};
 
 pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 5] = [VOICE_OVER, EVEN_LOUDNESS, LESS_NOISE, SCREEN_ABOVE, POINTER];
+const KNOWN: [&str; 10] = [
+    VOICE_OVER,
+    EVEN_LOUDNESS,
+    LESS_NOISE,
+    SCREEN_ABOVE,
+    POINTER,
+    PICTURES,
+    MUSIC,
+    TRANSITIONS,
+    FADES,
+    JOINED,
+];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
 const LESS_NOISE: &str = "less-noise";
 const SCREEN_ABOVE: &str = "screen-above-camera";
 const POINTER: &str = "pointer";
+const PICTURES: &str = "pictures";
+const MUSIC: &str = "music";
+const TRANSITIONS: &str = "transitions";
+const FADES: &str = "fades";
+const JOINED: &str = "joined-recordings";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
@@ -23,12 +39,25 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
         && shape.den > shape.num
         && !p.camera_layout.overlays.is_empty();
     let pointer = crate::pointer::is_apart(p) && p.pointer.shown;
+    let sound = |music: bool| {
+        p.sounds.iter().any(|s| {
+            let track = p.sound_tracks.iter().find(|t| t.id == s.track_id);
+            track.is_some_and(|t| (t.kind == TrackKind::Music) == music)
+        })
+    };
+    let turns = p.edl.clips.iter().any(|c| c.transition.is_some());
+    let fades = p.fades.in_ns > 0 || p.fades.out_ns > 0;
     let ours = [
-        (VOICE_OVER, "a voice-over", !p.sounds.is_empty()),
+        (VOICE_OVER, "a voice-over", sound(false)),
         (EVEN_LOUDNESS, "even loudness", p.sound_fix.even_loudness),
         (LESS_NOISE, "less noise", p.sound_fix.less_noise),
         (SCREEN_ABOVE, "the screen above the camera", screen_above),
         (POINTER, "a pointer kept apart from the picture", pointer),
+        (PICTURES, "pictures", !p.pictures.is_empty()),
+        (MUSIC, "music", sound(true)),
+        (TRANSITIONS, "transitions", turns),
+        (FADES, "fades", fades),
+        (JOINED, "joined recordings", crate::join::shows_joined(p)),
     ];
     let mut list = match p.extra.get(KEY) {
         Some(Value::Array(l)) => l.clone(),
@@ -185,15 +214,15 @@ mod tests {
     #[test]
     fn a_newer_projects_list_survives_a_save_by_this_version() {
         let mut raw = serde_json::to_value(project()).expect("json");
-        let list = json!([{ "id": "music", "name": "music", "more": { "a": 1 } }]);
+        let list = json!([{ "id": "stickers", "name": "stickers", "more": { "a": 1 } }]);
         raw[KEY] = list.clone();
-        raw["music"] = json!([{ "file": "tracks/song.m4a" }]);
+        raw["stickers"] = json!([{ "file": "assets/star.png" }]);
         let mut p: ProjectV1 = serde_json::from_value(raw).expect("opens");
         assert!(newer_notice(&p).is_some());
         p.title = "Renamed".into();
         let saved = serde_json::to_value(&p).expect("json");
         assert_eq!(saved[KEY], list);
-        assert_eq!(saved["music"][0]["file"], "tracks/song.m4a");
+        assert_eq!(saved["stickers"][0]["file"], "assets/star.png");
     }
 
     #[test]

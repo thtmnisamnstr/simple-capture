@@ -17,6 +17,7 @@ fn clip(a: i64, b: i64) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }
@@ -56,6 +57,8 @@ fn lim(takes: &[(&str, i64)]) -> Limits {
             .map(|(k, v)| ((*k).to_string(), *v))
             .collect::<BTreeMap<_, _>>(),
         sounds: BTreeMap::new(),
+        joined: Vec::new(),
+        own_mic: false,
         original: None,
     }
 }
@@ -69,6 +72,8 @@ fn add(d: &Doc, take: &str, at: i64, a: i64, b: i64, l: &Limits) -> Result<Doc> 
             src_in_rec_ns: a,
             src_out_rec_ns: b,
             key: None,
+            speed: None,
+            muted: false,
         },
         l,
     )
@@ -304,6 +309,8 @@ fn adding_a_take_is_one_undo_step() {
         src_in_rec_ns: 0,
         src_out_rec_ns: 2 * S,
         key: None,
+        speed: None,
+        muted: false,
     };
     assert!(h.apply(&op, &l, None).expect("add"));
     let added = h.doc().clone();
@@ -336,7 +343,9 @@ fn the_json_shapes_are_optional_and_round_trip() {
             at_tl_ns: 1,
             src_in_rec_ns: 2,
             src_out_rec_ns: 3,
-            key: None
+            key: None,
+            speed: None,
+            muted: false,
         }
     );
 
@@ -460,14 +469,18 @@ fn a_take_joins_the_saved_project_with_a_clip_on_the_lane() {
     assert!(got.limits.is_take("camera-2"));
     let back = ProjectV1::load(&s.0).expect("load");
     let cam = back.camera_edl.as_ref().expect("unlinked");
-    let shown: Vec<_> = cam.clips.iter().filter(|c| !c.hidden).collect();
+    let shown: Vec<_> = cam.clips.iter().filter(|c| c.source.is_some()).collect();
     assert_eq!(shown.len(), 1);
+    assert!(
+        cam.clips.iter().all(|c| !c.hidden),
+        "the recording's own microphone plays on before and after the take"
+    );
     assert_eq!(shown[0].source.as_deref(), Some("camera-2"));
     assert_eq!(
         (shown[0].src_in_rec_ns, shown[0].src_out_rec_ns),
         (50_000_000, 4 * S)
     );
-    assert_eq!(starts(cam)[1], 10 * S, "a gap up to the take");
+    assert_eq!(starts(cam)[1], 10 * S, "its own sound up to the take");
     assert_eq!(duration(&back.edl), 60_100_000_000);
     assert_eq!(back.camera_layout.overlays.len(), 1);
     assert_eq!(back.recording.tracks.len(), p.recording.tracks.len() + 2);

@@ -24,6 +24,9 @@ fn sound(id: &str, start: i64, len: i64) -> Sound {
         start_tl_ns: start,
         src_in_ns: 0,
         src_out_ns: len,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
         extra: Extra::new(),
     }
 }
@@ -38,6 +41,7 @@ fn doc(sounds: Vec<Sound>) -> Doc {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     });
     d.sounds = sounds;
@@ -153,9 +157,79 @@ fn a_quiet_stretch_under_a_voice_over_is_not_silence() {
     );
 }
 
+fn recorded() -> VoiceFile {
+    VoiceFile {
+        file: "voice.mov".into(),
+        first_host_ns: 5,
+        sample_rate: 48_000,
+        channels: 1,
+        duration_ns: None,
+        device: None,
+    }
+}
+
+#[test]
+fn music_ends_with_the_timeline_and_fades_out_there() {
+    let mut p = project();
+    let dir = std::env::temp_dir().join(format!("sc-music-{}", crate::ids::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("song.m4a"), b"song").unwrap();
+    let file = VoiceFile {
+        duration_ns: Some(200 * S),
+        ..recorded()
+    };
+    let from = dir.join("song.m4a");
+    let name = Some("Song");
+    let (id, files) = import_sound(&mut p, &dir, &file, &from, TrackKind::Music, name).unwrap();
+    files.save(&p, &dir).unwrap();
+    assert_eq!(id, "music-1");
+    assert_eq!(name_of(&p.sound_tracks[0]), Some("Song"));
+    let m = placed_music(&p, &id, 4 * S, 20 * S).unwrap();
+    assert_eq!((m.start_tl_ns, m.end_tl_ns()), (4 * S, 20 * S));
+    assert_eq!(m.faded(10 * S, 20 * S), 1.0);
+    assert!((m.faded(19 * S, 20 * S) - 0.5).abs() < 1e-9);
+    assert_eq!(m.faded(20 * S, 20 * S), 0.0);
+    assert!(
+        (m.faded(9 * S, 10 * S) - 0.5).abs() < 1e-9,
+        "on a timeline cut shorter it fades out at the new end"
+    );
+
+    let lim = Limits::of(&p, 20 * S);
+    let mut d = doc(vec![m.clone()]);
+    split(&mut d, &m.id, 12 * S).unwrap();
+    let parts: Vec<_> = d.sounds.iter().map(|s| (s.len(), s.fade_out_ns)).collect();
+    assert_eq!(parts, [(8 * S, 0), (8 * S, 2 * S)], "one fade, at the end");
+    let loud = Sound {
+        duck_db: f64::NAN,
+        fade_in_ns: -5,
+        ..m
+    };
+    upsert(&mut d, &loud, &lim).unwrap();
+    let kept = &d.sounds[0];
+    assert_eq!((kept.duck_db, kept.fade_in_ns), (0.0, 0));
+
+    d.apply_to(&mut p);
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["uses"][0]["id"], "music", "and no voice-over");
+    assert_eq!(v["sound_tracks"][0]["kind"], "music");
+    let back: ProjectV1 = serde_json::from_value(v).unwrap();
+    assert_eq!(back, p);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_project_says_it_has_a_voice_over_only_while_it_has_one() {
     let mut p = project();
+    let dir = std::env::temp_dir().join(format!("sc-uses-{}", crate::ids::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("voice.mov"), b"sound").unwrap();
+    let file = VoiceFile {
+        duration_ns: Some(10 * S),
+        ..recorded()
+    };
+    let from = dir.join("voice.mov");
+    import_sound(&mut p, &dir, &file, &from, TrackKind::Mic, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
     doc(vec![sound("a", 0, S)]).apply_to(&mut p);
     let v = serde_json::to_value(&p).unwrap();
     assert_eq!(v["uses"][0]["id"], "voice-over");
@@ -173,21 +247,14 @@ fn a_recorded_voice_over_moves_into_the_project() {
     let rec = dir.join(".takes/voice");
     std::fs::create_dir_all(&rec).unwrap();
     std::fs::write(rec.join("voice.mov"), b"sound").unwrap();
-    let mut v = VoiceFile {
-        file: "voice.mov".into(),
-        first_host_ns: 5,
-        sample_rate: 48_000,
-        channels: 1,
-        duration_ns: None,
-        device: None,
-    };
+    let mut v = recorded();
     v.save(&rec).unwrap();
     assert_eq!(VoiceFile::load(&rec), Some(v.clone()));
     let mut p = project();
     let from = v.path_in(&rec).unwrap();
-    assert!(import_voice(&mut p, &dir, &v, &from).is_err());
+    assert!(import_sound(&mut p, &dir, &v, &from, TrackKind::Mic, None).is_err());
     v.duration_ns = Some(3 * S);
-    let (id, files) = import_voice(&mut p, &dir, &v, &from).unwrap();
+    let (id, files) = import_sound(&mut p, &dir, &v, &from, TrackKind::Mic, None).unwrap();
     assert_eq!(id, "voice-1");
     files.save(&p, &dir).unwrap();
     assert!(p.missing_files(&dir).is_empty() && !from.exists());

@@ -47,6 +47,11 @@ pub struct ProjectV1 {
     /// How a pointer recorded apart from the picture is drawn (ADR-116).
     #[serde(default, skip_serializing_if = "PointerStyle::is_default")]
     pub pointer: PointerStyle,
+    /// Logos and photos over the video, under the text (ADR-121).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<crate::pictures::Picture>,
+    #[serde(default, skip_serializing_if = "Fades::is_off")]
+    pub fades: Fades,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -157,6 +162,9 @@ pub struct Recording {
     /// Phones recording sound or picture for this recording (ADR-086), written at its start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_captures: Vec<crate::remote_capture::RemoteCapture>,
+    /// Recordings joined onto this one, in recording order (ADR-124).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<crate::join::Part>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -461,6 +469,8 @@ pub enum TrackKind {
     SystemAudio,
     /// The sound of a plugged-in device whose screen is recorded (an iPhone over USB).
     DeviceAudio,
+    /// Only in `sound_tracks` (ADR-122).
+    Music,
 }
 
 impl Track {
@@ -517,7 +527,7 @@ impl TrackKind {
     pub fn is_audio(self) -> bool {
         matches!(
             self,
-            TrackKind::Mic | TrackKind::SystemAudio | TrackKind::DeviceAudio
+            TrackKind::Mic | TrackKind::SystemAudio | TrackKind::DeviceAudio | TrackKind::Music
         )
     }
 }
@@ -677,8 +687,81 @@ pub struct Clip {
     /// `src_*_rec_ns` in that take's clock; `None` plays the recording's own camera (ADR-079).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// How it takes over from the clip before it; `None` is a cut (ADR-123).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// The change from one clip to the next, played around the cut between them. It takes no time of
+/// its own: before the cut the coming clip waits on its first frame, after it the one before stays
+/// on its last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    /// One of [`Transition::KINDS`]; a later version's is kept and shown as a cut.
+    pub kind: String,
+    pub len_ns: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Transition {
+    pub const DISSOLVE: &str = "dissolve";
+    pub const BLACK: &str = "black";
+    pub const WHITE: &str = "white";
+    pub const SLIDE: &str = "slide";
+    pub const SLIDE_UP: &str = "slide_up";
+    pub const WIPE: &str = "wipe";
+    pub const KINDS: [&str; 6] = [
+        Self::DISSOLVE,
+        Self::BLACK,
+        Self::WHITE,
+        Self::SLIDE,
+        Self::SLIDE_UP,
+        Self::WIPE,
+    ];
+    pub const LEN: std::ops::RangeInclusive<i64> = 100_000_000..=2_000_000_000;
+
+    pub fn checked(&self) -> Transition {
+        let (lo, hi) = Self::LEN.into_inner();
+        Transition {
+            len_ns: self.len_ns.clamp(lo, hi),
+            ..self.clone()
+        }
+    }
+}
+
+/// The whole video fading in from black and out to it, picture and sound (ADR-123).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fades {
+    #[serde(default)]
+    pub in_ns: i64,
+    #[serde(default)]
+    pub out_ns: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Fades {
+    pub const MAX_NS: i64 = 5_000_000_000;
+
+    pub fn is_off(&self) -> bool {
+        *self == Fades::default()
+    }
+
+    /// How much of the video is there at `tl` on a timeline `total` long: 0 to 1.
+    pub fn at(&self, tl: i64, total: i64) -> f64 {
+        let part = |from_edge: i64, len: i64| {
+            let len = len.min(Self::MAX_NS);
+            if len <= 0 {
+                1.0
+            } else {
+                (from_edge as f64 / len as f64).clamp(0.0, 1.0)
+            }
+        };
+        part(tl, self.in_ns).min(part(total - tl, self.out_ns))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1013,6 +1096,7 @@ impl ProjectV1 {
                 permission_host: None,
                 markers: Vec::new(),
                 remote_captures: Vec::new(),
+                joined: Vec::new(),
                 extra: Extra::new(),
             },
             camera_layout: CameraLayout {
@@ -1033,6 +1117,8 @@ impl ProjectV1 {
             sounds: Vec::new(),
             sound_fix: SoundFix::default(),
             pointer: PointerStyle::default(),
+            pictures: Vec::new(),
+            fades: Fades::default(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -1094,14 +1180,19 @@ impl ProjectV1 {
         Ok(project)
     }
 
-    /// The `file` of every track whose path inside `dir` does not exist.
+    /// Every file of a track or picture that is not inside `dir`.
     pub fn missing_files(&self, dir: &Path) -> Vec<String> {
-        self.recording
-            .tracks
-            .iter()
-            .chain(&self.sound_tracks)
-            .filter(|t| !t.path_in(dir).is_ok_and(|p| p.exists()))
-            .map(|t| t.file.clone())
+        let tracks = self.recording.tracks.iter().chain(&self.sound_tracks);
+        let mut files: Vec<&String> = tracks.map(|t| &t.file).collect();
+        for p in &self.pictures {
+            if !files.contains(&&p.file) {
+                files.push(&p.file);
+            }
+        }
+        files
+            .into_iter()
+            .filter(|f| !file_in(dir, f).is_ok_and(|p| p.exists()))
+            .cloned()
             .collect()
     }
 
@@ -1147,30 +1238,26 @@ impl ProjectV1 {
     }
 }
 
-/// Copies a PNG/JPEG (recognised by its magic bytes) into
-/// `<project_dir>/assets/background-<sha256[0..12]>.<png|jpg>` and returns the cover-fit, centred
-/// image background that points at it. Copying the same image twice reuses the file.
-/// The largest background image accepted, in bytes.
+/// The largest background image or picture accepted, in bytes.
 pub const MAX_BACKGROUND_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Reads a background image file: a regular file of at most [`MAX_BACKGROUND_BYTES`], so a
-/// device or pipe chosen by mistake can't exhaust memory or block.
+/// Reads an image file: a regular file of at most [`MAX_BACKGROUND_BYTES`], so a device or pipe
+/// chosen by mistake can't exhaust memory or block.
 pub fn read_background_file(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    let file =
-        std::fs::File::open(path).map_err(|e| Error::io_at(e, "read background image", path))?;
+    let file = std::fs::File::open(path).map_err(|e| Error::io_at(e, "read image", path))?;
     let meta = file
         .metadata()
-        .map_err(|e| Error::io_at(e, "read background image", path))?;
+        .map_err(|e| Error::io_at(e, "read image", path))?;
     if !meta.is_file() {
         return Err(Error::Invalid(format!(
-            "background image is not a file: {}",
+            "image is not a file: {}",
             path.display()
         )));
     }
     let too_big = || {
         Error::Invalid(format!(
-            "background image is larger than {} MB: {}",
+            "image is larger than {} MB: {}",
             MAX_BACKGROUND_BYTES / (1024 * 1024),
             path.display()
         ))
@@ -1181,23 +1268,37 @@ pub fn read_background_file(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_BACKGROUND_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| Error::io_at(e, "read background image", path))?;
+        .map_err(|e| Error::io_at(e, "read image", path))?;
     if bytes.len() as u64 > MAX_BACKGROUND_BYTES {
         return Err(too_big());
     }
     Ok(bytes)
 }
 
+/// Copies a PNG/JPEG (recognised by its magic bytes) into
+/// `<project_dir>/assets/background-<sha256[0..12]>.<png|jpg>` and returns the cover-fit, centred
+/// image background that points at it. Copying the same image twice reuses the file.
 pub fn copy_background_asset(src: &Path, project_dir: &Path) -> Result<Background> {
+    let (asset, sha256) = copy_image_asset(src, project_dir, "background")?;
+    Ok(Background::Image {
+        asset,
+        sha256,
+        fit: Fit::Cover,
+        focus_norm: PointF { x: 0.5, y: 0.5 },
+    })
+}
+
+/// The name in the project and the sha256 of the image copied to `assets/<base>-<sha>.<ext>`.
+pub(crate) fn copy_image_asset(
+    src: &Path,
+    project_dir: &Path,
+    base: &str,
+) -> Result<(String, String)> {
     let bytes = read_background_file(src)?;
-    let ext = image_ext(&bytes).ok_or_else(|| {
-        Error::Invalid(format!(
-            "background image must be PNG or JPEG: {}",
-            src.display()
-        ))
-    })?;
+    let ext = image_ext(&bytes)
+        .ok_or_else(|| Error::Invalid(format!("{base} must be PNG or JPEG: {}", src.display())))?;
     let sha = crate::sha::sha256_bytes(&bytes);
-    let asset = format!("assets/background-{}.{ext}", &sha[..12]);
+    let asset = format!("assets/{base}-{}.{ext}", &sha[..12]);
     let dst = project_dir.join(&asset);
     let reuse = std::fs::metadata(&dst).is_ok_and(|m| m.len() == bytes.len() as u64)
         && crate::sha::sha256_file(&dst).is_ok_and(|h| h == sha);
@@ -1206,12 +1307,7 @@ pub fn copy_background_asset(src: &Path, project_dir: &Path) -> Result<Backgroun
         std::fs::create_dir_all(&assets).map_err(|e| Error::io_at(e, "create folder", &assets))?;
         crate::fsio::atomic_write(&dst, &bytes)?;
     }
-    Ok(Background::Image {
-        asset,
-        sha256: sha,
-        fit: Fit::Cover,
-        focus_norm: PointF { x: 0.5, y: 0.5 },
-    })
+    Ok((asset, sha))
 }
 
 fn image_ext(bytes: &[u8]) -> Option<&'static str> {

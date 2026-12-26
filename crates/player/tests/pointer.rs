@@ -64,6 +64,7 @@ fn setup() -> (TempDir, ProjectV1, Doc) {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }];
     (dir, p, doc)

@@ -9,7 +9,9 @@ use sc_geometry::{PointF, RectPt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::project::ProjectV1;
+use crate::Error;
+use crate::fsio::Copied;
+use crate::project::{ProjectV1, ScreenSegment, ScreenSettings};
 
 pub const FILE_NAME: &str = "cursor.jsonl";
 /// On a section's `extra`: where its picture was on screen, in global points.
@@ -35,8 +37,118 @@ pub const APART_KEY: &str = "own_pointer";
 /// The pointer's looks, `<n>.png` for each [`Look`].
 pub const LOOKS_DIR: &str = "pointers";
 
+/// On `recording.screen`'s `extra`: the system could not show clicks, so rings are drawn from the
+/// log.
+pub const RINGS_KEY: &str = "own_clicks";
+/// On a section's `extra`: its own [`Mode`], where joined recordings differ in it.
+const MODE_KEY: &str = "pointer_kept";
+
 pub fn is_apart(project: &ProjectV1) -> bool {
-    project.recording.screen.extra.get(APART_KEY) == Some(&Value::Bool(true))
+    has(&project.recording.screen, APART_KEY)
+}
+
+fn has(s: &ScreenSettings, key: &str) -> bool {
+    s.extra.get(key) == Some(&Value::Bool(true))
+}
+
+/// What is drawn from the log over a section's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// The pointer and its clicks, as the project's `pointer` says.
+    Apart,
+    /// Rings at the clicks.
+    Rings,
+    /// Nothing: whatever was shown is in the picture.
+    InPicture,
+}
+
+pub(crate) fn mode(s: &ScreenSettings) -> Mode {
+    if has(s, APART_KEY) {
+        Mode::Apart
+    } else if s.click_highlight && has(s, RINGS_KEY) {
+        Mode::Rings
+    } else {
+        Mode::InPicture
+    }
+}
+
+pub fn mode_of(p: &ProjectV1, s: &ScreenSegment) -> Mode {
+    let own = s.extra.get(MODE_KEY);
+    own.and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| mode(&p.recording.screen))
+}
+
+/// Writes `m` on a section that has no mode of its own.
+pub(crate) fn keep_mode(s: &mut ScreenSegment, m: Mode) {
+    if let Ok(v) = serde_json::to_value(m) {
+        s.extra.entry(MODE_KEY).or_insert(v);
+    }
+}
+
+/// The first number no look in `dir` has.
+pub(crate) fn next_look(dir: &Path) -> u32 {
+    looks_in(dir).map(|(n, _)| n + 1).max().unwrap_or(0)
+}
+
+fn looks_in(dir: &Path) -> impl Iterator<Item = (u32, std::path::PathBuf)> {
+    let files = std::fs::read_dir(dir.join(LOOKS_DIR)).into_iter().flatten();
+    files.flatten().filter_map(|f| {
+        let path = f.path();
+        let n = path.file_name()?.to_str()?.strip_suffix(".png")?;
+        Some((n.parse().ok()?, path))
+    })
+}
+
+/// Copies the looks of the recording in `from` into `dir`, numbered on from `shift`.
+pub(crate) fn copy_looks(
+    from: &Path,
+    dir: &Path,
+    shift: u32,
+    files: &mut Copied,
+) -> crate::Result<()> {
+    let to = dir.join(LOOKS_DIR);
+    for (n, path) in looks_in(from) {
+        std::fs::create_dir_all(&to).map_err(|e| Error::io_at(e, "create folder", &to))?;
+        files.add(&path, &to.join(format!("{}.png", n.saturating_add(shift))))?;
+    }
+    Ok(())
+}
+
+/// The log `name` of `dir` followed by that of `from`, a recording `len` long that starts at `at`;
+/// its looks are numbered on from `shift`. `None` when `from` has none.
+pub(crate) fn joined_log(
+    dir: &Path,
+    from: &Path,
+    name: &str,
+    (at, len): (i64, i64),
+    shift: u32,
+) -> Option<String> {
+    let theirs = std::fs::read_to_string(from.join(name)).ok()?;
+    let own = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let read = |l: &str| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        Some((v["t"].as_i64()?, v))
+    };
+    let mut out = String::with_capacity(own.len() + theirs.len() + theirs.len() / 4);
+    for l in own.lines() {
+        if read(l).is_some_and(|(t, _)| t < at) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    for (t, mut v) in theirs.lines().filter_map(read) {
+        if !(0..=len).contains(&t) {
+            continue;
+        }
+        v["t"] = (t + at).into();
+        if let Some(n) = v["c"]["n"].as_u64() {
+            v["c"]["n"] = (n + u64::from(shift)).into();
+        }
+        out.push_str(&v.to_string());
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// A picture of the pointer: its number, size and hot spot in points.

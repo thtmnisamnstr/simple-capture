@@ -35,6 +35,7 @@ pub fn track_name(k: TrackKind) -> &'static str {
         TrackKind::Mic => "mic",
         TrackKind::SystemAudio => "system_audio",
         TrackKind::DeviceAudio => "device_audio",
+        TrackKind::Music => "music",
     }
 }
 

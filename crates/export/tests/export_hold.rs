@@ -25,6 +25,7 @@ fn a_held_frame_stays_the_same_picture_and_the_recording_goes_on_after_it() {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Default::default(),
     }];
     let hold = EditOp::Hold {

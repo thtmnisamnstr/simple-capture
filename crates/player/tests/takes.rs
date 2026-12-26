@@ -29,6 +29,7 @@ fn clip(a_ms: i64, b_ms: i64) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }
@@ -126,6 +127,8 @@ fn add_take(doc: &Doc, p: &ProjectV1, take: &str, at_ms: i64, a_ms: i64, b_ms: i
             src_in_rec_ns: a_ms * MS,
             src_out_rec_ns: b_ms * MS,
             key: None,
+            speed: None,
+            muted: false,
         },
         &Limits::for_project(p, doc),
     )

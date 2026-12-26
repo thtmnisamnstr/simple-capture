@@ -130,14 +130,7 @@ impl Placed {
     /// Saves `p`, which lists these files, and lets go of where they came from. When that fails,
     /// the project and the files are as they were.
     pub fn save(mut self, p: &ProjectV1, dir: &Path) -> Result<()> {
-        let path = dir.join(ProjectV1::FILE_NAME);
-        let before = fs::read(&path);
-        if let Err(e) = p.save(dir) {
-            if let Ok(b) = before {
-                let _ = atomic_write(&path, &b);
-            }
-            return Err(e);
-        }
+        save_or_restore(p, dir)?;
         for (from, _) in self.0.drain(..) {
             let _ = fs::remove_file(from);
         }
@@ -155,6 +148,66 @@ impl Drop for Placed {
             };
         }
     }
+}
+
+/// Copies going into a project from files that stay where they are. Until [`Copied::save`] has saved
+/// the project with them, dropping this takes them out again.
+#[derive(Debug, Default)]
+pub(crate) struct Copied {
+    added: Vec<PathBuf>,
+    /// Files with new contents, and the old.
+    replaced: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Copied {
+    /// A file already at `to` must be the same as `from`; it stays whatever happens.
+    pub fn add(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if to.exists() {
+            return Ok(());
+        }
+        self.added.push(to.to_path_buf());
+        fs::copy(from, to).map_err(|e| Error::io_at(e, "copy", from))?;
+        Ok(())
+    }
+
+    pub fn replace(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let old = fs::read(path).ok();
+        atomic_write(path, bytes)?;
+        self.replaced.push((path.to_path_buf(), old));
+        Ok(())
+    }
+
+    /// Saves `p`, which lists these files. When that fails, the project is as it was.
+    pub fn save(mut self, p: &ProjectV1, dir: &Path) -> Result<()> {
+        save_or_restore(p, dir)?;
+        self.added.clear();
+        self.replaced.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        for path in &self.added {
+            let _ = fs::remove_file(path);
+        }
+        for (path, old) in &self.replaced {
+            let _ = match old {
+                Some(b) => atomic_write(path, b),
+                None => fs::remove_file(path).map_err(Error::from),
+            };
+        }
+    }
+}
+
+fn save_or_restore(p: &ProjectV1, dir: &Path) -> Result<()> {
+    let path = dir.join(ProjectV1::FILE_NAME);
+    let before = fs::read(&path);
+    p.save(dir).inspect_err(|_| {
+        if let Ok(b) = before {
+            let _ = atomic_write(&path, &b);
+        }
+    })
 }
 
 pub(crate) fn parent_dir(path: &Path) -> PathBuf {

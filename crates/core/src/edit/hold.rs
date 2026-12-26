@@ -19,6 +19,7 @@ impl Clip {
     /// The two pieces of this clip when it is cut `at_tl` into it.
     pub(super) fn cut(&self, at_tl: i64) -> (Clip, Clip) {
         let (mut left, mut right) = (self.clone(), self.fresh());
+        right.transition = None;
         if self.is_hold() {
             let den = (at_tl / HOLD_SRC_NS).clamp(1, i64::from(self.speed.den) - 1) as u32;
             left.speed.den = den;
@@ -73,6 +74,7 @@ fn frame_at(edl: &Edl, tl: i64, speed: Speed) -> Option<Clip> {
         muted: true,
         hidden: false,
         source: c.source.clone(),
+        transition: None,
         extra: Extra::new(),
     })
 }

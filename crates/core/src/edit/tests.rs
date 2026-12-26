@@ -14,6 +14,7 @@ fn clip(a: i64, b: i64) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }
@@ -43,6 +44,8 @@ const LIM: Limits = Limits {
     rec_len_ns: 60 * S,
     takes: BTreeMap::new(),
     sounds: BTreeMap::new(),
+    joined: Vec::new(),
+    own_mic: false,
     original: None,
 };
 
@@ -1412,4 +1415,142 @@ fn markers_are_added_renamed_and_deleted() {
     let ids = vec!["early".into()];
     let d = apply(&d, &EditOp::DeleteMarkers { ids }, &LIM).expect("delete");
     assert_eq!(d.markers.len(), 1);
+}
+
+fn turn(kind: &str, len_ns: i64) -> Transition {
+    Transition {
+        kind: kind.into(),
+        len_ns,
+        extra: Extra::new(),
+    }
+}
+
+fn with_turn(d: &Doc, i: usize, t: Transition) -> Doc {
+    let op = EditOp::SetTransition {
+        ids: vec![d.edl.clips[i].id.clone()],
+        transition: Some(t),
+    };
+    apply(d, &op, &LIM).expect("transition")
+}
+
+#[test]
+fn a_transition_plays_around_its_cut_and_takes_no_time() {
+    let mut d = doc(vec![
+        clip(0, 10 * S),
+        clip(20 * S, 30 * S),
+        clip(40 * S, 41 * S),
+    ]);
+    let total = d.duration();
+    d = with_turn(&d, 1, turn(Transition::DISSOLVE, S));
+    d = with_turn(&d, 2, turn(Transition::WIPE, 9 * S));
+    assert_eq!(d.duration(), total);
+    let st = starts(&d.edl);
+    let at = |tl| crossing(&d.edl, &st, tl);
+    assert_eq!(at(9 * S), None);
+    let before = at(10 * S - S / 4).expect("playing");
+    assert_eq!((before.index, before.kind), (1, "dissolve"));
+    assert!(before.before_cut && (before.amount - 0.25).abs() < 1e-9);
+    let after = at(10 * S + S / 4).expect("playing");
+    assert!(!after.before_cut && (after.amount - 0.75).abs() < 1e-9);
+    assert_eq!(at(10 * S + S / 2), None);
+    assert_eq!(
+        crossing_half(&d.edl, 2),
+        Some(S / 2),
+        "at most to the middle of the shorter clip"
+    );
+}
+
+#[test]
+fn transitions_stay_with_their_cut() {
+    let two = doc(vec![clip(0, 10 * S), clip(20 * S, 30 * S)]);
+    let d = with_turn(&two, 1, turn(Transition::BLACK, S));
+    let has = |d: &Doc| -> Vec<bool> {
+        let one = |c: &Clip| c.transition.is_some();
+        d.edl.clips.iter().map(one).collect()
+    };
+    let split = EditOp::Split {
+        at_tl_ns: 15 * S,
+        track: None,
+    };
+    assert_eq!(has(&apply(&d, &split, &LIM).unwrap()), [false, true, false]);
+    let hold = EditOp::Hold {
+        at_tl_ns: 12 * S,
+        len_ns: S,
+    };
+    let held = apply(&d, &hold, &LIM).unwrap();
+    assert_eq!(has(&held), [false, true, false, false]);
+    let twice = EditOp::Paste {
+        at_tl_ns: 20 * S,
+        clipboard: copy_clips(&d, &[d.edl.clips[1].id.clone()]).unwrap(),
+    };
+    assert_eq!(has(&apply(&d, &twice, &LIM).unwrap()), [false, true, false]);
+    let apart = apply(&d, &EditOp::SetLinked { linked: false }, &LIM).unwrap();
+    assert_eq!(has(&apart), [false, true]);
+    let camera = &apart.camera_clips().clips;
+    assert!(camera.iter().all(|c| c.transition.is_none()));
+
+    let none = EditOp::SetTransition {
+        ids: d.edl.clips.iter().map(|c| c.id.clone()).collect(),
+        transition: None,
+    };
+    assert_eq!(has(&apply(&d, &none, &LIM).unwrap()), [false, false]);
+    let first = EditOp::SetTransition {
+        ids: vec![d.edl.clips[0].id.clone()],
+        transition: Some(turn(Transition::BLACK, S)),
+    };
+    assert!(apply(&d, &first, &LIM).is_err(), "nothing comes before it");
+}
+
+#[test]
+fn a_later_versions_transition_is_kept_and_shown_as_a_cut() {
+    let mut d = doc(vec![clip(0, 10 * S), clip(20 * S, 30 * S)]);
+    let mut t = turn("page_curl", 7);
+    t.extra.insert("corner".into(), 3.into());
+    d.edl.clips[1].transition = Some(t.clone());
+    let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    assert_eq!(back.edl.clips[1].transition, Some(t));
+    assert_eq!(crossing_half(&d.edl, 1), None);
+    let short = with_turn(&d, 1, turn(Transition::WHITE, 7));
+    let len = short.edl.clips[1].transition.as_ref().map(|t| t.len_ns);
+    assert_eq!(len, Some(S / 10));
+}
+
+#[test]
+fn the_video_fades_in_and_out() {
+    let d = doc(vec![clip(0, 10 * S)]);
+    let op = EditOp::SetFades {
+        in_ns: S,
+        out_ns: 99 * S,
+    };
+    let f = apply(&d, &op, &LIM).unwrap().fades;
+    assert_eq!((f.in_ns, f.out_ns), (S, 5 * S));
+    let total = 10 * S;
+    assert_eq!((f.at(0, total), f.at(S / 2, total)), (0.0, 0.5));
+    assert_eq!((f.at(3 * S, total), f.at(total, total)), (1.0, 0.0));
+    assert_eq!(Fades::default().at(0, total), 1.0);
+}
+
+#[test]
+fn several_edits_are_one_step_or_none() {
+    let d = doc(vec![clip(0, 10 * S)]);
+    let split = EditOp::Split {
+        at_tl_ns: 4 * S,
+        track: None,
+    };
+    let bad = EditOp::DeleteClips {
+        ids: vec!["nobody".into()],
+    };
+    let both = |b| EditOp::Several {
+        ops: vec![split.clone(), b],
+    };
+    assert!(apply(&d, &both(bad), &LIM).is_err());
+    let mut h = History::new(d.clone());
+    let fades = EditOp::SetFades {
+        in_ns: S,
+        out_ns: 0,
+    };
+    h.apply(&both(fades), &LIM, None).unwrap();
+    assert_eq!((h.doc().edl.clips.len(), h.doc().fades.in_ns), (2, S));
+    h.undo();
+    assert_eq!(h.doc(), &d);
 }

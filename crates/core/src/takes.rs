@@ -11,7 +11,7 @@ use crate::fsio::{Placed, same_content};
 use crate::project::{
     Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
-use crate::sounds::{VoiceFile, import_voice, placed};
+use crate::sounds::{VoiceFile, import_sound, placed, placed_music};
 use crate::{Error, Result};
 
 /// A take as recorded, before it is part of a project. Times are the take's own clock: its
@@ -159,6 +159,8 @@ pub fn join_take(
         src_in_rec_ns: take.t0_rec_ns.max(0),
         src_out_rec_ns: take.end_rec_ns,
         key: None,
+        speed: None,
+        muted: false,
     };
     join(p, doc, rec_len_ns, dir, op, files)
 }
@@ -177,9 +179,31 @@ pub fn join_voice(
     t0_ns: i64,
 ) -> Result<Joined> {
     let mut p = p.clone();
-    let (track, files) = import_voice(&mut p, dir, voice, from)?;
+    let (track, files) = import_sound(&mut p, dir, voice, from, TrackKind::Mic, None)?;
     let item = placed(&p, &track, at_tl_ns, t0_ns)
         .ok_or_else(|| Error::Invalid("nothing was recorded".into()))?;
+    join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
+}
+
+/// Adds the sound file `from`, called `name`, at `at_tl_ns` as a voice or as music.
+#[allow(clippy::too_many_arguments)]
+pub fn join_sound(
+    p: &ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    (sound, from): (&VoiceFile, &Path),
+    kind: TrackKind,
+    name: &str,
+    at_tl_ns: i64,
+) -> Result<Joined> {
+    let mut p = p.clone();
+    let (track, files) = import_sound(&mut p, dir, sound, from, kind, Some(name))?;
+    let item = match kind {
+        TrackKind::Music => placed_music(&p, &track, at_tl_ns, doc.duration()),
+        _ => placed(&p, &track, at_tl_ns, 0),
+    };
+    let item = item.ok_or_else(|| Error::Invalid("there is no sound in it".into()))?;
     join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
 }
 
@@ -276,10 +300,29 @@ pub fn timeline_doc(p: &ProjectV1) -> Doc {
             muted: false,
             hidden: false,
             source: None,
+            transition: None,
             extra: Extra::new(),
         });
     }
     doc
+}
+
+/// The camera that recorded the main picture `t`.
+pub(crate) fn camera_device(p: &ProjectV1, t: &Track) -> Option<crate::project::DeviceInfo> {
+    let mut sections = p.recording.screen.segments.iter();
+    match &sections.find(|s| s.track_id == t.id)?.source {
+        SourceDescriptor::Camera {
+            device_id,
+            device_name,
+        } => Some(crate::project::DeviceInfo {
+            name: device_name.clone().unwrap_or_default(),
+            unique_id: device_id.clone(),
+            model_id: None,
+            format: None,
+            extra: Extra::new(),
+        }),
+        _ => None,
+    }
 }
 
 /// A finished camera-only recording (the recorder run with a camera as its picture, as the Mac
@@ -293,30 +336,11 @@ pub fn from_camera_recording(rec_dir: &Path) -> Result<NewTake> {
         .iter()
         .find(|t| t.kind == TrackKind::Screen)
         .ok_or_else(|| Error::Invalid("the take recorded no picture".into()))?;
-    let device = p
-        .recording
-        .screen
-        .segments
-        .iter()
-        .find(|s| Some(&s.id) == screen.segment_id.as_ref())
-        .and_then(|s| match &s.source {
-            SourceDescriptor::Camera {
-                device_id,
-                device_name,
-            } => Some(crate::project::DeviceInfo {
-                name: device_name.clone().unwrap_or_default(),
-                unique_id: device_id.clone(),
-                model_id: None,
-                format: None,
-                extra: Extra::new(),
-            }),
-            _ => None,
-        });
     let mut camera = screen.clone();
     camera.kind = TrackKind::Camera;
     camera.segment_id = None;
     if camera.device.is_none() {
-        camera.device = device;
+        camera.device = camera_device(&p, screen);
     }
     let mic = p
         .recording

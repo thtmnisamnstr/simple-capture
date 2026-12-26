@@ -20,6 +20,7 @@ fn clip(a_ms: i64, b_ms: i64) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }

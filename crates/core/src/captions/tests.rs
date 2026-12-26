@@ -12,6 +12,7 @@ fn clip(id: &str, a_ms: i64, b_ms: i64, speed: Speed) -> Clip {
         muted: false,
         hidden: false,
         source: None,
+        transition: None,
         extra: Default::default(),
     }
 }

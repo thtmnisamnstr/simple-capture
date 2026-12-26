@@ -164,6 +164,7 @@ mod tests {
             muted: false,
             hidden: false,
             source: None,
+            transition: None,
             extra: Default::default(),
         }
     }

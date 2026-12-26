@@ -1,5 +1,5 @@
-//! Sounds laid over the timeline, for now voice-overs (ADR-106). A sound starts at a timeline time
-//! and plays part of its own file, so cuts under it never cut into it.
+//! Sounds laid over the timeline: voice-overs (ADR-106) and music (ADR-122). A sound starts at a
+//! timeline time and plays part of its own file, so cuts under it never cut into it.
 
 use std::path::{Path, PathBuf};
 
@@ -24,11 +24,51 @@ pub struct Sound {
     /// What it plays, in the time of its own file.
     pub src_in_ns: i64,
     pub src_out_ns: i64,
+    #[serde(default, skip_serializing_if = "none")]
+    pub fade_in_ns: i64,
+    #[serde(default, skip_serializing_if = "none")]
+    pub fade_out_ns: i64,
+    /// How much quieter it gets while someone speaks, in dB; 0 leaves it alone.
+    #[serde(default, skip_serializing_if = "none")]
+    pub duck_db: f64,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
+fn none<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// On a sound track's `extra`: what it is called.
+const NAME_KEY: &str = "name";
+
+/// What to call a file in `sound_tracks`: the name of the file it came from, or of its microphone.
+pub fn name_of(t: &Track) -> Option<&str> {
+    let named = t.extra.get(NAME_KEY).and_then(|v| v.as_str());
+    named.or_else(|| t.device.as_ref().map(|d| d.name.as_str()))
+}
+
 impl Sound {
+    pub const MAX_FADE_NS: i64 = 10_000_000_000;
+    /// What music added to a project starts with.
+    pub const MUSIC_DUCK_DB: f64 = 12.0;
+    pub const MUSIC_FADE_OUT_NS: i64 = 2_000_000_000;
+
+    /// How much of it its fades leave at `tl`, 0 to 1, on a timeline `total` long: it fades out
+    /// where it stops being heard.
+    pub fn faded(&self, tl: i64, total: i64) -> f64 {
+        let end = self.end_tl_ns().min(total);
+        let part = |from_edge: i64, len: i64| {
+            if len <= 0 {
+                1.0
+            } else {
+                let x = (from_edge as f64 / len as f64).clamp(0.0, 1.0);
+                0.5 - 0.5 * (std::f64::consts::PI * x).cos()
+            }
+        };
+        part(tl - self.start_tl_ns, self.fade_in_ns) * part(end - tl, self.fade_out_ns)
+    }
+
     pub fn len(&self) -> i64 {
         self.src_out_ns - self.src_in_ns
     }
@@ -50,11 +90,16 @@ pub(crate) fn upsert(d: &mut Doc, item: &Sound, lim: &Limits) -> Result<()> {
     s.src_in_ns = s.src_in_ns.clamp(0, len);
     s.src_out_ns = s.src_out_ns.clamp(0, len);
     if s.len() < MIN_SOUND_NS {
-        return Err(Error::Invalid(
-            "a voice-over must last at least 0.1 s".into(),
-        ));
+        return Err(Error::Invalid("a sound must last at least 0.1 s".into()));
     }
     s.start_tl_ns = s.start_tl_ns.clamp(0, (d.duration() - MIN_SOUND_NS).max(0));
+    s.fade_in_ns = s.fade_in_ns.clamp(0, Sound::MAX_FADE_NS);
+    s.fade_out_ns = s.fade_out_ns.clamp(0, Sound::MAX_FADE_NS);
+    s.duck_db = if s.duck_db.is_finite() {
+        s.duck_db.clamp(0.0, 40.0)
+    } else {
+        0.0
+    };
     match d.sounds.iter().position(|x| x.id == s.id) {
         Some(i) => d.sounds[i] = s,
         None => d.sounds.push(s),
@@ -71,17 +116,19 @@ pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
     let s = d.sounds[i].clone();
     if at_tl - s.start_tl_ns < MIN_SOUND_NS || s.end_tl_ns() - at_tl < MIN_SOUND_NS {
         return Err(Error::Invalid(
-            "move the playhead onto the voice-over to split it".into(),
+            "move the playhead onto the sound to split it".into(),
         ));
     }
     let cut = s.src_in_ns + at_tl - s.start_tl_ns;
     d.sounds[i].src_out_ns = cut;
+    d.sounds[i].fade_out_ns = 0;
     d.sounds.insert(
         i + 1,
         Sound {
             id: crate::ids::new_id(),
             start_tl_ns: at_tl,
             src_in_ns: cut,
+            fade_in_ns: 0,
             ..s
         },
     );
@@ -147,29 +194,40 @@ impl VoiceFile {
     }
 }
 
-/// Puts the recorded file into `<dir>/tracks/` and lists it in `sound_tracks`. Does not save `p`
-/// and does not touch the timeline. Returns the new track's id.
-pub(crate) fn import_voice(
+/// Puts the file into `<dir>/tracks/` and lists it in `sound_tracks` as a voice or music. Does not
+/// save `p` and does not touch the timeline. Returns the new track's id.
+pub(crate) fn import_sound(
     p: &mut ProjectV1,
     dir: &Path,
     voice: &VoiceFile,
     from: &Path,
+    kind: TrackKind,
+    name: Option<&str>,
 ) -> Result<(String, Placed)> {
     let len = voice
         .duration_ns
         .filter(|d| *d >= MIN_SOUND_NS)
-        .ok_or_else(|| Error::Invalid("nothing was recorded".into()))?;
+        .ok_or_else(|| Error::Invalid("there is no sound in it".into()))?;
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| Error::io_at(e, "create folder", &tracks))?;
     let ext = ext_of(from);
-    let id = fresh_id(p, dir, "voice", &ext, 1, from);
+    let base = if kind == TrackKind::Music {
+        "music"
+    } else {
+        "voice"
+    };
+    let id = fresh_id(p, dir, base, &ext, 1, from);
     let file = format!("tracks/{id}.{ext}");
     let mut files = Placed::default();
     files.add(from, &dir.join(&file))?;
     let (container, codec) = container_codec(&ext, false);
+    let mut extra = Extra::new();
+    if let Some(name) = name {
+        extra.insert(NAME_KEY.into(), name.into());
+    }
     p.sound_tracks.push(Track {
         id: id.clone(),
-        kind: TrackKind::Mic,
+        kind,
         segment_id: None,
         file,
         container,
@@ -192,12 +250,12 @@ pub(crate) fn import_voice(
         },
         fragment_interval_s: 0.0,
         take: None,
-        extra: Extra::new(),
+        extra,
     });
     Ok((id, files))
 }
 
-/// The whole of a voice-over just imported, from what was said when the timeline was at `at_tl`,
+/// The whole of a sound just imported, from what was said when the timeline was at `at_tl`,
 /// which is `t0_ns` into its file.
 pub(crate) fn placed(p: &ProjectV1, track_id: &str, at_tl: i64, t0_ns: i64) -> Option<Sound> {
     let len = p
@@ -211,7 +269,21 @@ pub(crate) fn placed(p: &ProjectV1, track_id: &str, at_tl: i64, t0_ns: i64) -> O
         start_tl_ns: at_tl,
         src_in_ns: t0_ns.clamp(0, len),
         src_out_ns: len,
+        fade_in_ns: 0,
+        fade_out_ns: 0,
+        duck_db: 0.0,
         extra: Extra::new(),
+    })
+}
+
+/// Music just imported, from `at_tl` to the end of a timeline `total` long at the most.
+pub(crate) fn placed_music(p: &ProjectV1, track_id: &str, at_tl: i64, total: i64) -> Option<Sound> {
+    let whole = placed(p, track_id, at_tl, 0)?;
+    Some(Sound {
+        src_out_ns: whole.src_out_ns.min((total - at_tl).max(MIN_SOUND_NS)),
+        fade_out_ns: Sound::MUSIC_FADE_OUT_NS,
+        duck_db: Sound::MUSIC_DUCK_DB,
+        ..whole
     })
 }
 

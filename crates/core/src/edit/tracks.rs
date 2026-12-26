@@ -3,10 +3,12 @@
 //! track stays where it was; the screen track sets the timeline's length.
 
 use super::{
-    Clip, Clipboard, Doc, Edge, Edl, Limits, MIN_CLIP_NS, Speed, Track, delete_range, duration,
-    index_of, locate, ripple_insert_all, split_at, src_of, starts, tl_of, within,
+    Clip, Clipboard, Doc, Edge, Edl, Limits, MIN_CLIP_NS, Speed, Track, copies, delete_range,
+    duration, index_of, locate, put_in, ripple_insert_all, split_at, src_of, starts, tl_of, within,
 };
+use crate::join::{Piece, camera_at};
 use crate::project::{CameraKey, CameraOverlay, Extra};
+use crate::sounds::Sound;
 use crate::{Error, Result};
 
 pub(super) fn track_of(d: &Doc, id: &str) -> Result<Track> {
@@ -47,6 +49,7 @@ pub(super) fn gap(len: i64) -> Clip {
         muted: false,
         hidden: true,
         source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }
@@ -139,8 +142,12 @@ pub(super) fn main_overlay<'a>(d: &'a Doc, lim: &Limits) -> Option<&'a CameraOve
 }
 
 fn unlink(d: &mut Doc, lim: &Limits) {
-    let clips = if main_overlay(d, lim).is_some() {
-        d.edl.clips.iter().map(Clip::fresh).collect()
+    let clips = if main_overlay(d, lim).is_some() || lim.own_mic {
+        let mut clips: Vec<Clip> = d.edl.clips.iter().map(Clip::fresh).collect();
+        for c in &mut clips {
+            c.transition = None;
+        }
+        clips
     } else {
         Vec::new()
     };
@@ -224,18 +231,18 @@ pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits)
     } = spot(d, id)?;
     let p = &mut items[k];
     let c = &mut p.clip;
+    let (first, last) = lim.reach(c);
     match edge {
         Edge::Start => {
-            let mut new_in = rec_ns.clamp(0, (c.src_out_rec_ns - MIN_CLIP_NS).max(0));
+            let mut new_in = rec_ns.clamp(first, (c.src_out_rec_ns - MIN_CLIP_NS).max(first));
             let earliest = c.src_in_rec_ns - src_of(p.at - prev_end, c.speed);
             new_in = new_in.max(earliest);
             p.at += tl_of(new_in - c.src_in_rec_ns, c.speed);
             c.src_in_rec_ns = new_in;
         }
         Edge::End => {
-            let src_len = lim.src_len(c.source.as_deref());
             let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
-            let mut new_out = rec_ns.clamp(shortest, src_len.max(shortest));
+            let mut new_out = rec_ns.clamp(shortest, last.max(shortest));
             if next_start != i64::MAX {
                 new_out = new_out.min(c.src_in_rec_ns + src_of(next_start - p.at, c.speed));
             }
@@ -314,7 +321,10 @@ pub(super) fn duplicate(d: &mut Doc, ids: &[String]) -> Result<()> {
         }
         let copy = Placed {
             at: end,
-            clip: items[k].clip.fresh(),
+            clip: Clip {
+                transition: None,
+                ..items[k].clip.fresh()
+            },
         };
         items.push(copy);
         put(d, track, items);
@@ -334,14 +344,12 @@ pub(super) fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
     let at = starts(&d.edl)[i];
     let fill = |track: Track| -> Vec<Clip> {
         if track == on {
-            cb.clips.iter().map(Clip::fresh).collect()
+            copies(&cb.clips)
         } else {
             vec![gap(len)]
         }
     };
-    for (k, c) in fill(Track::Screen).into_iter().enumerate() {
-        d.edl.clips.insert(i + k, c);
-    }
+    d.edl.clips.splice(i..i, fill(Track::Screen));
     let cam_clips = fill(Track::Camera);
     if let Some(cam) = d.camera_edl.as_mut() {
         let total = duration(cam);
@@ -357,7 +365,68 @@ pub(super) fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
         cam.clips.retain(|c| c.tl_len() > 0 || !c.hidden);
     }
     ripple_insert_all(d, at, len);
-    d.text.extend(within(&cb.text, i64::MIN, i64::MAX, -at));
+    put_in(d, cb, at);
+}
+
+/// Puts another recording's clips in at `at` and everything of it that goes with them.
+pub(super) fn insert(d: &mut Doc, at: i64, piece: &Piece, lim: &Limits) {
+    let len: i64 = piece.clips.iter().map(Clip::tl_len).sum();
+    if len <= 0 {
+        return;
+    }
+    if d.linked() && piece.camera_clips.is_some() {
+        unlink(d, lim);
+    }
+    let at = at.clamp(0, d.duration());
+    let i = split_at(&mut d.edl, at);
+    let at = starts(&d.edl)[i];
+    d.edl.clips.splice(i..i, copies(&piece.clips));
+    if let Some(cam) = d.camera_edl.as_mut() {
+        let mut clips = match &piece.camera_clips {
+            _ if piece.bare => vec![gap(len)],
+            Some(c) => copies(c),
+            None => copies(&piece.clips),
+        };
+        for c in &mut clips {
+            c.transition = None;
+        }
+        let total = duration(cam);
+        if at > total {
+            cam.clips.push(gap(at - total));
+        }
+        let j = split_at(cam, at);
+        let short = len - clips.iter().map(Clip::tl_len).sum::<i64>();
+        cam.clips.splice(j..j, clips);
+        if short > 0 {
+            let k = split_at(cam, at + len - short);
+            cam.clips.insert(k, gap(short));
+        }
+    }
+    ripple_insert_all(d, at, len);
+    d.text.extend(within(&piece.text, i64::MIN, i64::MAX, -at));
+    d.pictures
+        .extend(within(&piece.pictures, i64::MIN, i64::MAX, -at));
+    d.sounds.extend(piece.sounds.iter().map(|s| Sound {
+        id: crate::ids::new_id(),
+        start_tl_ns: s.start_tl_ns + at,
+        ..s.clone()
+    }));
+    d.redactions.extend(piece.redactions.iter().cloned());
+    d.annotations.extend(piece.annotations.iter().cloned());
+    d.zooms.extend(piece.zooms.iter().cloned());
+    d.zooms.sort_by_key(|z| z.start_rec_ns);
+    d.markers.extend(piece.markers.iter().cloned());
+    d.markers.sort_by_key(|m| m.t_rec_ns);
+    d.camera_layout
+        .overlays
+        .extend(piece.overlays.iter().cloned());
+    d.audio_mix.extend(piece.audio_mix.clone());
+    if !piece.framing.is_empty() {
+        d.output
+            .segment_framing
+            .get_or_insert_default()
+            .extend(piece.framing.clone());
+    }
 }
 
 /// A take's clip for [`add_take`].
@@ -367,18 +436,20 @@ pub(super) struct NewTakeClip<'a> {
     pub src_in: i64,
     pub src_out: i64,
     pub key: Option<&'a CameraKey>,
+    pub speed: Speed,
+    pub muted: bool,
 }
 
 /// The camera key in effect at timeline time `tl`: the overlay of whatever camera shows there,
 /// at its time; else the recording's own camera's first key.
 fn key_at(d: &Doc, tl: i64, lim: &Limits) -> Option<CameraKey> {
-    let overlay_of = |source: Option<&str>| match source {
+    let overlay_of = |source: Option<&str>, rec| match source {
         Some(t) => d.camera_layout.overlays.iter().find(|o| o.track_id == t),
-        None => main_overlay(d, lim),
+        None => camera_at(&d.camera_layout, &lim.joined, |t| lim.is_take(t), rec),
     };
     let shown = locate(d.camera_clips(), tl).and_then(|l| {
         let c = &d.camera_clips().clips[l.index];
-        let o = overlay_of(c.source.as_deref()).filter(|_| !c.hidden)?;
+        let o = overlay_of(c.source.as_deref(), l.rec_ns).filter(|_| !c.hidden)?;
         let i = o.keyframes.iter().rposition(|k| k.t_rec_ns <= l.rec_ns);
         o.keyframes.get(i.unwrap_or(0))
     });
@@ -401,8 +472,9 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
         ));
     }
     let src_in = t.src_in.max(0);
-    let src_out = t.src_out.min(lim.src_len(Some(t.track_id)));
-    let len = (src_out - src_in).min(total - a);
+    let take_len = lim.takes.get(t.track_id).copied().unwrap_or(i64::MAX);
+    let src_out = t.src_out.min(take_len);
+    let len = tl_of(src_out - src_in, t.speed).min(total - a);
     if len < MIN_CLIP_NS {
         return Err(Error::Invalid("the take is too short".into()));
     }
@@ -436,11 +508,12 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
         clip: Clip {
             id: crate::ids::new_id(),
             src_in_rec_ns: src_in,
-            src_out_rec_ns: src_in + len,
-            speed: Speed::ONE,
-            muted: false,
+            src_out_rec_ns: (src_in + src_of(len, t.speed)).min(src_out),
+            speed: t.speed,
+            muted: t.muted,
             hidden: false,
             source: Some(t.track_id.to_string()),
+            transition: None,
             extra: Extra::new(),
         },
     });
