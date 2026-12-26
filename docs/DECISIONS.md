@@ -5214,7 +5214,7 @@ they are not a substitute for an M1 run.
   Music. All start with the video and are exactly as long, with your cuts, speeds and levels, so they line up
   when they are put at the same place. The screen has its zooms, blur boxes, drawings and pointer. The camera
   is whole, in its own shape. Text, pictures, transitions, fades and the background are only in the one video.
-  A range (ADR-112) counts here too. The files are written beside each other and the folder goes when the
+  A range (ADR-112) counts here too. The files are made one after another, and the folder goes when the
   export fails or is canceled. On the phone the folder is saved with Files.
 - **Alternatives:** a project file for another editor (each has its own, and none is open); the files as
   recorded (they are in the project folder already, without the edit).
