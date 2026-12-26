@@ -123,7 +123,7 @@ fn rests_stand_in_for_clicks_only_when_buttons_are_unknown() {
         quiet(6_500, 810.0),
     ];
     let l = log(&lines.iter().map(String::as_str).collect::<Vec<_>>());
-    assert!(!l.knows_buttons && l.presses.is_empty());
+    assert!(!l.parts[0].knows_buttons && l.presses.is_empty());
     let r = l.rests(0, 20_000 * MS, ON);
     assert_eq!(
         r.iter()
@@ -132,7 +132,7 @@ fn rests_stand_in_for_clicks_only_when_buttons_are_unknown() {
         vec![(3_100, 0.7)],
         "not where it began, passed by, left the picture, or came back to"
     );
-    assert!(log(&[&line(0, 1.0, 0)]).knows_buttons);
+    assert!(log(&[&line(0, 1.0, 0)]).parts[0].knows_buttons);
 }
 
 #[test]

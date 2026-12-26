@@ -7,6 +7,7 @@ use sc_geometry::{PointF, SizePx};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, LEAST_ROOM_NS, MIN_TEXT_NS, Timed};
+use crate::fsio::Copied;
 use crate::project::{Extra, is_project_relative};
 use crate::{Error, Result};
 
@@ -172,7 +173,16 @@ pub fn check_file(op: &EditOp, project_dir: &Path) -> Result<()> {
 /// Copies a PNG or JPEG into the project's `assets/` and returns its name there. The same picture
 /// again uses the same file.
 pub fn copy_asset(src: &Path, project_dir: &Path) -> Result<String> {
-    Ok(crate::project::copy_image_asset(src, project_dir, "picture")?.0)
+    Ok(crate::project::copy_image_asset(src, project_dir, "picture")?.file)
+}
+
+/// [`copy_asset`], taken out again with the rest of `files`.
+pub(crate) fn copy_with(src: &Path, project_dir: &Path, files: &mut Copied) -> Result<String> {
+    let copied = crate::project::copy_image_asset(src, project_dir, "picture")?;
+    if copied.new {
+        files.made(project_dir.join(&copied.file));
+    }
+    Ok(copied.file)
 }
 
 #[cfg(test)]

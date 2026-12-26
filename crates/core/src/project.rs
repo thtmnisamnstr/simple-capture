@@ -750,10 +750,11 @@ impl Fades {
         *self == Fades::default()
     }
 
-    /// How much of the video is there at `tl` on a timeline `total` long: 0 to 1.
+    /// How much of the video is there at `tl` on a timeline `total` long: 0 to 1. Neither fade is
+    /// longer than half of it.
     pub fn at(&self, tl: i64, total: i64) -> f64 {
         let part = |from_edge: i64, len: i64| {
-            let len = len.min(Self::MAX_NS);
+            let len = len.min(Self::MAX_NS).min(total / 2);
             if len <= 0 {
                 1.0
             } else {
@@ -1180,19 +1181,13 @@ impl ProjectV1 {
         Ok(project)
     }
 
-    /// Every file of a track or picture that is not inside `dir`.
+    /// The files of tracks that are not inside `dir`; without them a project can't be edited. A
+    /// picture that is gone is only not drawn.
     pub fn missing_files(&self, dir: &Path) -> Vec<String> {
         let tracks = self.recording.tracks.iter().chain(&self.sound_tracks);
-        let mut files: Vec<&String> = tracks.map(|t| &t.file).collect();
-        for p in &self.pictures {
-            if !files.contains(&&p.file) {
-                files.push(&p.file);
-            }
-        }
-        files
-            .into_iter()
-            .filter(|f| !file_in(dir, f).is_ok_and(|p| p.exists()))
-            .cloned()
+        tracks
+            .filter(|t| !file_in(dir, &t.file).is_ok_and(|p| p.exists()))
+            .map(|t| t.file.clone())
             .collect()
     }
 
@@ -1279,27 +1274,32 @@ pub fn read_background_file(path: &Path) -> Result<Vec<u8>> {
 /// `<project_dir>/assets/background-<sha256[0..12]>.<png|jpg>` and returns the cover-fit, centred
 /// image background that points at it. Copying the same image twice reuses the file.
 pub fn copy_background_asset(src: &Path, project_dir: &Path) -> Result<Background> {
-    let (asset, sha256) = copy_image_asset(src, project_dir, "background")?;
+    let copied = copy_image_asset(src, project_dir, "background")?;
     Ok(Background::Image {
-        asset,
-        sha256,
+        asset: copied.file,
+        sha256: copied.sha256,
         fit: Fit::Cover,
         focus_norm: PointF { x: 0.5, y: 0.5 },
     })
 }
 
-/// The name in the project and the sha256 of the image copied to `assets/<base>-<sha>.<ext>`.
-pub(crate) fn copy_image_asset(
-    src: &Path,
-    project_dir: &Path,
-    base: &str,
-) -> Result<(String, String)> {
+/// An image in a project's `assets/`.
+pub(crate) struct ImageAsset {
+    pub file: String,
+    pub sha256: String,
+    /// It wasn't there before.
+    pub new: bool,
+}
+
+/// Copies an image to `assets/<base>-<sha>.<ext>`.
+pub(crate) fn copy_image_asset(src: &Path, project_dir: &Path, base: &str) -> Result<ImageAsset> {
     let bytes = read_background_file(src)?;
     let ext = image_ext(&bytes)
         .ok_or_else(|| Error::Invalid(format!("{base} must be PNG or JPEG: {}", src.display())))?;
     let sha = crate::sha::sha256_bytes(&bytes);
     let asset = format!("assets/{base}-{}.{ext}", &sha[..12]);
     let dst = project_dir.join(&asset);
+    let new = !dst.exists();
     let reuse = std::fs::metadata(&dst).is_ok_and(|m| m.len() == bytes.len() as u64)
         && crate::sha::sha256_file(&dst).is_ok_and(|h| h == sha);
     if !reuse {
@@ -1307,7 +1307,11 @@ pub(crate) fn copy_image_asset(
         std::fs::create_dir_all(&assets).map_err(|e| Error::io_at(e, "create folder", &assets))?;
         crate::fsio::atomic_write(&dst, &bytes)?;
     }
-    Ok((asset, sha))
+    Ok(ImageAsset {
+        file: asset,
+        sha256: sha,
+        new,
+    })
 }
 
 fn image_ext(bytes: &[u8]) -> Option<&'static str> {

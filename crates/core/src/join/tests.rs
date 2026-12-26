@@ -3,7 +3,7 @@ use crate::edit::{Edge, History};
 use crate::pointer::{Log, Mode, mode_of};
 use crate::project::{CameraKey, StartReason, TrackHealth, Transition, Via};
 use crate::time::ClockKind;
-use sc_geometry::{RectPx, SizePx};
+use sc_geometry::{RectPt, RectPx, SizePx};
 
 const S: i64 = 1_000_000_000;
 
@@ -412,6 +412,35 @@ fn an_unlinked_camera_and_gaps_keep_their_places() {
 }
 
 #[test]
+fn a_camera_slid_past_the_end_of_its_screen_moves_nothing_after_it() {
+    let a = recording("a", 10 * S, true);
+    let (b_dir, b) = recording("b", 6 * S, true);
+    let lim = Limits::of(&b, 6 * S);
+    let mut b2 = b.clone();
+    let mut d = timeline_doc(&b);
+    for op in [
+        EditOp::SetLinked { linked: false },
+        EditOp::Trim {
+            clip_id: d.edl.clips[0].id.clone(),
+            edge: Edge::End,
+            rec_ns: 5 * S,
+        },
+    ] {
+        d = apply(&d, &op, &lim).expect("edit");
+    }
+    d.edl.clips.retain(|c| !c.hidden);
+    assert_eq!(crate::edit::duration(&d.edl), 5 * S);
+    assert_eq!(crate::edit::duration(d.camera_clips()), 6 * S);
+    d.apply_to(&mut b2);
+    b2.save(&b_dir.0).expect("save");
+
+    let p = join(&a, &b_dir.0, None, 0).expect("join").project;
+    let cam = p.camera_edl.as_ref().expect("unlinked");
+    assert_eq!(spans(&p.edl.clips), [(10, 15), (0, 10)]);
+    assert_eq!(spans(&cam.clips), [(10, 15), (0, 10)]);
+}
+
+#[test]
 fn a_joined_piece_starts_with_a_cut_and_keeps_its_own_transitions() {
     let a = recording("a", 10 * S, false);
     let (b_dir, mut b) = recording("b", 6 * S, false);
@@ -465,6 +494,18 @@ fn the_pointer_logs_follow_each_other() {
         "what came after the end of the first is gone"
     );
     assert_eq!(log.look(11 * S).map(|l| l.n), Some(1), "renumbered");
+    let on = RectPt {
+        x: 0.0,
+        y: 0.0,
+        w: 100.0,
+        h: 100.0,
+    };
+    let x = |t, since| log.at(t, since, on, None).expect("a place").x;
+    assert_eq!(x(10 * S - 1, 0), 0.01, "not on its way to the other's");
+    assert_eq!(x(10 * S, 10 * S), 0.5, "where it is first known to be");
+    assert_eq!(log.look(10 * S - 1), None, "the first has no looks");
+    assert_eq!(log.pressed(9 * S), 1.0, "held to the end");
+    assert_eq!(log.pressed(10 * S), 0.0);
     assert_eq!(
         std::fs::read(a.0.0.join("pointers/1.png")).expect("copied"),
         b_dir.0.to_string_lossy().as_bytes()
@@ -478,6 +519,60 @@ fn the_pointer_logs_follow_each_other() {
         .collect();
     assert_eq!(modes, [Mode::InPicture, Mode::Apart]);
     assert!(pointer::is_apart(&p));
+}
+
+#[test]
+fn each_part_says_for_itself_whether_it_knows_clicks() {
+    let rect = serde_json::json!({ "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0 });
+    let quiet = "{\"t\":0,\"x\":10.0,\"y\":10.0}\n{\"t\":2000000000,\"x\":70.0,\"y\":70.0}\n";
+    let clicks = "{\"t\":0,\"x\":10.0,\"y\":10.0,\"b\":0}\n{\"t\":3000000000,\"x\":40.0,\"y\":40.0,\"b\":1}\n";
+    let with_log = |name, log: &str| {
+        let (dir, mut p) = recording(name, 10 * S, false);
+        let s = &mut p.recording.screen.segments[0];
+        s.extra.insert(pointer::SECTION_KEY.into(), rect.clone());
+        p.save(&dir.0).expect("save");
+        std::fs::write(dir.0.join(pointer::FILE_NAME), log).expect("log");
+        (dir, p)
+    };
+    for (first, second, want) in [
+        (quiet, clicks, [2 * S, 13 * S]),
+        (clicks, quiet, [3 * S, 12 * S]),
+    ] {
+        let a = with_log("a", first);
+        let b = with_log("b", second);
+        let p = join(&a, &b.0.0, None, 10 * S).expect("join").project;
+        let at: Vec<i64> = pointer::in_picture(&p, &a.0.0)
+            .iter()
+            .map(|p| p.t_rec_ns)
+            .collect();
+        assert_eq!(at, want);
+        assert!(pointer::knows_clicks(&a.0.0));
+    }
+    let (a, b) = (with_log("a", quiet), with_log("b", quiet));
+    join(&a, &b.0.0, None, 0).expect("join");
+    assert!(!pointer::knows_clicks(&a.0.0));
+}
+
+#[test]
+fn pauses_come_along_at_their_new_time() {
+    let mut a = recording("a", 10 * S, false);
+    let (b_dir, mut b) = recording("b", 6 * S, false);
+    let pause = |from, to| PauseRecord {
+        start_host_ns: from,
+        end_host_ns: to,
+        extra: Extra::new(),
+    };
+    a.1.recording.pauses = vec![pause(1_000 + S, 1_000 + 2 * S)];
+    b.recording.start_host_ns = 50 * S;
+    b.recording.stop_host_ns = Some(56 * S);
+    b.recording.pauses = vec![pause(52 * S, 53 * S)];
+    b.save(&b_dir.0).expect("save");
+    let p = join(&a, &b_dir.0, None, 10 * S).expect("join").project;
+    let sections = crate::zoom::sections(&p);
+    assert_eq!(
+        sections,
+        [(0, S), (2 * S, 10 * S), (10 * S, 12 * S), (13 * S, 16 * S)]
+    );
 }
 
 #[test]
@@ -496,7 +591,17 @@ fn a_recording_that_can_not_join_leaves_nothing_behind() {
     assert!(join(&a, &b_dir.0, None, 0).is_err());
     b.save(&b_dir.0).expect("save");
     std::fs::write(b_dir.0.join("tracks/camera.mov"), b"back").expect("back");
-    drop(Incoming::copy(&a.1, &a.0.0, &b_dir.0, None).expect("copied, then given up"));
+    std::fs::write(b_dir.0.join("logo.png"), b"\x89PNG\r\n\x1a\nlogo").expect("logo");
+    let mut b = b;
+    let file = crate::pictures::copy_asset(&b_dir.0.join("logo.png"), &b_dir.0).expect("asset");
+    let size = SizePx { w: 4, h: 4 };
+    b.pictures.push(Picture::new(file.clone(), size, 0, 6 * S));
+    b.save(&b_dir.0).expect("save");
+    std::fs::write(a.0.0.join("tracks/.screen-2.mov.copying"), b"part").expect("a crash");
+    let copied = Incoming::copy(&a.1, &a.0.0, &b_dir.0, None).expect("copied, then given up");
+    assert!(a.0.0.join(&file).exists());
+    drop(copied);
+    assert!(!a.0.0.join(&file).exists());
     let after = (
         files(&a.0.0),
         std::fs::read(a.0.0.join("project.json")).unwrap(),

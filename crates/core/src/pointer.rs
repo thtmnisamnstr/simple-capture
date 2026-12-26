@@ -137,6 +137,9 @@ pub(crate) fn joined_log(
             out.push('\n');
         }
     }
+    if name == FILE_NAME {
+        out.push_str(&format!("{{\"t\":{at},\"part\":true}}\n"));
+    }
     for (t, mut v) in theirs.lines().filter_map(read) {
         if !(0..=len).contains(&t) {
             continue;
@@ -170,23 +173,34 @@ struct Line {
     r: Option<RectPt>,
     #[serde(default, deserialize_with = "present")]
     c: Option<Option<Look>>,
+    /// Another recording, joined to this one, starts here.
+    #[serde(default)]
+    part: bool,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Look>>, D::Error> {
     Option::deserialize(d).map(Some)
 }
 
-/// A pointer log read into memory, each part in recording order.
+/// A pointer log read into memory, in recording order.
 #[derive(Debug, Clone, Default)]
 pub struct Log {
-    at: Vec<(i64, PointF)>,
     pub presses: Vec<Press>,
+    /// One for each recording joined together: where the pointer was in one says nothing about
+    /// the next.
+    parts: Vec<Stretch>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Stretch {
+    from: i64,
+    at: Vec<(i64, PointF)>,
     /// When a button went down or up.
     edges: Vec<i64>,
     looks: Vec<(i64, Option<Look>)>,
     places: Vec<(i64, RectPt)>,
     /// Lines say which buttons are down.
-    pub knows_buttons: bool,
+    knows_buttons: bool,
 }
 
 /// How far to each side smoothing looks.
@@ -223,44 +237,61 @@ impl Log {
     /// Empty when the recording has no pointer log.
     pub fn read(dir: &Path) -> Log {
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
-        let mut log = Log::default();
+        let mut presses = Vec::new();
+        let mut parts = Vec::new();
+        let mut part = Stretch::default();
         let mut held = 0u64;
         for line in text.lines() {
             let Ok(l) = serde_json::from_str::<Line>(line) else {
                 continue;
             };
+            if l.part {
+                let next = Stretch {
+                    from: l.t,
+                    ..Stretch::default()
+                };
+                parts.push(std::mem::replace(&mut part, next));
+                held = 0;
+            }
             if let Some(look) = l.c {
-                log.looks.push((l.t, look));
+                part.looks.push((l.t, look));
             }
             if let Some(r) = l.r {
-                log.places.push((l.t, r));
+                part.places.push((l.t, r));
             }
             let (Some(x), Some(y)) = (l.x, l.y) else {
                 continue;
             };
             let at = PointF { x, y };
-            log.at.push((l.t, at));
+            part.at.push((l.t, at));
             let Some(b) = l.b else { continue };
-            log.knows_buttons = true;
+            part.knows_buttons = true;
             if b != held {
-                log.edges.push(l.t);
+                part.edges.push(l.t);
             }
             if b & !held != 0 {
-                log.presses.push(Press { t_rec_ns: l.t, at });
+                presses.push(Press { t_rec_ns: l.t, at });
             }
             held = b;
         }
-        log
+        parts.push(part);
+        Log { presses, parts }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.at.is_empty()
+        self.parts.iter().all(|p| p.at.is_empty())
+    }
+
+    /// The part of the log that `t` is in.
+    fn part(&self, t: i64) -> Option<&Stretch> {
+        let i = self.parts.partition_point(|p| p.from <= t);
+        self.parts.get(i.saturating_sub(1))
     }
 
     /// Where the recorded picture was at `t`, in a section that began at `since` at `on`.
     fn place(&self, t: i64, since: i64, on: RectPt) -> RectPt {
-        let from = self.places.partition_point(|p| p.0 < since);
-        let own = &self.places[from..];
+        let places = self.part(since).map_or(&[][..], |p| &p.places);
+        let own = &places[places.partition_point(|p| p.0 < since)..];
         if own.first().is_none_or(|p| t < p.0) {
             return on;
         }
@@ -279,7 +310,10 @@ impl Log {
             x: a.x + (b.x - a.x) * k,
             y: a.y + (b.y - a.y) * k,
         };
-        within(along(&self.at, t, mix)?, self.place(t, since, on))
+        within(
+            along(&self.part(since)?.at, t, mix)?,
+            self.place(t, since, on),
+        )
     }
 
     /// [`Log::raw`] in the section that began at `since` with its picture at `on`. `smooth`
@@ -288,11 +322,12 @@ impl Log {
         let Some((from, to)) = smooth else {
             return self.raw(t, since, on);
         };
-        let i = self.edges.partition_point(|e| *e <= t);
+        let edges = &self.part(since)?.edges;
+        let i = edges.partition_point(|e| *e <= t);
         let click = [i.checked_sub(1), Some(i)]
             .into_iter()
             .flatten()
-            .filter_map(|i| self.edges.get(i))
+            .filter_map(|i| edges.get(i))
             .map(|e| (e - t).abs())
             .min();
         let reach = click.unwrap_or(SMOOTH_NS).min(SMOOTH_NS);
@@ -314,11 +349,9 @@ impl Log {
 
     /// `None` while the pointer is hidden, and before its look is known.
     pub fn look(&self, t: i64) -> Option<Look> {
-        let i = self.looks.partition_point(|l| l.0 <= t);
-        match i.checked_sub(1) {
-            Some(i) => self.looks[i].1,
-            None => self.looks.first()?.1,
-        }
+        let looks = &self.part(t)?.looks;
+        let i = looks.partition_point(|l| l.0 <= t);
+        looks.get(i.saturating_sub(1))?.1
     }
 
     /// 1 while a button is down, less just before and after.
@@ -326,14 +359,17 @@ impl Log {
         const EASE_NS: i64 = 90_000_000;
         /// A quick click still shows.
         const LEAST_NS: i64 = 120_000_000;
-        let i = self.edges.partition_point(|e| *e <= t + EASE_NS);
+        let Some(edges) = self.part(t).map(|p| &p.edges) else {
+            return 0.0;
+        };
+        let i = edges.partition_point(|e| *e <= t + EASE_NS);
         let near = i.saturating_sub(4)..i;
         near.filter_map(|i| {
-            let down = self.edges[i];
+            let down = edges[i];
             self.presses
                 .binary_search_by_key(&down, |p| p.t_rec_ns)
                 .ok()?;
-            let up = self.edges.get(i + 1).copied().unwrap_or(i64::MAX);
+            let up = edges.get(i + 1).copied().unwrap_or(i64::MAX);
             let up = up.max(down + LEAST_NS);
             let off = (down - t).max(t - up).max(0);
             Some(1.0 - (off as f64 / EASE_NS as f64).min(1.0))
@@ -344,13 +380,14 @@ impl Log {
     /// 1 while the pointer is in use, less as it fades after [`STILL_NS`] of rest; it is back
     /// when it moves.
     pub fn in_use(&self, t: i64) -> f64 {
-        let i = self.at.partition_point(|l| l.0 <= t);
-        let Some(last) = i.checked_sub(1).map(|i| self.at[i].0) else {
+        let at = self.part(t).map_or(&[][..], |p| &p.at);
+        let i = at.partition_point(|l| l.0 <= t);
+        let Some(last) = i.checked_sub(1).map(|i| at[i].0) else {
             return 1.0;
         };
         let faded = |ns: i64| 1.0 - (ns as f64 / STILL_FADE_NS as f64).clamp(0.0, 1.0);
         let gone = faded(t - last - STILL_NS);
-        let back = self.at.get(i).map_or(0.0, |n| faded(n.0 - t));
+        let back = at.get(i).map_or(0.0, |n| faded(n.0 - t));
         gone.max(back)
     }
 
@@ -374,7 +411,8 @@ impl Log {
                 seen = Some(h.at);
             }
         };
-        for (t, _) in self.at.iter().filter(|a| a.0 >= since && a.0 < end) {
+        let at = self.part(since).map_or(&[][..], |p| &p.at);
+        for (t, _) in at.iter().filter(|a| a.0 >= since && a.0 < end) {
             let at = self
                 .raw(*t, since, on)
                 .filter(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y));
@@ -391,18 +429,19 @@ impl Log {
     }
 }
 
-/// Whether the log in `dir` tells clicks, from its first place; true without one.
+/// Whether the log in `dir` tells clicks in any part of it; true without one.
 pub fn knows_clicks(dir: &Path) -> bool {
     use std::io::BufRead;
     let Ok(f) = std::fs::File::open(dir.join(FILE_NAME)) else {
         return true;
     };
-    std::io::BufReader::new(f)
+    let mut places = std::io::BufReader::new(f)
         .lines()
         .map_while(Result::ok)
         .filter_map(|l| serde_json::from_str::<Line>(&l).ok())
-        .find(|l| l.x.is_some())
-        .is_none_or(|l| l.b.is_some())
+        .filter(|l| l.x.is_some())
+        .peekable();
+    places.peek().is_none() || places.any(|l| l.b.is_some())
 }
 
 /// `at` as fractions of a picture that is at `on`.
@@ -437,27 +476,26 @@ pub fn in_picture(project: &ProjectV1, dir: &Path) -> Vec<PicturePress> {
         return Vec::new();
     }
     let log = Log::read(dir);
-    if !log.knows_buttons {
-        let end = project.duration_ns().unwrap_or(0);
-        return segments
-            .iter()
-            .zip(on)
-            .filter_map(|(s, on)| Some(log.rests(s.start_rec_ns, s.end_rec_ns.unwrap_or(end), on?)))
-            .flatten()
-            .collect();
+    let whole = project.duration_ns().unwrap_or(0);
+    let mut out = Vec::new();
+    for (s, on) in segments.iter().zip(on) {
+        let Some(on) = on else { continue };
+        let since = s.start_rec_ns;
+        if log.part(since).is_some_and(|p| p.knows_buttons) {
+            let end = s.end_rec_ns.unwrap_or(i64::MAX);
+            let here = log.presses.iter();
+            let here = here.filter(|p| since <= p.t_rec_ns && p.t_rec_ns < end);
+            out.extend(here.filter_map(|p| {
+                Some(PicturePress {
+                    t_rec_ns: p.t_rec_ns,
+                    at: log.press_in(p, since, on)?,
+                })
+            }));
+        } else {
+            out.extend(log.rests(since, s.end_rec_ns.unwrap_or(whole), on));
+        }
     }
-    log.presses
-        .iter()
-        .filter_map(|p| {
-            let i = segments.iter().rposition(|s| {
-                s.start_rec_ns <= p.t_rec_ns && s.end_rec_ns.is_none_or(|e| p.t_rec_ns < e)
-            })?;
-            Some(PicturePress {
-                t_rec_ns: p.t_rec_ns,
-                at: log.press_in(p, segments[i].start_rec_ns, on[i]?)?,
-            })
-        })
-        .collect()
+    out
 }
 
 impl Log {

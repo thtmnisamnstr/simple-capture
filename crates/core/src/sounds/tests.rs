@@ -149,6 +149,45 @@ fn splitting_a_voice_over_loses_nothing() {
 }
 
 #[test]
+fn a_split_inside_a_fade_does_not_jump() {
+    let mut s = sound("a", 0, 10 * S);
+    (s.fade_in_ns, s.fade_out_ns) = (4 * S, 4 * S);
+    for at_tl_ns in [S, 3 * S, 5 * S, 8 * S] {
+        let op = EditOp::SplitSound {
+            id: "a".into(),
+            at_tl_ns,
+        };
+        let two = run(&doc(vec![s.clone()]), op).sounds;
+        let end = two[0].faded(at_tl_ns, 10 * S);
+        assert_eq!((end, two[1].faded(at_tl_ns, 10 * S)), (1.0, 1.0));
+        assert_eq!(two[0].faded(0, 10 * S), 0.0);
+        assert_eq!(two[1].faded(10 * S, 10 * S), 0.0);
+    }
+}
+
+#[test]
+fn long_fades_leave_the_middle_whole() {
+    let mut s = sound("a", 0, 2 * S);
+    (s.fade_in_ns, s.fade_out_ns) = (10 * S, 10 * S);
+    assert_eq!(s.faded(S, 10 * S), 1.0);
+    let fades = crate::project::Fades {
+        in_ns: 5 * S,
+        out_ns: 5 * S,
+        extra: Extra::new(),
+    };
+    assert_eq!(fades.at(S, 2 * S), 1.0);
+    assert_eq!((fades.at(0, 2 * S), fades.at(2 * S, 2 * S)), (0.0, 0.0));
+}
+
+#[test]
+fn a_sound_with_nothing_in_it_does_not_repeat() {
+    for len in [0, -S] {
+        let mut d = doc(vec![sound("a", 0, len)]);
+        assert!(repeat(&mut d, "a").is_err());
+    }
+}
+
+#[test]
 fn a_quiet_stretch_under_a_voice_over_is_not_silence() {
     let d = doc(vec![sound("a", 4 * S, 3 * S)]);
     assert_eq!(

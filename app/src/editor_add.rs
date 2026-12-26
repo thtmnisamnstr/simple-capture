@@ -227,8 +227,7 @@ impl Core {
 
     fn add_recording(self: &Arc<Self>, from: &Path, part: Part, at_tl: i64) -> Reply {
         let _ = self.editor_pause();
-        let (id, dir, project) =
-            self.with_session(|s| Ok((s.id, s.dir.clone(), s.project.clone())))?;
+        let (id, dir) = self.with_session(|s| Ok((s.id, s.dir.clone())))?;
         if from == dir {
             return Err("This recording is already open here.".into());
         }
@@ -249,6 +248,8 @@ impl Core {
         };
         self.adding(&title);
         let _held = self.one_at_a_time()?;
+        // Only now: what was added before this one took names of its own.
+        let project = self.with_session(|s| Ok(s.project.clone()))?;
         let incoming = Incoming::copy(&project, &dir, from, only).map_err(|e| e.to_string())?;
         self.join_open(id, &dir, |s| {
             let at = at_tl.clamp(0, s.duration());

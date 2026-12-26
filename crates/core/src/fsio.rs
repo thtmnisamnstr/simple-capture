@@ -150,6 +150,19 @@ impl Drop for Placed {
     }
 }
 
+const PARTIAL: &str = ".copying";
+
+/// Removes what a crash left of copies into `dir`.
+pub(crate) fn clear_partial(dir: &Path) {
+    for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.ends_with(PARTIAL) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
+}
+
 /// Copies going into a project from files that stay where they are. Until [`Copied::save`] has saved
 /// the project with them, dropping this takes them out again.
 #[derive(Debug, Default)]
@@ -160,14 +173,27 @@ pub(crate) struct Copied {
 }
 
 impl Copied {
-    /// A file already at `to` must be the same as `from`; it stays whatever happens.
+    /// A file already at `to` must be the same as `from`; it stays whatever happens. A crash
+    /// leaves no more than a hidden part of a copy, for [`clear_partial`].
     pub fn add(&mut self, from: &Path, to: &Path) -> Result<()> {
         if to.exists() {
             return Ok(());
         }
-        self.added.push(to.to_path_buf());
-        fs::copy(from, to).map_err(|e| Error::io_at(e, "copy", from))?;
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        let part = to.with_file_name(format!(".{name}{PARTIAL}"));
+        fs::copy(from, &part)
+            .and_then(|_| fs::rename(&part, to))
+            .map_err(|e| {
+                let _ = fs::remove_file(&part);
+                Error::io_at(e, "copy", from)
+            })?;
+        self.made(to.to_path_buf());
         Ok(())
+    }
+
+    /// `path` is a new file that goes with these.
+    pub fn made(&mut self, path: PathBuf) {
+        self.added.push(path);
     }
 
     pub fn replace(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {

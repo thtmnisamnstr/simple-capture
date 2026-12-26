@@ -12,9 +12,9 @@ use crate::fsio::Copied;
 use crate::pictures::Picture;
 use crate::pointer;
 use crate::project::{
-    Annotation, AudioMixEntry, CameraLayout, CameraOverlay, Clip, Extra, Marker, ProjectState,
-    ProjectV1, Redaction, ScreenSegment, SegmentFraming, SourceDescriptor, TextItem, Track,
-    TrackKind, Zoom,
+    Annotation, AudioMixEntry, CameraLayout, CameraOverlay, Clip, Extra, Marker, PauseRecord,
+    ProjectState, ProjectV1, Redaction, ScreenSegment, SegmentFraming, SourceDescriptor, TextItem,
+    Track, TrackKind, Zoom,
 };
 use crate::sounds::Sound;
 use crate::takes::{Joined, camera_device, ext_of, fresh_id, timeline_doc};
@@ -172,7 +172,7 @@ impl Incoming {
             for pic in &inc.doc.pictures {
                 if !inc.pictures.contains_key(&pic.file) {
                     let src = crate::project::file_in(from, &pic.file)?;
-                    let file = crate::pictures::copy_asset(&src, dir)?;
+                    let file = crate::pictures::copy_with(&src, dir, &mut inc.files)?;
                     inc.pictures.insert(pic.file.clone(), file);
                 }
             }
@@ -236,6 +236,7 @@ impl Incoming {
     fn copy_tracks(&mut self, p: &ProjectV1, dir: &Path) -> Result<()> {
         let folder = dir.join("tracks");
         std::fs::create_dir_all(&folder).map_err(|e| Error::io_at(e, "create folder", &folder))?;
+        crate::fsio::clear_partial(&folder);
         let mut names = p.clone();
         for (track, sound) in self.wanted() {
             let (id, file) = self.copy_track(&mut names, dir, &track)?;
@@ -382,6 +383,13 @@ impl Incoming {
             .extend(self.other.recording.joined.iter().map(|q| Part {
                 start_rec_ns: q.start_rec_ns + at_rec,
                 camera: camera_of(q.start_rec_ns),
+                ..q.clone()
+            }));
+        let by = r.start_host_ns.saturating_add(at_rec) - self.other.recording.start_host_ns;
+        r.pauses
+            .extend(self.other.recording.pauses.iter().map(|q| PauseRecord {
+                start_host_ns: q.start_host_ns.saturating_add(by),
+                end_host_ns: q.end_host_ns.saturating_add(by),
                 ..q.clone()
             }));
         let end = r.start_host_ns.saturating_add(at_rec + self.len_ns);

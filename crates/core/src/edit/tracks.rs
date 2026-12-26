@@ -390,6 +390,14 @@ pub(super) fn insert(d: &mut Doc, at: i64, piece: &Piece, lim: &Limits) {
         for c in &mut clips {
             c.transition = None;
         }
+        // An unlinked camera that was slid can last longer than its screen.
+        let mut lane = Edl {
+            clips,
+            extra: Extra::new(),
+        };
+        let k = split_at(&mut lane, len);
+        lane.clips.truncate(k);
+        let clips = lane.clips;
         let total = duration(cam);
         if at > total {
             cam.clips.push(gap(at - total));

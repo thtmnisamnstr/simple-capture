@@ -757,8 +757,11 @@
   }
 
   function pastePicture(src: Picture) {
-    const at = Math.round(textStart());
-    const end = Math.min(at + src.end_tl_ns - src.start_tl_ns, Math.round(duration));
+    const total = Math.round(duration);
+    const length = src.end_tl_ns - src.start_tl_ns;
+    // Over the last stretch when that is where the video ends, as a new picture (`Picture::new`).
+    const at = total - playhead < 1e9 ? Math.max(0, total - length) : Math.round(playhead);
+    const end = Math.min(at + length, total);
     putPicture({ ...src, id: crypto.randomUUID(), layer: newLayer(pictures, 1), start_tl_ns: at, end_tl_ns: end });
   }
 

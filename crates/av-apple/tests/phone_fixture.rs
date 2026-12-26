@@ -44,6 +44,23 @@ fn frame_at(d: &dyn Decoder, path: &Path, at: i64, first_ns: i64) -> (u32, u32) 
     (h, i)
 }
 
+/// A joined recording's timeline asks the first recording's sound for times after its end.
+#[test]
+fn sound_past_the_end_of_a_file_is_silence() {
+    let d = sc_av_apple::decoder();
+    for at in [2 * S, 3 * S, 4_000 * S] {
+        let mut r = d
+            .open_audio_at(&track("mic.mov"), 48_000, 2, at)
+            .expect("open past the end");
+        assert_eq!(r.read(&mut [0.0; 960]).expect("read"), 0);
+    }
+    let mut inside = d
+        .open_audio_at(&track("mic.mov"), 48_000, 2, S)
+        .expect("open inside");
+    assert!(inside.read(&mut [0.0; 960]).expect("read") > 0);
+    assert!(d.open_audio_at(&track("none.mov"), 48_000, 2, S).is_err());
+}
+
 #[test]
 fn phone_fixture_decodes() {
     let d = sc_av_apple::decoder();

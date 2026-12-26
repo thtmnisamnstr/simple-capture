@@ -249,7 +249,19 @@ impl MacAudioReader {
             (&keys[5], as_obj(&*sr)),
             (&keys[6], as_obj(&*ch)),
         ]);
-        let t = open_track(path, false, Some(&settings), from_ns)?;
+        let (t, past) = match open_track(path, false, Some(&settings), from_ns) {
+            Ok(t) => (t, false),
+            // AVFoundation can't start where the file has ended, and there is nothing to hear.
+            Err(e) => {
+                let t = open_track(path, false, Some(&settings), None)?;
+                // SAFETY: plain getters.
+                let end = cmtime_to_ns(unsafe { t.track.timeRange().end() });
+                if !from_ns.zip(end).is_some_and(|(from, end)| from >= end) {
+                    return Err(e);
+                }
+                (t, true)
+            }
+        };
         let mut r = MacAudioReader {
             t,
             rate,
@@ -257,9 +269,11 @@ impl MacAudioReader {
             first_ns: 0,
             have_frames: 0,
             pending: VecDeque::new(),
-            done: false,
+            done: past,
         };
-        r.fill(true)?;
+        if !past {
+            r.fill(true)?;
+        }
         Ok(r)
     }
 

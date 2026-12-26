@@ -59,10 +59,12 @@ impl Sound {
     pub const MUSIC_FADE_OUT_NS: i64 = 2_000_000_000;
 
     /// How much of it its fades leave at `tl`, 0 to 1, on a timeline `total` long: it fades out
-    /// where it stops being heard.
+    /// where it stops being heard. Neither fade is longer than half of what is heard.
     pub fn faded(&self, tl: i64, total: i64) -> f64 {
         let end = self.end_tl_ns().min(total);
+        let half = (end - self.start_tl_ns) / 2;
         let part = |from_edge: i64, len: i64| {
+            let len = len.min(half);
             if len <= 0 {
                 1.0
             } else {
@@ -124,8 +126,11 @@ pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
         ));
     }
     let cut = s.src_in_ns + at_tl - s.start_tl_ns;
-    d.sounds[i].src_out_ns = cut;
-    d.sounds[i].fade_out_ns = 0;
+    let first = &mut d.sounds[i];
+    first.src_out_ns = cut;
+    first.fade_out_ns = 0;
+    // A fade that went on past the cut ends at it, so the level doesn't jump there.
+    first.fade_in_ns = first.fade_in_ns.min(first.len());
     d.sounds.insert(
         i + 1,
         Sound {
@@ -133,6 +138,7 @@ pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
             start_tl_ns: at_tl,
             src_in_ns: cut,
             fade_in_ns: 0,
+            fade_out_ns: s.fade_out_ns.min(s.src_out_ns - cut),
             ..s
         },
     );
@@ -151,6 +157,9 @@ pub(crate) fn repeat(d: &mut Doc, id: &str) -> Result<()> {
         .ok_or_else(|| Error::Invalid(format!("no sound {id}")))?;
     let first = d.sounds[i].clone();
     let total = d.duration();
+    if first.len() < MIN_SOUND_NS {
+        return Err(Error::Invalid("there is no sound in it".into()));
+    }
     let room = total - first.end_tl_ns();
     if room < MIN_SOUND_NS {
         return Err(Error::Invalid("this sound already plays to the end".into()));
