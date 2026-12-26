@@ -11,43 +11,42 @@ directly on your local network, encrypted, and only after you pair them.
   way from Library › Your Devices. Copies resume after a dropped connection.
 - Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, which goes
   to the Trash. If both changed, both are kept.
-- Paired devices can copy while the app is open, unless you turn that off. macOS asks once for
-  Local Network access.
-- Handoff continues a project open in the editor on your other device, and Share… sends one with AirDrop,
-  Messages or Mail.
+- Paired devices can copy while the app is open, unless you turn that off.
+- Handoff continues an open project on your other device, and Share… sends one with AirDrop or Messages.
 
 ### Record (Mac)
 - Your iPhone as a remote: start, pause, stop, switch the source and add markers.
 - Your iPhone or iPad as the camera or microphone, kept in sync, with a live picture in the preview.
 - Speaker notes: a window to read from that scrolls by itself and is not in the recording.
 - Show keyboard shortcuts, off by default: the shortcuts you press appear in the video as text you can
-  change. What you type is never noted. macOS asks for Input Monitoring when you turn it on.
-- Change the microphone or camera while you record, from the Switch button. If one is
-  unplugged, choose another and the recording goes on.
+  change. What you type is never noted.
+- Change the microphone or camera while you record, also when one was unplugged.
 
 ### Edit
 - Captions on macOS 26 or later: speech recognized on your Mac becomes text that follows your cuts, by
-  itself for new recordings if you like. In 9:16 it stays clear of the buttons TikTok, Reels and Shorts
-  draw over the video.
-- Voice-over: play the video and talk over it. It has its own lane and volume.
+  itself for new recordings if you like.
+- Join another recording from your Library, or only its screen, camera or sound.
+- Pictures and logos over the video (P), placed and timed like text.
+- Your own music, which fades out at the end and gets quieter while someone speaks.
+- Transitions between clips: dissolve, fade, slide or wipe. The whole video can fade in and out.
+- For vertical video, a guide in the Frame tab shows what TikTok, Reels and Shorts cover.
+- Export the screen, the camera and each sound as separate files for another editor.
+- Voice-over: play the video and talk over it.
 - Even loudness and less noise: two switches in the Audio tab.
 - Hold a frame (H) while you explain it.
 - Zoom in on part of the screen (Z), or let Zoom to Clicks do it for you.
 - Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
 - More camera takes, each cut and placed like the first.
 - Space, round corners and a shadow around the screen.
-- In a tall frame, put the screen above the camera, which fills the space below (Frame tab).
-- Turn on "Change the pointer later" before recording, and the Frame tab can make the pointer larger,
-  smooth how it moves, hide it while it rests, or show clicks another way. Version 0.1
-  shows no pointer in these recordings.
-- Add Shortcut, in the Text tab, shows a keyboard shortcut at the playhead.
-- Markers show as flags on the ruler; `;` and `'` jump between them. Press M to add one, name them under
-  Markers…, and copy the named ones as chapters for a video description.
+- In a tall frame, put the screen above the camera (Frame tab).
+- Turn on "Change the pointer later" before recording to make the pointer larger or smoother afterwards, or
+  hide it while it rests. Version 0.1 shows no pointer in these recordings.
+- Markers show on the ruler. Press M to add one, name them under Markers…, and copy the named ones as
+  chapters for a video description.
 - Export only the part you marked with I and O, or save the frame you are on as a picture (F).
-- Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
-  numbers, keys and passwords on the screen, and suggests boxes for you to check.
-- When a project is on two devices, the app says which copy was changed later, and can bring the other
-  here next to yours.
+- Blur boxes have their own tab. Find Text to Hide looks for email addresses, card numbers, keys and
+  passwords on the screen, and suggests boxes for you to check.
+- When a project is on two devices, the app says which copy was changed later.
 - Duplicate a project in the Library, and go back to an earlier version of it in the editor.
 
 ### Library

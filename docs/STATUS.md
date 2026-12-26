@@ -163,6 +163,28 @@ changed are in ADR-119.
   this Mac's link key can connect with it, under any name except that of a device with a pair key. It ends
   when the last such device is forgotten or paired again, which replaces the link key.
 
+## 0.2.0: more to put on a video (2026-12-26)
+
+The owner asked on 2026-12-26 for what TikTok, Reels and Shorts cover, pictures and logos, music, joining
+recordings (also track by track), fades, a dissolve and other transitions, and separate files, in the same
+pull request and in the phone app. The roadmap no longer lists them.
+
+- [x] What the apps cover (ADR-120). Tests in `social.rs` and `ui/tests/additions.test.ts`. In the app:
+  MANUAL_TEST SO1 to SO3.
+- [x] Pictures (ADR-121). Tests in `pictures/tests.rs`, `player/tests/laid_over.rs` and `golden.rs`. In the
+  app: MANUAL_TEST PC1 to PC6.
+- [x] Music (ADR-122). Tests in `sounds/tests.rs` and `timeline_audio.rs`. The Linux and Windows helpers read
+  MP3 and WAV only since this change, which CI builds. By ear: MANUAL_TEST MU1 to MU4.
+- [x] Transitions and fades (ADR-123). Tests in `edit/tests.rs`, `render/tests/mix.rs` (the GPU against the
+  CPU for every kind) and `laid_over.rs`. In the app: MANUAL_TEST TR1 to TR4.
+- [x] Joining recordings (ADR-124). Tests in `join/tests.rs`, `edit/tests.rs` and `av-apple/tests/phone_fixture.rs`.
+  In the app: MANUAL_TEST JR1 to JR6.
+- [x] Separate files (ADR-125). Tests in `export/tests/export_separate.rs` through the real FFmpeg. In another
+  editor: MANUAL_TEST SF1 to SF3.
+- [x] Two reviews of all of it, by readers who had not written it, found 25 things, all fixed: among them a
+  joined recording whose sound was shorter than its picture stopped the sound, a camera take slid past the
+  end of its screen moved what came after it, and clicks of one part counted for the other.
+
 ## iPhone and iPad companion
 
 The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one

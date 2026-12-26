@@ -5098,3 +5098,124 @@ they are not a substitute for an M1 run.
   keys is still paired, one that once held this Mac's link key can connect with it under a name without a
   pair key; that ends with the last such device. If a handshake can't be read at all, a `hello` without a key
   is still taken, so no older device is locked out.
+
+## ADR-120: A guide for what TikTok, Reels and Shorts cover
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** the three apps draw their buttons, the caption and the account name over a vertical video.
+  Captions already stay clear of them (ADR-104), but text, pictures and the camera are placed by hand.
+- **Evidence:** what is covered changes with the length of the caption. The numbers are the margins each app
+  asks advertisers to keep free in a 1080 × 1920 video, which leave room for the longest one shown.
+- **Decision:** `sc_core::social` holds, as fractions of the frame, what each app covers. In pixels of
+  1080 × 1920 (top, left, right, bottom): TikTok 240, 120, 120, 660 and 300 at the right below y 840; Reels
+  269, 65, 65, 672; Shorts 288, 48, 192, 672. The editor gets them with its state. The Frame tab has "Room for
+  the App": one app, all of them, or nothing. It is there only for a 9:16 frame, marks the areas on the
+  preview, also while the video plays, and is a setting of the editor on this device: it is not in the
+  project, in a saved frame or in an export.
+- **Alternatives:** moving things out of the way by itself (it would undo what someone placed on purpose); a
+  picture of each app's screen (their design, and out of date sooner).
+- **Consequences:** the numbers are one table in Rust, so both apps change together.
+
+## ADR-121: Pictures over the video
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** a logo, a photo or a screenshot over the video, placed and timed like text.
+- **Decision:**
+  - `pictures` in the project: a PNG or JPEG copied to `assets/picture-<hash>`, its size upright, a start and
+    an end on the timeline, a layer, its middle as fractions of the frame, its longer side as a share of the
+    frame's shorter one, a turn, opacity, round corners and one length for fading in and out. The ops are
+    `upsert_picture` and `delete_pictures`. A project with one says so in `uses` (ADR-103).
+  - Drawing order: screen, camera, blur, drawings, click rings, pictures, text. The rings used to be above the
+    text; a logo must not have a ring over it.
+  - A new one goes in at the playhead for 5 seconds, or over the last 5 when less than a second is left. A
+    pasted one keeps its length and follows the same rule.
+  - Only a file in the project's folder can be shown. One that is gone or can't be read is not drawn, and the
+    project still opens, copies and exports: `missing_files` lists only tracks.
+  - Decoded pictures are kept while they are used, scaled down to what the frame needs, within a limit.
+- **Alternatives:** text items with a picture in them (every reader of text would have to know them); video or
+  animated pictures (joining a recording covers the first need, ADR-124).
+- **Consequences:** version 0.1 opens such a project and shows it without the pictures.
+
+## ADR-122: Music, on the voice-over's rails
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** someone's own music or sound file under the video, which must not drown the voice.
+- **Decision:**
+  - Music is a sound like a voice-over (ADR-106): a file in `sound_tracks`, of the kind `music` and with a
+    name, and an item in `sounds`. Sounds got `fade_in_ns`, `fade_out_ns` (each at most 10 s) and `duck_db`.
+  - A file is decoded once and written into the project as the app's own sound format, so every reader and
+    every device can play it. FFmpeg's helper got the decoders for MP3 and WAV; the other formats were there.
+  - It is heard to the end of the video at most, starts with a 2 s fade out, and is 12 dB quieter while
+    someone speaks. That follows the microphones and voice-overs that are heard: it goes down over 0.3 s before
+    speech and comes back over 0.6 s after it. Speech less than a second apart counts as one, and a microphone
+    quieter than -50 LUFS from end to end as nobody. System audio doesn't make it quieter. The preview and an
+    export do the same.
+  - Even loudness and less noise (ADR-107) never touch music.
+  - Repeat to the End puts copies after it and moves the fade out to the last. A split inside a fade ends the
+    fade at the cut. Neither fade is longer than half of what is heard.
+  - Added where less than a second is left, it starts at the beginning.
+- **Alternatives:** keeping the file as it is (Windows, Linux, the phone and AVFoundation each read other
+  formats); a library of music (rights, size, and not what this app is for).
+- **Consequences:** version 0.1 plays the project without the music and keeps it.
+
+## ADR-123: Transitions and fades
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** the owner asked for fades, a dissolve "and other transitions". The roadmap had ruled out a
+  library of transitions.
+- **Decision:**
+  - Six, no more: dissolve, fade through black, fade through white, slide, slide up and wipe. A transition
+    belongs to the clip that comes in (`Clip.transition`: kind and length, 0.1 to 2 s, 0.5 s to begin with).
+  - It takes no time from the timeline: half of it lies before the cut, half after. Before the cut the clip
+    that comes in waits on its first frame; after it the one that goes stays on its last. So nothing moves, and
+    a clip needs no spare material. Each half is at most half of the clip it lies in.
+  - It changes the picture of the screen and the camera together. The sound is cut as before.
+  - A gap has none, and neither has the first clip. Splitting, trimming and undo keep it on its clip.
+  - An unknown kind from a later version shows as a cut, is kept, and is named in the editor.
+  - `fades` in the project: in from black and out to it, picture and sound, each at most 5 s and half of the
+    video.
+  - Slides and the wipe start and stop gently; the dissolves are even.
+- **Alternatives:** overlapping the clips (everything after the cut moves, and short clips can't); easing the
+  sound too (a cut in speech sounds better than two voices at once).
+- **Consequences:** while one plays, two finished pictures are made and mixed. The GPU and the CPU renderer mix
+  them alike, which `crates/render/tests/mix.rs` checks for every kind.
+
+## ADR-124: Joining recordings
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** one video from several recordings. The owner asked that each track can be joined by itself.
+- **Decision:**
+  - Join copies the other recording's files into this project. Its recording time follows this one's, and
+    `recording.joined` says where it starts and what it was called. The other recording stays as it is.
+  - Four ways. **Everything** goes in with its own edits (cuts, zooms, blurs, text, pictures, music) and makes
+    the video longer. **Only the screen** does too, without its camera and sound. **Only the camera** lies over
+    the video as a camera take with its microphone (ADR-080). **Only the sound** lies over it as one
+    voice-over, already mixed.
+  - Where: the beginning, the playhead or the end. One undo step takes it out again; the files stay, as with
+    a take, so redo and earlier versions work.
+  - This project's frame, background, even loudness and pointer style count for all of it.
+  - A clip stays inside the recording it is from. Each part has its own pointer log: a line in the log says
+    where a part starts, and nothing before it is read on. The part before it may know clicks and the other not.
+  - Copies are hidden until they are complete, and an error, a cancel or a crash leaves nothing the project
+    would show.
+  - Transcripts and waveforms made before are forgotten, because the recording got longer.
+- **Alternatives:** a project of projects (every reader and the copy to a phone would have to follow links);
+  clips that name another recording (a new clock for every overlay).
+- **Consequences:** a joined project is as large as both. Version 0.1 opens it: to it, it is one long recording
+  with more sections. Adding a camera take to a recording with only a microphone now keeps the microphone's
+  clips beside it.
+
+## ADR-125: The edit as separate files
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** finishing in another editor, which needs the screen, the camera and each sound by itself.
+- **Decision:** "Separate Files" beside "One Video" in the export sheet, for MP4 and MOV. It makes a folder with
+  `Screen`, `Camera` and a WAV for each kind of sound: Microphone, System Audio, Device Audio, Voice-over,
+  Music. All start with the video and are exactly as long, with your cuts, speeds and levels, so they line up
+  when they are put at the same place. The screen has its zooms, blur boxes, drawings and pointer. The camera
+  is whole, in its own shape. Text, pictures, transitions, fades and the background are only in the one video.
+  A range (ADR-112) counts here too. The files are written beside each other and the folder goes when the
+  export fails or is canceled. On the phone the folder is saved with Files.
+- **Alternatives:** a project file for another editor (each has its own, and none is open); the files as
+  recorded (they are in the project folder already, without the edit).
+- **Consequences:** it takes about as long as one export for each video.

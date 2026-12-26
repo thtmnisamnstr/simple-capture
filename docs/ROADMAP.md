@@ -27,8 +27,6 @@ Words:
   captions.
 - **Captions as a file.** Save SRT or VTT next to the video, and open one made elsewhere, which also
   gives Windows and Linux a way to add captions.
-- **See what the apps cover.** A guide in the preview for vertical video that shows where TikTok,
-  Reels and Shorts draw their buttons. Captions already stay clear of them.
 
 Sound and narration:
 
@@ -42,13 +40,7 @@ Export:
 
 ### After that
 
-Make a video from more than one thing:
-
-- **Pictures and logos** on the video, placed, sized and timed like text.
-- **Your own music or sound file**, with fades, which gets quieter while someone speaks.
-- **Join recordings**, or add an intro or a clip from your phone.
 - **Crop** a browser bar or a status bar out of a recording.
-- **Fade in and out, and one dissolve** between clips.
 
 ### Later
 
@@ -66,8 +58,6 @@ Make a video from more than one thing:
 
 ### After that
 
-- **Export the screen, camera and each sound as separate files** that follow your cuts, to finish in
-  another editor.
 - **A command line** for recording and exporting from scripts. It exists in the source today, but
   isn't in the installers.
 - **iPhone as the Mac's camera**: offer a mounted iPhone when it is there.
@@ -119,7 +109,7 @@ Before Linux stops being experimental:
 - AI voices, avatars or script writing
 - Meeting notes
 - Live streaming
-- A library of transitions, effects, templates, music or stock footage
+- A library of effects, templates, music or stock footage, or more transitions than the few there are
 - Professional editing tools: color grading, multicam, motion tracking, plug-ins
 - Update checks inside the app (the stores and package managers do that)
 - Intel Macs

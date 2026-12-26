@@ -1374,6 +1374,62 @@ Needs a paired iPhone or iPad with the same version.
 | SV5 | Record with the phone as camera, open the recording in the editor before the phone's video has arrived, wait for the Reload banner, then close the editor instead | The phone's video is merged after the window closes. Opening the recording again shows it |
 | SV6 | While a phone copies several GB to this Mac, open Your Devices, list another device and rename a recording | Everything answers at once, and the copy lands |
 
+## 10ae. What TikTok, Reels and Shorts cover (ADR-120)
+
+| # | Do | Expect |
+|---|---|---|
+| SO1 | Editor, Frame, 9:16, Room for the App: choose each app, then All of Them | Pink areas at the edges of the preview, also while it plays; the other frame shapes don't offer it |
+| SO2 | With it on, save a frame (F) and export | Neither has the pink areas |
+| SO3 | Post an export with text just outside the areas to one of the apps, as a draft | None of the text is under a button or the caption |
+
+## 10af. Pictures (ADR-121)
+
+| # | Do | Expect |
+|---|---|---|
+| PC1 | Press P and choose a PNG logo with a transparent background, then a JPEG from an iPhone taken upright | Both appear at the playhead, upright, the logo without a box around it |
+| PC2 | Drag it, its corners and its turning handle on the preview; use Position, Opacity, Corners and Fade | It follows at once; undo takes back one step for each drag |
+| PC3 | Drag its ends on the Picture lane; Whole Video; Bring to Front and Send to Back with two that overlap | It shows exactly then; the one in front is on top; text is always above both |
+| PC4 | Drop a picture from Finder on the editor | The same as Add Picture… |
+| PC5 | Export and compare a frame with the preview | The same |
+| PC6 | Delete the file in the project's `assets` folder and open the project | It opens, without the picture |
+
+## 10ag. Music (ADR-122)
+
+| # | Do | Expect |
+|---|---|---|
+| MU1 | Audio tab, Add Music…: an MP3, an M4A, a WAV and a FLAC, on each system | Each plays from the playhead, with its name on the Music lane |
+| MU2 | Music under a recording with your voice, Quieter while someone speaks on | It goes down just before you speak and comes back after, without pumping between words |
+| MU3 | A short loop and Repeat to the End | It plays on without a click between the copies, and fades out at the end of the video |
+| MU4 | Fade in, Fade out, Split at Playhead, volume and mute; export | The export sounds like the preview |
+
+## 10ah. Transitions and fades (ADR-123)
+
+| # | Do | Expect |
+|---|---|---|
+| TR1 | Split a video, delete a piece, select the clip after the cut and try each transition at 0.5 s and 2 s | The picture changes over around the cut; nothing on the timeline moves; the sound is cut as before |
+| TR2 | Apply to All Cuts, then undo | One step |
+| TR3 | Whole Video: fade in and out, 1 s each; export | Black and silent at the very start and end, the same in the export |
+| TR4 | Play over several transitions in a 4K recording with a camera | It plays without stalling |
+
+## 10ai. Joining recordings (ADR-124)
+
+| # | Do | Expect |
+|---|---|---|
+| JR1 | Join a Recording…, one with a camera, zooms and text, Everything, At the End | The video is longer; the second part has its edits, its own camera and its own pointer; lips match; the clip says which recording it is from |
+| JR2 | Join another at the playhead in the middle of a clip, then undo and redo | The clip is split around it; one step |
+| JR3 | Only the Screen, Only the Camera, Only the Sound of a recording | As the sheet says under each |
+| JR4 | A phone recording into a Mac one | The frame stays the Mac one's; the phone's picture is inside it, whole |
+| JR5 | Captions, Zoom to Clicks and Remove Silences after joining | They cover both parts |
+| JR6 | Send the joined project to the phone and back | The same on both |
+
+## 10aj. Separate files (ADR-125)
+
+| # | Do | Expect |
+|---|---|---|
+| SF1 | Export, MP4, Separate Files, of a project with a camera, a mic, system audio, a voice-over and music | A folder with Screen, Camera and one WAV for each sound, all equally long |
+| SF2 | Put all of them at 0 in another editor | Picture and sound match, with your cuts |
+| SF3 | Cancel halfway | The folder is gone |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

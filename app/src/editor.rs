@@ -1047,7 +1047,17 @@ mod tests {
         assert_eq!(empty.recording.tracks.len(), 1);
 
         std::fs::write(dir.join("tracks/mic.mov"), b"x").expect("mic");
-        assert!(missing_files_error(&p, &dir).is_ok());
+        p.pictures = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "p1", "file": "assets/picture-gone.png", "px": { "w": 10, "h": 10 },
+                "start_tl_ns": 0, "end_tl_ns": 5, "center_norm": { "x": 0.5, "y": 0.5 }, "size_norm": 0.5
+            }))
+            .expect("picture"),
+        ];
+        assert!(
+            missing_files_error(&p, &dir).is_ok(),
+            "a picture that is gone doesn't keep the recording closed"
+        );
         drop_empty_sound(&mut p, &dir);
         assert_eq!(p.recording.tracks.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);

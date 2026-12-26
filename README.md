@@ -19,9 +19,12 @@ local network only when you copy it there.
 - **Edit**: trim, split, cut, copy, paste, reorder, change speed (pitch kept), hold a frame, J/K/L
   shuttle, snapping, undo/redo, camera placement keyframes, separate screen and camera tracks, and
   autosave. Zoom in by hand or with Zoom to Clicks, point with arrows, boxes and highlights, record
-  more camera takes, and change how the pointer looks if you chose that before recording. Duplicate
-  a project, or go back to an earlier version of it.
-- **Sound**: voice-over, volume per track, even loudness, less noise, and silence removal.
+  more camera takes, and change how the pointer looks if you chose that before recording. Join other
+  recordings, or only their screen, camera or sound. Put pictures and logos on the video, use a
+  dissolve, a slide or a fade between clips, and see what TikTok, Reels and Shorts would cover.
+  Duplicate a project, or go back to an earlier version of it.
+- **Sound**: voice-over, your own music that gets quieter while someone speaks, volume per track, even
+  loudness, less noise, and silence removal.
 - **Hide** parts of the screen with blur or black boxes. Find Text to Hide suggests boxes for email
   addresses, card numbers, access keys and passwords (macOS and Windows).
 - **Text overlays**: 13 bundled font families plus your system fonts, colour emoji, outlines,
@@ -34,8 +37,9 @@ local network only when you copy it there.
 - **Export** MP4 (H.264, HEVC, AV1), MOV (ProRes 422, H.264, HEVC), WebM (VP9, AV1, VP8), GIF
   and animated WebP, with quality presets, CRF/bitrate or a size limit, destinations (Email,
   Slack, YouTube, Reels/Shorts, GIF), per-format frame rates, aspect-locked resizing, size and
-  time estimates, and named presets. Export all of it, only a marked part, or one frame as a
-  picture, and copy named markers as chapters for a video description.
+  time estimates, and named presets. Export all of it, only a marked part, one frame as a picture, or
+  the screen, camera and each sound as separate files, and copy named markers as chapters for a
+  video description.
 - **Library** of every recording, with Edit, Export, Show and Move to Trash. Import Video turns a
   video you already have into a project.
 - **Your devices** (macOS): pair an iPhone, iPad or another Mac with a code, then copy projects and
