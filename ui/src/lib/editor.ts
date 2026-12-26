@@ -600,7 +600,8 @@ export const editor = {
 export type JoinPart = 'all' | 'screen' | 'camera' | 'sound';
 
 export interface Adding {
-  state: 'adding' | 'added' | 'failed';
+  /** `stopped`: it failed or was canceled, and whoever asked has been told. */
+  state: 'adding' | 'added' | 'failed' | 'stopped';
   name?: string;
   error?: string;
   item?: { picture?: string; sound?: string; recording?: string };

@@ -6,7 +6,7 @@ use std::path::Path;
 use sc_geometry::{PointF, SizePx};
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Doc, MIN_TEXT_NS, Timed};
+use crate::edit::{Doc, EditOp, LEAST_ROOM_NS, MIN_TEXT_NS, Timed};
 use crate::project::{Extra, is_project_relative};
 use crate::{Error, Result};
 
@@ -51,9 +51,15 @@ impl Picture {
     pub const FADE_NS: i64 = 300_000_000;
     pub const MAX_FADE_NS: i64 = 5_000_000_000;
 
-    /// `file` in the middle of the canvas from `at_tl_ns` on, on a timeline `total_ns` long.
+    /// `file` in the middle of the canvas from `at_tl_ns` on, on a timeline `total_ns` long; over
+    /// the last seconds when that is where it ends.
     pub fn new(file: String, px: SizePx, at_tl_ns: i64, total_ns: i64) -> Picture {
-        let start = at_tl_ns.clamp(0, (total_ns - MIN_TEXT_NS).max(0));
+        let latest = if total_ns - at_tl_ns < LEAST_ROOM_NS {
+            total_ns - Self::START_LEN_NS
+        } else {
+            at_tl_ns
+        };
+        let start = latest.max(0);
         Picture {
             id: crate::ids::new_id(),
             file,
@@ -150,6 +156,17 @@ pub(crate) fn upsert(d: &mut Doc, item: &Picture) -> Result<()> {
         None => d.pictures.push(item),
     }
     Ok(())
+}
+
+/// Whether the file of a picture put there by `op` is in the project: one copied in another
+/// project is not, and a project that misses a file no longer opens.
+pub fn check_file(op: &EditOp, project_dir: &Path) -> Result<()> {
+    match op {
+        EditOp::UpsertPicture { item } if !project_dir.join(&item.file).is_file() => Err(
+            Error::Invalid("That picture isn't in this recording. Add it again.".into()),
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Copies a PNG or JPEG into the project's `assets/` and returns its name there. The same picture

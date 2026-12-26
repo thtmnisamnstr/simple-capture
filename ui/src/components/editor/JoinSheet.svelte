@@ -44,14 +44,16 @@
     sound: 'Its sound goes over this video, which keeps its length.',
   };
 
-  const has = (p: JoinPart) => !item || (p === 'camera' ? item.has_camera : p === 'sound' ? item.has_sound !== false : true);
+  const has = (p: JoinPart) => !item || (p === 'camera' ? item.has_camera || !!item.camera_main : p === 'sound' ? item.has_sound !== false : true);
   /** It lies over what is there, so it can't start where the video ends. */
   const over = $derived(part === 'camera' || part === 'sound');
+  const late = $derived(over && duration - playhead < 1e9);
   const at = $derived(where === 'start' ? 0 : where === 'end' ? duration : playhead);
 
   $effect(() => {
     if (!has(part)) part = 'all';
     if (over && where === 'end') where = 'playhead';
+    if (late && where === 'playhead') where = 'start';
   });
 
   $effect(() => {
@@ -101,7 +103,7 @@
       <label class="glabel" for="join-where">Where</label>
       <span class="gcontrol">
         <select id="join-where" bind:value={where} disabled={busy}>
-          {#each PLACES as [w, label] (w)}<option value={w} disabled={w === 'end' && over}>{label}{w === 'playhead' ? ` (${formatTime(playhead)})` : ''}</option>{/each}
+          {#each PLACES as [w, label] (w)}<option value={w} disabled={(w === 'end' && over) || (w === 'playhead' && late)}>{label}{w === 'playhead' ? ` (${formatTime(playhead)})` : ''}</option>{/each}
         </select>
       </span>
     </div>

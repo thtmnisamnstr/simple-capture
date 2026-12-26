@@ -270,6 +270,7 @@ pub fn render_loop(core: Weak<Core>) {
                     "screen": screen,
                     "rec_ns": composed.rec_ns,
                     "camera_rec_ns": composed.camera_rec_ns,
+                    "camera_overlay": composed.camera_overlay,
                     "segment": composed.screen.as_ref().map(|f| f.segment_id.clone()),
                     "phone": stand_in
                         .as_ref()

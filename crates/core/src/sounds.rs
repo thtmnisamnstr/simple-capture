@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Doc, Limits, MIN_TEXT_NS};
+use crate::edit::{Doc, LEAST_ROOM_NS, Limits, MIN_TEXT_NS};
 use crate::fsio::Placed;
 use crate::project::{
     AudioInfo, DeviceInfo, Extra, ProjectV1, Track, TrackHealth, TrackKind, container_codec,
@@ -14,6 +14,11 @@ use crate::takes::{ext_of, fresh_id};
 use crate::{Error, Result};
 
 pub const MIN_SOUND_NS: i64 = MIN_TEXT_NS;
+
+/// Where music asked for at `tl` starts: at the beginning when the video is over there.
+pub fn music_start(tl: i64, total_ns: i64) -> i64 {
+    if total_ns - tl < LEAST_ROOM_NS { 0 } else { tl }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sound {

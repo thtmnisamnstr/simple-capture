@@ -299,6 +299,12 @@ fn the_voice_switches_are_saved_and_named_for_older_versions() {
 }
 
 #[test]
+fn music_added_where_the_video_ends_starts_at_the_beginning() {
+    assert_eq!(super::music_start(20 * S, 20 * S), 0);
+    assert_eq!(super::music_start(18 * S, 20 * S), 18 * S);
+}
+
+#[test]
 fn a_sound_repeats_to_the_end() {
     let song = Sound {
         src_in_ns: S,

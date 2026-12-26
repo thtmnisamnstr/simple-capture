@@ -24,6 +24,7 @@ export interface LibraryItem {
   edited_ns: number;
   bytes: number;
   has_camera: boolean;
+  camera_main?: boolean;
   has_sound?: boolean;
   modified_s: number;
   recovery?: { dropped?: { track_id?: string; segment_id?: string; reason?: string }[]; notes?: string[] };

@@ -46,8 +46,28 @@ fn a_picture_starts_at_the_playhead_and_stays_on_the_timeline() {
     assert_eq!(logo(3 * S).start_tl_ns, 3 * S);
     assert_eq!(logo(3 * S).end_tl_ns, 8 * S);
     assert_eq!(logo(18 * S).end_tl_ns, 20 * S);
-    let last = logo(25 * S);
-    assert_eq!(last.end_tl_ns - last.start_tl_ns, MIN_TEXT_NS);
+}
+
+#[test]
+fn one_added_where_the_video_ends_shows_over_its_last_seconds() {
+    let span = |at| {
+        let p = logo(at);
+        (p.start_tl_ns, p.end_tl_ns)
+    };
+    assert_eq!(span(20 * S), (15 * S, 20 * S));
+    assert_eq!(span(25 * S), (15 * S, 20 * S));
+    assert_eq!(span(18 * S), (18 * S, 20 * S));
+}
+
+#[test]
+fn a_picture_copied_from_another_recording_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sc-picture-{}", crate::ids::new_id()));
+    std::fs::create_dir_all(dir.join("assets")).expect("folder");
+    let put = EditOp::UpsertPicture { item: logo(0) };
+    assert!(super::check_file(&put, &dir).is_err());
+    std::fs::write(dir.join("assets/picture-0.png"), b"x").expect("file");
+    assert!(super::check_file(&put, &dir).is_ok());
+    std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
 #[test]

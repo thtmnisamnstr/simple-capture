@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, MutexGuard, mpsc};
 
 use sc_core::edit::EditOp;
 use sc_core::join::{Incoming, Only};
@@ -49,14 +49,16 @@ fn is_one_of(p: &Path, types: &[&str]) -> bool {
 const PICTURES: [&str; 3] = ["png", "jpg", "jpeg"];
 const VIDEOS: [&str; 5] = ["mp4", "mov", "m4v", "mkv", "webm"];
 
-/// Held while files go into the open project, so two additions never take the same names.
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    static ADDING: Mutex<()> = Mutex::new(());
-    lock(&ADDING)
-}
-
 impl Core {
     pub fn editor_add(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
+        let added = self.add_asked(action, args);
+        if added.is_err() {
+            self.emit("editor-add", json!({ "state": "stopped" }));
+        }
+        added
+    }
+
+    fn add_asked(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
         match action {
             "add_picture" => {
                 let (tx, rx) = mpsc::channel();
@@ -110,7 +112,7 @@ impl Core {
             } else if is_one_of(p, sound::TYPES) && !is_one_of(p, &VIDEOS) {
                 self.add_music(p)
             } else {
-                Err("Only pictures and sound files can be dropped here.".into())
+                Err("Pictures (PNG or JPEG) and sound files can be dropped here.".into())
             };
             if let Err(e) = added {
                 self.emit("editor-add", json!({ "state": "failed", "error": e }));
@@ -122,6 +124,15 @@ impl Core {
         self.emit("editor-add", json!({ "state": "adding", "name": name }));
     }
 
+    /// Nothing is added while a take records over the timeline it would change.
+    fn one_at_a_time(&self) -> Result<MutexGuard<'_, ()>, String> {
+        let held = lock(&self.editor.adding);
+        if self.take_active() {
+            return Err("Stop recording first, then add it.".into());
+        }
+        Ok(held)
+    }
+
     /// Tells the page what is on the timeline now, so it can select it.
     fn added(&self, what: Value) -> Reply {
         let v = json!({ "state": "added", "item": what });
@@ -130,13 +141,14 @@ impl Core {
     }
 
     fn add_picture(self: &Arc<Self>, src: &Path) -> Reply {
+        let _held = self.one_at_a_time()?;
         let dir = self.with_session(|s| Ok(s.dir.clone()))?;
-        let file = sc_core::pictures::copy_asset(src, &dir).map_err(|e| e.to_string())?;
-        let px = std::fs::read(dir.join(&file))
+        let px = std::fs::read(src)
             .map_err(|e| e.to_string())
             .and_then(|b| sc_text::decode_image(&b).map_err(|e| e.to_string()))
             .map_err(|e| format!("This picture can't be read. {e}"))?
             .size;
+        let file = sc_core::pictures::copy_asset(src, &dir).map_err(|e| e.to_string())?;
         let id = self.with_session(|s| {
             if s.dir != dir {
                 return Err("The project was closed first.".into());
@@ -163,7 +175,7 @@ impl Core {
         })
     }
 
-    /// Writes a sound with `make` and puts it at `at_tl`, or at the playhead.
+    /// Writes a sound with `make` and puts it at `at_tl`, or where the playhead is now.
     fn add_sound(
         self: &Arc<Self>,
         kind: TrackKind,
@@ -171,13 +183,16 @@ impl Core {
         at_tl: Option<i64>,
         make: impl FnOnce(&Path, &AtomicBool) -> sc_platform::Result<VoiceFile>,
     ) -> Reply {
-        let _held = one_at_a_time();
         self.adding(name);
-        let (id, dir) = self.with_session(|s| Ok((s.id, s.dir.clone())))?;
+        let (id, dir, here, gone) = self.with_session(|s| {
+            let here = sc_core::sounds::music_start(s.playhead, s.duration());
+            Ok((s.id, s.dir.clone(), here, s.gone.0.clone()))
+        })?;
+        let _held = self.one_at_a_time()?;
         sweep(&dir);
         let out = dir.join(ADDING_DIR);
         let mut sound_id = None;
-        let added = make(&out, &AtomicBool::new(false))
+        let added = make(&out, &gone)
             .map_err(|e| e.to_string())
             .and_then(|voice| {
                 let from = voice
@@ -185,7 +200,7 @@ impl Core {
                     .ok_or("The sound could not be written.")?;
                 self.join_open(id, &dir, |s| {
                     let room = (s.duration() - sc_core::sounds::MIN_SOUND_NS).max(0);
-                    let at = at_tl.unwrap_or(s.playhead).clamp(0, room);
+                    let at = at_tl.unwrap_or(here).clamp(0, room);
                     let len = s.limits.rec_len_ns;
                     let sound = (&voice, from.as_path());
                     let joined = join_sound(
@@ -232,8 +247,8 @@ impl Core {
             Part::Screen => Some(Only::Screen),
             Part::Camera => Some(Only::Camera),
         };
-        let _held = one_at_a_time();
         self.adding(&title);
+        let _held = self.one_at_a_time()?;
         let incoming = Incoming::copy(&project, &dir, from, only).map_err(|e| e.to_string())?;
         self.join_open(id, &dir, |s| {
             let at = at_tl.clamp(0, s.duration());

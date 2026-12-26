@@ -4,7 +4,7 @@
 //! `editor-playhead` events.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,17 @@ pub struct Session {
     /// `project` has something the file on disk does not: a take or a title.
     pub unsaved: bool,
     pub loudness: Option<Arc<Loudness>>,
+    pub gone: Gone,
+}
+
+/// Set once the session it belongs to has ended, so work for it stops.
+#[derive(Default)]
+pub struct Gone(pub Arc<AtomicBool>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Per-10 ms loudness of the tracks that are heard, kept while the editor has the project open.
@@ -81,6 +92,8 @@ pub struct EditorHost {
     scan: Mutex<()>,
     /// Held while project.json is written from the session.
     pub saving: Mutex<()>,
+    /// Held while something is added, so two additions never take the same file names.
+    pub adding: Mutex<()>,
 }
 
 impl EditorHost {
@@ -358,6 +371,7 @@ impl Core {
             retitled,
             unsaved: false,
             loudness: None,
+            gone: Gone::default(),
         });
         drop(opening);
         #[cfg(target_os = "macos")]
@@ -510,6 +524,7 @@ impl Core {
 
     fn editor_edit(&self, op: &EditOp, coalesce: Option<&str>) -> Reply {
         self.with_session(|s| {
+            sc_core::pictures::check_file(op, &s.dir).map_err(|e| e.to_string())?;
             let changed = s
                 .history
                 .apply(op, &s.limits, coalesce)

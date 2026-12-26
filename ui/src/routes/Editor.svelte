@@ -307,6 +307,7 @@
     silenceMarks = [];
     exportSheet = joinSheet = false;
     adding = autoCaptions = toast = error = titleDraft = null;
+    if (itemClipboard?.kind === 'picture') itemClipboard = null;
     commands.clear();
     stopShuttle();
     if (seekQueued !== null) cancelAnimationFrame(seekQueued);
@@ -386,7 +387,9 @@
       onEvent('project-renamed', isObject, (r) => {
         if (st && (r.from === st.project_dir || r.to === st.project_dir) && typeof r.title === 'string') st.title = r.title;
       }),
-      onEvent('editor-export-sheet', isObject, () => (exportSheet = true)),
+      onEvent('editor-export-sheet', isObject, () => {
+        if (!joinSheet) exportSheet = true;
+      }),
       onEvent('editor-add', isObject, (v) => {
         const a = v as unknown as Adding;
         adding = a.state === 'adding' ? `Adding “${a.name}”…` : null;
@@ -501,7 +504,9 @@
   }
 
   async function showAdded({ item }: Adding) {
+    const before = error;
     await load();
+    error ??= before;
     if (item?.picture) selectItem('picture', item.picture);
     const sound = sounds.find((s) => s.id === item?.sound);
     if (sound) selectItem(isMusic(st?.tracks ?? [], sound) ? 'music' : 'voice', sound.id);
@@ -696,6 +701,7 @@
     item.end_tl_ns = Math.min(item.end_tl_ns, Math.max(duration, at + 100_000_000));
     void edit({ op: 'upsert_text', item: item as never });
     selectedText = item.id;
+    selectedItem = null;
     tab = 'text';
     if (playing) void editor.pause();
   }
@@ -711,6 +717,7 @@
     const item = { ...plainCopy(src), id: crypto.randomUUID(), start_tl_ns: Math.round(playhead), end_tl_ns: Math.round(playhead + len) };
     void edit({ op: 'upsert_text', item: item as never });
     selectedText = item.id;
+    selectedItem = null;
   }
 
   function orderText(dir: 1 | -1) {
@@ -1203,6 +1210,9 @@
     highlight: { color: hexToRgba('#ffd60a'), width_1080: DRAW_WIDTH },
   };
 
+  /** Whether a drag on the preview moves what is selected there. */
+  const placing = $derived(!playing && !drawing && !drawingBlur);
+
   function armShape(kind: DrawKind | null) {
     drawing = kind;
     if (!kind) return;
@@ -1431,7 +1441,7 @@
             <SocialGuide apps={guided} />
           </div>
         {/if}
-        {#if pictureQuad && pictureSel && !playing && frame}
+        {#if pictureQuad && pictureSel && placing && frame}
           {const bx = $derived(boxOf(pictureQuad.quad))}
           <div
             class="tbox"
@@ -1447,7 +1457,7 @@
             <span class="rot" role="presentation" title="Rotate" onpointerdown={(e) => startLaidDrag(e, 'rotate', 'picture', selectedPicture)}></span>
           </div>
         {/if}
-        {#if textQuad && textSel && !playing && frame}
+        {#if textQuad && textSel && placing && frame}
           {const bx = $derived(boxOf(textQuad.quad))}
           <div
             class="tbox"
@@ -1747,13 +1757,13 @@
         class="plain"
         onclick={() => openPanel(panel === 'camera' ? null : 'camera')}
         aria-expanded={panel === 'camera'}
-        disabled={!doc || takeBusy}
+        disabled={!doc || takeBusy || !!adding}
         title="Record yourself with the camera from the playhead while the video plays"><Icon name="camera" size={14} /> Record Camera…</button>
       <button
         class="plain"
         onclick={() => openPanel(panel === 'voice' ? null : 'voice')}
         aria-expanded={panel === 'voice'}
-        disabled={!doc || takeBusy}
+        disabled={!doc || takeBusy || !!adding}
         title="Record a voice-over from the playhead while the video plays"><Icon name="mic" size={14} /> Record Voice…</button>
       <select
         class="adder"

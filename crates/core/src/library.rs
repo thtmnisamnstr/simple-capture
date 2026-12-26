@@ -18,6 +18,8 @@ pub struct ProjectSummary {
     pub edited_ns: i64,
     pub bytes: u64,
     pub has_camera: bool,
+    /// Its main picture comes from a camera.
+    pub camera_main: bool,
     pub has_sound: bool,
     pub modified_s: u64,
     /// What the crash recovery dropped and noted, for recovered and damaged recordings.
@@ -77,6 +79,12 @@ fn summary_of(dir: &Path, p: &ProjectV1) -> ProjectSummary {
             .tracks
             .iter()
             .any(|t| t.kind == crate::project::TrackKind::Camera),
+        camera_main: p
+            .recording
+            .screen
+            .segments
+            .iter()
+            .any(|s| matches!(s.source, crate::project::SourceDescriptor::Camera { .. })),
         has_sound: p
             .recording
             .tracks
@@ -124,6 +132,7 @@ fn unreadable(dir: &Path, err: &crate::Error) -> ProjectSummary {
         edited_ns: 0,
         bytes: folder_bytes(dir),
         has_camera: false,
+        camera_main: false,
         has_sound: false,
         modified_s: modified,
         recovery: None,

@@ -141,6 +141,9 @@ impl Core {
         if self.take_active() {
             return Err("Something is already being recorded here.".into());
         }
+        if self.editor.adding.try_lock().is_err() {
+            return Err("Something is still being added. Try again when it is there.".into());
+        }
         let _ = self.editor_pause();
         let (editor_id, dir, at_tl, room) = {
             let g = lock(&self.editor.session);
@@ -490,6 +493,7 @@ impl Core {
         dir: &Path,
         join: impl FnOnce(&crate::editor::Session) -> Result<(Joined, i64), String>,
     ) -> Result<(), String> {
+        let _ = self.editor_pause();
         let saving = lock(&self.editor.saving);
         let project = {
             let mut g = lock(&self.editor.session);
@@ -532,7 +536,7 @@ impl Core {
             self.platform.decoder(),
             s.history.doc().clone(),
         ));
-        s.playhead = at;
+        (s.playhead, s.playing) = (at, false);
         self.doc_changed(s);
         project
     }

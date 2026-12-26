@@ -22,6 +22,8 @@ use crate::{Error, Result};
 pub const MIN_CLIP_NS: i64 = 10_000_000;
 /// Shortest text item an edit may leave behind.
 pub const MIN_TEXT_NS: i64 = 100_000_000;
+/// Something added with less than this left goes earlier, where it can be seen or heard.
+pub const LEAST_ROOM_NS: i64 = 1_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Doc {
