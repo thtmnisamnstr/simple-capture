@@ -91,8 +91,10 @@ The owner asked on 2026-12-24 for these two groups of the roadmap in the same pu
 - [x] Add Shortcut in the Text tab: a pressed shortcut becomes a text item with the Keys style, so older
   versions show it as it is. Tests in `ui/tests/shortcuts.test.ts`. In the app: MANUAL_TEST KS1, KS2.
 - [x] Recorded keyboard shortcuts, off by default (ADR-109). Tests in `keys/tests.rs`,
-  `session_synthetic.rs` and both watchers; the Windows one is only compiled here. The event tap has not
-  run: it needs the owner's Input Monitoring grant (MANUAL_TEST KR1 to KR5).
+  `session_synthetic.rs` and both watchers; the Windows one is only compiled here. With the owner's
+  Input Monitoring grant (2026-12-25), `just test-live simple-capture-capture-macos sck_ sck_shortcuts` passes:
+  one enabled tap that only listens to key presses, gone when the recording stops. The keys themselves:
+  MANUAL_TEST KR1 to KR5.
 - [x] The screen above the camera (ADR-110). Tests in `takes.rs`, `uses.rs` and `ui/tests/editor.test.ts`;
   the panels looked at in a headless browser. In the app: MANUAL_TEST SA1 to SA5.
 - [x] Markers that can be added and named, and a chapter list (ADR-111). Tests in `markers.rs`,

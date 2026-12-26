@@ -4,7 +4,8 @@
 
 Releases are signed with the owner's **Developer ID Application** certificate and notarized, so
 macOS opens them without warnings and keeps Screen Recording, Camera and Microphone grants across
-updates. Without the secrets below, the package workflow still builds an ad hoc signed DMG.
+updates. Without the secrets below, the package workflow still builds an ad hoc signed DMG, except
+on a `v*` tag, where the macOS job stops at once and names the missing ones.
 
 The DMG and the Mac App Store build are the same sandboxed app with the LGPL helpers and no
 gifski (DECISIONS ADR-058); only the signing differs. `scripts/macos-sign.sh` signs both: the
