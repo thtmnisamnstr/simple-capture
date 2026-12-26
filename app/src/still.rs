@@ -108,6 +108,7 @@ pub fn compose_png(
     main: Option<&FrameBuffer>,
     camera: Option<(&sc_core::camera::CameraPlacement, &FrameBuffer)>,
     fit: sc_core::project::Fit,
+    frame: Option<&sc_core::project::FrameStyle>,
 ) -> Result<Vec<u8>, String> {
     let bg = sc_text::rasterize_background(background, canvas, project_dir)
         .map_err(|e| format!("still background: {e}"))?;
@@ -116,6 +117,7 @@ pub fn compose_png(
         let (src, dst) = sc_player::video::place(
             fit,
             sc_geometry::PointF { x: 0.5, y: 0.5 },
+            frame,
             canvas,
             RectPx {
                 x: 0,
@@ -129,6 +131,7 @@ pub fn compose_png(
             src,
             dst,
             redact: &[],
+            style: sc_player::video::frame_look(frame, canvas),
         }
     });
     let camera = camera.map(|(p, f)| {
@@ -142,6 +145,7 @@ pub fn compose_png(
         canvas,
         background: &bg,
         screen,
+        pointer: None,
     };
     let out = sc_render::cpu::render_cpu(&job, OutputFormat::Rgba8)
         .map_err(|e| format!("still render: {e}"))?;
@@ -258,6 +262,7 @@ mod tests {
             Some(&frame),
             None,
             Fit::Contain,
+            None,
         )
         .expect("png");
         let img = sc_text::decode_image(&png).expect("decode");
@@ -275,6 +280,7 @@ mod tests {
             None,
             None,
             Fit::Contain,
+            None,
         )
         .expect("png");
         assert!(plain.starts_with(b"\x89PNG"));
@@ -301,7 +307,7 @@ mod tests {
         };
         let (bg, from) = canvas_background(&canvas);
         let size = still_canvas(Aspect::R16x9, None);
-        let png = compose_png(&bg, size, &from, None, None, Fit::Contain);
+        let png = compose_png(&bg, size, &from, None, None, Fit::Contain, None);
         let _ = std::fs::remove_dir_all(&dir);
         let img = sc_text::decode_image(&png.expect("png")).expect("decode");
         let px = &img.data[..4];

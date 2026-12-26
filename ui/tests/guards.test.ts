@@ -35,6 +35,9 @@ test('notices', () => {
   assert.ok(isNotice({ kind: 'source_lost', segment: 's2' }));
   assert.ok(isNotice({ kind: 'frames_dropping', track: 'screen', pct: 3 }));
   assert.ok(isNotice({ kind: 'stopped_for_sleep' }));
+  assert.ok(isNotice({ kind: 'system_audio_lost', error: 'x' }));
+  assert.ok(isNotice({ kind: 'export_failed', error: 'x' }));
+  assert.ok(!isNotice({ kind: 'system_audio_lost' }));
   assert.ok(isNotice({ kind: 'switch_failed', error: 'x', restored: true }));
   assert.ok(!isNotice({ kind: 'switch_failed', error: 'x' }));
   assert.ok(!isNotice({ kind: 'device_lost', device: 'speaker', name: 'x' }));

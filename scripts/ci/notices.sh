@@ -24,7 +24,21 @@ helpers/ffmpeg/libwebp-COPYING
 helpers/ffmpeg/libwebp-PATENTS
 helpers/ffmpeg/opus-COPYING
 helpers/ffmpeg/svt-av1-LICENSE.md
-helpers/ffmpeg/svt-av1-PATENTS.md'
+helpers/ffmpeg/svt-av1-PATENTS.md
+native/freetype-FTL.TXT
+native/freetype-fthash-LICENSE
+native/harfbuzz-COPYING
+native/icu-LICENSE
+native/libjpeg-turbo-LICENSE.md
+native/libjpeg-turbo-README.ijg
+native/libpng-LICENSE
+native/rust-std-LICENSE-MIT
+native/skcms-LICENSE
+native/skia-LICENSE
+native/svelte-LICENSE.md
+native/tauri-apps-api-LICENSE-MIT
+native/wuffs-LICENSE-MIT
+native/zlib-LICENSE'
 
 check_macos() {
     local dir=$1 want got copyleft
@@ -33,7 +47,7 @@ check_macos() {
     got=$(cd "$dir" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
     if [ "$got" != "$want" ]; then
         diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true
-        echo "notices.sh: $dir is not the macOS license set (< expected, > found). It is made by third_party/ffmpeg/build-macos.sh, notices.sh --macos and scripts/stage-helpers.sh; change MACOS_LICENSES only when the shipped libraries change." >&2
+        echo "notices.sh: $dir is not the macOS license set (< expected, > found). It is made by third_party/ffmpeg/build-macos.sh, third_party/native, notices.sh --macos and scripts/stage-helpers.sh; change MACOS_LICENSES only when the shipped libraries change." >&2
         exit 1
     fi
     copyleft=$(grep -rlE 'GNU (AFFERO )?GENERAL PUBLIC LICENSE' "$dir" || true)
@@ -57,6 +71,9 @@ case "${1:-}" in
         OUT=${1:-target/notices/THIRD_PARTY_RUST.html}
         ;;
 esac
+skia=$(tr -d '\r' < Cargo.lock | awk '$0 == "name = \"skia-bindings\"" { getline; gsub(/version = |"/, ""); print }')
+texts=$(tr -d '\r' < third_party/native/skia-bindings.version)
+[ "$skia" = "$texts" ] || { echo "notices.sh: third_party/native has the texts of skia-bindings $texts, Cargo.lock has $skia (run third_party/native/update.sh)" >&2; exit 1; }
 command -v cargo-about >/dev/null || { echo "notices.sh: cargo-about missing (cargo install --locked cargo-about@0.9.3 --features cli)" >&2; exit 1; }
 mkdir -p "$(dirname "$OUT")"
 cargo about generate --locked --fail "${scope[@]}" -o "$OUT" scripts/ci/about.hbs

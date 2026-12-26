@@ -70,6 +70,7 @@ fn export(dir: &Path, st: ExportSettings) -> std::path::PathBuf {
             settings: st.clone(),
             out_path: None,
             canvas: None,
+            range: None,
         },
         obs.clone(),
     )

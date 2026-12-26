@@ -2,36 +2,74 @@
 //! with clip mute and speed (pitch kept by Signalsmith Stretch) and short fades at every cut
 //! (ARCHITECTURE §7).
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 
 use sc_core::edit::{Doc, starts};
-use sc_core::project::{Clip, Edl, ProjectV1, TrackKind};
-use sc_decode::TrackAudio;
+use sc_core::project::{Clip, Edl, ProjectV1, SoundFix, Track, TrackKind};
 use sc_platform::{Decoder, Result};
 use signalsmith_stretch::Stretch;
+
+use crate::voice::{Reader, Tracks};
 
 pub const CHANNELS: u16 = 2;
 pub const CUT_FADE_NS: i64 = 5_000_000;
 
+/// The recording's own audio tracks (not the microphones of camera takes, which play only where
+/// their take's clips are on the camera lane, ADR-080).
 pub fn audio_track_ids(project: &ProjectV1) -> Vec<String> {
     project
         .recording
         .tracks
         .iter()
-        .filter(|t| t.kind.is_audio())
+        .filter(|t| t.kind.is_audio() && t.take.is_none())
         .map(|t| t.id.clone())
         .collect()
+}
+
+/// Whether any audio at all can play: the recording's own, or the microphone of a camera take or
+/// a voice-over that is on the timeline.
+pub fn has_audio(project: &ProjectV1) -> bool {
+    let doc = sc_core::takes::timeline_doc(project);
+    let tracks = &project.recording.tracks;
+    tracks.iter().any(|t| t.kind.is_audio() && in_use(t, &doc))
+        || project
+            .sound_tracks
+            .iter()
+            .any(|t| doc.sounds.iter().any(|s| s.track_id == t.id))
+}
+
+/// Not a track of a camera take that is no longer on the timeline.
+pub(crate) fn in_use(t: &Track, doc: &Doc) -> bool {
+    t.take.as_deref().is_none_or(|take| {
+        let clips = doc.camera_clips();
+        clips
+            .clips
+            .iter()
+            .any(|c| !c.hidden && c.source.as_deref() == Some(take))
+    })
 }
 
 fn db_to_gain(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
+fn mix_gain(doc: &Doc, track: &str) -> f32 {
+    match doc.audio_mix.get(track) {
+        Some(m) if m.muted => 0.0,
+        Some(m) => db_to_gain(m.gain_db),
+        None => 1.0,
+    }
+}
+
 struct ClipAudio {
     index: usize,
     end_frame: u64,
-    readers: Vec<TrackAudio>,
+    /// Each track the clip plays, with its gain.
+    readers: Vec<(Reader, f32)>,
     stretch: Option<Stretched>,
 }
 
@@ -44,7 +82,7 @@ struct Stretched {
 
 /// Which audio a lane plays and through which clips: everything through the screen's clips
 /// while the camera is linked; otherwise system and device audio with the screen and the microphone with the
-/// camera.
+/// camera. A camera take's microphone plays only through the camera clips of that take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaneKind {
     All,
@@ -71,12 +109,38 @@ impl LaneKind {
 
 /// Pulls the mixed timeline audio, interleaved stereo f32 at `rate`, from any timeline position.
 pub struct TimelineAudio {
-    project: Arc<ProjectV1>,
-    dir: PathBuf,
-    decoder: Arc<dyn Decoder>,
+    tracks: Arc<Tracks>,
     rate: u32,
     lanes: Vec<Lane>,
+    sounds: SoundLane,
     buf: Vec<f32>,
+    measuring: Option<Measuring>,
+}
+
+/// Measures what `doc` needs before it can be heard with its sound fixes.
+struct Measuring {
+    doc: Doc,
+    stop: Arc<AtomicBool>,
+    job: JoinHandle<Result<()>>,
+}
+
+impl Measuring {
+    fn start(tracks: Arc<Tracks>, doc: Doc) -> Option<Measuring> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (canceled, wanted) = (stop.clone(), doc.clone());
+        let job = std::thread::Builder::new()
+            .name("sc-measure".into())
+            .spawn(move || tracks.measure(&wanted, &|| canceled.load(Ordering::Relaxed)))
+            .inspect_err(|e| tracing::warn!("measuring thread: {e}"))
+            .ok()?;
+        Some(Measuring { doc, stop, job })
+    }
+}
+
+impl Drop for TimelineAudio {
+    fn drop(&mut self) {
+        self.stop_measuring();
+    }
 }
 
 impl TimelineAudio {
@@ -88,12 +152,12 @@ impl TimelineAudio {
         rate: u32,
     ) -> TimelineAudio {
         let mut a = TimelineAudio {
-            project,
-            dir: dir.to_path_buf(),
-            decoder,
+            tracks: Arc::new(Tracks::new(project, dir, decoder, rate)),
             rate: rate.max(1),
             lanes: Vec::new(),
+            sounds: SoundLane::default(),
             buf: Vec::new(),
+            measuring: None,
         };
         a.set_doc(doc);
         a
@@ -104,11 +168,13 @@ impl TimelineAudio {
             return vec![LaneKind::All];
         }
         let mic = self
+            .tracks
             .project
             .recording
             .tracks
             .iter()
-            .any(|t| LaneKind::Camera.plays(&t.kind));
+            .any(|t| LaneKind::Camera.plays(&t.kind) && t.take.is_none())
+            || doc.camera_clips().clips.iter().any(|c| c.source.is_some());
         let mut v = vec![LaneKind::Screen];
         if mic {
             v.push(LaneKind::Camera);
@@ -124,10 +190,6 @@ impl TimelineAudio {
         (i128::from(tl_ns.max(0)) * i128::from(self.rate) / 1_000_000_000) as u64
     }
 
-    pub fn ns_of(&self, frame: u64) -> i64 {
-        (i128::from(frame) * 1_000_000_000 / i128::from(self.rate)) as i64
-    }
-
     pub fn len_frames(&self) -> u64 {
         self.lanes.first().map_or(0, Lane::len_frames)
     }
@@ -137,20 +199,14 @@ impl TimelineAudio {
     }
 
     pub fn set_doc(&mut self, doc: Doc) {
+        self.sounds.set_doc(&doc, self.rate);
         let kinds = self.kinds(&doc);
         if kinds != self.lanes.iter().map(|l| l.kind).collect::<Vec<_>>() {
             let pos = self.position();
             self.lanes = kinds
                 .into_iter()
                 .map(|k| {
-                    let mut l = Lane::new(
-                        self.project.clone(),
-                        &self.dir,
-                        self.decoder.clone(),
-                        doc.clone(),
-                        self.rate,
-                        k,
-                    );
+                    let mut l = Lane::new(self.tracks.clone(), doc.clone(), k);
                     l.pos = pos;
                     l
                 })
@@ -162,7 +218,49 @@ impl TimelineAudio {
         }
     }
 
+    /// [`TimelineAudio::set_doc`] that never waits: `doc` plays without its sound fixes until
+    /// [`TimelineAudio::measured`] says so.
+    pub fn set_doc_now(&mut self, doc: Doc) {
+        if self.tracks.ready(&doc) {
+            self.stop_measuring();
+            return self.set_doc(doc);
+        }
+        self.set_doc(Doc {
+            sound_fix: SoundFix::default(),
+            ..doc.clone()
+        });
+        match &mut self.measuring {
+            Some(m) => m.doc = doc,
+            None => self.measuring = Measuring::start(self.tracks.clone(), doc),
+        }
+    }
+
+    /// True once after measuring ended and the document took its sound fixes.
+    pub fn measured(&mut self) -> bool {
+        let Some(m) = self.measuring.take_if(|m| m.job.is_finished()) else {
+            return false;
+        };
+        match m.job.join() {
+            Ok(Ok(())) => {
+                self.set_doc_now(m.doc);
+                true
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("measure the sound: {e}");
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn stop_measuring(&mut self) {
+        if let Some(m) = self.measuring.take() {
+            m.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn seek(&mut self, tl_ns: i64) {
+        self.sounds.readers.clear();
         for l in &mut self.lanes {
             l.seek(tl_ns);
         }
@@ -170,6 +268,7 @@ impl TimelineAudio {
 
     /// Fills all of `out` (whole stereo frames) and moves on; silence past the end.
     pub fn read(&mut self, out: &mut [f32]) -> Result<()> {
+        let (from, end) = (self.position(), self.len_frames());
         let Some((first, rest)) = self.lanes.split_first_mut() else {
             out.fill(0.0);
             return Ok(());
@@ -182,17 +281,126 @@ impl TimelineAudio {
                 *o = (*o + s).clamp(-1.0, 1.0);
             }
         }
+        let left = usize::try_from(end.saturating_sub(from)).unwrap_or(usize::MAX);
+        let n = (out.len() / usize::from(CHANNELS)).min(left);
+        self.sounds
+            .mix_into(&mut out[..n * usize::from(CHANNELS)], from, &self.tracks)
+    }
+}
+
+/// Sounds laid over the timeline (ADR-106), each at its own speed and time.
+#[derive(Default)]
+struct SoundLane {
+    rate: u32,
+    doc: Option<Doc>,
+    items: Vec<SoundItem>,
+    /// The sounds playing now, by their place in `items`, and the frame each reads next.
+    readers: BTreeMap<usize, (Reader, u64)>,
+    buf: Vec<f32>,
+}
+
+#[derive(PartialEq)]
+struct SoundItem {
+    track_id: String,
+    start: u64,
+    end: u64,
+    src_in_ns: i64,
+    gain: f32,
+    fixes: (bool, bool),
+    /// The same recording goes on without a cut before and after.
+    joined: (bool, bool),
+}
+
+impl SoundLane {
+    fn set_doc(&mut self, doc: &Doc, rate: u32) {
+        let frame = |ns: i64| (i128::from(ns.max(0)) * i128::from(rate) / 1_000_000_000) as u64;
+        let mut items: Vec<SoundItem> = doc
+            .sounds
+            .iter()
+            .map(|s| SoundItem {
+                track_id: s.track_id.clone(),
+                start: frame(s.start_tl_ns),
+                end: frame(s.end_tl_ns()),
+                src_in_ns: s.src_in_ns,
+                gain: mix_gain(doc, &s.track_id),
+                fixes: (doc.sound_fix.even_loudness, doc.sound_fix.less_noise),
+                joined: (false, false),
+            })
+            .collect();
+        for (i, s) in doc.sounds.iter().enumerate() {
+            let next = doc.sounds.iter().position(|n| {
+                n.track_id == s.track_id
+                    && n.start_tl_ns == s.end_tl_ns()
+                    && n.src_in_ns == s.src_in_ns + (s.end_tl_ns() - s.start_tl_ns)
+            });
+            if let Some(n) = next {
+                items[i].joined.1 = true;
+                items[n].joined.0 = true;
+            }
+        }
+        self.rate = rate;
+        self.doc = Some(doc.clone());
+        if items != self.items {
+            self.items = items;
+            self.readers.clear();
+        }
+    }
+
+    fn mix_into(&mut self, out: &mut [f32], from: u64, tracks: &Tracks) -> Result<()> {
+        let Some(doc) = &self.doc else {
+            return Ok(());
+        };
+        let ch = usize::from(CHANNELS);
+        let to = from + (out.len() / ch) as u64;
+        let fade = (CUT_FADE_NS as f64 * f64::from(self.rate) / 1e9).max(1.0);
+        for (i, s) in self.items.iter().enumerate() {
+            let (a, b) = (s.start.max(from), s.end.min(to));
+            if a >= b || s.gain == 0.0 {
+                self.readers.remove(&i);
+                continue;
+            }
+            let mut reader = match self.readers.remove(&i) {
+                Some((r, next)) if next == a => r,
+                _ => {
+                    let into = i128::from(a - s.start) * 1_000_000_000 / i128::from(self.rate);
+                    tracks.open(doc, &s.track_id, s.src_in_ns + into as i64)?
+                }
+            };
+            self.buf.resize((b - a) as usize * ch, 0.0);
+            reader.read(&mut self.buf)?;
+            let at = (a - from) as usize * ch;
+            let frames = out[at..]
+                .chunks_exact_mut(ch)
+                .zip(self.buf.chunks_exact(ch));
+            for (k, (o, v)) in (a..b).zip(frames) {
+                let from_start = if s.joined.0 {
+                    f64::MAX
+                } else {
+                    (k - s.start) as f64 + 0.5
+                };
+                let to_end = if s.joined.1 {
+                    f64::MAX
+                } else {
+                    (s.end - k) as f64 - 0.5
+                };
+                let edge = from_start.min(to_end);
+                let g = s.gain * (edge / fade).min(1.0) as f32;
+                for (o, v) in o.iter_mut().zip(v) {
+                    *o = (*o + v * g).clamp(-1.0, 1.0);
+                }
+            }
+            self.readers.insert(i, (reader, b));
+        }
         Ok(())
     }
 }
 
 struct Lane {
     kind: LaneKind,
-    project: Arc<ProjectV1>,
-    dir: PathBuf,
-    decoder: Arc<dyn Decoder>,
+    files: Arc<Tracks>,
     doc: Doc,
-    tracks: Vec<(String, f32)>,
+    /// The lane's tracks: id, gain, and the camera take they belong to.
+    tracks: Vec<(String, f32, Option<String>)>,
     rate: u32,
     starts_frames: Vec<u64>,
     cuts: Vec<u64>,
@@ -203,22 +411,13 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(
-        project: Arc<ProjectV1>,
-        dir: &Path,
-        decoder: Arc<dyn Decoder>,
-        doc: Doc,
-        rate: u32,
-        kind: LaneKind,
-    ) -> Lane {
+    fn new(files: Arc<Tracks>, doc: Doc, kind: LaneKind) -> Lane {
         let mut a = Lane {
             kind,
-            project,
-            dir: dir.to_path_buf(),
-            decoder,
+            rate: files.rate,
+            files,
             doc: doc.clone(),
             tracks: Vec::new(),
-            rate: rate.max(1),
             starts_frames: Vec::new(),
             cuts: Vec::new(),
             pos: 0,
@@ -245,20 +444,13 @@ impl Lane {
     fn set_doc(&mut self, doc: Doc) {
         let kind = self.kind;
         self.tracks = self
+            .files
             .project
             .recording
             .tracks
             .iter()
-            .filter(|t| kind.plays(&t.kind))
-            .map(|t| t.id.clone())
-            .map(|id| {
-                let gain = match doc.audio_mix.get(&id) {
-                    Some(m) if m.muted => 0.0,
-                    Some(m) => db_to_gain(m.gain_db),
-                    None => 1.0,
-                };
-                (id, gain)
-            })
+            .filter(|t| kind.plays(&t.kind) && (kind == LaneKind::Camera || t.take.is_none()))
+            .map(|t| (t.id.clone(), mix_gain(&doc, &t.id), t.take.clone()))
             .collect();
         let edl = kind.edl(&doc);
         self.starts_frames = starts(edl).into_iter().map(|t| self.frame_of(t)).collect();
@@ -331,7 +523,7 @@ impl Lane {
         });
         let readers = match keep {
             Some(c) => c.readers,
-            None => self.open_readers(rec)?,
+            None => self.open_readers(rec, &clip)?,
         };
         let mut cur = ClipAudio {
             index,
@@ -339,7 +531,7 @@ impl Lane {
             readers,
             stretch: None,
         };
-        if !clip.speed.is_one() {
+        if !clip.speed.is_one() && !clip.is_hold() {
             let mut s = Stretch::preset_default(u32::from(CHANNELS), self.rate);
             let ratio = clip.speed.factor();
             let mut pre_in = vec![0f32; s.input_latency() * usize::from(CHANNELS)];
@@ -356,20 +548,15 @@ impl Lane {
         Ok(())
     }
 
-    fn open_readers(&self, rec: i64) -> Result<Vec<TrackAudio>> {
+    /// Readers for the tracks `clip` plays: the recording's own, or its take's microphone.
+    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(Reader, f32)>> {
+        if clip.hidden || clip.is_hold() {
+            return Ok(Vec::new());
+        }
         self.tracks
             .iter()
-            .map(|(id, _)| {
-                TrackAudio::open_at(
-                    &self.project,
-                    &self.dir,
-                    id,
-                    self.decoder.clone(),
-                    self.rate,
-                    CHANNELS,
-                    rec,
-                )
-            })
+            .filter(|(_, _, take)| *take == clip.source)
+            .map(|(id, gain, _)| Ok((self.files.open(&self.doc, id, rec)?, *gain)))
             .collect()
     }
 
@@ -381,9 +568,10 @@ impl Lane {
             let c = &self.edl().clips[cur.index];
             c.muted || c.hidden
         };
-        for (r, (_, gain)) in cur.readers.iter_mut().zip(&self.tracks) {
+        for (r, gain) in cur.readers.iter_mut() {
+            let gain = *gain;
             r.read(&mut self.scratch[..out.len()])?;
-            if muted || *gain == 0.0 {
+            if muted || gain == 0.0 {
                 continue;
             }
             for (o, s) in out.iter_mut().zip(&self.scratch) {
@@ -482,5 +670,10 @@ impl Lane {
 
 /// `b` picks up exactly where `a` stops, at normal speed: there is no cut to hear.
 fn continues(a: &Clip, b: &Clip) -> bool {
-    a.src_out_rec_ns == b.src_in_rec_ns && a.speed == b.speed && a.speed.is_one()
+    a.src_out_rec_ns == b.src_in_rec_ns
+        && a.speed == b.speed
+        && a.speed.is_one()
+        && a.source == b.source
+        && a.hidden == b.hidden
+        && a.muted == b.muted
 }

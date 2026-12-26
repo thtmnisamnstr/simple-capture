@@ -1,6 +1,6 @@
 {
   "productName": "simple-capture",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "identifier": "com.simplecapture.desktop",
   "build": {
     "frontendDist": "../ui/dist"
@@ -33,7 +33,7 @@
         "label": "bar",
         "url": "index.html#/bar",
         "title": "simple-capture Recording",
-        "width": 520,
+        "width": 560,
         "height": 56,
         "resizable": false,
         "decorations": false,
@@ -121,6 +121,21 @@
         "visible": false,
         "focus": false,
         "backgroundColor": "#111111"
+      },
+      {
+        "label": "notes",
+        "url": "index.html#/notes",
+        "title": "Speaker Notes",
+        "width": 560,
+        "height": 300,
+        "minWidth": 320,
+        "minHeight": 180,
+        "resizable": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "backgroundColor": "#161618"
       },
       {
         "label": "editor",

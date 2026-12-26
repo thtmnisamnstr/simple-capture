@@ -37,7 +37,7 @@ void main() {
   color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }`;
 
-export function liveUrl(name: string, after: number): string {
+function liveUrl(name: string, after: number): string {
   const base = scUrl('live');
   return `${base}/${name}?after=${after}`;
 }

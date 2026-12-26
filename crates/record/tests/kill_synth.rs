@@ -240,8 +240,12 @@ fn hooks() -> bool {
 #[test]
 fn kill_mid_first_segment_with_camera_mic_and_system_audio() {
     let rec = start("mid-s0", &["--audio", "--camera"]);
+    // On a stalled CI disk the first health report can come before any frame is written.
     rec.wait_journal(Duration::from_secs(10), |ev| {
-        ev.iter().any(|e| matches!(e, JournalEvent::Health { .. }))
+        ev.iter().any(|e| {
+            matches!(e, JournalEvent::Health { tracks, .. }
+                if tracks.len() == 4 && tracks.iter().all(|t| t.frames > 0))
+        })
     });
     std::thread::sleep(Duration::from_millis(800));
     let (dir, kill) = rec.kill();

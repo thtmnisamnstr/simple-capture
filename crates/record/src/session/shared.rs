@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sc_core::journal::{JournalEvent, JournalWriter, StopReason};
 use sc_core::project::Via;
 use sc_core::sessionlog::{Level, SessionLog};
-use sc_platform::{Platform, SourceEvent, SourceSpec, StreamTag, WindowId};
+use sc_platform::{DeviceKind, Platform, SourceEvent, SourceSpec, StreamTag, WindowId};
 use serde_json::Value;
 
 use super::router::Opened;
@@ -26,15 +26,27 @@ pub(crate) enum Ctl {
     Discard(Sender<Result<()>>),
     Event(SourceEvent),
     Cut(Opened),
+    /// Replies with the name of the device that records from now on.
+    Device(DeviceKind, String, Sender<Result<String>>),
+    DeviceReady(super::control::NextDevice, Sender<Result<String>>),
     OpenFailed {
         tag: StreamTag,
         error: String,
     },
     DiskStop(u64),
-    Pause(Sender<Result<()>>),
-    Resume(Sender<Result<()>>),
+    /// Replies with the host time the pause started.
+    Pause(Sender<Result<i64>>),
+    /// Replies with the host time the pause ended.
+    Resume(Sender<Result<i64>>),
     /// The key and the host time it was sent at.
     CameraKey(sc_core::project::CameraKey, i64),
+    /// A marker sent at host time `sent`.
+    Mark {
+        label: Option<String>,
+        source: Option<String>,
+        sent: i64,
+        reply: Sender<Result<sc_core::project::Marker>>,
+    },
 }
 
 pub(crate) struct Recorder {
@@ -168,6 +180,9 @@ pub(crate) struct Shared {
     pub tuning: Tuning,
     pub ctl: Sender<Ctl>,
     pub screen_stats: Mutex<Option<Arc<TrackStats>>>,
+    /// Frames of the recording the router had no room for while no section was open. The next
+    /// section counts them; changed only under `screen_stats`' lock.
+    pub missed_frames: AtomicU64,
     /// While set, the sink drops every frame and buffer; the writers see a gap, which the
     /// finished project's clips leave out.
     pub paused: std::sync::atomic::AtomicBool,

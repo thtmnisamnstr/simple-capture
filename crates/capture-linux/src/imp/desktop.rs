@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
-use sc_platform::{Desktop, Error, Result};
+use sc_platform::{Desktop, Error, LookNow, Pointer, Result};
 
 use super::portal::runtime;
 
@@ -50,7 +50,9 @@ fn file_path(uri: &str) -> Option<PathBuf> {
 
 fn choose(folders: bool, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
     runtime().spawn(async move {
+        let parent = super::parent::focused_async().await;
         let mut req = SelectedFiles::open_file()
+            .identifier(parent)
             .title(if folders {
                 "Choose a Folder"
             } else {
@@ -123,9 +125,48 @@ fn xdg_trash_in(data: &Path, path: &Path) -> Result<()> {
     })
 }
 
+/// Puts `path` on the clipboard as a file, through the app's own GTK on its main thread, so it
+/// needs no wl-copy or xclip (which sandboxes and many desktops lack). False when GTK refused.
+fn gtk_copy_file(path: &Path) -> bool {
+    use gtk::{TargetEntry, TargetFlags};
+    let uri = uri(path);
+    let text = path.to_string_lossy().into_owned();
+    super::parent::on_gtk_main(std::time::Duration::from_secs(2), move |tx| {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        let targets = [
+            TargetEntry::new("text/uri-list", TargetFlags::empty(), 0),
+            TargetEntry::new("x-special/gnome-copied-files", TargetFlags::empty(), 1),
+            TargetEntry::new("UTF8_STRING", TargetFlags::empty(), 2),
+            TargetEntry::new("text/plain;charset=utf-8", TargetFlags::empty(), 2),
+        ];
+        let ok = clipboard.set_with_data(&targets, move |_, sel, info| {
+            let data = match info {
+                0 => format!("{uri}\r\n"),
+                1 => format!("copy\n{uri}"),
+                _ => text.clone(),
+            };
+            sel.set(&sel.target(), 8, data.as_bytes());
+        });
+        let _ = tx.send(ok);
+    })
+    .unwrap_or(false)
+}
+
 pub struct LinuxDesktop;
 
 impl Desktop for LinuxDesktop {
+    fn pointer(&self) -> Result<Pointer> {
+        super::cursor::pointer().ok_or(Error::Unsupported("read the pointer"))
+    }
+
+    fn sees_pointer(&self) -> bool {
+        super::portal::sends_pointer()
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<LookNow> {
+        Ok(super::cursor::look_now(last))
+    }
+
     fn reveal(&self, path: &Path) -> Result<()> {
         let opened = std::fs::File::open(path)
             .ok()
@@ -164,6 +205,9 @@ impl Desktop for LinuxDesktop {
     }
 
     fn copy_file(&self, path: &Path) -> Result<()> {
+        if gtk_copy_file(path) {
+            return Ok(());
+        }
         let list = format!("{}\r\n", uri(path));
         let mut cmd = if std::env::var_os("WAYLAND_DISPLAY").is_some() && has("wl-copy") {
             let mut c = Command::new("wl-copy");

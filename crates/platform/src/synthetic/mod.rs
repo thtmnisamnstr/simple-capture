@@ -110,7 +110,7 @@
 //! assert!(p.free_disk_bytes(std::path::Path::new("/")).unwrap() <= 1 << 30);
 //! ```
 //!
-//! **Scripted events** through `watch_system`: sleep and wake, device lost (that device's
+//! **Scripted events** through `watch_system` (at a time, or now with `emit`): sleep and wake, device lost (that device's
 //! stream stops and it leaves `devices()` until `DevicesChanged`), own windows changed.
 //! ```
 //! use std::time::Duration;
@@ -123,6 +123,9 @@
 //! let w = p.watch_system(sink.clone()).unwrap();
 //! assert!(sink.wait_until(Duration::from_secs(5), |c| c.events().len() == 2));
 //! assert_eq!(sink.events()[1], SourceEvent::SystemWillSleep);
+//! assert!(p.emit(ScriptedEvent::OwnWindowsChanged));
+//! assert!(sink.wait_until(Duration::from_secs(5), |c| c.events().len() == 3));
+//! assert_eq!(sink.events()[2], SourceEvent::OwnWindowsChanged);
 //! w.stop().unwrap();
 //! ```
 //!
@@ -164,7 +167,8 @@ pub use code::{
 };
 pub use hub::{
     BEEP_AMPLITUDE, BEEP_HZ, BEEP_NS, CAMERA_DEVICE_ID, CAMERA_SOURCE_NAME, CAMERA_TAG_BASE,
-    HOST_BASE_NS, MIC_DEVICE_ID, apply_camera_limit, audio_buffer_pts,
+    HOST_BASE_NS, MIC_DEVICE_ID, OTHER_CAMERA_ID, OTHER_MIC_ID, apply_camera_limit,
+    audio_buffer_pts,
 };
 pub use sctrk::{SctrkDecoder, SctrkWriterFactory};
 
@@ -248,6 +252,7 @@ pub enum ScriptedEvent {
     DidWake,
     DeviceLost(DeviceKind),
     DevicesChanged(DeviceKind),
+    SystemAudioLost,
     OwnWindowsChanged,
     /// The newest screen stream's content becomes this size (points at scale 1).
     Resize(SizePx),
@@ -259,11 +264,14 @@ pub struct Scenario {
     screens: Vec<(String, ScreenScript)>,
     camera: Option<VideoScript>,
     mic: Option<AudioScript>,
+    other_camera: Option<VideoScript>,
+    other_mic: Option<AudioScript>,
     system_audio: Option<AudioScript>,
     device_audio: Option<AudioScript>,
     permissions: [PermissionStatus; 3],
     disk: DiskScript,
     events: Vec<(i64, ScriptedEvent)>,
+    pointer_apart: bool,
 }
 
 impl Default for Scenario {
@@ -280,11 +288,14 @@ impl Scenario {
             screens: Vec::new(),
             camera: None,
             mic: None,
+            other_camera: None,
+            other_mic: None,
             system_audio: None,
             device_audio: None,
             permissions: [PermissionStatus::Granted; 3],
             disk: DiskScript::Constant(u64::MAX / 2),
             events: Vec::new(),
+            pointer_apart: false,
         }
     }
 
@@ -300,6 +311,12 @@ impl Scenario {
         self
     }
 
+    /// The pointer is never in the picture, whatever is asked, like a Linux screen picked so.
+    pub fn pointer_apart(mut self) -> Self {
+        self.pointer_apart = true;
+        self
+    }
+
     pub fn camera(mut self, c: Option<VideoScript>) -> Self {
         self.camera = c;
         self
@@ -307,6 +324,17 @@ impl Scenario {
 
     pub fn mic(mut self, a: Option<AudioScript>) -> Self {
         self.mic = a;
+        self
+    }
+
+    /// A second camera, which no scripted event takes away.
+    pub fn other_camera(mut self, c: VideoScript) -> Self {
+        self.other_camera = Some(c);
+        self
+    }
+
+    pub fn other_mic(mut self, a: AudioScript) -> Self {
+        self.other_mic = Some(a);
         self
     }
 
@@ -458,6 +486,52 @@ impl SyntheticPlatform {
             writers: w,
             decoder: d,
         })
+    }
+
+    /// Delivers `e` to every `watch_system` sink now; false when nothing watches.
+    pub fn emit(&self, e: ScriptedEvent) -> bool {
+        self.hub.0.emit_now(e)
+    }
+
+    pub fn press_shortcut(&self, s: sc_core::keys::Shortcut) {
+        let sink = self.hub.0.shortcuts.lock();
+        if let Some(on) = sink.unwrap_or_else(PoisonError::into_inner).as_ref() {
+            on(s);
+        }
+    }
+
+    /// Where the pointer is from now on; there is none to read until this is called.
+    pub fn set_pointer(&self, at: sc_geometry::PointF, buttons: u8) {
+        *self
+            .hub
+            .0
+            .pointer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(crate::Pointer {
+            at,
+            buttons: Some(buttons),
+        });
+    }
+
+    /// What the pointer looks like from now on: a square of one colour `size` points wide with
+    /// its hot spot in the middle, or `None` while it is hidden.
+    pub fn set_pointer_look(&self, look: Option<([u8; 3], u32)>) {
+        *self
+            .hub
+            .0
+            .look
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = look;
+    }
+
+    /// Where every window is from now on.
+    pub fn move_windows(&self, to: sc_geometry::RectPt) {
+        *self
+            .hub
+            .0
+            .windows_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(to);
     }
 
     /// Screen streams started and not yet stopped (or dropped).

@@ -1242,12 +1242,14 @@ def cmd_next_build(api, args):
     numbers = []
     if not api.offline:
         app_id = resolve_app_id(api, args)
-        for b in api.iter_all("/v1/builds", {"filter[app]": app_id, "sort": "-uploadedDate",
-                                             "limit": 200}, max_pages=5):
+        for b in api.iter_all("/v1/builds", {"filter[app]": app_id,
+                                             "filter[preReleaseVersion.platform]": "MAC_OS",
+                                             "sort": "-uploadedDate", "limit": 200}, max_pages=5):
             numbers.append(lead_int(attrs(b).get("version")))
         try:
             for u in api.iter_all("/v1/apps/%s/buildUploads" % app_id,
-                                  {"sort": "-uploadedDate", "limit": 200}, max_pages=5):
+                                  {"filter[platform]": "MAC_OS", "sort": "-uploadedDate",
+                                   "limit": 200}, max_pages=5):
                 numbers.append(lead_int(attrs(u).get("cfBundleVersion")))
         except ApiError:
             pass

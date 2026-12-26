@@ -94,14 +94,12 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
 }
 "#;
 
-const COMPOSITE: &str = r#"
-struct Comp { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32> };
-@group(0) @binding(0) var<uniform> u: Comp;
-@group(0) @binding(1) var tp: texture_2d<u32>;
-
-fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> vec3<i32> {
+/// Reads the prefiltered picture; a shader using it declares `u` with `dst`, `sk`, `p`, `at` and
+/// `full`, and `tp`. Mirrors `ScreenPlan::sample` in `maths.rs`.
+const SAMPLE: &str = r#"
+fn axis(at: i32, s: i32, d: i32, k: i32, p: i32, e: i32) -> vec3<i32> {
   let den = 2 * d * k;
-  let n = (2 * rel + 1) * s - d * k;
+  let n = at * s - d * k + e;
   var i0 = n / den;
   if (i0 * den > n) {
     i0 = i0 - 1;
@@ -115,15 +113,33 @@ fn texel(x: i32, y: i32) -> vec3<i32> {
   return vec3<i32>(textureLoad(tp, vec2<i32>(x, y), 0).rgb);
 }
 
+fn tap(rx: i32, ry: i32, ex: i32, ey: i32) -> vec3<i32> {
+  let ax = axis((2 * rx + 1) * u.at.x + 2 * u.at.y, u.sk.x, u.full.x, u.sk.z, u.p.x, ex);
+  let ay = axis((2 * ry + 1) * u.at.x + 2 * u.at.z, u.sk.y, u.full.y, u.sk.w, u.p.y, ey);
+  let top = texel(ax.x, ay.x) * (256 - ax.z) + texel(ax.y, ay.x) * ax.z;
+  let bot = texel(ax.x, ay.y) * (256 - ax.z) + texel(ax.y, ay.y) * ax.z;
+  return (top * (256 - ay.z) + bot * ay.z + vec3<i32>(32768)) >> vec3<u32>(16u);
+}
+
+fn sample(rx: i32, ry: i32) -> vec3<i32> {
+  let ex = u.full.z;
+  let ey = u.full.w;
+  if (ex == 0 && ey == 0) {
+    return tap(rx, ry, 0, 0);
+  }
+  let s = tap(rx, ry, -ex, -ey) + tap(rx, ry, ex, -ey) + tap(rx, ry, -ex, ey) + tap(rx, ry, ex, ey);
+  return (s + vec3<i32>(2)) >> vec3<u32>(2u);
+}
+"#;
+
+const COMPOSITE: &str = r#"
+struct Comp { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, at: vec4<i32>, full: vec4<i32> };
+@group(0) @binding(0) var<uniform> u: Comp;
+@group(0) @binding(1) var tp: texture_2d<u32>;
+
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let ax = axis(i32(pos.x) - u.dst.x, u.sk.x, u.dst.z, u.sk.z, u.p.x);
-  let ay = axis(i32(pos.y) - u.dst.y, u.sk.y, u.dst.w, u.sk.w, u.p.y);
-  let wx = ax.z;
-  let wy = ay.z;
-  let top = texel(ax.x, ay.x) * (256 - wx) + texel(ax.y, ay.x) * wx;
-  let bot = texel(ax.x, ay.y) * (256 - wx) + texel(ax.y, ay.y) * wx;
-  let v = (top * (256 - wy) + bot * wy + vec3<i32>(32768)) >> vec3<u32>(16u);
+  let v = sample(i32(pos.x) - u.dst.x, i32(pos.y) - u.dst.y);
   return vec4<f32>(vec3<f32>(v) / 255.0, 1.0);
 }
 "#;
@@ -159,26 +175,10 @@ fn fs_uv(@builtin(position) pos: vec4<f32>) -> Uv {
 "#;
 
 const CAMERA: &str = r#"
-struct Cam { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, misc: vec4<i32>, border: vec4<i32>, f: vec4<f32> };
+struct Cam { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, at: vec4<i32>, full: vec4<i32>, misc: vec4<i32>, border: vec4<i32>, f: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: Cam;
 @group(0) @binding(1) var tp: texture_2d<u32>;
 @group(0) @binding(2) var tu: texture_2d<f32>;
-
-fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> vec3<i32> {
-  let den = 2 * d * k;
-  let n = (2 * rel + 1) * s - d * k;
-  var i0 = n / den;
-  if (i0 * den > n) {
-    i0 = i0 - 1;
-  }
-  let rem = n - i0 * den;
-  let w = (rem * 256 + d * k) / den;
-  return vec3<i32>(clamp(i0, 0, p - 1), clamp(i0 + 1, 0, p - 1), w);
-}
-
-fn texel(x: i32, y: i32) -> vec3<i32> {
-  return vec3<i32>(textureLoad(tp, vec2<i32>(x, y), 0).rgb);
-}
 
 fn sdf(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
   let qx = abs(px) - hw + r;
@@ -223,11 +223,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.misc.x != 0) {
       rx = u.dst.z - 1 - rx;
     }
-    let ax = axis(rx, u.sk.x, u.dst.z, u.sk.z, u.p.x);
-    let ay = axis(y - u.dst.y, u.sk.y, u.dst.w, u.sk.w, u.p.y);
-    let top = texel(ax.x, ay.x) * (256 - ax.z) + texel(ax.y, ay.x) * ax.z;
-    let bot = texel(ax.x, ay.y) * (256 - ax.z) + texel(ax.y, ay.y) * ax.z;
-    var v = (top * (256 - ay.z) + bot * ay.z + vec3<i32>(32768)) >> vec3<u32>(16u);
+    var v = sample(rx, y - u.dst.y);
     if (u.misc.w != 0) {
       let ci = cov(d + u.f.y);
       v = vec3<i32>(mix256(v.r, u.border.r, ci), mix256(v.g, u.border.g, ci), mix256(v.b, u.border.b, ci));
@@ -294,9 +290,9 @@ struct Tex {
 }
 
 pub(crate) struct Gpu {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     instance: wgpu::Instance,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -318,6 +314,7 @@ pub(crate) struct Gpu {
     comp_ubuf: wgpu::Buffer,
     cam_pre_ubuf: wgpu::Buffer,
     cam_ubuf: wgpu::Buffer,
+    framed_ubuf: wgpu::Buffer,
     frame_y: Option<Tex>,
     frame_uv: Option<Tex>,
     pre: Option<Tex>,
@@ -331,7 +328,7 @@ pub(crate) struct Gpu {
     last_screen: Option<(sc_platform::FrameBuffer, bool)>,
     cam_imported: Option<(Tex, Tex)>,
     pub(crate) camera_in_place: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     cv_cache: Option<crate::iosurface::TextureCache>,
     out_y: Option<Tex>,
     out_u: Option<Tex>,
@@ -341,12 +338,12 @@ pub(crate) struct Gpu {
 
 /// Render threads are plain threads with no autorelease pool, so the Metal and CoreVideo objects
 /// a frame autoreleases would otherwise live as long as the thread.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| f())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -375,15 +372,41 @@ pub(crate) fn summarize(info: &wgpu::AdapterInfo) -> AdapterSummary {
     }
 }
 
+/// wgpu 31 tries out indirect command buffers, which we don't use, on every new Metal device, and
+/// the iOS simulator aborts on that instead of failing. An adapter made strict leaves it out (a whole
+/// strict instance would refuse the simulator's GPU for its limits), and devices take the same path.
+#[cfg(target_os = "ios")]
+fn ios_adapter(instance: &wgpu::Instance) -> std::result::Result<wgpu::Adapter, String> {
+    use wgpu_hal::Instance as _;
+    let desc = wgpu_hal::InstanceDescriptor {
+        name: "sc_render",
+        flags: wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        telemetry: None,
+        display: None,
+    };
+    // SAFETY: a Metal instance has no requirements, and its adapter keeps what it needs alive.
+    unsafe {
+        let hal = wgpu_hal::metal::Instance::init(&desc).map_err(|e| e.to_string())?;
+        let adapter = hal.enumerate_adapters(None).into_iter().next();
+        let adapter = adapter.ok_or("no Metal device")?;
+        Ok(instance.create_adapter_from_hal::<wgpu_hal::api::Metal>(adapter))
+    }
+}
+
 /// `Ok(None)` only for `Auto` with no usable adapter.
 pub(crate) fn open(backends: wgpu::Backends, auto: bool) -> Result<Option<Gpu>> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
     let instance = wgpu::Instance::new(desc);
+    #[cfg(not(target_os = "ios"))]
     let hardware = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }));
+    #[cfg(target_os = "ios")]
+    let hardware = ios_adapter(&instance);
     let mut tried = Vec::new();
     let mut candidates = Vec::new();
     match hardware {
@@ -497,6 +520,7 @@ fn ensure_tex(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     *slot = Some(Tex { tex, view });
@@ -592,6 +616,16 @@ fn i32s(v: &[i32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_ne_bytes()).collect()
 }
 
+/// `dst`, `sk`, `p`, `at` and `full` of the shaders that use [`SAMPLE`].
+fn sample_uniforms(p: &ScreenPlan) -> [i32; 20] {
+    let [dx, dy, dw, dh] = p.dst;
+    let [_, _, sw, sh] = p.src;
+    [
+        dx, dy, dw, dh, sw, sh, p.k[0], p.k[1], p.p[0], p.p[1], 0, 0, p.q, p.off[0], p.off[1], 0,
+        p.full[0], p.full[1], p.tap[0], p.tap[1],
+    ]
+}
+
 fn pass<'e>(
     enc: &'e mut wgpu::CommandEncoder,
     views: &[&wgpu::TextureView],
@@ -624,7 +658,7 @@ fn pass<'e>(
 
 impl Gpu {
     fn new(instance: &wgpu::Instance, adapter: &wgpu::Adapter) -> Result<Gpu> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let _ = instance;
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -665,7 +699,7 @@ impl Gpu {
         let composite = pipeline(
             &device,
             "sc_render composite",
-            COMPOSITE,
+            &[SAMPLE, COMPOSITE].concat(),
             "fs",
             &[Some(wgpu::ColorTargetState {
                 format: TARGET,
@@ -696,7 +730,7 @@ impl Gpu {
         let camera = pipeline(
             &device,
             "sc_render camera",
-            CAMERA,
+            &[SAMPLE, CAMERA].concat(),
             "fs",
             &[Some(wgpu::ColorTargetState {
                 format: TARGET,
@@ -718,7 +752,7 @@ impl Gpu {
         let ubuf = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: 96,
+                size: 128,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -727,18 +761,19 @@ impl Gpu {
         let comp_ubuf = ubuf("sc_render comp uniforms");
         let cam_pre_ubuf = ubuf("sc_render camera pre uniforms");
         let cam_ubuf = ubuf("sc_render camera uniforms");
+        let framed_ubuf = ubuf("sc_render framed screen uniforms");
         let blit_ubuf = ubuf("sc_render blit uniforms");
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(other("pipeline setup", e));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let cv_cache = crate::iosurface::TextureCache::new(&device);
         Ok(Gpu {
             summary: summarize(&adapter.get_info()),
             max_dim: limits.max_texture_dimension_2d,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             instance: instance.clone(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             adapter: adapter.clone(),
             device,
             queue,
@@ -758,6 +793,7 @@ impl Gpu {
             comp_ubuf,
             cam_pre_ubuf,
             cam_ubuf,
+            framed_ubuf,
             frame_y: None,
             frame_uv: None,
             pre: None,
@@ -771,7 +807,7 @@ impl Gpu {
             last_screen: None,
             cam_imported: None,
             camera_in_place: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             cv_cache,
             out_y: None,
             out_u: None,
@@ -853,7 +889,7 @@ impl Gpu {
 
     /// # Safety
     /// `layer` points to a live `CAMetalLayer`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) unsafe fn metal_layer_surface(
         &self,
         layer: std::ptr::NonNull<std::ffi::c_void>,
@@ -947,7 +983,7 @@ impl Gpu {
 
     fn release_camera(&mut self) {
         if self.cam_imported.take().is_some() {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             if let Some(cache) = &self.cv_cache {
                 cache.flush();
             }
@@ -1027,6 +1063,7 @@ impl Gpu {
                     full_range,
                     layer.src,
                     layer.dst,
+                    layer.style.view,
                 )?;
             } else {
                 let mut result = Ok(None);
@@ -1034,7 +1071,7 @@ impl Gpu {
                 self.last_screen = None;
                 layer.frame.0.with_nv12(&mut |view| {
                     full_range = view.full_range;
-                    result = self.upload_frame(canvas, layer.src, layer.dst, &view);
+                    result = self.upload_frame(canvas, layer, &view);
                 })?;
                 plan = result?;
                 if plan.is_some() {
@@ -1060,8 +1097,16 @@ impl Gpu {
         if let Some(plan) = &plan {
             let boxes = job.screen.as_ref().map_or(&[][..], |l| l.redact);
             let rects = maths::redact_rects(plan.p, boxes);
-            self.encode_screen(&mut enc, plan, &rects)?;
+            let framed = job
+                .screen
+                .as_ref()
+                .and_then(|l| maths::plan_framed(canvas, plan, &l.style));
+            self.encode_screen(&mut enc, canvas, plan, &rects, framed.as_ref())?;
         }
+        let drawn = job.text.iter().chain(&job.pointer);
+        let keep: std::collections::HashSet<u64> = drawn.map(|l| l.key).collect();
+        self.text_tex.retain(|k, _| keep.contains(k));
+        self.encode_text(&mut enc, canvas, job.pointer.as_slice())?;
         if let Some(plan) = &cam_plan {
             self.encode_camera(&mut enc, canvas, plan)?;
         }
@@ -1075,19 +1120,10 @@ impl Gpu {
         canvas: SizePx,
         layers: &[crate::TextLayer<'_>],
     ) -> Result<()> {
-        let keep: std::collections::HashSet<u64> = layers.iter().map(|l| l.key).collect();
-        self.text_tex.retain(|k, _| keep.contains(k));
         if layers.is_empty() {
             return Ok(());
         }
-        ensure_tex(
-            &self.device,
-            &mut self.under,
-            "sc_render under camera",
-            (canvas.w, canvas.h),
-            TARGET,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
+        self.ensure_under(canvas);
         for layer in layers {
             let Some(plan) = maths::plan_text(canvas, layer) else {
                 continue;
@@ -1103,6 +1139,7 @@ impl Gpu {
                     format: wgpu::TextureFormat::Rgba8Uint,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 self.queue.write_texture(
                     tex.as_image_copy(),
@@ -1162,11 +1199,7 @@ impl Gpu {
                     },
                 ],
             });
-            enc.copy_texture_to_texture(
-                target.tex.as_image_copy(),
-                under.tex.as_image_copy(),
-                extent(canvas.w, canvas.h),
-            );
+            copy_region(enc, target, under, plan.region);
             let [x0, y0, x1, y1] = plan.region;
             let mut p = pass(enc, &[&target.view], true);
             p.set_pipeline(&self.text);
@@ -1180,8 +1213,7 @@ impl Gpu {
     fn upload_frame(
         &mut self,
         canvas: SizePx,
-        src: sc_geometry::RectPx,
-        dst: sc_geometry::RectPx,
+        layer: &crate::ScreenLayer<'_>,
         view: &Nv12View<'_>,
     ) -> Result<Option<ScreenPlan>> {
         maths::check_size("frame", view.size)?;
@@ -1192,7 +1224,15 @@ impl Gpu {
                 view.size.w, view.size.h, self.max_dim
             )));
         }
-        let Some(plan) = maths::plan_screen(canvas, view.size, view.full_range, src, dst)? else {
+        let Some(plan) = maths::plan_screen(
+            canvas,
+            view.size,
+            view.full_range,
+            layer.src,
+            layer.dst,
+            layer.style.view,
+        )?
+        else {
             return Ok(None);
         };
         upload_nv12(
@@ -1208,14 +1248,15 @@ impl Gpu {
     fn encode_screen(
         &mut self,
         enc: &mut wgpu::CommandEncoder,
+        canvas: SizePx,
         plan: &ScreenPlan,
         rects: &[maths::RedactRect],
+        framed: Option<&CameraPlan>,
     ) -> Result<()> {
         let c = maths::coeffs(plan.full_range);
         let [sx, sy, sw, sh] = plan.src;
         let [kx, ky] = plan.k;
         let [pw, ph] = plan.p;
-        let [dx, dy, dw, dh] = plan.dst;
         self.queue.write_buffer(
             &self.pre_ubuf,
             0,
@@ -1223,11 +1264,8 @@ impl Gpu {
                 sx, sy, sw, sh, kx, ky, 0, 0, c.y_mul, c.y_off, c.rv, c.gu, c.gv, c.bu, 0, 0,
             ]),
         );
-        self.queue.write_buffer(
-            &self.comp_ubuf,
-            0,
-            &i32s(&[dx, dy, dw, dh, sw, sh, kx, ky, pw, ph, 0, 0, 0, 0, 0, 0]),
-        );
+        self.queue
+            .write_buffer(&self.comp_ubuf, 0, &i32s(&sample_uniforms(plan)));
         ensure_tex(
             &self.device,
             &mut self.pre,
@@ -1322,7 +1360,15 @@ impl Gpu {
             p.set_bind_group(0, &red_bind, &[]);
             p.draw(0..3, 0..1);
         }
-        {
+        if let Some(framed) = framed {
+            self.ensure_under(canvas);
+            let pre = if rects.is_empty() {
+                &self.pre
+            } else {
+                &self.pre_red
+            };
+            self.encode_shape(enc, framed, &self.framed_ubuf, tex_of(pre)?)?;
+        } else {
             let [x0, y0, x1, y1] = plan.clip;
             let mut p = pass(enc, &[&tex_of(&self.target)?.view], true);
             p.set_pipeline(&self.composite);
@@ -1338,7 +1384,7 @@ impl Gpu {
         canvas: SizePx,
         layer: &crate::CameraLayer<'_>,
     ) -> Result<Option<CameraPlan>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let Some(planned) = self.import_camera(canvas, layer)? {
             return Ok(planned);
         }
@@ -1350,7 +1396,7 @@ impl Gpu {
     }
 
     /// `None` when the frame has no IOSurface to read in place; it is uploaded instead.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn import_camera(
         &mut self,
         canvas: SizePx,
@@ -1419,7 +1465,6 @@ impl Gpu {
         let [sx, sy, sw, sh] = s.src;
         let [kx, ky] = s.k;
         let [pw, ph] = s.p;
-        let [dx, dy, dw, dh] = s.dst;
         self.queue.write_buffer(
             &self.cam_pre_ubuf,
             0,
@@ -1427,33 +1472,6 @@ impl Gpu {
                 sx, sy, sw, sh, kx, ky, 0, 0, c.y_mul, c.y_off, c.rv, c.gu, c.gv, c.bu, 0, 0,
             ]),
         );
-        let border = plan.border_rgb.unwrap_or([0; 3]);
-        let mut uniforms = i32s(&[
-            dx,
-            dy,
-            dw,
-            dh,
-            sw,
-            sh,
-            kx,
-            ky,
-            pw,
-            ph,
-            0,
-            0,
-            i32::from(plan.mirror),
-            plan.shadow,
-            plan.shadow_dy,
-            i32::from(plan.border_rgb.is_some()),
-            border[0],
-            border[1],
-            border[2],
-            0,
-        ]);
-        for f in [plan.radius, plan.border_px, plan.shadow_blur, 0.0f32] {
-            uniforms.extend_from_slice(&f.to_ne_bytes());
-        }
-        self.queue.write_buffer(&self.cam_ubuf, 0, &uniforms);
         ensure_tex(
             &self.device,
             &mut self.cam_pre,
@@ -1462,17 +1480,8 @@ impl Gpu {
             wgpu::TextureFormat::Rgba8Uint,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        ensure_tex(
-            &self.device,
-            &mut self.under,
-            "sc_render under camera",
-            (canvas.w, canvas.h),
-            TARGET,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
+        self.ensure_under(canvas);
         let cam_pre = tex_of(&self.cam_pre)?;
-        let under = tex_of(&self.under)?;
-        let target = tex_of(&self.target)?;
         let (cam_y, cam_uv) = match &self.cam_imported {
             Some((y, uv)) => (y, uv),
             None => (tex_of(&self.cam_y)?, tex_of(&self.cam_uv)?),
@@ -1495,17 +1504,63 @@ impl Gpu {
                 },
             ],
         });
-        let cam_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        {
+            let mut p = pass(enc, &[&cam_pre.view], false);
+            p.set_pipeline(&self.prefilter);
+            p.set_bind_group(0, &pre_bind, &[]);
+            p.draw(0..3, 0..1);
+        }
+        self.encode_shape(enc, plan, &self.cam_ubuf, cam_pre)
+    }
+
+    fn ensure_under(&mut self, canvas: SizePx) {
+        ensure_tex(
+            &self.device,
+            &mut self.under,
+            "sc_render under camera",
+            (canvas.w, canvas.h),
+            TARGET,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+    }
+
+    /// `pre` inside the plan's rounded rectangle, with its shadow and border, over the target.
+    fn encode_shape(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &CameraPlan,
+        ubuf: &wgpu::Buffer,
+        pre: &Tex,
+    ) -> Result<()> {
+        let border = plan.border_rgb.unwrap_or([0; 3]);
+        let mut uniforms = i32s(&sample_uniforms(&plan.sample));
+        uniforms.extend(i32s(&[
+            i32::from(plan.mirror),
+            plan.shadow,
+            plan.shadow_dy,
+            i32::from(plan.border_rgb.is_some()),
+            border[0],
+            border[1],
+            border[2],
+            0,
+        ]));
+        for f in [plan.radius, plan.border_px, plan.shadow_blur, 0.0f32] {
+            uniforms.extend_from_slice(&f.to_ne_bytes());
+        }
+        self.queue.write_buffer(ubuf, 0, &uniforms);
+        let under = tex_of(&self.under)?;
+        let target = tex_of(&self.target)?;
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.camera.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.cam_ubuf.as_entire_binding(),
+                    resource: ubuf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&cam_pre.view),
+                    resource: wgpu::BindingResource::TextureView(&pre.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1513,25 +1568,13 @@ impl Gpu {
                 },
             ],
         });
-        {
-            let mut p = pass(enc, &[&cam_pre.view], false);
-            p.set_pipeline(&self.prefilter);
-            p.set_bind_group(0, &pre_bind, &[]);
-            p.draw(0..3, 0..1);
-        }
-        enc.copy_texture_to_texture(
-            target.tex.as_image_copy(),
-            under.tex.as_image_copy(),
-            extent(canvas.w, canvas.h),
-        );
-        {
-            let [x0, y0, x1, y1] = plan.region;
-            let mut p = pass(enc, &[&target.view], true);
-            p.set_pipeline(&self.camera);
-            p.set_bind_group(0, &cam_bind, &[]);
-            p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
-            p.draw(0..3, 0..1);
-        }
+        copy_region(enc, target, under, plan.region);
+        let [x0, y0, x1, y1] = plan.region;
+        let mut p = pass(enc, &[&target.view], true);
+        p.set_pipeline(&self.camera);
+        p.set_bind_group(0, &bind, &[]);
+        p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+        p.draw(0..3, 0..1);
         Ok(())
     }
 
@@ -1711,6 +1754,23 @@ struct Plane {
     bpr: u32,
     row: u32,
     rows: u32,
+}
+
+/// Copies the part of `from` that is about to be drawn over: the shaders read nothing else of it.
+fn copy_region(enc: &mut wgpu::CommandEncoder, from: &Tex, to: &Tex, region: [i32; 4]) {
+    let [x0, y0, x1, y1] = region.map(|v| v as u32);
+    let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+    enc.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..from.tex.as_image_copy()
+        },
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..to.tex.as_image_copy()
+        },
+        extent(x1 - x0, y1 - y0),
+    );
 }
 
 fn extent(w: u32, h: u32) -> wgpu::Extent3d {

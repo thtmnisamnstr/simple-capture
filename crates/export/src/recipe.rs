@@ -50,18 +50,7 @@ fn cap_long_side(size: SizePx, cap: u32) -> SizePx {
 /// The reference canvas, or a size-class preset that is never larger than it; the long side is
 /// capped at [`QUICK_LONG_SIDE_CAP`].
 pub fn quick_canvas(project: &ProjectV1, size: ExportSize) -> SizePx {
-    let segs: Vec<SizePx> = project
-        .recording
-        .screen
-        .segments
-        .iter()
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect();
-    let canvas = &project.output.canvas;
-    let reference = sc_geometry::reference_canvas_size(canvas.aspect, canvas.ratio, &segs);
+    let (reference, _) = crate::plan::reference(project);
     let reference = cap_long_side(reference, QUICK_LONG_SIDE_CAP);
     let out = match size {
         ExportSize::Reference => reference,
@@ -94,24 +83,8 @@ pub fn default_out_path(project_dir: &Path) -> Result<PathBuf> {
         .strip_suffix(sc_core::folder::PROJECT_SUFFIX)
         .filter(|b| !b.is_empty())
         .unwrap_or(&name);
-    for n in 1u32..10_000 {
-        let p = parent.join(if n == 1 {
-            format!("{base}.mp4")
-        } else {
-            format!("{base} {n}.mp4")
-        });
-        let part = sc_helpers::part::part_path_for(&p);
-        if p.symlink_metadata().is_err() && part.symlink_metadata().is_err() {
-            return Ok(p);
-        }
-    }
-    Err(Error::Other(format!(
-        "sc_export: no free output name for {base}.mp4 in {}",
-        parent.display()
-    )))
+    crate::plan::free_path(parent, base, "mp4")
 }
-
-pub(crate) use sc_player::audio::audio_track_ids;
 
 /// One output frame of the edited timeline: background, screen segment, camera.
 pub struct FrameRenderer {
@@ -165,7 +138,12 @@ impl FrameRenderer {
     pub fn render(&mut self, t_tl_ns: i64) -> Result<(RenderedFrame, Option<RectPx>)> {
         let bg = self.background()?;
         let c = self.video.compose(t_tl_ns, self.canvas)?;
-        let dst = c.screen_dst(self.canvas);
+        let dst = c.screen_dst().map(|r| RectPx {
+            x: r.x.round() as i32,
+            y: r.y.round() as i32,
+            w: r.w.round() as u32,
+            h: r.h.round() as u32,
+        });
         let layers = c.text_layers();
         let job = c.job(self.canvas, &bg, Some(Arc::as_ptr(&bg) as u64), &layers);
         Ok((self.compositor.render(&job, self.format)?, dst))

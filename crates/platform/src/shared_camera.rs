@@ -23,12 +23,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[derive(Default)]
-struct Fanout {
+struct View {
     latest: Mutex<Option<VideoFrame>>,
-    open: AtomicBool,
     fresh: Condvar,
-    recorders: Mutex<Vec<(u64, Arc<dyn FrameSink>)>>,
     frames: AtomicU64,
+}
+
+/// What one open camera sends: to the recorders attached to it, and to the preview while it is
+/// the camera shown there.
+struct Fanout {
+    view: Arc<View>,
+    shown: AtomicBool,
+    recorders: Mutex<Vec<(u64, Arc<dyn FrameSink>)>>,
 }
 
 impl FrameSink for Fanout {
@@ -40,14 +46,14 @@ impl FrameSink for Fanout {
             r.on_camera(f.clone());
         }
         {
-            let mut latest = lock(&self.latest);
-            if !self.open.load(Ordering::Relaxed) {
+            let mut latest = lock(&self.view.latest);
+            if !self.shown.load(Ordering::Relaxed) {
                 return;
             }
             *latest = Some(f);
-            self.frames.fetch_add(1, Ordering::Relaxed);
+            self.view.frames.fetch_add(1, Ordering::Relaxed);
         }
-        self.fresh.notify_all();
+        self.view.fresh.notify_all();
     }
 
     fn on_audio(&self, t: AudioTrackKind, a: AudioBuffer) {
@@ -70,17 +76,33 @@ struct Open {
     stream: Box<dyn DeviceStream>,
     format: String,
     limit: CameraLimit,
+    fan: Arc<Fanout>,
+    /// It was unplugged: its stream delivers nothing more.
+    lost: bool,
+}
+
+impl Open {
+    /// Recorder sinks attached (the corner camera and a camera as the main picture can share).
+    fn recording(&self) -> bool {
+        !lock(&self.fan.recorders).is_empty()
+    }
 }
 
 #[derive(Default)]
 struct State {
+    /// The camera the preview shows, and the one a recording is moving away from or to.
     open: Option<Open>,
-    /// The open device was unplugged: its stream delivers nothing more.
-    lost: bool,
+    beside: Option<Open>,
+    /// The next camera is being opened, without the lock: a recording can stop meanwhile.
+    changing: bool,
     preview: Option<String>,
-    /// Recorder sinks attached (the corner camera and a camera as the main picture can share).
-    recording: usize,
     next_sink: u64,
+}
+
+impl State {
+    fn recording(&self) -> bool {
+        self.open.as_ref().is_some_and(Open::recording)
+    }
 }
 
 pub struct SharedCamera {
@@ -88,7 +110,7 @@ pub struct SharedCamera {
     limit: Mutex<CameraLimit>,
     me: Weak<SharedCamera>,
     state: Mutex<State>,
-    fan: Arc<Fanout>,
+    view: Arc<View>,
 }
 
 impl SharedCamera {
@@ -102,7 +124,7 @@ impl SharedCamera {
             limit: Mutex::new(limit),
             me: me.clone(),
             state: Mutex::new(State::default()),
-            fan: Arc::new(Fanout::default()),
+            view: Arc::new(View::default()),
         })
     }
 
@@ -110,7 +132,7 @@ impl SharedCamera {
     /// camera, the device cannot change.
     pub fn set_preview(&self, device: Option<String>) -> Result<()> {
         let mut st = lock(&self.state);
-        if st.recording > 0
+        if st.recording()
             && device.is_some()
             && st.open.as_ref().map(|o| &o.device) != device.as_ref()
         {
@@ -127,25 +149,25 @@ impl SharedCamera {
             return Ok(());
         }
         let mut st = lock(&self.state);
-        if st.recording == 0 {
+        if !st.recording() {
             return self.settle(&mut st);
         }
         Ok(())
     }
 
     pub fn latest(&self) -> Option<VideoFrame> {
-        lock(&self.fan.latest).clone()
+        lock(&self.view.latest).clone()
     }
 
     pub fn frames_seen(&self) -> u64 {
-        self.fan.frames.load(Ordering::Relaxed)
+        self.view.frames.load(Ordering::Relaxed)
     }
 
     /// Returns once more than `seen` frames have arrived, or after `timeout`.
     pub fn wait_newer(&self, seen: u64, timeout: Duration) {
-        let latest = lock(&self.fan.latest);
-        if self.fan.frames.load(Ordering::Relaxed) == seen {
-            let _ = self.fan.fresh.wait_timeout(latest, timeout);
+        let latest = lock(&self.view.latest);
+        if self.view.frames.load(Ordering::Relaxed) == seen {
+            let _ = self.view.fresh.wait_timeout(latest, timeout);
         }
     }
 
@@ -157,23 +179,22 @@ impl SharedCamera {
     /// is closed when the recording lets go; the next `set_preview` opens it again.
     pub fn device_lost(&self, device: &str) {
         let mut st = lock(&self.state);
-        if st.open.as_ref().is_some_and(|o| o.device == device) {
-            st.lost = true;
-            if st.recording == 0 {
-                self.close(&mut st);
-            }
+        let State { open, beside, .. } = &mut *st;
+        for o in [open, beside].into_iter().flatten() {
+            o.lost |= o.device == device;
+        }
+        if !st.recording() && st.open.as_ref().is_some_and(|o| o.lost) {
+            self.close(&mut st);
         }
     }
 
     fn settle(&self, st: &mut State) -> Result<()> {
-        let want = if st.recording > 0 {
-            st.open.as_ref().map(|o| o.device.clone())
-        } else {
-            st.preview.clone()
-        };
+        if st.recording() {
+            return Ok(());
+        }
+        let want = st.preview.clone();
         let limit = *lock(&self.limit);
-        let stale = st.open.as_ref().is_some_and(|o| o.limit != limit);
-        if (st.lost || stale) && st.recording == 0 {
+        if st.open.as_ref().is_some_and(|o| o.lost || o.limit != limit) {
             self.close(st);
         }
         if st.open.as_ref().map(|o| &o.device) == want.as_ref() {
@@ -181,30 +202,33 @@ impl SharedCamera {
         }
         self.close(st);
         if let Some(device) = want {
-            let limit = *lock(&self.limit);
             st.open = Some(self.open(&device, limit)?);
         }
         Ok(())
     }
 
     fn close(&self, st: &mut State) {
-        st.lost = false;
         if let Some(old) = st.open.take() {
             {
-                let mut latest = lock(&self.fan.latest);
-                self.fan.open.store(false, Ordering::Relaxed);
+                let mut latest = lock(&self.view.latest);
+                old.fan.shown.store(false, Ordering::Relaxed);
                 *latest = None;
             }
-            if let Err(e) = old.stream.stop() {
-                tracing::warn!(device = old.device, "camera stop: {e}");
-            }
+            stop(old);
         }
     }
 
     fn open(&self, device: &str, limit: CameraLimit) -> Result<Open> {
-        let sink: Arc<dyn FrameSink> = self.fan.clone();
-        self.fan.open.store(true, Ordering::Relaxed);
-        let stream = self.platform.camera().start(device, limit, sink)?;
+        let fan = Arc::new(Fanout {
+            view: self.view.clone(),
+            shown: AtomicBool::new(true),
+            recorders: Mutex::default(),
+        });
+        let stream = self
+            .platform
+            .camera()
+            .start(device, limit, fan.clone())
+            .inspect_err(|_| fan.shown.store(false, Ordering::Relaxed))?;
         let format = stream.format();
         tracing::info!(device, format, "camera opened");
         Ok(Open {
@@ -212,19 +236,66 @@ impl SharedCamera {
             stream,
             format,
             limit,
+            fan,
+            lost: false,
         })
+    }
+
+    fn attach(&self, st: &mut State, sink: Arc<dyn FrameSink>) -> Result<Box<dyn DeviceStream>> {
+        let cam = self
+            .me
+            .upgrade()
+            .ok_or_else(|| Error::Other("shared camera dropped".into()))?;
+        let open = st
+            .open
+            .as_ref()
+            .ok_or_else(|| Error::Other("no camera is open".into()))?;
+        st.next_sink += 1;
+        lock(&open.fan.recorders).push((st.next_sink, sink));
+        Ok(Box::new(Attachment {
+            cam,
+            sink: st.next_sink,
+            format: open.format.clone(),
+        }))
     }
 
     fn detach(&self, sink: u64) {
         let mut st = lock(&self.state);
-        lock(&self.fan.recorders).retain(|(id, _)| *id != sink);
-        st.recording = st.recording.saturating_sub(1);
-        if st.recording > 0 {
+        let State { open, beside, .. } = &mut *st;
+        for o in [&*open, &*beside].into_iter().flatten() {
+            lock(&o.fan.recorders).retain(|(id, _)| *id != sink);
+        }
+        if beside.as_ref().is_some_and(Open::recording) {
+            if open.as_ref().is_some_and(Open::recording) {
+                return;
+            }
+            std::mem::swap(open, beside);
+            show(open.as_ref(), beside.as_ref());
+        }
+        if let Some(o) = beside.take() {
+            stop(o);
+        }
+        if st.recording() {
             return;
         }
         if let Err(e) = self.settle(&mut st) {
             tracing::warn!("camera after recording: {e}");
         }
+    }
+}
+
+fn stop(o: Open) {
+    if let Err(e) = o.stream.stop() {
+        tracing::warn!(device = o.device, "camera stop: {e}");
+    }
+}
+
+fn show(this: Option<&Open>, not: Option<&Open>) {
+    if let Some(o) = not {
+        o.fan.shown.store(false, Ordering::Relaxed);
+    }
+    if let Some(o) = this {
+        o.fan.shown.store(true, Ordering::Relaxed);
     }
 }
 
@@ -267,19 +338,17 @@ impl CameraSource for SharedCamera {
         limit: CameraLimit,
         sink: Arc<dyn FrameSink>,
     ) -> Result<Box<dyn DeviceStream>> {
-        let cam = self
-            .me
-            .upgrade()
-            .ok_or_else(|| Error::Other("shared camera dropped".into()))?;
         let mut st = lock(&self.state);
-        let same = st.open.as_ref().map(|o| o.device.as_str()) == Some(device_id);
-        if st.recording > 0 && !same {
+        let recording = st.recording();
+        let same = st.open.as_ref().is_some_and(|o| o.device == device_id);
+        let lost = st.open.as_ref().is_some_and(|o| o.lost);
+        if recording && !same {
             return Err(Error::Busy("the recording is using another camera".into()));
         }
-        if st.recording > 0 && st.lost {
+        if recording && lost {
             return Err(Error::NotFound(format!("camera {device_id}")));
         }
-        if st.lost || !same {
+        if lost || !same {
             self.close(&mut st);
             match self.open(device_id, limit) {
                 Ok(open) => st.open = Some(open),
@@ -291,20 +360,52 @@ impl CameraSource for SharedCamera {
                 }
             }
         }
-        st.next_sink += 1;
-        let id = st.next_sink;
-        lock(&self.fan.recorders).push((id, sink));
-        st.recording += 1;
-        let format = st
+        self.attach(&mut st, sink)
+    }
+
+    fn start_beside(
+        &self,
+        device_id: &str,
+        limit: CameraLimit,
+        sink: Arc<dyn FrameSink>,
+    ) -> Result<Box<dyn DeviceStream>> {
+        let mut st = lock(&self.state);
+        let usable = st
             .open
             .as_ref()
-            .map(|o| o.format.clone())
-            .unwrap_or_default();
-        Ok(Box::new(Attachment {
-            cam,
-            sink: id,
-            format,
-        }))
+            .is_some_and(|o| o.device == device_id && !o.lost);
+        if usable {
+            return self.attach(&mut st, sink);
+        }
+        if !st.recording() {
+            drop(st);
+            return self.start(device_id, limit, sink);
+        }
+        if st.beside.as_ref().is_some_and(|o| o.device == device_id) {
+            let State { open, beside, .. } = &mut *st;
+            std::mem::swap(open, beside);
+            show(open.as_ref(), beside.as_ref());
+            return self.attach(&mut st, sink);
+        }
+        if st.beside.is_some() || st.changing {
+            return Err(Error::Busy("the camera is already being changed".into()));
+        }
+        let from = st.open.as_ref().map(|o| Arc::as_ptr(&o.fan));
+        st.changing = true;
+        drop(st);
+        let next = self.open(device_id, limit);
+        let mut st = lock(&self.state);
+        st.changing = false;
+        let next = next?;
+        if !st.recording() || st.open.as_ref().map(|o| Arc::as_ptr(&o.fan)) != from {
+            next.fan.shown.store(false, Ordering::Relaxed);
+            drop(st);
+            stop(next);
+            return Err(Error::Other("the recording has ended".into()));
+        }
+        show(Some(&next), st.open.as_ref());
+        st.beside = st.open.replace(next);
+        self.attach(&mut st, sink)
     }
 }
 
@@ -420,14 +521,18 @@ mod tests {
 
     #[test]
     fn wait_newer_wakes_on_a_frame_and_times_out_without_one() {
-        let fan = Arc::new(Fanout::default());
-        fan.open.store(true, Ordering::Relaxed);
+        let view = Arc::new(View::default());
+        let fan = Fanout {
+            view: view.clone(),
+            shown: AtomicBool::new(true),
+            recorders: Mutex::default(),
+        };
         let cam = SharedCamera {
             platform: crate::synthetic::SyntheticPlatform::new(crate::synthetic::Scenario::new()),
             limit: Mutex::new(CameraLimit::default()),
             me: Weak::new(),
             state: Mutex::new(State::default()),
-            fan: fan.clone(),
+            view,
         };
         let t = Instant::now();
         cam.wait_newer(0, Duration::from_millis(50));

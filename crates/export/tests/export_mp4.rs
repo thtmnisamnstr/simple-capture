@@ -221,6 +221,27 @@ fn second_export_gets_a_new_name() {
     assert!(err.to_string().contains("overwrite"), "{err}");
 }
 
+#[test]
+fn the_quick_export_keeps_the_recordings_frame_rate() {
+    if !helpers_available() {
+        return;
+    }
+    let t = TempDir::new("mp4-rate");
+    for (recorded, exported) in [(60, 60), (30, 30), (120, 60), (48, 30)] {
+        let mut p = new_project(t.path(), &format!("Rate {recorded}"), 500);
+        p.project.recording.screen.fps_requested = recorded;
+        p.segment(Seg::new(0, 500, 64, 36));
+        let dir = p.save();
+        let (path, _) = run_export(&dir, None, ExportSize::Reference, None);
+        let frames = u64::from(exported) / 2;
+        ffprobe_check(
+            &path,
+            &expect(SizePx { w: 64, h: 36 }, exported, frames, false),
+        )
+        .unwrap_or_else(|e| panic!("recorded at {recorded}: {e}"));
+    }
+}
+
 fn ffmpeg_running_for(path: &Path) -> bool {
     let out = Command::new("/bin/ps")
         .args(["-axo", "command"])

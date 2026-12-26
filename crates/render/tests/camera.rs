@@ -159,6 +159,7 @@ fn gpu_matches_cpu_for_every_camera_option() {
     for (name, cam_layer) in variants {
         for (bg_name, bg, with_screen) in [("canvas", &opaque, true), ("bubble", &clear, false)] {
             let job = FrameJob {
+                pointer: None,
                 text: &[],
                 background_key: None,
                 canvas,
@@ -168,6 +169,7 @@ fn gpu_matches_cpu_for_every_camera_option() {
                     src: rect(0, 0, 1920, 1080),
                     dst: rect(0, 0, 1280, 720),
                     redact: &[],
+                    style: Default::default(),
                 }),
                 camera: Some(cam_layer.clone()),
             };
@@ -205,6 +207,7 @@ fn circle_shows_the_camera_inside_and_the_background_outside() {
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
         camera: Some(layer(&red, rect(100, 100, 200, 200), 100)),
     };
     let f = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("render");
@@ -244,6 +247,7 @@ fn mirror_flips_the_camera_horizontally() {
             canvas,
             background: &bg,
             screen: None,
+            pointer: None,
             camera: Some(CameraLayer {
                 mirror,
                 ..layer(&left_dark, rect(0, 0, 200, 200), 0)
@@ -267,6 +271,7 @@ fn border_sits_inside_the_edge_and_shadow_falls_below() {
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
         camera: Some(CameraLayer {
             border: Some((10, [255, 255, 0])),
             shadow: 255,
@@ -314,6 +319,7 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
         src: rect(0, 0, 800, 450),
         dst,
         redact: &[],
+        style: Default::default(),
     };
     let steps: [(&RgbaImage, Option<u64>, &FrameBuffer, RectPx); 9] = [
         (&bg1, Some(1), &a, shown),
@@ -328,6 +334,7 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
     ];
     for (i, (bg, key, frame, dst)) in steps.into_iter().enumerate() {
         let job = FrameJob {
+            pointer: None,
             text: &[],
             canvas,
             background: bg,
@@ -440,6 +447,7 @@ fn iosurface_camera_frames_match_uploaded_copies() {
                     background: &bg,
                     background_key: Some(1),
                     screen: None,
+                    pointer: None,
                     camera: Some(l(f)),
                 };
                 let before = g.camera_frames_read_in_place();

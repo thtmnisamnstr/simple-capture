@@ -527,6 +527,8 @@ they are not a substitute for an M1 run.
   - The binary is AGPL-3.0-or-later and includes GPL-3.0-or-later libimagequant.
   - The default `gifsicle` feature (needed for the spec's "lossy" setting) compiles a Rust port of
     gifsicle's lossy LZW code. Its upstream licensing needs review before M5 [S1 verification].
+    Reviewed 2026-12-25: the feature stays on, under gifsicle's alternative license, and gifsicle's
+    notices ship with gifski (docs/LICENSES.md §3.2).
   - gifski prints no progress, so progress comes from frames written to its stdin.
   - gifski x86_64 has not been built.
 - **Update 2026-11-25 (ADR-058):** Windows and Linux only. No macOS build ships gifski; GIFs
@@ -630,7 +632,8 @@ they are not a substitute for an M1 run.
     evidently did not match this build's hash) and clang-cl 20 failed with STL1000. So the Windows
     Skia FreeType build has **not yet passed on a runner** with the current workspace; gating the
     LLVM upgrade on a cache miss is not enough (CI fix for the orchestrator). The Q10 prebuilt
-    fallback (repo variable `SC_WINDOWS_SKIA_PREBUILT=1`) exists and is unused.
+    fallback (repo variable `SC_WINDOWS_SKIA_PREBUILT=1`) was never used and is gone (2026-12-25):
+    the source build passes on the runner with the LLVM that `.github/actions/setup` installs.
   - Build time: a clean whole-workspace dev build including the Skia FreeType build took 4 min 17 s
     wall [M1:scaffold] and 233 s on a heavily loaded machine (Skia build script 118 s)
     [M1:ci-green].
@@ -2009,6 +2012,2460 @@ they are not a substitute for an M1 run.
 - **Consequences:** v0.1.0 was re-cut under the new name before anyone else installed it.
   Recordings made earlier stay in `Movies/Simple Capture`; move them by hand.
 
+## ADR-060: Engine crates build for iOS
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md task group D1).
+- **Context:** The iPhone and iPad app (repo `simple-capture-ios`) links the engine crates through
+  a git submodule. The compositor and the AVFoundation writers and readers were gated to macOS,
+  and the writers and readers lived inside `capture-macos` next to ScreenCaptureKit and AppKit code
+  that iOS does not have.
+- **Evidence:** `cargo clippy --target aarch64-apple-ios` and `--target aarch64-apple-ios-sim`
+  pass with `-D warnings` for geometry, core, platform, decode, render, record and av-apple;
+  `just test-live simple-capture-capture-macos av_live` passes (5 of 5) after the move.
+- **Decision:**
+  - The cfg rule for code shared by both Apple platforms is
+    `#[cfg(any(target_os = "macos", target_os = "ios"))]` (and its `not(...)` form), never
+    `target_vendor = "apple"`. `crates/render` uses it everywhere it used `target_os = "macos"`,
+    and its Metal dependency table follows. No code inside the gated blocks changed.
+  - `capture-macos/src/av/{frames,pcm,reader,writer}.rs` and `capture-macos/src/util.rs` moved
+    with `git mv` into the new crate `crates/av-apple` (`simple-capture-av-apple`, lib
+    `sc_av_apple`), together with `DEFAULT_BITS_PER_PIXEL`, `MacWriterFactory`, `MacDecoder`,
+    `decoder()` and `writers()`. `capture-macos` re-exports them (`pub(crate) use
+    sc_av_apple::{frames, pcm, writer}`, `pub(crate) use sc_av_apple::util`), so its own paths
+    and its tests are unchanged; `reader` is not re-exported because nothing in capture-macos
+    names it. Items in the moved files became `pub`; `pcm::FLAG_SIGNED_INT` lost its `cfg(test)`
+    because capture-macos's tests use it.
+  - av-apple also depends on `objc2-io-surface` (default features): `objc2-core-video` enables
+    the IOSurface bindings without `objc2-core-foundation`, which does not compile when av-apple
+    is built on its own outside the workspace's feature unification.
+  - CI: the macOS leg of the `fast` job installs the two iOS targets and runs
+    `scripts/ci/ios-check.sh` (clippy on the crates above). The targets are not added to
+    `rust-toolchain.toml`, which would install them on the Windows and Linux runners. The
+    Skia-linked crates (text, player, export) are checked in the iOS repo's CI.
+- **Alternatives:** `target_vendor = "apple"` (would also match tvOS, watchOS and visionOS);
+  leaving the writers in capture-macos behind cfg branches (drags ScreenCaptureKit and AppKit into
+  the iOS build).
+- **Consequences:** Windows and Linux builds are unchanged (av-apple is empty there). New
+  Apple-shared code goes into av-apple or behind the cfg rule above.
+
+## ADR-061: Device link wire details the plan leaves open
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D4.1; the integrator renumbers this entry if
+  another branch takes the number first).
+- **Context:** G.5 fixes the device link's messages, framing, `rev` and the QR text, but leaves a
+  few byte-level details open. Both apps link the same `SCLinkProtocol` codec, so the choices only
+  need to be written down once.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (golden bytes for every G.5
+  message, framing edge cases, the `rev` golden value computed independently in Python, path
+  validation; from D4.2 the loopback tests, which also read the negotiated cipher suite
+  `TLS_PSK_WITH_AES_128_GCM_SHA256` and version TLS 1.2 from the connection's metadata).
+- **Decision:**
+  - The encoder writes one JSON object with sorted keys and unescaped `/`, so equal messages give
+    equal bytes; decoders accept any key order and ignore unknown keys. Nullable fields of
+    `list_ok` (`rev`, `poster`) are written as explicit `null`; `error.re`, `error.min` and
+    `error.max` are left out when absent.
+  - Every reply carries `re`, including `get_end` (the plan lists it without fields beyond
+    `sha256`). `pair_done` is one-way: no `id`, no reply; the Mac follows it with `bye{done}`.
+  - Codes, `bye` reasons and project states decode unknown strings as-is, so a newer peer's value
+    reaches the caller instead of failing the whole message.
+  - QR text: base64url without padding (padding and an uppercase `mac_id` are accepted when
+    parsing), secret exactly 32 bytes, name at most 256 UTF-8 bytes. The link key in `pair_ok` is
+    standard base64.
+  - Paths: besides G.5's rules (relative, `/`-separated, NFC compared scalar by scalar, no `..`,
+    no empty segment) the Mac also rejects `.`-prefixed segments (never sent), backslashes,
+    control characters and paths over 1024 bytes. `rev` lines sort by UTF-8 bytes. Transfer order
+    is `tracks/**`, then every other file but `project.json` (for example `journal.jsonl`), then
+    `project.json`, byte order within each group.
+  - Transport (D4.2, `SCLink`): a connection takes the server's one session slot only after its
+    TLS handshake finishes, so a Mac with a wrong key cannot hold the phone busy; a second
+    handshaken connection gets `error busy` (no `re`) and is closed. The server closes a session
+    that sends nothing for 45 s (the Mac pings every 10 s). Requests before `hello` get
+    `bad_request`; a pairing-mode server answers only `hello`, `pair`, `pair_done`, `ping` and
+    `bye`, and hands out the link key once. `LinkClient.pair` runs the caller's `persist` (the
+    `peers.json` save) after `pair_ok` and before `pair_done`; if it throws, the Mac closes
+    without `pair_done`, so the phone records nothing and a fresh QR code is needed. The Mac's
+    ping goes out one `pingInterval` after the last frame either way, and the Mac answers a bad
+    frame from the phone with `error unknown_type` or `too_large` before closing, as the phone
+    does. `get` of `@poster` ignores `rev`. A `.part`
+    folder's `.manifest.json` is `{"v":1,"rev","verified":[paths]}`; `LinkClient.pull` does G.5
+    landing steps 1 to 4 and leaves step 5 (`import::land`) to the caller.
+  - Tests and `sc-link-fixture` listen on 127.0.0.1 only (`requiredInterfaceType = .loopback`)
+    and never advertise, so neither the Local Network prompt nor the application firewall's
+    incoming-connection prompt can appear.
+- **Alternatives:** Base64 with padding in the QR (longer code, `=` needs escaping in some
+  scanners); making `pair_done` a request with a reply (one more round trip during pairing for no
+  safety gain, since the phone saves nothing until it arrives).
+- **Consequences:** The Rust side never parses link messages (only `sc-companion` does), so there
+  is no second implementation to keep in step. A future protocol version bumps `proto`.
+
+## ADR-062: Captions are text items; recognition per track in recording time
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D2.1 title, G.7; core in task D7.1).
+- **Context:** The Mac (macOS 26) and the iPhone and iPad app (iOS 26) will both turn speech into
+  captions with Apple's on-device `SpeechAnalyzer`. Both apps share the engine and the project
+  format, and older Mac versions must still open a project that has captions. Recognition is slow
+  compared with editing, and the timeline may cut, speed up, repeat or reorder the recording.
+- **Evidence:** `ProjectV1::load` rejects an unknown enum variant but keeps unknown keys in
+  every struct's `extra`, so a new key is safe where a new variant is not (IOS_PLAN Part D.1).
+  `silence.rs` already places recording-time spans on the edited timeline through the clips;
+  the player plays the microphone through the camera's clips and system and device audio through
+  the screen's.
+- **Decision:**
+  - A caption is an ordinary `TextItem` with one extra top-level key,
+    `"caption": {"v":1,"track":"mic","locale":"en-US","words":[[start_ns,end_ns,"text"],…]}`,
+    word times relative to the item. The output carries
+    `"captions": {"v":1,"track","locale","fingerprint"}`. No new `EditOp`, no new enum variant:
+    captions are added and removed with `UpsertText` and `DeleteText`, all of one generate in
+    one `History` commit, and they restyle, move and ripple like any text.
+  - Recognition runs on one track, in recording time, on a 16 kHz mono WAV of that track: `mic`
+    if present, else `device_audio`, else `system_audio`; never on the timeline mix. The
+    transcript is cached as `thumbs/transcript-v1-<track>-<locale>.json`, so regenerating after
+    edits needs no recognizer.
+  - `sc_core::captions` (pure Rust, all OSes) does the rest:
+    - `to_timeline(words, doc, track)` places words through the clips that track plays through
+      (`lane`: the camera's clips for `mic`, the screen's otherwise). Neighbouring clips that
+      continue each other's source at the same speed are first merged into one stretch, as the
+      fingerprint merges them, so a plain split through a word changes nothing. A word belongs
+      to every stretch that holds its midpoint, so a word cut in half goes to the side that
+      keeps most of it and a duplicated clip shows its words twice; it is clipped to that
+      stretch. Words in hidden or muted clips are not heard and get no caption.
+    - `group(words, Limits{max_chars: 32, max_ns: 4 s, gap_ns: 600 ms})` starts a new caption
+      after a pause longer than `gap_ns`, when the text would pass `max_chars` characters or the
+      caption `max_ns`, and after a word ending in `.`, `?` or `!` (also `…`, `。`, `？`, `！`,
+      behind closing quotes) once the caption has three words. Words join with a space except
+      between Chinese, Japanese or Thai characters. Every caption lasts at least 300 ms: it
+      grows into the pause after it, then into the pause before it, and only when neither has
+      room does the next caption start later. Captions never overlap.
+    - `fingerprint(doc)` is a SHA-256 over each track's clips (source range, reduced speed,
+      muted, hidden), with clip ids ignored and contiguous runs merged, so a split changes
+      nothing but any cut, speed, mute, reorder or unlink does. The bytes are fixed-width
+      little-endian, so it is the same on every run and platform (a test pins the value).
+      The panel offers "Regenerate" when it differs from the stored one, since moving clips
+      does not move text.
+    - Serde types for both markers (`CaptionMarker`, `OutputCaptions`) and the helper's
+      transcript (`Transcript`) keep unknown fields; `is_caption` looks only for the key, so
+      "Remove captions" also removes captions a newer version wrote.
+  - The recognizer's model is downloaded by the OS only when the user presses "Download from
+    Apple"; audio never leaves the device. Tests use `SC_CAPTIONS_FAKE=<transcript.json>`.
+- **Alternatives:** a caption track or `EditOp` (older Macs could not open the project);
+  recognizing the timeline mix (every edit would need a new run, and two voices would mix);
+  keeping a word only when it is wholly inside a clip (cuts would drop words people still hear);
+  dropping captions shorter than 300 ms (loses words).
+- **Consequences:** Older versions show captions as plain text items and keep the markers.
+  Reordering clips leaves captions where they were until the user regenerates. Captions on
+  Windows and Linux are out of scope (no recognizer); the core still builds and is tested there.
+
+## ADR-063: SCSpeech recognizer details the plan leaves open
+
+- **Status:** Accepted (2026-12-01, docs/IOS_PLAN.md D7.2 library half; the integrator renumbers
+  this entry if another branch takes the number first).
+- **Context:** G.7 names SpeechAnalyzer with SpeechTranscriber, word time ranges and
+  AssetInventory, and G.6 fixes the transcript JSON. How the library reports model state, what it
+  does when the model is missing, and how it cleans up the recognizer's words are left open.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit --filter SCSpeechTests` with a
+  fake recognizer (no microphone, model or network); `SCSpeech` builds for macOS 14 and, with
+  xcodebuild, for generic iOS.
+- **Decision:**
+  - `Transcriber` wraps a `Recognizer` protocol. The real one, `SpeechAnalyzerRecognizer`, is
+    `@available(macOS 26.0, iOS 26.0, *)`; `Transcriber.system()` returns nil on older systems,
+    which the helper reports as `unsupported`.
+  - Model state is `unsupported`, `supported` (downloadable, not installed), `downloading` or
+    `installed`, mirroring `AssetInventory.Status`. `transcribe` throws `modelNotInstalled`
+    unless the state is `installed`; only `download` (the "Download from Apple" button) reserves
+    the locale and runs the installation request.
+  - Input must be integer-PCM WAV at 16 kHz, mono, 16-bit (checked from the RIFF header before
+    the recognizer runs). Words come from the finalized results' runs that carry
+    `audioTimeRange`; they are trimmed, empty ones dropped, times clamped to `[0, file length]`
+    with `end >= start`, and sorted by start (ties keep recognizer order). Grouping into
+    captions stays in Rust (`captions.rs`, D7.1).
+  - Locales are BCP 47 identifiers (`en-US`); `locales()` lists the supported ones sorted, each
+    with `installed`.
+- **Alternatives:** Downloading the model on first use (G.7 and trap 32 forbid it);
+  `SFSpeechRecognizer` on macOS 14 and 15 (needs a speech permission and may use Apple's
+  servers; rejected in the plan).
+- **Consequences:** `sc-companion transcribe` and `locales` (G.6) are thin wrappers over this
+  library and arrive with D4.3/D7.2's helper work. A real run on a `say`-generated WAV is still
+  owed by hand, after the D3 spike's P5 shows no permission prompt appears.
+
+## ADR-064: Device link: phone listens, Mac pulls, QR-bootstrapped TLS-PSK
+
+- **Status:** Accepted as the plan's starting point (2026-12-02, docs/IOS_PLAN.md D2.1); the
+  wording waits for the owner's ★ Gate D2. Written after the fact: the number was kept free for
+  pull request #17 while later entries were merged. The topology and the pairing below have since
+  been extended or replaced: ADR-074 (the Mac pushes projects and videos and fetches the phone's
+  videos), ADR-076 (every Apple device serves and connects, pairing hands keys both ways, the Mac
+  gets `network.server`; its 2026-12-03 update drops QR codes for a typed `SCPAIR2` code),
+  ADR-078 (pairing code sent with AirDrop), ADR-081 (the Mac serves from launch unless the person
+  turns sharing off), ADR-082 (several connections, reliability), ADR-085 (the phone as a
+  remote), ADR-086 and ADR-088 (the phone as a microphone or camera for a Mac recording, with a
+  low-rate preview picture) and ADR-091 (progress on both sides). What stays from this entry: one
+  `_simplecapture._tcp` Bonjour service on the local network, TLS-PSK with a per-device link key,
+  length-prefixed JSON and data frames, resumable copies checked by SHA-256, and landing through
+  `.sc-incoming` without overwriting.
+- **Context:** The Mac app should pull projects from the phone on demand (decision 8 of the plan)
+  without a cloud service, an account or a new Mac entitlement. iOS suspends background apps, and
+  the Mac already holds the outgoing-network entitlement.
+- **Decision (as planned):** The phone runs an `NWListener` and advertises `_simplecapture._tcp`
+  only while the app is in the foreground and "Copy to Mac" is on; the Mac runs an `NWBrowser`
+  and one `NWConnection` only while its copy sheet is open or a pull runs (`includePeerToPeer` on
+  both). TLS 1.2 with `TLS_PSK_WITH_AES_128_GCM_SHA256`: identity `sc-link-1` with the phone's
+  random 32-byte link key, or `sc-pair-1` with a one-use 120-second secret that the Mac shows as
+  a QR code (`SCPAIR1.<secret>.<mac id>.<mac name>`). Length-prefixed JSON and data frames, one
+  request in flight, resumable `get` with a SHA-256 per file and a `rev` per project
+  (IOS_PLAN.md G.5; wire details in ADR-061). Projects land through `.sc-incoming/<id>.part/` and
+  are never overwritten.
+- **Alternatives:** The Mac listening (a new entitlement and an inbound surface; adopted later by
+  ADR-076 so phones and other Macs can reach a Mac); MultipeerConnectivity (no resume); HTTP (a
+  server on the phone and an HTTP client on the Mac, which the policy forbids); a typed pairing
+  code (brute-forceable offline; adopted later by ADR-076 with a 50-bit code, a limit of three
+  failed handshakes and a sealed X25519 key exchange inside the session).
+- **Consequences:** No forward secrecy for the link-key sessions: a captured session can be
+  decrypted by someone who later learns that link key (ADR-076's pairing session adds an X25519
+  exchange, the copies after it do not). Forgetting a device deletes its key here; a device that
+  keeps a key after being forgotten can still connect while the other one serves, until it is
+  given a new key (ADR-076's threat model). Over a USB cable the link is expected to work through
+  the same Bonjour route, but this is not promised.
+
+## ADR-065: Swift lives in a bundled helper, sc-companion
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D2.1; the D3 spike confirmed it, ADR-071).
+  Written after the fact (see ADR-064's status). Since ADR-081 the app starts the helper at launch
+  while "Keep sharing while simple-capture is open" is on (the default), not only when the copy
+  sheet opens or captions are generated.
+- **Context:** The device link (Network.framework) and on-device captions (SpeechAnalyzer) are
+  Swift-only APIs. The Rust app must keep zero networking symbols, and a Swift crash must not take
+  down a recording.
+- **Decision:** `apple/SimpleCaptureKit` builds a bare executable `sc-companion` that the Tauri app
+  bundles next to the FFmpeg helpers. It speaks one JSON object per line over stdin/stdout
+  (IOS_PLAN.md G.6, extended by ADR-072 to ADR-091) and exits within a second of stdin closing.
+  Link keys and `peers.json` never pass through Rust. Its entitlements are exactly `app-sandbox`
+  and `inherit`.
+- **Alternatives:** Linking Swift into the Tauri binary (`swift-rs`); Network.framework through
+  objc2 from Rust.
+- **Consequences:** The planned fallback (the same package as a static library with three
+  `@_cdecl` functions) was not needed (ADR-071). Every networking symbol of the Mac app is in this
+  helper; `scripts/ci/netcheck.sh` keeps it that way.
+
+## ADR-066: "Never connects to the internet" replaces "no networking code"
+
+- **Status:** Proposed (2026-12-02, docs/IOS_PLAN.md D2.1); waits for the owner's ★ Gate D2.
+  Written after the fact (see ADR-064's status) and brought up to date on 2026-12-04 with what
+  the apps do now. Replaces SPEC.md's "100% local" non-negotiable and its "No networking code
+  anywhere" definition-of-done line.
+- **Context:** The privacy promise was "no networking code". The device link needs networking
+  code on the local network, while the promise users care about is that their recordings never go
+  to a server. Since D2.1 was written the link has grown: every Apple device pairs with every other
+  and copies projects and exported videos both ways (ADR-074, ADR-076), the Mac shares from launch
+  unless turned off (ADR-081), the phone can be a remote for the Mac's recorder (ADR-085) and a
+  microphone or camera for a Mac recording with a low-rate preview picture (ADR-086, ADR-088).
+  Handoff (ADR-081) and AirDrop and the share sheet (ADR-077) use Apple's own system services, and
+  macOS may download a speech model from Apple when the person asks for it (ADR-063).
+- **Decision:** The promise is "the app never connects to the internet". The only networking
+  code is the device link in `apple/SimpleCaptureKit/Sources/SCLink` (the Mac app reaches it
+  through `sc-companion`): local network only, encrypted, and only with devices the person paired.
+  Windows and Linux builds contain none. Things the system does on the person's request are
+  described as Apple's, not the app's: AirDrop and the share sheet, Handoff, and the speech-model
+  download. iCloud Drive (D9) is not built, so no text mentions it until it is; when it is, it is
+  off by default and described where it exists. `scripts/ci/netcheck.sh` enforces where
+  networking APIs may appear and forbids URL loading everywhere. User-facing texts change with
+  D6.4, not here.
+- **Alternatives:** Keeping "no network connections" and treating the link as an exception (it is
+  not true once a Mac serves at launch); listing every Bonjour and TLS detail in the promise (the
+  ADRs and PRIVACY.md carry them).
+- **Consequences:** The SPEC's non-negotiable and definition-of-done lines change (this pull
+  request). README, PRIVACY.md, the About text and the App Review notes say the same sentence
+  (D6.4).
+
+## ADR-067: Phone projects use existing source kinds; unreadable projects stay visible
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D2.1). Written after the fact (see ADR-064's
+  status); the second half was built in D5.1 and is recorded in detail in ADR-068.
+- **Context:** `ProjectV1::load` fails on an unknown enum variant, so a phone project with a new
+  source kind would vanish from older Mac versions' Library.
+- **Decision:** Phone projects are ordinary version-1 projects with existing `SourceDescriptor`
+  variants (`Camera`, `Display`), existing container and codec strings, and provenance in `extra`
+  (`recording.ios`, top-level `imported_from`). The Mac Library keeps a `.sc` folder that fails to
+  load visible, greyed out, with Show and Move to Trash (D5.1), instead of dropping it.
+- **Consequences:** A phone project made today loads in desktop 0.1.0 unchanged; the iOS repo's
+  `assemble.rs` and its tests guard the shapes, and `crates/core/tests/phone_fixture.rs` (D5.3)
+  loads a phone-made fixture.
+
+## ADR-068: Unreadable projects stay in the Library
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.1).
+- **Context:** The Library dropped any `.sc` folder whose `project.json` failed to load, so a
+  damaged project, or one written by a newer version (a phone project from a later release), was
+  invisible and could only be found in the file manager. The plan says such a folder is listed
+  greyed out with only Show and Move to Trash, and that the editor refuses a project whose track
+  files are missing. It does not say what the entry's other fields hold.
+- **Evidence:** `cargo test -p simple-capture-app library::tests` (a newer `schema_version`, a
+  broken `project.json` and a decoy inside `.sc-incoming`) and `editor::tests`;
+  `cargo test -p simple-capture-core missing_files`; `pnpm --dir ui test`.
+- **Decision:**
+  - `ProjectSummary.unreadable` holds a sentence for the person: "made by a newer version of
+    simple-capture" when `schema_version` is above the one this build reads, "has no
+    project.json" for a journal-only folder, otherwise "can't be read:" and the load error.
+  - The entry's title is the folder name without `.sc`, `created_at` is the folder's modified
+    time in UTC, `state` is `damaged` (the field is not optional, and the UI checks `unreadable`
+    first), `duration_ns` is null and `bytes` is the folder size.
+  - `latest_editable` skips unreadable entries. `library_trash` (through `library_dir`) no longer
+    requires the project to load; the "still recording" guard applies only to a project that
+    loads. Rename and Export still load the project and fail as before; the UI hides them.
+  - `ProjectV1::missing_files` checks `exists()` on each track's path inside the folder; a track
+    whose `file` is not project-relative cannot be loaded at all, so it never reaches the check.
+    `editor_open` returns "This recording is missing files: a, b" before touching the session.
+  - The listing skips the `.sc-incoming` staging folder by name (its name does not end in `.sc`
+    either, so this is belt and braces for D5.2 and D6).
+- **Alternatives:** a new `unreadable` value of `ProjectState` (that enum is part of the project
+  format, where a new variant would make older builds fail to load; Part I trap 8); parsing the date from the folder name (most folders have one, but a renamed
+  folder does not, and the modified time always exists).
+- **Consequences:** A journal-only folder left by a crash before the first `project.json` now
+  shows in the Library as unreadable until the launch recovery scan rebuilds it.
+
+## ADR-069: Landing copied-in projects, and "Add from folder…"
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.2).
+- **Context:** G.5 "Landing on the Mac" says how a project pulled from a phone lands in the
+  Library, and D5.2 reuses it for a `.sc` folder the person picks. The plan leaves open what
+  `imported_from` holds for a folder (there is no phone and no `rev`), what counts as the `rev`
+  of a Library project that was never imported, and where the time in the folder name comes from.
+- **Evidence:** `cargo test -p simple-capture-app import::` (8 tests: rename on the same volume
+  keeps the inode on unix, missing track, duplicate id at the same and at a new `rev`, a native
+  project with the same id, the G.5 `rev` lines, the copy skipping `.lock` and `thumbs/`, the
+  sweep); `pnpm --dir ui test` (the footer button and the mock action).
+- **Decision:**
+  - `app/src/import.rs` holds `land(part, root, &Origin{device_id, rev})`, `sweep(root)`,
+    `rev(dir)` (the G.5 definition over the G.5 file list) and `import_folder(src, root)`.
+  - A folder import computes `rev` over the copied files and writes
+    `imported_from{device_id: null, project_id, rev}`. A device-link pull (D6) passes the phone's
+    `device_id` and the manifest's `rev`.
+  - A Library project matches when its `id`, or its `imported_from.project_id`, equals the
+    incoming `id`. Its `rev` is `imported_from.rev` when it has one; a project recorded on this
+    Mac has no known `rev`, so a match on it always lands a copy with a fresh id (never "Already
+    on this Mac"). `land` answers "Already on this Mac" as its error text, and the caller deletes
+    the `.part` folder. `imported_from.project_id` stays the original id on a copy, so importing
+    the same files again finds it.
+  - The folder name is `create_project_dir`'s for the recording's own `created_at` wall-clock
+    time and title (so a phone project keeps the name it had on the phone, plus " 2" on a clash);
+    `land` reserves the name with `create_project_dir`, removes the empty folder and renames
+    `.part` onto it, which works on all three OSes (Windows will not rename onto an existing
+    folder). `.part/.manifest.json` is deleted before the rename.
+  - "Add from folder…" refuses a folder that is not a project folder or that is already inside
+    the Library, checks `bytes × 1.1` against free space like G.5 step 1, deletes a leftover
+    `.part` for the same id, copies with `std::fs::copy`, and deletes the `.part` folder on any
+    failure. `null` means the person cancelled.
+  - `sweep` runs at launch (with the existing `.part` file sweep) and before each folder import.
+    Staleness is the newest modification time of the `.part` folder and everything in it.
+  - Paths in `rev` are the names as the file system returns them; no NFC normalisation (there is
+    no Unicode crate in the app, and the phone side hashes the same way it lists).
+- **Alternatives:** hashing every Library project to learn its `rev` (slow on large Libraries,
+  and any edit changes `project.json` anyway); refusing a same-id folder outright (the plan says a
+  different `rev` makes a new folder); keeping the source folder's own name (it may not follow
+  the pattern, and the phone's folder name is never sent).
+- **Consequences:** Adding a copy of a project that is already in the Library makes a second
+  project with a fresh id; adding the same folder twice says "Already on this Mac".
+
+## ADR-070: The FFmpeg helper reads AVFoundation tracks through the fps filter
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md task D5.3, its "if Windows or Linux decode
+  the wrong frame" step).
+- **Context:** On Windows and Linux the editor decodes tracks with the FFmpeg helper
+  (`crates/tracks/src/reader.rs`), which pipes frames with `-fps_mode passthrough` and labels
+  frame `k` as `k / fps`. That holds for the helper's own `.mkv` tracks (constant-rate slots from
+  0) but not for `.mov` tracks written by AVFoundation on an iPhone or a Mac: their frame rate
+  varies and their first frame need not be at 0 (G.1 sets `first_sample_offset_ns` assuming the
+  video reader adds the in-file time of the first frame, as AVFoundation does).
+- **Evidence:** `crates/tracks/tests/phone_fixture.rs` on the phone fixture's camera track, which
+  starts at 0.1 s: with passthrough the frame at 1.0 s came back as index 30 instead of 27.
+  With the change the test passes with the bundled LGPL helper and with FFmpeg 9.1 from
+  Homebrew, checking every frame's time, the frames at 0.5, 1.0 and 1.5 s and the last frame of
+  both video tracks; the helper `roundtrip` tests still pass. `crates/av-apple/tests/
+  phone_fixture.rs` checks the same frames through AVFoundation.
+- **Decision:**
+  - For a track whose file ends in `.mov`, the helper reader adds `-vf fps=<fps>:start_time=<t>`
+    (the track's own frame rate from `ffmpeg -i`) and labels frame `k` as
+    `start + k / fps`, where `start` is the container's `start:` time. FFmpeg already moves that
+    start (or the `-ss` point) to 0, so `t` is 0 without a seek and half a frame after one, which
+    is where frame `k` sits after the existing `-ss (k − 0.5) / fps`. A seek target counts from
+    `start`.
+  - `.mkv` tracks (the helper's own) keep passthrough and are unchanged.
+  - Audio is unchanged: the audio reader ignores the in-file start by design (G.1).
+- **Alternatives:** passthrough with only the start time added (still wrong for variable frame
+  rate footage, which every real phone recording is); `-copyts` with `start_time=0` (pads the
+  lead-in with copies of the first frame and breaks the `-ss` arithmetic).
+- **Consequences:** Windows and Linux read Mac and phone `.mov` tracks on the same timeline as
+  AVFoundation. One difference stays: AVFoundation returns a blank frame for the time before a
+  track's first sample, the helper returns nothing there. The fps filter duplicates or drops
+  frames to hold a variable-rate track on the nominal rate, which is what the player expects.
+
+## ADR-071: Helper spike results: sc-companion stays a bundled helper
+
+- **Status:** Accepted for the agent-run criteria (2026-12-02, docs/IOS_PLAN.md D3.1); provisional
+  until the owner runs P3 and the recognition half of P5 (★ Gate D3, open). Records the spike
+  result for ADR-065 ("Swift lives in a bundled helper, sc-companion", pull request #17).
+- **Context:** D3.1 asks for a throwaway `sc-companion probe-link [--endpoint H:P]` and
+  `probe-speech --wav F`, run against `sc-link-fixture`, before D4.3 and D6 build on the helper.
+  The spike is branch `spike/companion` (370bf46 and later, never merged); it also carries the
+  D6.1 bundle and check edits and, for P3 only, an `SC_SPIKE_PROBE_LINK` switch that makes the
+  app start `sc-companion probe-link` and log what it prints.
+- **Evidence:** run on macOS 26.7.3 with Xcode's Swift 6.4.2.
+
+  | # | Result | What ran and what it printed |
+  |---|---|---|
+  | P1 | pass | `swift build -c release --arch arm64 --product sc-companion --package-path apple/SimpleCaptureKit`: `Build complete! (7.06 sec)`. Swift 6.4's default build system puts it in `.build/out/Products/Release` with a `.build/release` symlink, not `.build/arm64-apple-macosx/release` (D4.3's `locate` checks both). |
+  | P2 | pass | `sc-link-fixture --serve DIR --port 0 --key K` then `sc-companion probe-link --endpoint 127.0.0.1:64892 --key K` (TLS 1.2 PSK, `hello`, `ping`, `list`): `ok`, exit 0. With another key: `fail transport(…connectFailed("-9820: bad MAC"))`, exit 1. |
+  | P3 | owner | Not run by an agent (it shows the Local Network prompt). Steps in docs/STATUS.md under the gate table. |
+  | P4 | pass | `SC_MAS_HELPERS=<the LGPL helpers> scripts/mas-build.sh --adhoc` with the D6.1 edits on the spike branch: `mas-check: …/simple-capture.app and …/simple-capture_0.1.0_mas.pkg pass (ad hoc)`, then the `.pkg` path; 5 min 19 s. `Contents/MacOS/sc-companion` (1.6 MB) is signed `com.simplecapture.desktop.sc-companion` with the hardened runtime and exactly `app-sandbox` + `inherit`; `nm -u` shows no `NSURLSession` or `CFNetwork`; Info.plist has `NSLocalNetworkUsageDescription` and `NSBonjourServices = [_simplecapture._tcp]`; `scripts/mas-check.sh --entitlements` passes unchanged. The helper links Foundation, Network, Security, CryptoKit, CoreMedia, AVFAudio and (weakly) Speech. |
+  | P5 | partial | `say -o x.aiff "Hello from simple capture. This is a test of on device captions."`, `afconvert -f WAVE -d LEI16@16000 -c 1 x.aiff x.wav` (3.98 s), `sc-companion probe-speech --wav x.wav`: `model en-US supported`, `model not installed; not downloading it`, exit 4. No permission prompt appeared, the process was not stopped by privacy checks, and the unified log shows no TCC entry for it. `SpeechTranscriber.installedLocales` lists en-US, but `AssetInventory.status` answers `supported` and no locale is reserved, so word timings need the owner to approve the download (gate steps). |
+  | P6 | pass | `probe-link --hold` exits 0.005 s, 0.005 s and 0.002 s after its stdin closes (three runs). |
+
+- **Decision:** Go, provisionally: P1, P2, P4 and P6 pass, so the helper architecture of ADR-065
+  stands and D4.3 builds on it. If the owner's P3 run shows the prompt naming the wrong program or
+  never appearing, the D3 fallback (the package as a static library with three `@_cdecl`
+  functions) needs the owner's yes. If P5 shows a speech permission prompt, captions on the Mac
+  need `NSSpeechRecognitionUsageDescription` and agents keep to canned transcripts (owner
+  decision in D3).
+- **Alternatives:** Downloading the speech model to finish P5 here (the task forbids it without
+  the owner); running P3 under the dev host (it has no Local Network strings, and trap 21 forbids
+  editing it).
+- **Consequences:** D6.1 redoes the spike's bundle edits on its own branch: `stage-helpers.sh`
+  copies the helper from `swift build … --show-bin-path`; `mas-check.sh` applies the LGPL check
+  to the FFmpeg helpers only, requires `sc-companion` with no `NSURLSession`/`CFNetwork` imports,
+  four signed executables and both Info.plist keys. The spike's `SC_SPIKE_PROBE_LINK` switch is
+  never merged (the shipped app starts the helper only on `link_open`).
+
+## ADR-072: sc-companion link: details the plan leaves open
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D4.3; the integrator renumbers this entry if
+  another branch takes the number first).
+- **Context:** G.6 fixes the command and event names of `sc-companion link`, the test hooks and
+  the one-second exit. It leaves open the key that names a command, where the helper keeps its
+  state, how devices are listed, how connections are used, what a failed `list` or `pull` says,
+  how the QR matrix is shaped and how pairing picks a phone. D4.3 also needs the helper's logic
+  testable without a network.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (79 tests; 16 new in
+  `SCCompanionTests`: a fake transport for every command, the QR rows read back with CoreImage's
+  QR detector, and one loopback run of the real transport against an in-process `LinkServer`);
+  `cargo test --locked -p simple-capture-helpers` including `tests/companion_link.rs`, which
+  drives the built helper against `sc-link-fixture` through `SC_LINK_ENDPOINT`/`SC_LINK_KEY`,
+  pulls a project byte for byte and sees the helper exit within one second of stdin closing.
+- **Decision:**
+  - Commands are `{"cmd": NAME, ...}`; events are `{"ev": NAME, ...}`. Lines that are not JSON or
+    not a known command are skipped with a note on stderr. Nothing the helper writes to stdout or
+    stderr carries a link key, the QR secret or `peers.json`; the QR module matrix in `pair_qr`
+    is the one place the secret leaves the process, as G.5 step 1 intends.
+  - The logic lives in a library target `SCCompanion` (not a product) with a `LinkTransport`
+    protocol; the executable wires it to `LinkBrowser` and `LinkClient`. `SCCompanion` does not
+    import Network itself, so netcheck's rule (Network only under `Sources/SCLink`) still holds.
+  - `--state-dir` holds `peers.json` (through `PeerStore`, mode 0600) and `mac_id`, eight random
+    hex digits made on the first pairing and reused. The app passes `<app data dir>/link`.
+  - `devices` lists every paired phone by its full `device_id`, `online` when a Bonjour service
+    without `pair=1` advertises its TXT `id`. With `SC_LINK_ENDPOINT` the helper never browses:
+    `browse_start` reports `ready`, says `hello` once with `SC_LINK_KEY` and lists that phone as
+    online.
+  - Each `list` and `pull` opens its own TLS connection and closes it with `bye{done}`. A `list`
+    also fetches changed posters (`@poster`, checked against `poster.sha256`) to
+    `<cache-dir>/posters/<device>/<project id>.jpg` (ids that are not `[A-Za-z0-9_-]` get no
+    poster) and reports that folder as `poster_dir`. A failed `list` still sends `projects`, with
+    `projects: []` and `error{code,message}`.
+  - `pull.dest` is the `.part` folder the app chose. After every file is verified the helper
+    sends `done{project,rev}` and then `pull_done`. One pull runs at a time; another `pull`
+    answers `pull_failed{code:"busy"}`. `cancel` closes the connection (`bye{user}`) and answers
+    `pull_failed{code:"canceled"}`.
+  - `pull_failed{project,code,message,resumable}` codes are the G.5 error codes plus
+    `background` (the phone left the foreground), `offline` (no connection; a wrong key ends
+    here too), `no_space` and `unknown_device`. `resumable` means the `.part` folder was kept and
+    a retry continues from it.
+  - `progress` events are at least 250 ms apart; `bps` is bytes moved in this run over its
+    elapsed time.
+  - `pair_begin` makes a new 32-byte secret (CryptoKit) every time and answers
+    `pair_qr{rows, expires_s}`: `CIQRCodeGenerator` at correction level M, one string of `0`/`1`
+    per row, quiet zone removed (the UI draws its own). The helper tries services with `pair=1`
+    (at most 8, 5 s handshake each), never retries one that refused until it disappears, and
+    looks again every second. `pair_failed{code}` is `expired`, `canceled` (after
+    `pair_cancel`) or `internal`. With `SC_LINK_ENDPOINT` it tries that address every second.
+  - When stdin closes the helper closes any connection and exits, with a 0.5 s cap.
+  - Rust: `HelperKind::Companion` (`companion`, `SC_COMPANION`, bundled as `sc-companion`); debug
+    builds look in `apple/SimpleCaptureKit/.build/arm64-apple-macosx/release` (the plan's path)
+    and then `.build/release`, because Swift 6.4's default build system writes to
+    `.build/out/Products/Release` and keeps only the `.build/release` symlink.
+    `JsonLines::spawn_command` takes a prepared `Command` (the tests set the hooks this way) and
+    `close(grace)` closes stdin and waits; `simple-capture-helpers` now depends on the workspace's
+    `serde_json` (one new edge in `Cargo.lock`, no new crate).
+- **Alternatives:** One long-lived connection per device (the phone serves one connection at a
+  time, so an open list connection would block a pull); a `list_failed` event (one more name for
+  the UI to handle); testing the executable target directly (top-level code in `main.swift`).
+- **Consequences:** The phone shows "On your Mac" once the files are verified, before the app
+  lands them; a landing that then fails (for example a full disk) leaves that mark set. D6.2 maps
+  `background` to the "Paused" state and the other resumable codes to a "Try again" button.
+
+## ADR-073: sc-companion transcribe and locales: details the plan leaves open
+
+- **Status:** Accepted (2026-12-02, docs/IOS_PLAN.md D7.2 helper half; the integrator renumbers
+  this entry if another branch takes the number first). Amends ADR-063 on what `installed`
+  means.
+- **Context:** G.6 names `sc-companion transcribe --wav F --locale L --out J` (writing
+  `{"v":1,"locale":L,"words":[{"start_ns","end_ns","text"}]}`) and `sc-companion locales`, and
+  D7.2 says the helper answers `unsupported` before macOS 26. What the helper prints, how it
+  exits and what `locales` reports are open. On this Mac (macOS 26.7.3) a read-only probe found
+  `SpeechTranscriber.installedLocales` listing en-US and eight other English locales while
+  `AssetInventory.status(forModules:)` answers `supported` for every `SpeechTranscriber`
+  configuration and `AssetInventory.reservedLocales` is empty: the model files are on the Mac,
+  but this process has not reserved them, so `transcribe` (which requires `installed`, ADR-063)
+  refuses.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (85 tests; `SpeechCommandsTests`
+  drive both commands with a fake recognizer, and `testInstalledFollowsModelStatusNotInstalledLocales`
+  covers the case above); the release helper run by hand on a `say`-generated 16 kHz WAV prints
+  `{"code":"model_not_installed","message":"the speech model for en-US is not on this Mac","ok":false}`
+  and writes nothing; `sc-companion locales` lists 30 locales, none installed.
+- **Decision:**
+  - Each command prints one JSON line on stdout: `{"ok":true,...}` and exit 0, or
+    `{"ok":false,"code","message"}` and exit 1 (2 for bad arguments, code `bad_request`).
+    `transcribe` answers `{"ok":true,"locale","words":N}` after writing `--out` atomically; it
+    writes nothing on failure. `locales` answers `{"ok":true,"locales":[{"id","installed"}]}`.
+  - Codes: `unsupported` ("Captions need macOS 26 or later", when `Transcriber.system()` is nil),
+    `unsupported_locale`, `model_not_installed`, `bad_wav`, `recognition`, `io`, `bad_request`,
+    `internal`.
+  - `locale` in the transcript is the BCP 47 form of `--locale` (`en_US` becomes `en-US`).
+  - `LocaleInfo.installed` is now `modelStatus == installed`, the same test `transcribe` applies,
+    instead of membership in `installedLocales`, so the Captions panel never offers Generate for
+    a language `transcribe` will refuse.
+  - The commands live in `SCCompanion.SpeechCommands` (which now depends on `SCSpeech`) so they
+    are tested without the executable; the helper never downloads a model.
+- **Alternatives:** Treating `installedLocales` as installed and letting recognition try (it may
+  fail later, or fetch assets on its own, which trap 32 forbids); exit codes without a JSON line
+  (the app would have to parse stderr).
+- **Consequences:** On this Mac captions need the explicit "Download from Apple" step once
+  (AssetInventory reservation and installation request), which is expected to finish without a
+  large download because the files are already present; until then the by-hand recognition run
+  that D7.2 asks for cannot happen. D7.3 needs a helper command for that button (G.6 names none
+  yet); `Transcriber.download` already implements it.
+
+## ADR-074: Device link: exports and push, both directions
+
+- **Status:** Accepted (2026-12-03, at the owner's request that "Copy to Mac" work both ways, for
+  whole projects and for exported videos; the integrator renumbers this entry if another branch
+  takes the number first). Extends docs/IOS_PLAN.md G.5 (device link protocol) and G.6
+  (`sc-companion` stdio contract), which are frozen; nothing in them is replaced.
+- **Context:** G.5 lets the Mac only pull projects from the phone. The owner wants the Mac to send
+  a project or an exported video to the phone (for example to post from the phone) and to fetch
+  the phone's exported videos as well as its projects. G.5's topology stays: the phone is the
+  TLS-PSK server (`NWListener`, `LinkServer`), the Mac always connects (`LinkClient`, driven by
+  `sc-companion link`), one connection and one request in flight at a time. Pushes are therefore
+  requests the Mac sends. Protocol version stays 1; the new requests are optional features named
+  in `hello_ok.features` (G.5 already carries that list, empty until now), so a phone without them
+  keeps answering `error unknown_type` as G.5 says for any unknown `t`.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` 105 tests pass (20 new):
+  golden bytes and round trips for all 13 new messages; loopback (127.0.0.1, never Bonjour) list
+  and pull of an export, `get_export` from an offset hashing the whole file, pushing an export
+  (bytes arrive, SHA-256 checked, `already` on a repeat, `Clip 2.mp4` for a different file under
+  the same name), pushing a project (`.lock`, `thumbs/**` and dot files stay on the Mac; the
+  phone lists the project afterwards; a changed copy lands as `Take 2.sc`), a hand-driven phone
+  that sees `project.json` sent last and every data frame within `max_chunk`, a push resumed after
+  the connection dropped mid-file (`have` reports the verified file whole and the partial one at
+  its length; the second push continues from there), a corrupted `put` answered `error io` and
+  deleted, `put_cancel`, `too_large`, sixteen bad `put_begin`s answered `bad_request`, and every
+  new request answered `unknown_type` by a server without the features. `SCCompanionTests` drive
+  `exports`, `pull_export` and `push` through the fake transport (including `busy` across all
+  transfers) and once through the real transport over loopback. `cargo test --locked -p
+  simple-capture-helpers --test companion_link` drives the built `sc-companion` against
+  `sc-link-fixture --exports` through `SC_LINK_ENDPOINT`/`SC_LINK_KEY`: lists and pulls an export,
+  pushes an export and a project byte for byte.
+- **Decision:**
+  - Features: `exports` (the phone serves its exported videos) and `push` (the phone accepts
+    projects and exports from the Mac). A request of a feature the phone did not advertise gets
+    `error unknown_type`, and the connection stays open.
+  - Messages (JSON frames as in G.5; requests carry `id`, replies `re`):
+
+    | Request | Reply |
+    |---|---|
+    | `exports{}` | `exports_ok{exports:[{id,name,bytes,created_at,kind}]}`; `id` = `name` = the file name, one NFC path segment not starting with a dot; `kind` is `video` (mp4, mov, m4v) or `gif` (gif); `created_at` RFC 3339 |
+    | `get_export{export,offset}` | `get_ok{bytes,offset}`, then data frames totalling `bytes − offset`, then `get_end{sha256}` (of the whole file), exactly like `get` |
+    | `put_begin{kind,name,total_bytes,files:[{path,bytes,sha256}]}` | `put_begin_ok{token,have:[{path,bytes}]}` |
+    | `put{token,path,offset}` | `put_ok{}`; then the Mac sends data frames (each at most `max_chunk`) totalling the file's `bytes − offset` |
+    | `put_end{token,path}` | `put_end_ok{}` when the complete staged file matches the `sha256` from `put_begin`; otherwise the phone deletes it and answers `error io` |
+    | `put_commit{token}` | `put_commit_ok{name,already}`: `name` is what the item is called on the phone, `already` is true when the phone already had identical content |
+    | `put_cancel{token}` | `put_cancel_ok{}`; the staging for `token` is deleted (an unknown token is not an error) |
+
+  - `put_begin.kind` is `project` or `export`. An export is exactly one file whose path equals
+    `name`, and its extension is mp4, mov, m4v or gif. A project's `name` is its folder name
+    ending in `.sc`; its paths follow the G.5 rules (relative, `/`-separated, NFC, no `..`, no
+    empty segment, no segment starting with a dot), never `thumbs/**` or `.lock`, no duplicates,
+    and `project.json` is required. `total_bytes` must equal the sum of the files' `bytes`. Any of
+    these failing is `bad_request`; so is a `token` that is not 32 lowercase hex digits.
+    `total_bytes × 1.1` not fitting in the receiver's free space is `too_large`.
+  - `token` is the first 32 hex digits of SHA-256 over `sc-put-1\0<kind>\0<name>\0<rev>`, with
+    `rev` computed from `files` as in G.5, so the same push gives the same token whatever the
+    file order and a retry after a dropped connection resumes. `have` lists every file: a
+    verified file reports its full size, a partial file its staged length (0 when absent). A file
+    found complete but unverified (the connection dropped before `put_end`) is hashed during
+    `put_begin`, so `have == bytes` always means verified. An empty file is verified at once.
+  - `put.offset` may not exceed what is staged (staged bytes after it are cut) or the file's
+    size. While a `put`'s data is arriving, any JSON frame, a frame that overruns the file, or a
+    write failure ends the connection with `error{code}` without `re`; bytes already written stay
+    for a resume. Unknown token or path: `not_found`. `put_commit` with any file not verified:
+    `not_ready`; landing failures are `bad_request` or `io`.
+  - Timeouts on the Mac: `exports`, `get_export`, `put` and `put_cancel` 30 s like `get`;
+    `put_begin`, `put_end` and `put_commit` 300 s like `manifest`, because the phone may hash a
+    large file before answering. The phone reads a `put`'s data with the 30 s request timeout.
+  - The Mac sends what a pull would: everything in the project folder except `.lock`,
+    `thumbs/**` and dot segments, paths converted to NFC, tracks first and `project.json` last,
+    skipping files `have` reports whole and resuming partial ones at the reported length. A file
+    the phone answers `error io` for is sent once more from offset 0. An exported video pulled
+    to the Mac goes to a hidden partial file in the destination folder, is checked against
+    `get_end.sha256` and renamed to its name, or `<stem> 2.<ext>` and so on when taken; it never
+    overwrites and is deleted on any failure (no resume, since exports are single files).
+  - Library API (SCLink): `ExportProvider` and `DirectoryExportProvider(folder:)`;
+    `LinkReceiver` (`land(kind:name:staged:)`, `freeBytes()`), `LandResult{name, already}`,
+    `ReceiverError` and the reference `DirectoryLinkReceiver(projects:exports:)` (never
+    overwrites: identical content is `already`, otherwise the name gets " 2", " 3" …; it leaves
+    `project.json` as sent, while the phone app's receiver gives a copy a fresh id through its
+    engine); `StagingInbox(root:)`, which keeps `<root>/<token>/state.json` and `data/` on disk so
+    a push resumes on a new connection or after a restart; `LinkServer(provider:exports:receiver:
+    stagingRoot:device:configuration:)`, advertising the features it was given (staging defaults
+    to a folder in the temporary directory; the app should put it on the receiver's volume);
+    `LinkClient.exports()`, `pullExport(id:to:progress:)`, `push(kind:source:progress:)` and
+    `putCancel(token:)`; server event `received(kind:name:already)`.
+  - `sc-companion link` (G.6 additions). Commands: `exports{device}`,
+    `pull_export{device,export,dest}` (`dest` is an absolute folder), `push{device,path,kind}`
+    (`path` absolute, `kind` `project` or `export`). Events: `exports{device,exports}` (on
+    failure `exports: []` with `error{code,message}`, like `projects`); `progress` with `export`
+    or `push` (the pushed path) in place of `project`, at most 4 per second; `pull_done{export,
+    dest,path}` (`path` is the file written); `pull_failed{export,code,message,resumable}`;
+    `push_done{device,path,name,already}`; `push_failed{device,path,code,message,resumable}`.
+    Codes are those of `pull_failed`. Pulls, export pulls and pushes share one transfer slot:
+    another one meanwhile answers `busy`, and `cancel` stops whichever is running (a cancelled
+    push keeps the phone's staging, so the next push of the same item resumes).
+  - `sc-link-fixture --exports DIR` serves the videos in DIR and accepts pushes: projects land in
+    the `--serve` folder, exports in DIR, staged in `<serve>/.sc-link-staging`.
+- **Alternatives:** The phone connecting to the Mac to push (a second listener and a second
+  discovery path, and the Mac would need a Local Network server); a protocol version 2 (every
+  version-1 peer would have to be upgraded together, while optional features keep old phones
+  working); pushing through `get`-style requests that the phone answers with data (it would
+  invert request and reply roles); resuming export pulls (exports are single files the phone
+  can resend quickly; the push direction resumes because the phone may leave the foreground
+  during a long upload).
+- **Consequences:** The iOS repo mirrors these messages after `just engine-bump` and supplies
+  its own `ExportProvider` (its exports folder) and `LinkReceiver` (lands projects through its
+  engine with a fresh id, exports into its exports folder), and turns staging into a folder next
+  to its Library. The Mac app (D6.2/D6.3) needs UI for "Send to iPhone" and for the phone's
+  exports; until then the helper commands are tested but unused. Staging folders of pushes that
+  are never committed or cancelled stay on the phone until it removes them.
+
+## ADR-075: The device link in the Mac app: details the plan leaves open
+
+- **Status:** Accepted (2026-12-03, docs/IOS_PLAN.md D6.1 to D6.3 and D6.5 with the ADR-074
+  additions; the integrator renumbers this entry if another branch takes the number first).
+  Provisional until ★ Gate D6. Replaces nothing in the plan except the footer button's label
+  (D6.3 "Copy from iPhone or iPad…"), below.
+- **Context:** D6.2 names the `link_*` actions and three events, and D6.3 the sheet's states. The
+  owner asked (2026-12-03) for copying both ways, for projects and for exported videos; ADR-074
+  added `exports`, `pull_export` and `push` to the helper. The plan does not say what the events
+  carry, where a phone video goes on the Mac, how a video is chosen for sending, how a paused copy
+  resumes, when the helper stops, or where the land-into-a-Library test lives.
+- **Evidence:** `cargo test --locked -p simple-capture-app link:: import::` (the loopback test
+  drives the built `sc-companion` against `sc-link-fixture --exports` through `SC_LINK_ENDPOINT`
+  and `SC_LINK_KEY`: list with a poster, pull and land into a temporary Library with
+  `imported_from`, "Already on this Mac" on the second pull, an exported video fetched to the
+  cache and saved twice as `Demo.mp4` and `Demo 2.mp4`, a video and the landed project pushed
+  byte for byte, `already` on a repeated push, no link key in any event, the helper stopped on
+  `link_close`); `pnpm --dir ui test` (the mock covers pairing, pull, export pull and push both
+  ways); `scripts/mas-build.sh --adhoc` with `sc-companion` bundled.
+- **Decision:**
+  - **Actions** (`app` command, `action` = name): `link_open`, `link_close`, `link_pair_begin`,
+    `link_pair_cancel`, `link_projects{device}`, `link_pull{device,project}`, `link_cancel`,
+    `link_forget{device}` from the plan, plus `link_exports{device}`,
+    `link_pull_export{device,export}`, `link_push{device,kind:"project",name}` (a Library folder
+    name, resolved like the other `library_*` actions), `link_push{device,kind:"export",path?}`
+    and `link_save_export{path,folder?}`. Arguments are checked in Rust before anything reaches
+    the helper (device ids `[A-Za-z0-9_-]`, project ids as `.part` names, export names one segment
+    not starting with a dot, absolute paths). Off the Mac every one answers
+    `{"available": false}` and nothing is spawned.
+  - **Helper lifetime:** `link_open` spawns `sc-companion link --state-dir <data>/link
+    --cache-dir <data>/link-cache` and sends `browse_start`; nothing else spawns it before the
+    sheet opens. `link_close` stops it unless a copy is running or paused; it then stops when that
+    copy ends or the pause runs out.
+  - **Events:** `link-changed` carries the whole sheet state (`available`, `running`, `browse`,
+    `devices`, `pairing{rows,expires_s}`, `pair_error`, the last `projects` and `exports` listing
+    per device, `transfer{op,device,id,kind,title,done_bytes,total_bytes,paused}` and the last
+    `result`), so the sheet renders from one object; `link-progress` carries the transfer with
+    `bps` (at most four a second, as the helper sends them); `library-changed` follows a landing.
+    `link_projects` and `link_exports` also answer with their listing (they wait up to 120 s for
+    the helper's event). Each phone project gets `on_mac`: `same` when the Library holds that
+    `rev` (badge "Already on this Mac", no button), `other` when it holds another copy ("Copy
+    Again"), else null; the test is `import::land`'s duplicate rule, read once per listing.
+  - **One copy at a time** across pulls, export pulls and pushes, in Rust as in the helper. A
+    pull checks `total_bytes × 1.1` against free space before it starts (G.5 step 1) and is
+    refused when the project is already here at that `rev`.
+  - **Paused:** `pull_failed`/`push_failed` with `background` keeps the transfer and shows
+    "Paused: open simple-capture on your iPhone or iPad". It resumes by itself, sending the same
+    command, once the device has been seen offline and then online again, for up to 10 minutes
+    (G.5 step 6); then it ends as a resumable failure. Other resumable failures offer "Try Again".
+  - **A phone video on the Mac** goes to `<data>/link-cache/exports/<random>/` first, and the
+    sheet says "Copied “name”. Save it to a folder." with a Save… button. Save… uses the export
+    sheet's folder chooser (the `choose_folder` export action, which keeps the folder's
+    security-scoped bookmark) and moves the file there under a free name (`name`, `name 2`, …,
+    never overwriting), then offers Show in Finder. Downloads not saved are deleted after seven
+    days. A pulled project lands in the Library (G.5 step 5); a video is not a project, so it does
+    not.
+  - **Sending a video:** "Send a video…" opens a new `Desktop::choose_video` panel (MP4, MOV,
+    M4V, GIF; the same NSOpenPanel code as `choose_image`). The file is copied (a clone on APFS)
+    to `<data>/link-cache/outbox/<random>/` and pushed from there, because the helper inherits the
+    app's sandbox, which reaches ~/Movies and the container but not a file granted to the app at
+    run time (the reason exports are staged in sandbox.rs). The copy is deleted when the push
+    ends. A Library project is pushed from its folder (in ~/Movies).
+  - **UI:** the Library footer gets "Copy with iPhone or iPad…" (macOS only, any time) instead of
+    the plan's "Copy from iPhone or iPad…", because the sheet now copies both ways; and "Send to
+    iPhone or iPad…" for the selected recording (the Library has no context menu; the footer holds
+    a selection's actions). The sheet lists paired devices, then per device "Projects" (posters
+    through `sc://linkposter/<device>/<id>.jpg`, from the helper's poster cache) and "Videos",
+    "Send a video…", progress with Cancel, and the result ("Sent", "Already on your iPhone" or
+    iPad by the device's model, "Already on this Mac", or the failure). Denied Local Network says
+    where to allow it and never opens System Settings.
+  - **Where the D4.3 test is extended:** `import::land` lives in the app binary, which the
+    helpers crate cannot depend on, so the land-into-a-temporary-Library run is
+    `app/src/link.rs`'s `loopback` test; `crates/helpers/tests/companion_link.rs` keeps testing
+    the helper alone.
+- **Alternatives:** Landing phone videos straight into the Library folder (they would sit
+  beside project folders with nothing listing them); saving through a save panel (no such panel
+  in the app; the export sheet's folder chooser and bookmarks already work in the sandbox);
+  letting the helper read a picked video in place (it cannot reach run-time grants); separate
+  events per helper event (the sheet would rebuild the same state the snapshot carries); keeping
+  the helper alive while the sheet is closed (it keeps browsing the network for nothing).
+- **Consequences:** The privacy wording (D6.4) is not changed here: it waits on the owner's
+  approval of pull request #17, so the About text still says the app has no networking code
+  until then. The owner's gate D6 runs DL0 to DL15 on a signed bundle. The bundle's helper is
+  arm64 only, like the rest of the macOS build.
+
+## ADR-076: Device link: every device copies with every other (Apple devices)
+
+- **Status:** Accepted (2026-12-03, at the owner's request: "If a device is paired with a
+  computer (or if 2 devices are paired or 2 computers are paired) via simple-capture, they should
+  be able to transfer between each other – device to pc, pc to device, pc to pc, and device to
+  device"; the integrator renumbers this entry if another branch takes the number first).
+  Apple devices only (iPhone, iPad, Mac); Windows and Linux keep the `{"available": false}`
+  stub. Extends docs/IOS_PLAN.md G.5 and G.6 and ADR-074/ADR-075. Replaces, for the
+  `network.server` entitlement only, Part I trap 27 ("Adding `network.server` … the Mac is a
+  client; entitlements are frozen until D9"): the owner approved adding it on 2026-12-03.
+  Provisional until ★ Gate D6.
+- **Context:** In G.5 the phone is always the TLS-PSK server and the Mac always the client;
+  pairing hands the phone's key to the Mac only, so the phone can never reach the Mac and two
+  Macs or two phones cannot pair at all (a Mac has no camera to scan a QR code). Each device
+  already keeps one long-term 32-byte link key and connects to a peer with that peer's key.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (all suites pass; new:
+  `MutualPairingTests` 10, `ServeAndEnterTests` 4, `PairingCodeTests` +4, golden bytes for the six
+  new or extended messages, the companion's pairing test now checks the Mac offers its own key):
+  a typed code pairs both ways and then each side lists the other's projects with the key it
+  was handed; a `SCPAIR1` code pairs both ways with a new client; a wrong typed code fails the
+  handshake and three failures spend the code (`pairingFailed("wrong_code")`, a later right
+  code gets `already used`); a client key or confirmation that was tampered with ends the pairing
+  (`bad_key`, nothing saved); a client refuses a `pair_ok` whose sealed key was tampered with
+  (nothing persisted); a G.5 phone answering an `SCPAIR1` code in the clear still pairs (one way)
+  but a clear key under a typed code is refused; a typed code refuses a `pair` without `epk`;
+  the companion serves a Library project (the PNG poster sent as a 480-px JPEG), a Library-root
+  video, takes a pushed video and project through `received`/`received_done` (a refusal reaches
+  the sender), stops on `serve_stop`; `pair_enter` pairs both ways with a client and the Mac then
+  lists that device with the saved key while the device lists the Mac with the handed key.
+  `cargo test --locked -p simple-capture-app link::`: the D6 loopback test goes on with
+  `link_serve`, a second `sc-companion` (another Mac) lists the Mac's Library and videos,
+  fetches a video and pushes a project (landed by `import::land` with
+  `imported_from.device_id` = the sender's id) and a video (into the downloads); no key in any
+  event. `pnpm --dir ui test` (mock: sharing, a peer connecting, a received video, entering a
+  wrong and a right code, a paired Mac). `scripts/mas-check.sh --entitlements` passes with the
+  new key required. Loopback only throughout; no test advertises or browses.
+- **Decision:**
+  - **Topology.** Every device can serve (`LinkServer`) and connect (`LinkClient`). A device that
+    shows a pairing code connects; a device that scans or types a code listens in pairing mode
+    (TXT `pair=1`), as in G.5. One pairing makes both able to connect to each other later: each
+    keeps its ONE long-term link key, hands it to the other sealed, and stores the other's in its
+    peer store; a client still connects with the server's key (identity `sc-link-1`), chosen by
+    the TXT `id`. Protocol version stays 1; every change below is an optional key or a new
+    message, so G.5 peers keep working (unknown keys are ignored; unknown `t` is
+    `unknown_type`).
+  - **Pairing codes.** `SCPAIR1` QR text stays accepted everywhere. New `SCPAIR2`: ten Crockford
+    base32 characters (`0-9A-Z` without `I L O U`; 50 bits; random from the system CSPRNG),
+    shown as `XXXXX-XXXXX`, valid 120 s and one use. Typed input ignores case, spaces and dashes
+    and reads `O` as `0`, `I`/`L` as `1`. QR text: `SCPAIR2.<10 chars>.<shower id, 8 hex>.<base64url
+    UTF-8 name>` (a typed code carries no id or name). TLS for a pairing session: `SCPAIR1` uses
+    identity `sc-pair-1` and the 32-byte secret (G.5); `SCPAIR2` uses identity `sc-pair-2` and
+    PSK = HKDF-SHA256(ikm: the 10 ASCII characters, salt: `"sc-pair-2 psk"`, info: empty, 32
+    bytes). Golden: code `7KQ4MX2D9P` → PSK
+    `c68eef8e12dec34505d76058ad5228b4e5bdc648826aa0efd750a2f74a76a36c`.
+  - **Key exchange inside the pairing session.** Each side makes an ephemeral X25519 key
+    (CryptoKit `Curve25519.KeyAgreement`). Both derive 64 bytes
+    `HKDF-SHA256(ikm: X25519 shared secret, salt: SHA-256("sc-pair-2 salt\0" ‖ code secret),
+    info: "sc-pair-2 keys\0" ‖ client device id ‖ "\0" ‖ server device id ‖ "\0" ‖ client epk ‖
+    server epk)`; the code secret is the 32-byte `SCPAIR1` secret or the 10 ASCII characters; the
+    client id is `pair.device_id` (or `mac_id` from a client without one). The first 32 bytes
+    seal: AES-256-GCM, combined form (12-byte nonce ‖ ciphertext ‖ 16-byte tag), AAD
+    `"sc-pair-2 server key"` or `"sc-pair-2 client key"`. The last 32 confirm:
+    HMAC-SHA256(key, `"sc-pair-2 confirm server\0"` or `"…client\0"` ‖ the transcript (client id
+    ‖ "\0" ‖ server id ‖ "\0" ‖ client epk ‖ server epk)), checked in constant time. An all-zero
+    shared secret is refused.
+  - **Messages** (JSON frames as in G.5; base64 is standard base64):
+
+    | Message | Change |
+    |---|---|
+    | `hello{proto,role,app,device_id?,device_name?,model?}` | `role` is `mac` (the Mac app's helper), `phone` (the iPhone and iPad app) or `peer` (any other client); the ids say who the client is. A G.5 client sends `role:"mac"` and no ids |
+    | `hello_ok{…,role?}` | the server's role; absent from G.5 servers (phones) |
+    | `pair{id,mac_id,mac_name,device_id?,device_name?,model?,role?,epk?}` | `mac_id` is the first 8 hex digits of the client's id, `mac_name` its name (G.5 names kept); `device_id` must start with `mac_id` (8 to 64 lowercase hex); `epk` is the client's 32-byte X25519 public key |
+    | `pair_ok{re,device_id,device_name,model,role?,key?,epk?,sealed?,confirm?}` | when `pair` had `epk`: `epk`, `sealed` (the server's link key) and `confirm` (server side), never `key`; without `epk` (a G.5 client with an `SCPAIR1` code): `key` in the clear as G.5 |
+    | `pair_key{id,sealed,confirm}` → `pair_key_ok{re}` | new: the client's own link key, sealed, with the client-side confirmation; only after a sealed `pair_ok`, and only when `pair` had `device_id` |
+    | `pair_done{}` | unchanged: sent after the client saved the server; the server then records the client (both ways when it got `pair_key`) |
+
+    A server listening with a typed code answers a `pair` without `epk` with
+    `error bad_request` and keeps the code. A `pair_key` whose confirmation or seal does not
+    check out gets `error bad_request` and the connection closes; nothing is saved. A client
+    refuses a `pair_ok` whose confirmation or seal does not check out, and one that sends `key`
+    in the clear under a typed code.
+  - **Spending a code.** The first `pair` spends it (G.5). With a typed code the listener also
+    gives up after 3 failed TLS handshakes (`LinkServer.Configuration.maxFailedPairingHandshakes`),
+    each being one online guess; it then reports `wrong_code`. A secret (`SCPAIR1`) code has no
+    such limit, since 256 bits cannot be guessed and other Macs' tries must not end it.
+  - **Threat model.** Passive: someone on the network records the pairing session and later
+    guesses the code offline (2^50 work against the TLS-PSK Finished message; TLS_PSK has no
+    forward secrecy, so the recorded session can then be decrypted). They see `epk`s, `sealed`
+    and `confirm`, but not the X25519 shared secret, so they learn neither long-term key. Active:
+    an attacker must complete the TLS handshake with the code's PSK while the code is live —
+    within 120 s, before the real device spends it, with at most 3 tries against the listener
+    (each 2^-50). Pretending to be a listener (advertising `pair=1`) lets the attacker capture the
+    shower's handshake for an offline guess, but by the time 2^50 guesses are done the code is
+    spent or expired; and even a MITM that knew the code would need it inside HKDF too (salt) and
+    could not read keys sealed to the honest side. Long-term keys never cross a session protected
+    only by the code. Not covered (as G.5): a device that keeps a key after being forgotten can
+    still connect while the other device serves, until that device replaces its key; there is
+    no forward secrecy for normal sessions.
+  - **Peer stores** keep `{device_id, device_name, model, key, role?}` (`role` is new and
+    optional; old files read as before, as phones). On the Mac, `peers.json` is still read and
+    written only by `sc-companion`, which now also keeps `device_id` (32 hex, starting with the
+    existing `mac_id`) and `link_key` (32 random bytes, mode 0600) in its state folder, made once.
+  - **Library API** (SCLink, for the phone app): `PairingCode` (`generate(shownBy:name:)`,
+    `parse(_:)` for both QR forms and typed text, `text`, `typed`, `form`, `psk`, `pskIdentity`,
+    `isShort`); `LinkBrowser` (unchanged, usable on iOS; `Service.id`, `.pairing`);
+    `LinkClient.Options.identity`; `LinkClient.pair(at:code:ownIdentity:ownKey:options:handshakeTimeout:persist:)`
+    (the old `pair(at:code:options:…)` pairs one way); `PairedPeer.role`/`.bothWays`;
+    `LinkServer.Mode.pairing(code:)` (`.pairing(secret:)` kept: it takes an `SCPAIR1` secret or an
+    `SCPAIR2` code's `secret`, so `.pairing(secret: code.secret)` works for either);
+    `DeviceInfo.role`; `Peer.role`; `PeerStore.removeAll()`; server events
+    `identified(ConnectedPeer)`, `pairedBothWays(Peer)`, `pairingFailed(String)` (the old
+    `paired(macID:macName:)` now means one way); `LinkReceiver.land(kind:name:staged:from:)`
+    (defaults to the old method).
+  - **`sc-companion link`** (G.6 additions). Commands: `pair_enter{code,mac_name?}` (listen
+    with a typed or QR code), `serve_start{library_root,exports_dir,staging_dir,device_name?}`,
+    `serve_stop`, `received_done{id,name?,already?,code?,message?}`. `pair_begin` now shows an
+    `SCPAIR2` code and pairs both ways. Events: `pair_code{code,expires_s}` (`XXXXX-XXXXX`)
+    replaces `pair_qr`, which had the QR module rows;
+    `pair_waiting{name,expires_s,port}`; `paired` gains `both_ways`; `pair_failed` codes
+    `bad_code`, `wrong_code`, `bad_key`, `unsupported`, `listen_failed` besides `expired`,
+    `canceled`, `internal`; `devices[]` gain `role`; `serving{on,port?}`, `serve_failed{code,message}`,
+    `peer{state:"connected"|"disconnected",role?,device?,name?,model?}`,
+    `received{id,kind,name,staged,device?,device_name?}` (the helper waits up to 240 s for
+    `received_done`, whose result or error goes back to the sender in `put_commit_ok` or
+    `error`). Test hooks: `SC_LINK_LOOPBACK=1` (also on with `SC_LINK_ENDPOINT`) serves and
+    listens for pairing on 127.0.0.1 without Bonjour; `SC_LINK_SERVE_PORT`. The Mac never lists
+    or pairs with its own service. `sc-link-fixture --pair-code CODE` listens with a typed code.
+  - **What a Mac serves:** its Library (`DirectoryProjectProvider` over the `.sc` folders in the
+    Library root, G.5 file rules; the Mac's `thumbs/poster-v1.png` is sent as a JPEG at most 480 px
+    wide) and, as exports, the videos directly in the Library folder, which is where exports land
+    by default; videos exported to other folders are not offered (the helper's inherited sandbox
+    cannot reach run-time grants, ADR-075). Chosen over a separate "Shared videos" folder (a new
+    place people would have to learn to copy into) and the export cache (holds nothing the person
+    exported). Pushes are staged in `<Library>/.sc-incoming/link-staging` (same volume, so a
+    project lands with one rename; the Library listing skips it).
+  - **Mac app.** Actions `link_serve{on}` and `link_pair_enter{code}`; `link-changed` gains
+    `sharing{on,active,port,peer,error}`, `pairing.mode` (`show` with `rows` and `code`, or
+    `enter` with `name`) and results with `op:"receive"` (`kind`, `from`, and `dir` or `path`).
+    The helper advertises only while the sheet is open and the switch is on; the switch starts
+    off at every launch and is never turned on by the app; closing the sheet stops serving. A
+    received project lands with `import::land` (origin: the sender's `device_id` from its
+    `hello`, `rev` of the staged files; "Already on this Mac" answers `already`); a received
+    video moves to `<data>/link-cache/exports/<random>/` with Save…, as a fetched one (ADR-075).
+    The pairing code shown on screen passes through Rust and the web UI by design (a person
+    reads it); it is never logged, and keys still never leave the helper. The UI says "Your
+    devices", "Pair a Device…", "Enter a Code…", "Let other devices copy with this Mac" and
+    "Connected to <name>"; the footer buttons become "Copy with Your Devices…" and "Send to
+    Another Device…" (replacing ADR-075's iPhone-only labels).
+  - **Entitlements and wording.** `com.apple.security.network.server` in
+    `app/macos/entitlements.plist` and `entitlements.appstore.plist` (owner-approved);
+    `scripts/mas-check.sh --entitlements` now requires it and `network.client`. The helper keeps
+    exactly `app-sandbox` + `inherit` (an inheriting helper may have no other keys; it gets
+    `network.server` from the app). `NSLocalNetworkUsageDescription` becomes "simple-capture uses
+    the local network only to copy recordings between your own devices." The D6.4 privacy
+    wording is unchanged.
+- **Update (2026-12-03, owner):** No QR codes anywhere. Pairing is by the typed `SCPAIR2` code
+  only: the Mac's "Pair a Device…" shows `XXXXX-XXXXX` with the countdown and nothing else, and
+  nothing generates or draws a QR code (the helper's `QRMatrix` and the sheet's QR drawing are
+  gone; `pair_qr` became `pair_code{code,expires_s}`). Parsing still accepts `SCPAIR1` and
+  `SCPAIR2` QR *text*, so a code pasted or received from an older build keeps working, and the
+  `SCPAIR1` server path stays for G.5 clients. The phone app takes the code by typing it
+  ("Enter a Code") instead of scanning.
+- **Update (2026-12-03, owner, ADR-081):** "Keep sharing while simple-capture is open" (ADR-078)
+  is on by default, so the Mac serves from launch unless the person turned it off; the switch is
+  on at launch for them, and the Local Network prompt can appear at first launch (explained in
+  the recorder and in Permissions). Trap 29 is replaced for that case.
+- **Alternatives:** A separate key per pair (more state and a key choice per connection; the
+  owner asked to keep one long-term key); a PAKE such as SPAKE2 or CPace (not in CryptoKit, so a
+  new dependency; the X25519-under-the-code design gives the same protection against offline
+  guessing of recorded sessions for this short-lived, one-use code); sending keys under the
+  code's TLS session alone (a recorded session plus 2^50 offline work would reveal both keys);
+  longer typed codes (worse to type; 50 bits with 120 s, one use and 3 tries is far beyond
+  online guessing); the showing device listening instead (would change G.5's roles for phones
+  already shipped in development); serving whenever the app runs (unprompted Local Network
+  alerts, trap 29).
+- **Consequences:** The iOS repo adopts this after `just engine-bump`: it switches on the new
+  server events (its exhaustive `switch` over `LinkServerEvent` stops compiling until it does),
+  keeps a `PeerStore` of Macs and phones with keys, shows and takes typed `SCPAIR2` codes, and runs
+  a `LinkClient` and `LinkBrowser` to reach paired devices. A G.5 phone cannot scan the new Mac's
+  code (it parses only `SCPAIR1`) until it is updated. Owner gate D6 adds DL16 to DL22; App Store
+  review notes may need to mention that the Mac app listens on the local network while sharing
+  is on.
+
+## ADR-077: Sending with AirDrop and the share sheet
+
+- **Status:** Accepted (2026-12-03, at the owner's request for an everyday path that needs no
+  pairing; the integrator renumbers this entry if another branch takes the number first). Apple
+  devices only; Windows and Linux answer the share actions with `{"available": false}` and do
+  not declare the type. Adds to D5 ("Add from folder…") and ADR-076; replaces nothing in the
+  plan. Provisional until ★ Gate D6.
+- **Context:** The device link (G.5, ADR-076) needs pairing and the app open on both sides.
+  AirDrop, Messages and Mail already move files between the owner's devices, but a `.sc`
+  project is a folder: Finder shows its insides, AirDrop sends a folder that nothing claims, and
+  the app has no way to be handed one.
+- **Evidence:** `cargo test --locked -p simple-capture-app document::` (a package as AirDrop
+  leaves it in a Downloads folder lands in a temporary Library with its id, the original stays,
+  a second open answers "Already on this Mac" and adds nothing, no free space is refused; only
+  `.sc` packages among opened paths are taken; share arguments are checked; the bundle plist
+  declares the type); `scripts/mas-check.sh --entitlements` now also checks
+  `app/macos/Info.bundle.plist` (and fails when the rank is not `Owner`), and the built-bundle
+  check checks the same keys in `Contents/Info.plist`; `pnpm --dir ui test` (Share… is macOS
+  only in the Library footer and the export toast, the mock records what was shared, the
+  opened-package message). What AirDrop, Finder and the share menu then do is the owner's
+  manual check (DL23 to DL27).
+- **Decision:**
+  - **The type.** `app/macos/Info.bundle.plist` exports UTI `com.simplecapture.project`,
+    description "simple-capture project", conforming to `com.apple.package` and
+    `public.composite-content`, extension `sc`; and declares a document type for it (role
+    `Editor`, `LSHandlerRank` `Owner`, `LSTypeIsPackage`). Finder then shows a `.sc` as one item,
+    AirDrop and Messages send it as one item, and double-clicking it or AirDrop's "Open" hands it
+    to simple-capture. The iPhone and iPad app exports the identical declaration (iOS repo).
+  - **Opening a package.** Tauri's `RunEvent::Opened` (AppKit's open-documents call) gives the
+    paths; packages that arrive before the app is ready wait until `Ready`. Each `.sc` package
+    is copied into the Library by the "Add from folder…" path (`import::import_folder`: through
+    `.sc-incoming`, checked, renamed in; `total × 1.1` must fit; never overwritten; "Already on
+    this Mac" for the same copy; a fresh id for a different copy of the same project). The
+    original stays where it was (AirDrop leaves it in ~/Downloads). Then `library-changed`,
+    `library-opened{dir}` or `library-opened{path,error}`, and the Library window is shown (the
+    person opened a document, so the app coming forward is expected). A document opened through
+    Launch Services is readable by the sandboxed app for that launch, so ~/Downloads needs no
+    new entitlement.
+  - **Share….** App actions `library_share{name,window,x,y}` and `share_file{path,window,x,y}`
+    show AppKit's `NSSharingServicePicker` (AirDrop, Messages, Mail and the person's share
+    extensions) for the project folder or the exported file, under the clicked button (`x,y` in
+    window points from the web view; `window` is `library` or `editor`). It goes through
+    `app/src/objc.rs` (no new dependency), on the main thread, and calls only
+    `showRelativeToRect:ofView:preferredEdge:`: nothing is activated or made key beyond the
+    menu the person asked for. The exported file's folder is opened to the process first
+    (`sandbox::reach_export_folder`, as Show in Finder does). Buttons: "Share…" in the Library
+    footer for the selected recording and in the editor's "Exported …" toast, macOS only.
+  - Videos sent to an iPhone with AirDrop go to Photos, which is iOS's own behaviour for movie
+    files; no app code is involved.
+- **Alternatives:** Zipping a project before sending (an extra file the receiver must unpack,
+  and a copy of every take); a Share extension of our own (a new target and signing work for
+  what the system picker already does); Tauri's `fileAssociations` config (it writes the same
+  Info.plist keys, but the bundle plist already holds every other macOS key, and mas-check reads
+  them there); `LSHandlerRank` `Default` (another app could take `.sc`, which no other app
+  uses).
+- **Consequences:** The iOS repo adds the identical `UTExportedTypeDeclarations` and document
+  type and opens packages the same way (copy in, never overwrite). A `.sc` folder written by
+  an older build shows as a package as soon as this build is installed (Launch Services reads
+  the type from the app). App Store review sees a document-based handler for its own type
+  only.
+
+## ADR-078: Mac review: one vocabulary, visible videos, pairing without typing, kept sharing
+
+- **Status:** Accepted (2026-12-03, from the owner's request for a general review so the Mac and
+  iPhone apps feel like one product with smooth device communication; the iOS side is the iOS
+  repo's ADR-063). Extends ADR-075, ADR-076 and ADR-077. Does not change ADR-076's default
+  (serve only while the sheet is open, off at every launch); the new "Keep sharing" choice is
+  off unless the person turns it on. The integrator renumbers this entry if another branch takes
+  the number first. Provisional until ★ Gate D6.
+- **Context:** A video another device sent landed in the app's cache with a Save… button and
+  was swept after seven days, so the sender saw "Sent" and the Mac user could not find it. The
+  Mac said "Copy to Mac", "Pair a Device", "Copy with Your Devices" where the phone says "Your
+  Devices", "Show a Code", "Copy Here", and its instructions named phone screens that no longer
+  exist. Pairing two devices that both have simple-capture still meant typing ten characters
+  on the Mac, although the phone can AirDrop the code. And the Mac could only be reached while
+  its sheet was open.
+- **Evidence:** `cargo test --locked -p simple-capture-app link:: document::`:
+  `land_video` (free names, identical content is "already", never overwritten), the
+  "Keep sharing" preference (off when never chosen or unreadable, remembered), `.scpair` files
+  (written as the phone writes them, one at a time, names made safe; only small `.scpair` files
+  among opened paths; empty ones refused; not mistaken for projects), and the D6 loopback run
+  (a fetched video lands in the Library folder, fetching it again is "already", Save… moves it
+  out under a free name; a received video lands in the Library folder; "Keep sharing" outlives
+  the sheet, is saved, and stops the helper when turned off with the sheet closed).
+  `swift test` (the companion's `pair_code` carries the code text and name that parse back to
+  the same code). `pnpm --dir ui test` (no old wording left in the sheet or `appinfo.ts`; Send
+  Code with AirDrop needs a shown code; Keep sharing turns sharing on and is turned off with
+  it). `scripts/mas-check.sh --entitlements` checks the new type.
+- **Decision:**
+  - **Videos from other devices are in the Library folder.** A received video (push) and a
+    fetched one ("Copy Here") land in the Library folder, the folder this Mac already offers to
+    other devices as its videos (ADR-076): under its name, or `name 2` and so on; a file there
+    with identical content means "already there" (the sender is told so, and nothing is
+    duplicated). `library-changed` follows. The result offers Show in Finder (the Desktop
+    reveal, no activation beyond Finder's) and Save…, which moves it to a chosen folder as
+    before. The cache is only a staging place for a fetch in progress.
+  - **One vocabulary with the phone:** the hub is "Your Devices" (footer "Your Devices…"),
+    sending one item "Send to Device…", fetching "Copy Here", showing a code "Show a Code…",
+    entering one "Enter a Code…", the switch "Let Other Devices Copy with This Mac", sharing
+    "Share…". Instructions name the phone's path "Settings › Your Devices › Enter a Code" (or the
+    Library's Your Devices button); an offline phone reads "Open simple-capture on your iPhone
+    with Your Devices on".
+  - **Pairing without typing.** `app/macos/Info.bundle.plist` exports
+    `com.simplecapture.pairing` (conforms to `public.data`, extension `scpair`, "simple-capture
+    pairing code") with a Viewer/Owner document type. The file's UTF-8 text is the `SCPAIR2`
+    code text (`SCPAIR2.<10 chars>.<id>.<name>`), exactly as the phone writes it. Opening one
+    (AirDrop's Open, or a double-click) shows the Library, opens Your Devices (`link-show`) and
+    starts "Enter a Code" with it (`pair_enter`); a file that cannot be read says so there. Show
+    a Code… offers "Send Code with AirDrop…": the helper's `pair_code` now also carries `text`
+    and `name`, Rust writes `<cache>/pairing/Pair with <name>.scpair` (one at a time) and shows
+    the share menu for it (`link_share_code`, the ADR-077 picker). Enter a Code… is a normal
+    text field that takes a pasted code (Universal Clipboard) or a whole `SCPAIR2…` text.
+  - **"Keep sharing while simple-capture is open"** (`link_keep{on}`): a checkbox under the
+    switch, off by default, remembered in `<data>/link-prefs.json`. While on, closing Your
+    Devices does not stop serving, and at the next launch the app starts serving by itself;
+    turning the switch off turns it off too. Reasoning: ADR-076 and trap 29 keep the Local
+    Network prompt away from anyone who never asked for the link, which still holds, because
+    nothing serves at launch unless this person chose it after already allowing Local Network
+    access in the sheet; for that person, a Mac that disappears whenever the sheet closes makes
+    "copy from my phone to my Mac" fail at the moment they try it. Whether it should be the
+    default is the owner's call (asked in docs/STATUS.md).
+- **Update (2026-12-03, owner, ADR-081):** "Keep sharing while simple-capture is open" is on by
+  default: on when `link-prefs.json` is missing or unreadable, off only after the person turns it
+  (or the switch) off. The question in docs/STATUS.md is answered.
+- **Alternatives:** Received videos in a new "From your devices" folder (another place to learn,
+  and the Mac would not offer them back to other devices); keeping Save… as the only way out of
+  the cache (the reason videos got lost); a QR code for pairing (the owner declined, ADR-076
+  Update); serving at every launch by default (prompts people who never asked for it).
+- **Consequences:** The iOS repo already uses this vocabulary and writes `.scpair` files.
+  `MANUAL_TEST.md` DL28 to DL33 cover the owner's checks. Videos already in the cache from
+  earlier builds stay there with Save… until swept.
+
+## ADR-079: Captions in the Mac editor: details the plan leaves open
+
+- **Status:** Accepted (2026-12-03, docs/IOS_PLAN.md D7.3 and D7.4; the integrator renumbers this
+  entry if another branch takes the number first). Provisional until ★ Gate D7. Extends G.6 with
+  one helper command; replaces nothing in the plan.
+- **Context:** D7.3 names `captions_status`, `captions_generate` (events `captions-progress`,
+  `captions-ready`), `captions_apply` and `captions_remove`, and a panel with "Download from
+  Apple". ADR-073 left the download without a helper command (G.6 names only `transcribe` and
+  `locales`), and the plan does not say how the panel learns the languages, whether Generate also
+  places the captions, which caption look the Mac uses, or how `SC_CAPTIONS_FAKE` is honoured.
+- **Evidence:** `cargo test --locked -p simple-capture-app captions::` (7 tests on all three OSes,
+  synthetic `.sctrk` mic and `SC_CAPTIONS_FAKE` through `Recognizer::choose`: generate writes and
+  deletes `thumbs/speech-mic.wav` and caches `thumbs/transcript-v1-mic-en-US.json`, apply makes two
+  captions, two applies undo in two steps back to the previous document, an edited caption keeps
+  its `caption` key, remove and its undo, a cut offers Regenerate and the cache re-places without
+  a recognizer, the WAV is 16 kHz mono 16-bit integer PCM in recording time, a phone-made caption
+  reads as captioned); `swift test --package-path apple/SimpleCaptureKit` (`download` with a fake
+  recognizer: progress lines, installs once, then `transcribe` works; failures);
+  `pnpm --dir ui test` (mock: download, generate, apply, edit keeps the key, regenerate from the
+  saved transcript, remove; wording; the button is Mac-only and the download has one caller).
+- **Decision:**
+  - **Helper:** `sc-companion download --locale L` runs `Transcriber.download` (AssetInventory
+    reservation and installation request), prints `{"progress":F}` lines (0 to 1), and ends with
+    `{"ok":true,"locale","installed"}` or the ADR-073 failure line. The app runs it only from
+    `captions_download`, which only the panel's Download from Apple button calls.
+  - **Actions** (`editor` command): the plan's four plus `captions_locales` (runs
+    `sc-companion locales`: `{"supported":true,"locales":[{"id","installed"}]}`, or
+    `{"supported":false,"message":"Captions need macOS 26 or later."}` when the helper answers
+    `unsupported`) and `captions_download{locale}`. `captions_generate{locale,track?}` writes the
+    WAV (every track of the chosen kind mixed, recording time 0 to the recording's length),
+    runs `transcribe` with `--out thumbs/transcript-v1-<track>-<locale>.json.part`, validates and
+    caches the transcript under the locale the helper returns, deletes the WAV and the part file
+    (on failure too), and answers like its `captions-ready` event
+    (`{"kind":"generate","ok","locale","track","words"}` or `ok:false` with `error`); it does not
+    change the document. The panel then calls `captions_apply{locale,track}`, which places the
+    cached transcript (one sealed `History` commit) and emits `editor-doc`. Regenerate is
+    `captions_apply` when a transcript for the language is cached, else Generate.
+    `captions-progress` carries `{"stage":"reading"|"recognizing"|"downloading","fraction"?}`.
+    One recognition or download runs at a time. Off the Mac every `captions_*` action answers
+    `{"available": false}` and the editor shows no Captions… button.
+  - **Look:** the same as the iPhone and iPad app (sc-mobile `captions.rs`): Inter 700 at 60 px
+    (1080p), white on per-line 60 % black boxes, centre at (0.5, 0.86), the `words`
+    in-animation timed so the last word appears when it is said.
+  - **Test hook:** `SC_CAPTIONS_FAKE=<transcript.json>` is read in debug builds only; release
+    builds always use the helper. With it, `locales` lists the file's locale as installed,
+    `download` succeeds at once, and `transcribe` returns the file's words under the requested
+    locale.
+  - **Panel** (`CaptionsPanel.svelte`, beside Remove Silences…): the iPhone app's wording with
+    "this Mac" for "this device"; language names from `Intl.DisplayNames`; the default language is
+    the stored captions' language, else the Mac's, else the same language in another region,
+    else en-US.
+- **Alternatives:** Generate placing the captions itself (the plan lists `captions_apply`
+  separately, and placing after recognition finishes uses the clips as they are then); a
+  long-running helper process for speech (the one-shot commands of ADR-073 suffice); downloading
+  inside `transcribe` (trap 32 forbids it); writing the WAV to the app container instead of the
+  project's `thumbs` (G.7 names `thumbs`, and projects live in `~/Movies`, which the helper's
+  inherited sandbox reaches).
+- **Consequences:** Whether a model reserved by `sc-companion download` stays reserved for later
+  `transcribe` runs of the same signed bundle is shown only by the owner's Gate D7 (CP1, CP2), on
+  macOS 26 with the real model; the agent never downloads a model. PRIVACY gains a Captions
+  paragraph; its network wording (D6.4) is unchanged.
+
+## ADR-080: Camera takes: more selfie recordings, recorded in the editor
+
+- **Status:** Accepted (2026-12-03, from the owner's request: "you should be able to record
+  additional selfie/camera recordings in the edit screen … having multiple, possibly cut and
+  placed selfie recordings should be 100% possible on both MacOS and iOS. The same isn't
+  necessary for screen recordings."). Extends the unlinked camera lane (`camera_edl`) and the
+  phone's "Add yourself afterward" (iOS G.1 `add_tracks`). This is the spec the iOS repo mirrors.
+  The integrator renumbers this entry if another branch takes the number first. Live camera
+  capture from the editor is an owner gate item (MANUAL_TEST CT1 to CT14).
+- **Context:** A project had one camera: the `camera` track recorded with the screen (or added
+  once on the phone), placed by the first overlay, and, once unlinked, cut and moved on its own
+  lane. Takes recorded later cannot share the recording's clock: they are recorded while the
+  edited timeline plays, through cuts, speed changes and moved clips, so no single offset maps
+  them into recording time, and they can run past the recording's end.
+- **Evidence:** `cargo test -p simple-capture-core takes::` (16: a take over the middle, at the
+  end, past the end, in a project without a camera; a later take overwriting an earlier one;
+  split, slide, trim to the take's own length, duplicate, speed and delete of take clips; a range
+  cut through a take; linking refused until the takes are gone; one undo step; JSON shapes that
+  are optional and round-trip; importing under fresh ids, rollback on a failed move;
+  `add_camera_take` saving the project and refusing a take past the end without moving a file;
+  a camera-only recording turned into a take; silence and captions leaving take clips alone).
+  `cargo test -p simple-capture-player --test takes` (each camera clip shows its own camera at
+  its own time, a deleted take leaves a gap, a take's microphone plays only under its clips,
+  take microphones stay silent while linked, a project whose only sound is a take still has
+  sound). `cargo test -p simple-capture-record --test camera_take` (a synthetic camera-only
+  recording in `.takes/` added to a recorded project: files moved, readable, on the lane).
+  `cargo test -p simple-capture-app editor_take:: editor_media::` (timing, paths).
+  `pnpm --dir ui test` (`takes.test.ts`: take numbering, the overlay at the playhead, the mock's
+  take flow).
+- **Decision:**
+  - **A take is its own clock.** A take is a camera track recorded after the recording, plus
+    the microphone recorded with it. Its times (`first_sample_offset_ns`, its clips'
+    `src_in_rec_ns`/`src_out_rec_ns`, its overlay's keyframes) count from the take's own zero
+    (the start of the take recording), not the recording's. Exported, copied and phone projects
+    carry them unchanged.
+  - **Project format (version 1, optional fields only):**
+    - `Track.take: string?` — on a take's camera track (its own id) and on the microphone
+      recorded with it (the camera track's id). Absent on every other track.
+    - `Clip.source: string?` — on the camera lane, the take a clip plays (its camera track id);
+      absent plays the recording's own camera. Screen-lane clips never have it.
+    - Each take has its own overlay in `camera_layout.overlays`: `{ "id": "<take id>",
+      "track_id": "<take id>", "keyframes": [...] }`, appended after the recording camera's,
+      keyframes in the take's time. Its first key copies the placement in effect where the take
+      was put (else the recording camera's first key, else `CameraKey::default_placement`),
+      at `t_rec_ns: 0`, visible.
+    - The recording's own camera is the track of the first overlay that is not a take's (in a
+      project without takes, `overlays[0]`, as before).
+    - Ids: the take's camera is the first free of `camera-2`, `camera-3`, …; its microphone the
+      first free of `mic-2`, `mic-3`, … (free: no track uses it and no `tracks/<id>.<ext>`
+      exists). Files move to `tracks/<id>.<ext>`.
+    - Older builds keep the new keys through `extra` and play the first overlay's camera at the
+      clips' times (wrong pictures for take clips, nothing lost).
+  - **Edit op (`EditOp`, JSON `op: "add_camera_take"`):**
+    `{ "op": "add_camera_take", "track_id": "camera-2", "at_tl_ns": 12000000000,
+    "src_in_rec_ns": 85000000, "src_out_rec_ns": 30085000000, "key": CameraKey? }`.
+    It unlinks the camera first (a copy of the screen's clips when the recording has a camera,
+    an empty lane when it has none), then puts one clip `source: track_id` on the camera lane at
+    `at_tl_ns`, cut short at the end of the timeline, **overwriting** whatever camera was in that
+    span (clips across its edges are cut; pieces under 10 ms go; nothing ripples; the screen and
+    the timeline's length never change), and adds the take's overlay if it has none. Refused when
+    `track_id` is not a take, when `at_tl_ns` is within 10 ms of the end, or when less than 10 ms
+    of the take is left. It is one undo step; undo leaves the take's tracks and files in the
+    project (unreferenced and silent), and redo puts it back.
+  - **Every camera-lane edit works on take clips** unchanged (`split`, `trim`, `delete_clips`,
+    `slide_clip`, `duplicate`, `set_speed`, `set_muted`, copy/cut/paste, `delete_range(s)`): the
+    clip's `source` rides along. `trim` of a take clip's end stops at the take's length.
+    `set_linked{linked:true}` is refused while a visible camera clip has a `source` ("delete them
+    to link the camera to the screen again"). Placement edits (`set_camera_key`,
+    `delete_camera_key`, `set_camera_static`) name the take's overlay id and use take time.
+  - **`Limits`** (the facts edits are checked against) now has `takes: {camera track id:
+    length}` from `Limits::of(project, rec_len)` / `Limits::for_project(project, doc)`, and is no
+    longer `Copy`: `apply(doc, op, &limits)` and `History::apply(op, &limits, coalesce)` take it by
+    reference.
+  - **Picture:** the player (`TimelineVideo`, hence the preview, thumbnails' renderer and every
+    export) shows, at each moment, the camera of the camera-lane clip there: its `source` track
+    (or the recording camera) at the clip's time, placed by that track's overlay.
+    `Composed.camera_overlay` and the editor's `editor-frame.camera_overlay` say which overlay.
+  - **Sound:** a take's microphone plays only under the camera-lane clips of that take, at the
+    clip's time, speed and mute, with the usual cut fades; the recording's own microphones play
+    only under clips without a `source`. While linked, take microphones never play. So
+    overlapping takes never double: one clip holds each moment of the lane.
+    `audio_track_ids(project)` lists the recording's own audio only (loudness, silence finding);
+    `has_audio(project)` says whether anything can be heard (export).
+  - **Silence finding and captions** count the recording's sound only: a take clip is never
+    quiet (no cut is suggested where a take plays), and the recording microphone's words are not
+    placed under take clips. The captions fingerprint adds a take clip's `source` (projects
+    without takes hash as before). Captioning a take's own microphone is not offered: the Mac
+    captions (ADR-079, `app/src/captions.rs`) pick and mix only the recording's own tracks.
+  - **Waveforms and thumbnails:** `thumbs/peaks-take-<id>-v1.bin` (`sc://peaks/take-<id>`) and
+    `thumbs/k-<id>-<step>-<i>.png` (`sc://kthumb/<id>/<step>/<i>.png`, event
+    `editor-media.take_thumbs{take,…}`), in the take's time; the recording's microphone waveform
+    leaves take microphones out.
+  - **Shared engine entry points (crates/core/src/takes.rs):**
+    - `NewTake { camera: Track (kind camera), camera_from: PathBuf, mic: Option<(Track,
+      PathBuf)>, t0_rec_ns, end_rec_ns }` — the take as recorded; tracks keep their recorded
+      `first_sample_offset_ns`, codec, video/audio info and health; `t0_rec_ns` is the take time
+      at which the timeline started being heard (the clip's start), `end_rec_ns` where it stopped.
+    - `import_take(&mut ProjectV1, dir, &NewTake) -> ImportedTake { camera_track, mic_track }`:
+      moves the files under fresh ids, appends the marked tracks; does not save; a failed move
+      puts back what moved. For a session that keeps an undo history (the Mac editor, the phone
+      editor): import, set `limits.takes`, then apply `take_op(&imported, &take, at_tl_ns, key)`
+      through `History::apply`, and reopen playback with the new project.
+    - `add_camera_take(dir, &NewTake, at_tl_ns, key) -> ImportedTake`: for a project no editor
+      has open — load (state finalized or recovered), import, apply the op to `timeline_doc`,
+      save; not undoable; on any failure the files go back and `project.json` is unchanged. The
+      phone's "Add yourself afterward" becomes `add_camera_take(dir, take, 0, Some(key))` with
+      `t0_rec_ns` from its G.3 timing (host time the clip started playing minus the take
+      recording's start), replacing the `camera`-must-not-exist refusal.
+    - `from_camera_recording(rec_dir) -> NewTake`: a finished camera-only recording (the
+      recorder with `SourceSpec::Camera`) as a take: its first picture track becomes the camera
+      (kind camera, its segment's device), its first microphone the sound, `t0_rec_ns: 0`,
+      `end_rec_ns` its length.
+  - **Mac editor:** "Record Camera…" in the timeline bar opens a panel (camera, microphone or
+    None, "Play the video's sound (use headphones…)", off by default). Record starts a
+    camera-only recording into `<project>/.takes/` through the normal recorder and its permission
+    checks (`take_start`, returns once the camera and microphone deliver), counts down 3-2-1,
+    then plays the timeline from the playhead, muted unless chosen (`take_roll`, which records
+    the host time at which playback is first heard). Stop, Space, pause, or the end of the
+    timeline stop it (`take_stop`): the take is imported and placed at the playhead where it
+    started, as one undo step, the project is saved, and `.takes/` is removed. Cancel (or Escape
+    during the countdown, closing or switching projects) discards it. Edits, seeks and play are
+    refused while a take records. No window is brought forward. The camera lane colours and
+    labels each take ("Take 1", "Take 2", …, in the order added); the Camera tab edits the
+    placement of whichever camera shows at the playhead; the Audio tab lists "Take N
+    microphone" for each take's volume and mute.
+- **Alternatives:** Placing takes in recording time with an offset (breaks as soon as the
+  timeline has cuts, speed or moved clips, and takes past the end have no recording time);
+  one overlay for the whole lane (its keyframes are in one clock, and takes have their own);
+  a lane per take (more UI, and two cameras at once is not asked for); inserting a take with a
+  ripple (would move the screen; the request is to place selfies over the video); undoable track
+  removal (track files outside the undo history are simpler and nothing is lost).
+- **Consequences:** The iOS repo ports `add_tracks` onto `add_camera_take` and adds the same
+  editor action after its `engine-bump`; its `Clip`/`Track` literals gain `source: None` /
+  `take: None`, and its `Limits` use changes to `&Limits`. Take files stay in the project after
+  their clips are deleted (no garbage collection). Sync between the take and the timeline is
+  measured from when playback is first heard; drift over long takes and Bluetooth output latency
+  are owner checks (CT6, CT13).
+
+## ADR-081: Handoff between the Mac and the phone; sharing kept by default
+
+- **Status:** Accepted (2026-12-03, the owner's decisions of that day; ADR-079 and ADR-080 are
+  taken by the captions and camera-takes branches, the integrator renumbers if needed). Apple
+  devices only; Windows and Linux do nothing. Replaces, for kept sharing, docs/IOS_PLAN.md trap 29
+  ("spawn on `link_open` only") and ADR-078's "off by default". Provisional until ★ Gate D6.
+- **Context:** The owner wants the iPhone's "Send to Device" to find the Mac without anyone
+  opening Your Devices, and "Continue on Mac" (and on iPhone) for a project open in the editor.
+  Tauri does not expose `application:continueUserActivity:restorationHandler:`; tao's app delegate
+  (`TaoAppDelegateParent`) implements it for web links only and returns NO for other types.
+- **Evidence:** `cargo test --locked -p simple-capture-app handoff:: link::` (the `userInfo`
+  builder and parser, the Library lookup, the receiving rules with a fake link: in the Library →
+  open; paired → pull then open, "Already on this Mac" meanwhile → open that, failed pull → no
+  extra message; not paired → the message, nothing pulled; the built helper's `identity`; the
+  bundle plist's `NSUserActivityTypes`; the loopback run asks `paired` for a listed and an
+  unknown device and `wait_pull` returns the landed folder; "Keep sharing" on when never chosen
+  or unreadable); `swift test --package-path apple/SimpleCaptureKit` (`identity` made once and
+  carrying only the id and name; paired devices listed as soon as browsing reports a state);
+  `pnpm --dir ui test` (kept sharing in the mock, the one-time note, the message shown in the
+  sheet). What Handoff itself does needs a signed bundle (manual HO1 to HO5).
+- **Decision:**
+  - **Kept sharing by default.** `load_keep` answers true unless `link-prefs.json` says false. At
+    launch the app spawns `sc-companion link`, browses and serves (`link_autostart`, after the
+    first-launch recorder window is up). The Local Network prompt can therefore appear at first
+    launch; the recorder shows a one-time note (`SHARING_NOTE`, while sharing is kept; new action
+    `link_status`, which starts nothing) and Permissions has a line (`LOCAL_NETWORK_WHY`). Denied
+    access stays quiet: macOS never asks again, serving fails or finds nobody, Your Devices shows
+    its denied state, and nothing retries. `NSLocalNetworkUsageDescription` is unchanged.
+  - **The activity (the contract both apps implement).** Type `com.simplecapture.project`,
+    declared in `NSUserActivityTypes` of the bundle plist. `title` = the project title.
+    `userInfo`, every value a string:
+
+    | Key | Value |
+    |---|---|
+    | `project_id` | `project.json` `id`; 1–64 of `A-Z a-z 0-9 - _` (required) |
+    | `folder` | the `.sc` folder name, one path segment (sent; optional when read) |
+    | `title` | the project title (falls back to the folder name without `.sc`) |
+    | `device_id` | the advertising device's link device id, lowercase hex (a Mac's is 32 digits; readers accept 8–64) (required) |
+    | `device_name` | the advertising device's name as the link shows it |
+
+    `isEligibleForHandoff` true; not eligible for search or public indexing. Advertised
+    (`becomeCurrent`, and attached to the editor window so AppKit makes it current again when
+    that window is key) while a project is open in the editor; invalidated when the editor
+    closes or another project opens. Unknown keys are ignored when read.
+  - **Receiving.** (1) A Library project whose `id`, else whose `imported_from.project_id`,
+    equals `project_id` opens in the editor (several: the advertised folder name first, then the
+    newest). (2) Otherwise, when the sender is a paired device (in the helper's `devices`, waiting
+    up to 10 s for the list and for it to come online), Your Devices opens over the Library and
+    the project is pulled with the existing link pull (the sender is in front and serving) and
+    landed by `import::land`, with the sheet's progress; then it opens. A pull answered "Already
+    on this Mac" opens the Library's copy. (3) Otherwise Your Devices opens with "Pair <device
+    name> in Your Devices to continue its projects here." Nothing is overwritten.
+  - **This Mac's identity** comes from a new one-shot `sc-companion identity --state-dir D`
+    (`{"ok":true,"device_id","device_name"}`, no network, never the key), the same `device_id`
+    the link uses; the app asks once per launch. The helper now emits `devices` when browsing
+    reports a state, so paired devices are known before any is found.
+  - **macOS plumbing** (`app/src/objc.rs`, no new dependency): `NSUserActivity` is created,
+    made current and invalidated on the main thread; the delegate's
+    `application:continueUserActivity:restorationHandler:` is replaced at `Ready` with
+    `method_setImplementation` (`class_addMethod` when absent), handling our type and calling the
+    original for any other. Nothing activates the app; macOS does when the person accepts
+    Handoff. No entitlement: Handoff between apps of one Team ID (K9LZ5QLRFQ) needs none.
+- **Alternatives:** Serving only while Your Devices is open (the phone could not find the Mac,
+  the owner's reason); asking before the first serve (sharing would not be on by default);
+  a Rust Handoff crate (a new dependency); `webpageURL` / universal links (needs a domain and
+  the internet); copying from an unpaired sender (the link refuses unpaired devices by design).
+- **Consequences:** Every Mac with this build advertises `_simplecapture._tcp` while the app
+  runs unless the person turns sharing off. Handoff works only between signed builds with the
+  same Team ID, signed in to the same Apple Account with Bluetooth and Wi-Fi on; the dev host
+  cannot show it. The iOS app implements the same contract. App Store review notes do not
+  describe when the Local Network prompt appears (the D6.4 wording still waits on PR #17).
+
+## ADR-082: A reliable device link between Apple devices
+
+- **Status:** Accepted (2026-12-04, from a review of the device link). Apple devices only;
+  Windows and Linux builds do not change. Replaces, for the serving side, docs/IOS_PLAN.md G.5
+  "The phone runs one listener at a time and serves one connection; a second gets `error busy`".
+  Protocol version stays 1. Provisional until ★ Gate D6.
+- **Context:** The Mac's Your Devices sheet lists a device's projects and videos at the same
+  moment, and the helper opened one connection per request, while `LinkServer` served one
+  connection and refused the rest with `busy` ("another Mac is connected"). One of the two lists
+  often failed, and the sheet called it "Another copy is running.", which is about this Mac, not
+  the other device. Handoff from a phone opens the sheet just before it starts its copy: three
+  connections racing. A copy paused by the phone going to the background resumed only after
+  Bonjour reported the phone gone and back, which it often never does, so the copy sat "Paused"
+  for ten minutes. The Mac could idle-sleep mid-copy. Pushes left half-done in `link-staging`
+  stayed forever (only `.part` folders were swept). Opening a `.scpair` file paired without
+  asking. A Handoff from a phone that is not sharing failed without saying what to do.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (new:
+  `testSeveralConnectionsAtOnceAndOneTooManyIsBusy`, `testConnectTriesABusyDeviceAgain`,
+  `testOneTransferPerProject`, `testListingsOfOneDeviceTakeTurnsAndACopyWaitsForThem`,
+  `testTheMacStaysAwakeWhileACopyRuns`,
+  `testSeveralConnectionsAtOnceKeepTheMacAwakeUntilTheLastCloses`; the old
+  `testSecondConnectionIsBusy` became the first of these). `cargo test -p simple-capture-app`
+  (new: `link::mac::paused::*` for the retry, `stale_link_staging_is_swept_and_fresh_staging_stays`,
+  `import::tests::sweep_entries_deletes_what_nothing_changed_for_the_age`,
+  `document::tests::an_opened_code_file_asks_with_the_name_of_who_showed_it`, the unreachable
+  Handoff case in `handoff::tests`). `pnpm --dir ui test` (busy and listing texts, the pairing
+  question). Device checks: docs/MANUAL_TEST.md LR1 to LR10.
+- **Decision:**
+  - **Server.** `LinkServer` serves up to `maxSessions` connections at once (default 4; a
+    pairing listener still serves one); one more is answered `error busy` ("too many devices are
+    connected"). It moves at most one transfer per item: a connection that `get`s a project's
+    files (posters excepted), `get_export`s a video or `put_begin`s a push takes
+    `project:<id>`, `export:<id>` or `push:<token>`, keeps it until `done`, `put_commit`,
+    `put_cancel`, its next transfer or its end, and another device asking for the same item
+    hears `error busy` ("another device is copying this now"). The same device (same
+    `hello.device_id`) on a new connection takes the item over and its old connection is closed,
+    since a device only reconnects when its old connection died. `connected` is reported when
+    the first connection opens and `disconnected` when the last one closes, so the phone's
+    "Connected to …" does not flicker; `identified` still comes per connection. A G.5 Mac sees no
+    difference: it uses one connection.
+  - **Client.** `LinkClient.connect` tries a `busy` answer again after 0.3 s, 1 s and 2 s
+    (`Options.busyRetries`), then reports `busy`. The iPhone app gets this through the engine
+    submodule.
+  - **Helper.** `sc-companion` runs `list` and `exports` for one device one at a time, and a
+    copy connects only once the listings already asked of that device are answered (later
+    listings do not wait for the copy). While a pull, an export pull or a push runs, and while
+    any device is connected to this Mac's server, it holds a `ProcessInfo` activity
+    (`.userInitiated`, `.idleSystemSleepDisabled`) so the Mac does not idle-sleep; the display
+    may still turn off.
+  - **App.** A paused copy is tried again once it has been paused 3 s and its device is listed
+    online, every 3 s after that; a `background` or `offline` failure of that try pauses it
+    again, and ten minutes still count from when it first paused (progress past the bytes done
+    at the try starts afresh). When sharing starts, `link-staging` entries and `.part` folders
+    unchanged for 7 days are deleted. Opening a `.scpair` file shows "Pair with “<name>”?" /
+    "Pair only with your own devices. A paired device can copy projects and videos to and from
+    this Mac." with Cancel and Pair in the Library's confirm style; only Pair starts Enter a
+    Code (the name comes from the code text, else the file's "Pair with <name>"). A Handoff copy
+    that fails `offline` or `background` says "Open simple-capture on <device> and turn on Your
+    Devices, then try again." `busy` reads "The <device> is busy with another copy. Try again in
+    a moment.", and a failed listing uses the same texts as a failed copy. The Mac keeps the
+    British "Export cancelled." (it says "colour" elsewhere); the iPhone app follows.
+- **Alternatives:** One shared connection per device in the helper for every request (a long
+  copy would block listing for minutes); keeping one connection on the server and only
+  retrying (a copy holds the phone for minutes, so every listing meanwhile fails); retrying only
+  in the helper (the iPhone app, which uses `LinkClient` to reach a Mac, would not benefit);
+  `IOPMAssertionCreateWithName` (the same effect with more code); sweeping staging on every
+  launch (sharing start is when staging is used, and it is on from launch by default anyway).
+- **Consequences:** A phone or Mac with this build accepts four connections; an older phone
+  still serves one, and the retries plus the helper's turn-taking make that work in practice.
+  Two devices cannot copy the same project from one phone at the same moment; the second sees
+  "busy" and can try again. A Mac with a device connected or a copy running does not idle-sleep;
+  the activity ends with the copy or the last connection. Half-pushed items older than a week
+  are lost (they could not be resumed by then anyway in practice).
+
+## ADR-085: The phone as a remote for the Mac recorder, and recording markers
+
+- **Status:** Accepted (2026-12-04, the owner approved Feature 1 of
+  `build/specs/remote-and-capture.md` in the iOS repo, with the decisions below). Built in four
+  pull requests: D1 markers in recording and one dispatch for hotkeys and the remote, D2 markers
+  in the Mac editor, D3 the remote protocol in SCLink, D4 the bridge from the helper to the
+  recorder. Protocol version stays 1; project `schema_version` stays 1. Apple devices only for
+  the remote; markers work on every OS. Adds to docs/IOS_PLAN.md G.5 (new optional messages
+  behind feature `remote`) and G.2 (optional `recording.markers`); IOS_PLAN.md itself is frozen
+  and not edited. Provisional until the owner's device checks (docs/MANUAL_TEST.md RM1 to RM12).
+- **Context:** Recording a walkthrough at a desk, the owner wants to start, pause and stop the
+  Mac from the phone on the desk, read notes on the phone, and flag the good and bad moments so
+  the edit is quick. The global shortcuts already start, pause, switch and show or hide the
+  camera; a remote that calls different code would drift from them.
+- **Evidence:** `cargo test -p simple-capture-core` (`markers_are_left_out_when_empty_and_round_trip`,
+  the `mark` line in `journal_every_event.jsonl`); `cargo test -p simple-capture-record --test
+  session_synthetic markers_survive_finalize_and_crash_recovery`; `cargo test -p
+  simple-capture-app shortcuts` (`every_shortcut_runs_its_recorder_call`,
+  `a_wrong_expected_phase_is_refused_without_a_call`, `a_failed_call_is_reported`). D2: `cargo
+  test -p simple-capture-core edit::tests` (`markers_in_cut_out_ranges_are_dropped`,
+  `a_marker_at_a_pause_sits_on_the_cut_once`, `speed_is_applied_and_copies_show_each_marker`),
+  `editor::tests::editor_markers_follow_the_edited_timeline`, `pnpm --dir ui test` (the `;`
+  and `'` jumps). D3: `swift
+  test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes for the six remote
+  messages and the new codes, `RemoteTests` loopback). D4: `cargo test -p simple-capture-app`
+  (`remote::tests`, among them `the_remote_and_the_hotkeys_make_the_same_recorder_calls`;
+  `link::mac::remote_lines`), `RemoteBridgeTests` and
+  `LoopbackCompanionTests.testTheHelperBinaryBridgesAPhoneRemoteToItsStdio` (the built
+  `sc-companion` serving on 127.0.0.1, stdin scripted as the app, a `LinkClient` as the phone),
+  `pnpm --dir ui test` (the switch and the chip).
+- **Decision:**
+  - **Markers in the project.** `recording.markers?: [{id, t_rec_ns, label?,
+    source_device_id?}]`, ids `m1`, `m2`, … in the order placed, sorted by time, left out when
+    empty; older builds keep the list through `Recording.extra`. Times are recording time
+    (`host − start_host_ns`), like camera keys, so they follow every cut, move and speed change.
+    A marker placed while paused sits at the start of that pause (the paused stretch is cut out,
+    so that is where it lands in the edit). A blank label is no label. Markers can't be edited
+    or deleted in v1 (owner decision).
+  - **Crash safety.** Each marker is journaled when placed: `{"ev":"mark", host_ns, id,
+    t_rec_ns, label?, source?}` (the spec's `Mark{host_ns,label,source}` plus the placed `id`
+    and `t_rec_ns`, so recovery does not have to redo the pause rule). Recovery adds journaled
+    markers the project does not have. An older build counts the line as unreadable and ignores
+    it.
+  - **Recorder API.** `Session::mark(label, source) -> Result<Marker>` (the spec said
+    `Result<i64>`; the whole marker is returned so callers get its id and time) and
+    `Session::markers() -> usize`; `Ctl::Mark` is a new control message. `Session::pause` and
+    `resume` are untouched.
+  - **One dispatch.** `app/src/shortcuts.rs` has `enum Action {Record, Pause, Switch(Option<
+    SourceSpecDto>), Camera, Mark{label, source}, Open}` and `dispatch(controls, &action,
+    expect) -> Result<Value, Refused>`; the hotkey thread and the remote both call it. `expect`
+    names the phase the caller saw (`idle`, `countdown`, `recording`, `paused`, `stopping`,
+    from `Core::recorder_phase`); a different phase is refused as `Refused::Changed` without
+    calling anything, so a double tap can't toggle twice. `Controls` is a trait `Arc<Core>`
+    implements, so tests check the calls with a fake.
+  - **Mark hotkey.** "Add a marker", default ⌥⇧M (`Alt+Shift+KeyM`); `Core::mark` emits
+    `recording-marked {id, t_rec_ns, label, markers}`. Outside a recording it does nothing but
+    log "not recording".
+  - **Markers in the Mac editor (D2).** `sc_core::edit::markers_on_timeline(edl, markers) ->
+    Vec<TimelineMarker {id, tl_ns, label?}>`: a marker shows inside every screen clip that is not
+    hidden and whose source range holds its time, both ends included (so one placed while paused
+    sits on the cut the pause left), at `start_tl + (t_rec − src_in) / speed`; one in a cut-out
+    range does not show, and one in a duplicated clip shows once per copy (the same id at the
+    same time once). `editor_state` and every `editor-doc` update carry `markers` in that shape,
+    so the UI never redoes the mapping. The ruler draws an orange flag per marker (its label as
+    the tooltip and accessible name); `;` and `'` jump to the marker before and after the
+    playhead, like ↑ and ↓ do for cuts. Also in D2: the recorder's Countdown option "None" reads
+    "Off", as the iPhone app says.
+  - **The remote protocol (D3).** Feature `remote` in `hello_ok.features`, served by the Mac
+    (protocol version stays 1). `remote_state{id, since, wait_ms}` → `remote_state_ok{re, seq,
+    state}`, answered at once when `seq > since`, else held until the state changes or
+    `min(wait_ms, 20000)` ms pass (under the 30 s request and 45 s idle timeouts).
+    `remote_action{id, action, expect?, label?, source?}` → `remote_action_ok{re, seq, state,
+    pending}`. `remote_sources{id}` → `remote_sources_ok{re, sources: [{kind: "display", id,
+    name, current}], pick_on_mac}`. `state = {phase, countdown_left?, elapsed_ns, source_name?,
+    camera: {present, visible}, can: {record, pause, switch, camera, mark}, markers, error?}`;
+    `phase` is idle, countdown, recording, paused, stopping or failed; `action` is record, stop,
+    pause, resume, camera, mark or switch (`switch` without `source` opens the picker on the
+    Mac). New `LinkErrorCode`s `forbidden` and `no_space` (Feature 2). `LinkServer(remote:)`
+    takes a `RemoteControlProvider` (`isEnabled`, `allows(deviceID:)`, `state(since:waitMs:)`,
+    `action(_:from:)`, `sources`): `remote` is listed only while it is enabled; with none the
+    requests are `unknown_type` as on an older Mac; while off, or for a device the provider does
+    not allow, `forbidden`. The PeerStore check sits behind `allows` (the spec put it in
+    `ServerSession`, which has no PeerStore). The phone long-polls on one connection and sends
+    actions on another, since a connection carries one request at a time. `LinkFeature.clock`
+    and the ping times are left to Feature 2 (D6), which uses them.
+  - **The bridge (D4).** In the helper, `CompanionRemote` keeps the latest `(seq, state)` the
+    app pushed (`remote_state{seq, state}`; an older `seq` is ignored), wakes long polls, and
+    is enabled by `remote_enable{on}`. A phone's action or sources request becomes the event
+    `remote{id, action, device?, device_name?, expect?, label?, source?}` (`action: "sources"`
+    for `remote_sources`) and waits up to 5 s for `remote_done{id, ok, pending?, code?,
+    message?, sources?, pick_on_mac?}`; no answer is `internal` "the Mac app did not answer".
+    `remote_peer{connected}` reports a phone that long-polls (gone 3 s after its last poll
+    ends). In the app, `remote::answer` checks the phase (`record` needs idle; `stop`
+    countdown, recording or paused, so Stop during the countdown cancels it; `pause` recording;
+    `resume` paused; the rest recording or paused; a missing `expect` means the phase now, and
+    any mismatch is `changed` "the recorder is <phase> now"), refuses Record without a saved
+    source as `not_ready` "Choose what to record on the Mac first", then runs
+    `shortcuts::dispatch` on its own thread and waits 1.5 s: still running (a countdown, a
+    save) answers `pending: true`. The new state is pushed before `remote_done`, so the reply
+    carries it. `Core::emit` notes `recording-state`, `recording-paused`, `countdown`,
+    `settings-changed` and `recording-marked` and pokes a thread that works out
+    `Core::remote_snapshot` and sends it with the next `seq` (kept across helper restarts).
+    `source_name` is the display's name, "Part of <display>", "A window", "An app", "The picked
+    source" or "Camera"; a failed start shows `phase: "failed"` with its error until the next
+    start. "Let paired devices control recording" in Your Devices (`link_remote{on}`,
+    `remote_control` in `link-prefs.json`, which now keeps every choice when one changes) is on
+    by default and shown with the sharing switches; the bar shows a "Remote" chip while a phone
+    follows it.
+  - **Owner decisions taken** (spec, "Decisions taken"): (1) remote control is on by default for
+    paired devices, with a "Let paired devices control recording" toggle in Your Devices;
+    (2) the remote is allowed for a device whose id is in the helper's PeerStore. This is best
+    effort: every paired device shares this Mac's link key, so a forgotten device still holds
+    it; changing the key on Forget is not done now; (3) Switch Source on the phone offers the
+    displays plus "Pick on Mac"; (4) a phone that is not ready at Record refuses the start with
+    a "Record without <iPhone>" choice (Feature 2, ADR-086); (5) the phone's capture waiting
+    screen works in the foreground, Mic mode continues in the background once recording,
+    Camera mode needs the app in front (ADR-086); (6) `mac_lost` auto-stop after 10 minutes,
+    merged captures deleted 7 days after `done` (ADR-086); (7) Remote and Capture may run on
+    one phone at once, on separate connections.
+- **Alternatives:** Markers as text items or chapter cuts (they would export or change the
+  edit); markers in editor time (a later cut would move them off their moment); a separate
+  remote code path calling `Core` directly (it would drift from the hotkeys); journaling only
+  the host time (recovery would need the pause rule again).
+- **Consequences:** Every recording made with a marker has `recording.markers`; older builds
+  keep and ignore it. The Mark hotkey takes ⌥⇧M by default; a clash shows the existing
+  "Another app is using it" note in Shortcuts.
+
+## ADR-084: One landing rule for the Mac and the phone
+
+- **Status:** Accepted (2026-12-04). Replaces the duplicate rule of docs/IOS_PLAN.md G.5 "Landing
+  on the Mac" step 5 for the Mac, and the phone's own `sc-mobile` `library::land` (phone ADR-059)
+  once the phone moves its engine pin. The project format is unchanged.
+- **Context:** The Mac (`app/src/import.rs::land`) and the phone (`rust/sc-mobile/src/library.rs`)
+  landed copied projects with two functions that had drifted. The phone never wrote
+  `imported_from`, recognised "the same project" by comparing `project.json` bytes and file
+  sizes, and kept the sender's folder name. The Mac recognised it by `imported_from.rev` only. So
+  a project that went phone → Mac → phone unchanged came back as a duplicate (the Mac had added
+  `imported_from`, so `project.json` differed), and one that went Mac → phone → Mac unchanged
+  did too (the Mac's own project has no `imported_from.rev` to match).
+- **Evidence:** `cargo test --locked -p simple-capture-core landing::` (a new project lands under
+  the `create_project_dir` name by a rename and gets `imported_from`; a missing track is refused
+  and the staged folder stays; same `id` and `rev` is already here, the staged folder left for
+  the caller; same `id` with another `rev` and other content gets a fresh `id`; same `id` and
+  same content with no `rev` is already here; a project that went to another device and came back
+  with `imported_from` added is already here, both ways; one edited on the other device comes back
+  as a copy; a taken folder name gets the next number; `rev` follows the G.5 lines);
+  `cargo test --locked -p simple-capture-app import::`; `scripts/ci/ios-check.sh`.
+- **Decision:**
+  - `sc_core::landing::land(staged: &Path, root: &Path, from: &Origin) -> Result<Landed, String>`
+    is the one rule; `Origin{device_id: Option<String>, rev: String}`,
+    `Landed{dir, already, id, fresh_id}`. `project_files`, `rev`, `INCOMING` and `MANIFEST` move
+    with it. The Mac's `import::land` calls it and still answers "Already on this Mac" as an error,
+    so its callers are unchanged.
+  - **Already here**, nothing added, the staged folder left for the caller to delete: a Library
+    project with that `id` or `imported_from.project_id` imported at the same `rev` (the Mac's
+    rule, unchanged), or one with that `id` whose files are byte for byte the same and whose
+    `project.json` is equal once `imported_from` is set aside on both (new). Anything else with
+    that `id` or `imported_from.project_id` gives the copy a fresh `id`.
+  - Everything else is the Mac's behaviour as it was: `imported_from{device_id, project_id, rev}`
+    is written on every landing (`project_id` is the `id` it arrived with), `.manifest.json` is
+    deleted, and the folder is renamed into the Library under the `create_project_dir` name from
+    `created_at` and the title, `" 2"`, `" 3"`, … when taken. On an error the staged folder stays.
+  - Changed on the Mac: a project whose `id` is already in the Library with the same content and
+    no `rev` match is now "Already on this Mac" instead of a fresh copy (the old test
+    `a_library_project_with_the_same_id_and_no_rev_gets_a_copy` becomes two: other content →
+    copy, same content → already). `on_mac` in a device's listing still compares `rev` only, so
+    such a project shows as not on this Mac until it is copied, then lands as already here.
+- **Alternatives:** Comparing `project.json` bytes (the phone's rule; fails once either side adds
+  `imported_from`); comparing a `rev` computed without `imported_from` (needs a canonical
+  `project.json` serialisation both apps agree on, and hashes every file of the Library copy
+  anyway); recording every `rev` a project was sent at (a format change); keeping two functions.
+- **Consequences:** The content check reads the Library copy's files only when a project with
+  the same `id` is there and no `rev` matched; files are compared by size first. The phone gets
+  the Mac's folder names and starts writing `imported_from` when it calls this function; it needs
+  a `rev` (`landing::rev` of the staged folder when the sender gave none).
+
+## ADR-086: A phone as a synced microphone and camera for a Mac recording
+
+- **Status:** Accepted (2026-12-04; the owner approved the feature and the decisions below, from
+  the remote-and-capture spec). Built in parts: D5 (clock fit, capture manifest, merge: this
+  entry), D6 (capture protocol in SCLink), D7 (recorder hooks), D8 (orchestration on macOS), D9
+  (UI), and the iPhone side (iOS ADR-069). Project schema_version stays 1 and protocol version
+  stays 1; every new field is optional. Provisional until the Feature 2 device gate.
+- **Context:** The recorder records one camera and one microphone (`RecordRequest.camera`,
+  `RecordRequest.mic`). People want the phone's better camera or a microphone close to them.
+  Recording time on the Mac is `host − start_host_ns` with pauses left in the files as gaps and
+  cut out by the EDL (`edl_between_pauses`); the phone's own recordings (G.3) remove pauses from
+  the file instead. Audio is placed by sample count (the reader ignores in-file timestamps), so a
+  clock drift between two devices (two crystals ±20 ppm apart drift up to about 140 ms an hour)
+  has to be corrected while the file is written; afterwards it would need re-encoding.
+- **Evidence:** `cargo test -p simple-capture-core` (`clocksync::tests::*`: offset ±5 s, skew
+  ±50 ppm, exponential jitter with mean 3 ms, 10% slow pings and slow bursts of +80 ms, within
+  1 ms at the midpoint and 2 ppm over 10 minutes; one burst; the skew rules;
+  `remote_capture::tests::*`: the golden `crates/core/tests/fixtures/capture_v1.json`, a start
+  mismatch refused, a failed move put back, roles, drift warning).
+  `cargo test -p simple-capture-player --test remote_capture`: a synthetic Mac recording with two
+  pauses and a phone capture made from a synthetic camera-only recording's files, with a known
+  live mapping and a 40 ppm clock fit; the merged `camera` is the main camera, the microphone
+  lands within 1 ms of the expected `first_sample_offset_ns`, the timeline shows the expected
+  phone frame after each pause, and the phone's sound is muted or not by role.
+  D6: `swift test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes for every
+  `cap_*` message and timed `ping`/`pong`, `HostClockTests` against `CMClockGetHostTimeClock`
+  within 1 µs, `CaptureTests` loopback: `syncPing` against a server 5 s ahead, the untimed G.5
+  pong, arm to pull and `done`, mic only, busy and same-device takeover, `no_space`, bad and
+  unknown sessions, `setTXT`; `FixtureBinaryTests` with `--capture`). D8: `cargo test -p
+  simple-capture-app capture` (fake helper: samples refit into `cap_sync`, a refused arm refuses
+  the start, the recorder's instants reach the phone and `.sync/<device>.jsonl`, a reconnect
+  replays the log, `cap_stopped` → copy → merge, an open editor waits for Reload, a failed copy
+  is tried again, the launch scan; with the release helper built, `link::loopback::
+  a_phone_records_for_a_recording_and_lands_in_it` runs `sc-companion` against
+  `sc-link-fixture --capture` and lands and merges into a temporary Library), `swift test`
+  (`CaptureLinkTests`: the helper's link against a canned phone, queued commands delivered once
+  it comes back, `cap_failed`).
+  D9: `pnpm --dir ui test` (`tests/capture.test.ts`: the menus' phones, the status line, the
+  chip's colours and reasons, the Saved and editor texts), `pnpm --dir ui check`; device checks
+  docs/MANUAL_TEST.md DC1 to DC11.
+- **Decision:**
+  - **Direction.** The Mac is the client of the phone's `LinkServer`; the phone serves while it
+    waits ("Record for this Mac"). Pull, `busy` retry and paused copies are reused.
+  - **Roles.** The phone is offered *as* the camera and/or the microphone in the existing menus
+    and replaces the Mac's device there. Its camera becomes the recording's own camera track
+    (id `camera`, overlay `cam0`, linked to the screen and following every edit), not an
+    ADR-080 take. Its microphone becomes an extra `mic-N` track; when the phone is only the
+    camera, its sound is still recorded and kept muted in `audio_mix` as a backup.
+  - **Time.** The phone stamps samples in Mac recording time through a live mapping `L` from its
+    host clock to the Mac's, updated by the Mac's clock fits and slewed (never stepped), so file
+    time is recording time and older builds play the files. Pauses use the Mac's meaning:
+    paused samples are dropped but not subtracted, so the Mac's EDL cuts them exactly.
+  - **Clock fit (`sc_core::clocksync`).** Pings `t1..t4`, grouped into bursts (a gap over 1 s
+    starts a new one); the least-delayed ping of each burst (delay over 200 ms or negative is
+    discarded); weighted least squares of `P = M + a + s·(M − M̄)` with
+    `w = 1/(δ/2 + 0.5 ms)²`; one robust refit dropping bursts beyond `max(3σ, 2 ms)`
+    (σ = 1.4826·median|r|) and keeping at least 2; skew only from 3 bursts over 60 s, and a skew
+    over 200 ppm is refused (taken as 0). `fit(&[SyncSample]) -> Option<ClockFit>`, with
+    `phone_of_mac` and `mac_of_phone` (`M = M̄ + (P − M̄ − a)/(1 + s)`).
+  - **Capture folder.** `tracks/…` and `capture.json`, sent last;
+    `sc_core::remote_capture::CaptureManifest` is the contract and the iPhone app mirrors it with
+    the golden fixture. `recording.remote_captures[]` lists each phone (roles, lens, state
+    `pending|merged|failed|discarded`, merged track ids, `ended`, and the fit used) and is
+    written when the recording starts, so it survives a crash of the Mac.
+  - **Merge (`merge_capture`).** Refuses a capture whose `start_mac_ns` is not the recording's
+    `start_host_ns`, a session the recording does not list, another device's capture or one
+    already merged; moves the files into `tracks/` and puts them back when anything fails.
+    Each track's `first_sample_offset_ns` is the platform reader's origin for that file plus a
+    correction `e(mid)`, where `e(h) = F⁻¹(h) − L(h)` with `F` the final fit from the Mac's
+    persisted samples; the spread of `e` over the track's start and end is reported when over
+    20 ms. Without a fit (the Mac's samples are gone) the correction is 0. The reader origin is
+    a callback because `sc_core` has no decoder.
+  - **Recorder hooks (D7).** `RecordRequest.remote` is written to `recording.remote_captures`
+    in the first project.json; `RecordRequest.keys_without_camera` records placement keys from
+    `camera_key` on although the recording has no camera, and the final layout (and recovery)
+    points overlay `cam0` at track `camera` when a remote capture is the camera.
+    `Session::pause` and `Session::resume` return the host instant they stamped (a repeated
+    pause returns the open pause's start, a repeated resume the last pause's end), so the same
+    instants reach the phone; `Session::start_host_ns()` gives recording time 0.
+    `RecorderSettings.{phone_camera, phone_mic}` hold the chosen phone's link device id.
+  - **Owner decisions taken (spec "Decisions taken", 4 to 6).** (4) A phone that is not ready
+    when Record is pressed refuses the start with that message and a "Record without <iPhone>"
+    button. (5) The phone's waiting screen works in the foreground; once recording starts, Mic
+    mode continues in the background (audio mode), and Camera mode needs the app in front
+    (iOS stops the camera when it leaves). (6) With no contact from the Mac for 10 minutes the
+    phone stops the capture (`mac_lost`); merged captures are deleted from the phone 7 days
+    after the Mac's `done`.
+  - **Protocol (D6, feature `capture` and `clock`).** Sixteen optional messages; a server lists
+    `capture` and `clock` when it has a `CaptureProvider` (the phone's `MacCaptureSession`; the
+    Mac's own server never does). `ping{id, t1?}` → `pong{re, t1?, t2?, t3?}`: any server of
+    this build echoes `t1` and stamps `t2` right after the frame arrives and `t3` right before it
+    answers, in `HostClock` ns (`clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, the clock of
+    `CMClockGetHostTimeClock` and the recorder's `mach::now_ns`); a ping without `t1` gets the
+    G.5 pong byte for byte. `cap_hello{}` → `cap_hello_ok{mic, camera:"front"|"back"|null,
+    state, session?, free_bytes}`; `cap_arm{session, mic, camera, title?, mac_project_id?}` →
+    `cap_arm_ok{tracks:[{kind, codec, sample_rate?, width?, height?, fps?}]}`; `cap_sync{session,
+    anchor_mac_ns, offset_ns, skew_ppm, rtt_ns}`, `cap_start{session, start_mac_ns}`,
+    `cap_pause`/`cap_resume{session, at_mac_ns}` and `cap_cancel{session}` → `cap_ok{state}`;
+    `cap_stop{session, at_mac_ns}` → `cap_stop_ok{project:"cap-<session>", total_bytes, ended}`
+    once the files are complete; `cap_status{}` → `cap_status_ok{state, session?, elapsed_ns,
+    free_bytes, warning?, ended?}`; `cap_list{}` → `cap_list_ok{captures:[{session, project,
+    mac_project_id?, state, bytes, merged}]}`. `state` is `idle|waiting|connected|armed|
+    recording|paused|finishing|finished|failed`. Two additions to the spec's table:
+    `cap_arm.mac_project_id?` (the only way `cap_list` can report one) and `camera` as an
+    explicit `null` for no camera. A session id is 8 to 64 lowercase hex digits (the Mac uses
+    16), anything else is `bad_request`, so it is safe as the phone's folder name. A request
+    naming a session takes `capture:<session>` for its connection the way a transfer takes its
+    item (ADR-082): the same Mac on a new connection closes its dead one, another device hears
+    `busy`. Replays change nothing: a pause or resume at an instant the phone already has, a
+    start at the same time, an arm of the session it is armed with, and a stop or cancel of a
+    finished capture answer as the first time. The finished folder is pulled with `manifest`,
+    `get` and `done` as project `cap-<session>`, never listed; `done` means the Mac has the
+    files. The Bonjour TXT `cap=m|c|mc` comes from `LinkServer.setTXT` (`v`, `id` and `pair`
+    stay the server's) and reaches the Mac as `LinkBrowser.Service.capture` and the helper's
+    `devices[].capture`. `sc-link-fixture --capture TEMPLATE [--capture-roles m|c|mc]` is a
+    canned phone (`DirectoryCaptureProvider`) for the tests.
+  - **Orchestration on the Mac (D8, macOS only).** The helper keeps one connection per phone
+    (`cap_open{device}` to `cap_close`): it takes the app's `cap_arm`, `cap_sync`, `cap_start`,
+    `cap_pause`, `cap_resume`, `cap_stop` and `cap_cancel` lines in order (queued while the
+    phone is away), polls `cap_hello` (no session) or `cap_status` (a session) every 2 s, runs a
+    burst of 8 timed pings 20 ms apart when armed, every 15 s while recording and before the
+    stop, and connects again every 3 s while open. It reports `cap_state{device, connected,
+    ready?, state?, session?, mic?, camera?, free_bytes?, elapsed_ns?, warning?, ended?}` on a
+    change, `cap_samples{device, session, samples}`, `cap_stopped{device, session, project,
+    total_bytes, ended}`, `cap_failed{device, op, session?, code, message}` and, for a one-off
+    `cap_list{device}`, `cap_list{device, captures, error?}`. The app (`link.rs`, a `Capture`
+    per phone and recording) refits on every burst with `clocksync::fit` and sends the fit as
+    `cap_sync`; logs every command and burst to `<project>/.sync/<device>.jsonl` (not sent by
+    the link, a dot folder); replays its whole log, with the latest fit after the arm, when the
+    phone comes back after being away; and on `cap_stopped` copies `cap-<session>` into
+    `<project>/.sync/cap-<session>.part` through the one transfer slot (waiting its turn, tried
+    again every 3 s for 10 minutes while the phone may come back), then merges it with the fit
+    from all bursts and the platform's audio reader as the origin, and deletes the copy. While
+    the editor has the project open the merge waits for its Reload (`link_capture_reload`:
+    save, merge, reopen). Record with a phone chosen (`RecorderSettings.phone_camera`,
+    `phone_mic`) waits up to 3 s for it to be reachable and waiting with the role asked;
+    otherwise the start is refused with "Open simple-capture on <iPhone> and choose Camera for
+    Mac." (or Mic, or Camera and Mic) and a `capture-refused` event. The phone is armed before
+    the countdown (session `capture_session_id`, 16 hex digits); after the countdown every
+    phone must have answered within 5 s (a refusal is the start's error). The recording lists
+    each phone in `recording.remote_captures` with `keys_without_camera` for a phone camera; a
+    phone microphone or camera replaces the Mac's. Its start (`start_host_ns`), the instants
+    `Session::pause` and `resume` return, the host time just before `Session::stop` and a
+    discard (`cap_cancel`) reach the phone. With a phone still to land, the editor opens after
+    the Saved window has waited up to 20 s for it (or until the phone is away). At launch,
+    Library projects changed in the last 7 days with a `pending` capture are listed; once their
+    phone is online the Mac asks `cap_list` and copies a finished capture, or stops one still
+    recording at the recording's `stop_host_ns`. The app tells the UI through `capture-changed`
+    (`{captures, phones, devices}`), `capture-refused`, `capture-ready` and `capture-merged`;
+    `link_captures` returns the same snapshot and opens a link to each chosen phone.
+  - **UI (D9).** In "Screen + Camera" the Camera menu lists "<iPhone> (simple-capture)" for each
+    paired phone online whose TXT `cap` offers the camera, and the Microphone menu does the same
+    for the microphone (and keeps a chosen phone listed while it is away). Choosing one stores
+    `phone_camera` or `phone_mic` and clears `camera` or `mic`; "Screen + Camera" stays
+    available with only a phone camera. A status line under the menu reads "Ready · front
+    camera" (or "Ready") from the phone's last `cap_state`, otherwise "Open simple-capture on
+    <iPhone> and choose Camera for Mac" (or Mic). A refused start shows its sentence with
+    "Record without <iPhone>", which records this once without the phone (no camera; the Mac's
+    default microphone in place of a phone microphone) and leaves the choice for the next
+    recording. The bar shows a chip per phone: green while it records, amber while it can't be
+    reached (it keeps recording), red once it stopped on its own (with the reason: a call, the
+    phone locked, out of space, lost this Mac). The Saved window says "Adding <iPhone>'s
+    recording…" while it is on its way; the editor's status bar says the same, then
+    "<iPhone>'s recording is ready — Reload" when the copy waits for the editor, or why it could
+    not be added. The Panel asks `link_captures`, which starts the helper only when a phone is
+    chosen (with "Keep sharing" on, the default, it already runs). Not done: the Preview
+    window's placeholder box for a phone camera (spec §1 "Preview"); placement keys still
+    record (D7 `keys_without_camera`), but there is no box to drag until the phone's camera is
+    merged. (Done since in ADR-088: the bubble and a live low-rate picture.)
+- **Alternatives:** The phone's camera as an ADR-080 take (unlinked: later cuts to the screen
+  would not follow, one clip per piece between pauses, its microphone plays only under its own
+  clips); correcting drift after the recording (audio is placed by sample count, so it would mean
+  re-encoding); removing pauses from the phone's files as G.3 does (a late pause or resume
+  command would then shift everything after it); audio cross-correlation (LAN sync with min-RTT
+  filtering is within about 1 to 3 ms; kept as a later check when the delay is over 20 ms, using
+  the muted backup microphone); the Mac serving and the phone connecting (the phone already
+  serves, and its retry and pause code is in place).
+- **Consequences:** A recording can have a picture-in-picture camera and a microphone from a
+  phone, with lip sync within a few milliseconds on a LAN. A late pause leaks media that is never
+  played; a late resume or start loses up to the one-way delay at that edge. There is no live
+  phone picture on the Mac while recording: the preview shows a placeholder and placement keys
+  still record (D7 `keys_without_camera`). Until the merge, the player shows no camera. (ADR-088 adds the bubble, a
+  low-rate picture and the editor's stand-in.)
+
+## ADR-087: One look with the phone app
+
+- **Status:** Accepted (2026-12-04, the owner's request to align the two apps' design wherever
+  desktop and touch need not differ). The iPhone and iPad half is iOS ADR-072 (iOS commit
+  e0686df); this is the Mac half it lists under Consequences.
+- **Context:** The owner asked that a colour scheme, layout, font, control or icon design, or
+  menu and settings order used in one app be used in the other where sensible. The iOS app
+  took the Mac's green accent, take colours and numbering, waveform, marker colour, icons and
+  labels (iOS ADR-072). An audit of the Mac app against the phone's found five differences in
+  the other direction: the inspector tabs were Clip, Text, Camera, Audio, Frame where the
+  phone's tools go Clip, Text, Blur, Camera, Frame, Audio; a Damaged project's badge was grey
+  (the phone's is red); the editor toolbar drew Text and Blur as a typed "T" and "▦" (the phone
+  uses SF Symbols `textformat` and `mosaic`) and Your Devices used the phone icon (the phone
+  uses `laptopcomputer.and.iphone`); the phone's keyboard commands are menus (Playback and
+  Timeline, iOS `EditorCommands`) while the Mac's keys were only in tooltips; and the Mac's
+  timeline lanes were Screen, Camera, Text, Blur where the phone's are Text, Blur, Screen,
+  Camera.
+- **Evidence:** `cargo test -p simple-capture-app appmenu` (the Playback and Timeline items
+  in the phone's order, and equal to `ui/tests/editor_menu.json`) and `objc` (the display-only
+  menus carry their keys only while open; other menus keep theirs). `pnpm --dir ui test`
+  (`editorkeys.test.ts`: for every menu item, the key it shows and the menu event run the same
+  editor action; the editor's other keys unchanged). A Swift check on the main thread
+  (`NSMenu.performKeyEquivalent`) showed a menu item takes its plain key even when its menu's
+  delegate answers NO to `menuHasKeyEquivalent:forEvent:target:action:`, and does not once the
+  item has no key equivalent. `pnpm --dir ui check`. MANUAL_TEST §10k UX1 to UX10.
+- **Decision:**
+  - Inspector tabs: Clip, Text, Camera, Frame, Audio (the phone's order without its Blur,
+    Silences and Captions tools, which on the Mac are the toolbar's Blur, Remove Silences… and
+    Captions… buttons).
+  - Library badges: Damaged is red like Recording; Recovered stays orange and Can't Open grey.
+  - Icons (`Icon.svelte`, 16-unit line icons, stroke 1.35): `text` (a large and a small A, like
+    `textformat`), `blur` (a grid of squares, like `mosaic`) and `devices` (a laptop and a phone,
+    like `laptopcomputer.and.iphone`). The toolbar's Text and Blur use them; Your Devices (the
+    Library button, the sheet's title and empty state, and the recorder's sharing note) uses
+    `devices`; a single phone (bar chip, Panel menus) keeps `phone`.
+  - Menu bar: Playback and Timeline menus between Edit and Window with the phone's names, order,
+    separators and keys (iOS `EditorKey`): Playback — Play or Pause (Space), Play Backward (J),
+    Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←),
+    Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker
+    ('), Go to Start (Home), Go to End (End); Timeline — Split at Playhead (S), Delete (⌫), Mark
+    In (I), Mark Out (O), Clear Selection (Esc), Add Text (T), Add Blur Box (B), Zoom In (⌘=),
+    Zoom Out (⌘-), Snapping (N), Export… (⌘E). They are enabled only while the editor window is
+    focused. A click sends `editor-command` `{command}` to the editor, which runs the same
+    function as the key (`ui/src/lib/editorkeys.ts` maps keys and menu events to one command
+    table in `Editor.svelte`).
+  - The keys stay with the editor: the two menus only show them. AppKit performs a menu item's
+    key equivalent before the web view sees the key, so a plain S, Space or ← as a real
+    accelerator would split or play while someone types in a text field. The items carry their
+    keys only while their menu is open (`menuWillOpen:` puts them on, `menuDidClose:` takes
+    them off; `objc::menus_keys_display_only`), so a key press always reaches the editor's own
+    handler, which ignores editor keys while an input, textarea, select or editable element has
+    focus (`typing()`), as before. ⌘E also stays in File (macOS's place for Export…), where it is
+    a real accelerator as before.
+  - Timeline lanes, top to bottom: Text, Blur (when there is one), Screen, Camera. The chain
+    button stays between Screen and Camera; hit testing is per lane element, so no index
+    changes.
+  - Kept different on purpose: the sidebar inspector (the phone uses tool sheets and an iPad
+    column), hover tooltips, native macOS controls, fixed 13 px text (the phone uses Dynamic
+    Type), the floating recorder (the phone's Record screen is full screen), Move to Trash (the
+    phone deletes into Recently Deleted), Export… in File as well as Timeline, and Edit's
+    standard Undo, Redo, Cut, Copy, Paste and Select All (the phone's Duplicate stays ⌘D in the
+    editor, as before).
+- **Alternatives:** Real accelerators routed through the menu and back to the editor (a key
+  typed into a text field would be taken by the menu before the field sees it, and there is no
+  way to give it back); menus without keys shown (the phone's menus show them, and the Mac's
+  were hidden in tooltips); a delegate answering NO to `menuHasKeyEquivalent:…` (AppKit performs
+  the key anyway, checked above); disabling the menus while a field has focus (a race with the
+  key press, and the items would grey out while typing).
+- **Consequences:** The two apps list the same editor tools in the same order with the same
+  names, keys and icons. The Playback and Timeline items show their keys only when opened from
+  the menu bar; while a menu is open its items have their keys, as in any menu. If the editor
+  ever wants a key that is not a menu item, it adds it to `editorkeys.ts` and, to show it, to
+  both menus' tables (`appmenu.rs` and `ui/tests/editor_menu.json`, which the tests keep equal).
+
+## ADR-088: A live picture of the phone's camera in the Mac's preview bubble
+
+- **Status:** Accepted (2026-12-04, owner request: "Can you make the Mac's preview show a box for
+  the phone's camera like it would a regular camera"). Completes what ADR-086 left out ("the
+  Preview window's placeholder box for a phone camera"). Protocol version stays 1; the new
+  request is optional and behind a feature. Provisional until the Feature 2 device gate.
+- **Context:** With a phone chosen as the camera (ADR-086) the Mac records no camera of its own,
+  so the Preview window had no bubble: placement keys still recorded (D7
+  `keys_without_camera`), but there was nothing to see, drag or resize until the phone's file was
+  merged after Stop. A phone used as an ordinary camera source (Continuity) always had a bubble.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (`MessageTests` golden bytes
+  for `cap_preview` and `cap_preview_ok`; `CaptureTests`: frames with a growing `seq` on a second
+  connection beside an armed and recording capture, `not_ready` without a camera or outside the
+  mode, a provider without the preview is not listed, answers `unknown_type` and its default is
+  `not_ready`, the client never sends `cap_preview` to a phone without `capture_preview`;
+  `CaptureLinkTests`: frames reach the app as `cap_preview` events and stop when the app says
+  off, an older phone is never asked and gives `cap_preview_none unsupported`, a lost phone gives
+  `offline`). `cargo test -p simple-capture-app` (`phone_cam::tests::*`: the placeholder, decoding
+  and flipping a mirrored picture, live/stale/lost; `stage::phone_tests::*`: the bubble for a
+  phone camera has a Mac camera's rectangle and is filled by the placeholder or the picture;
+  `link::mac::capture_lines::the_preview_asks_for_pictures_only_while_shown`,
+  `pictures_reach_the_preview_and_a_lost_phone_shows_the_placeholder`; with the release helper
+  built, `link::loopback::a_phone_records_for_a_recording_and_lands_in_it` also gets two pictures
+  from `sc-link-fixture --capture` through `sc-companion`). `cargo test -p
+  simple-capture-player --test remote_capture` (`a_stand_in_shows_the_phone_camera_until_the_merge
+  _and_follows_its_keys`). `pnpm --dir ui test` (`tests/capture.test.ts`: the bubble rule and its
+  words). Device checks: docs/MANUAL_TEST.md DC12 to DC15.
+- **Decision:**
+  - **Protocol (feature `capture_preview`).** `cap_preview{id, since_seq?}` →
+    `cap_preview_ok{re, seq, jpeg, width, height, mirrored?}`, or `error not_ready` while the
+    phone has no picture (not in "Record for this Mac", the camera not offered or not started).
+    `jpeg` is the JPEG's bytes in standard base64 inside the JSON (Swift's `JSONEncoder` writes
+    `Data` that way), not a data frame: a frame is at most 256 KiB (`CapturePreviewLimits.
+    maxJPEGBytes`, about 340 KiB of base64, far under the 1 MiB JSON frame limit), so one JSON
+    reply keeps the client's one-request-one-reply matching by `re` with no stream state, and the
+    helper hands the same base64 string to the app on stdout without re-encoding. `get`'s
+    `get_ok` + data frames + `get_end` exist for files of any size; a preview frame is not one.
+    `seq` grows with every new picture; `since_seq` is the one the Mac has, and a phone without a
+    newer picture may wait up to 500 ms before answering with what it has. A server lists
+    `capture_preview` in `hello_ok.features` only when its `CaptureProvider.offersPreview` is
+    true, and the Mac's `LinkClient.capPreview` throws `unknown_type` without sending to a phone
+    that does not list it, so older phones are never asked. `CaptureProvider` gains `var
+    offersPreview: Bool` (default `false`) and `func preview(sinceSeq:from:) async throws ->
+    CapturePreviewFrame` (default: throws `CaptureError(.notReady, …)`), so the iPhone app
+    compiles unchanged until it implements them. A request that names no session takes no
+    `capture:` key, so it runs on its own connection beside the capture.
+  - **What the phone sends.** At most 320 px on the long side, upright as the recorded file
+    plays, JPEG quality around 0.6, about 4 a second (the Mac asks every 250 ms and never faster;
+    a phone may answer the same picture again or wait for the next). `mirrored: true` when the
+    picture is the front camera's selfie view (flipped compared with the file); the Mac flips it
+    back and applies its own mirror setting, as for its cameras. The phone keeps serving pictures
+    while it records, below the recording in priority.
+  - **On the Mac.** The helper runs one `CapturePreview` per phone (`cap_preview{device, on}`) on
+    a connection of its own, apart from the capture link, so a picture never delays an arm,
+    start, pause or stop. It emits `cap_preview{device, seq, jpeg, width, height, mirrored}` for
+    each new picture and `cap_preview_none{device, reason}` (`not_ready`, `unsupported`,
+    `offline`) once per change; after `not_ready` it asks again in 1 s, an older phone again in
+    30 s (in case its app was updated), a lost one at the capture link's reconnect pace. The app
+    asks for pictures only while the Preview window shows a phone camera's bubble (shown, a phone
+    chosen as the camera, the camera not the main source) and says off when it hides, keeps the
+    newest picture per phone in memory, and draws it through the same camera layer as a Mac
+    camera (`stage::camera_layer`), so the bubble's shape, size, corners, border, shadow, handles,
+    drag, resize, wheel zoom and recorded keys (`camera_key_live`, overlay `cam0` → track
+    `camera`) are those of a regular camera before and during the recording. A picture older than
+    2 s, a `cap_preview_none` or a lost phone brings back the placeholder: a square neutral fill
+    (#3a3a3c) with a phone glyph, cropped by the bubble's shape, and over it the words
+    "<iPhone> camera" (and "No picture", with the glyph struck through, while the phone is lost),
+    never an empty hole. The page learns which from `stage-phone{name, picture, lost}`.
+  - **Editor before the merge.** While a recording's phone camera is `pending` and its track is
+    not in the project (D9's Reload path), the editor's timeline draws a stand-in in its place:
+    the phone's last picture, else the placeholder, placed by `cam0`'s keys
+    (`TimelineVideo::set_camera_stand_in`), so the bubble shows and can be dragged
+    (`set_camera_key`). Exports never draw it; once merged, the phone's own frames win.
+  - **Why it is not a quality stream.** The recording is still the phone's own file, copied and
+    merged after Stop (ADR-086); the picture only lets the person see and place the bubble. A
+    320 px JPEG (10 to 25 KB) at 4 fps is about 50 to 130 KB/s with base64 on the local
+    network, cheap for the phone while it records 1080p, and needs no codec, jitter buffer or
+    clock alignment.
+  - **Privacy.** Pictures travel only over the paired, encrypted device link on the local
+    network, are kept in memory for the bubble and the editor's stand-in, and are never written to
+    disk, logged or sent to a page as an event (the page gets only `stage-phone`'s three fields;
+    the native renderer draws the picture).
+- **Alternatives:** A data frame after `cap_preview_ok` (as `get` streams files): needs a second
+  read per request and a stream state in the client and helper for no gain at this size. A video
+  stream (HEVC over the link): far more code on both sides and battery on the phone, for a
+  picture that only places a bubble. Drawing the picture in the page (`<img>` in the bubble's
+  box): the border, shadow and mirror would be a second copy of the compositor's, and the native
+  Preview draws under the page. A placeholder only: the owner asked for it to look like a camera.
+- **Consequences:** With a phone chosen as the camera the Preview window shows a bubble that
+  looks and moves like a regular camera's, with a live low-rate picture once the iPhone app
+  implements `cap_preview` (until then, and for older phones, the placeholder). The picture lags
+  the phone by up to about 250 ms plus the link's delay. The editor shows the bubble between Stop
+  and the merge. (Since ADR-089: the editor's stand-in carries the same words as the Preview
+  window's placeholder, and a recording started with "Record without <iPhone>" no longer shows
+  the phone's bubble.)
+
+## ADR-089: The Preview window shows the recording's own camera
+
+- **Status:** Accepted (2026-12-04, owner request: two leftovers of ADR-088). Provisional until
+  the Feature 2 device gate.
+- **Context:** ADR-088's Consequences left two gaps. Between Stop and the merge the editor's
+  stand-in for a phone camera showed the phone glyph without the "<iPhone> camera" words of the
+  Preview window's placeholder (`Editor.svelte` was not touched while #44 was open). And after a
+  refused start, "Record without <iPhone>" (ADR-086 D9) recorded without the phone, but the
+  Preview window kept the phone's bubble for the whole recording, because the bubble followed
+  `RecorderSettings.phone_camera` and that choice stays for the next recording.
+- **Evidence:** `cargo test -p simple-capture-app` (`preview::bubble_tests::
+  a_recording_without_the_phone_shows_no_phone_bubble_and_the_next_one_does`;
+  `capture::tests::a_recording_without_the_camera_phone_lists_no_phone_camera`: the settings
+  the Panel sends for "Record without" give a request with `keys_without_camera` false and no
+  `remote` entry with `camera`; `editor_render::tests::the_stand_in_carries_the_preview_windows_words`).
+  `cargo test -p simple-capture-player --test remote_capture`
+  (`a_recording_without_the_phone_camera_points_no_overlay_at_it`: no camera overlay, no main
+  camera track; `a_stand_in_shows_the_phone_camera_until_the_merge_and_follows_its_keys` now also
+  checks `Composed::camera_stand_in`). `pnpm --dir ui test` (`tests/capture.test.ts`:
+  `withoutPhone`, `stageSettings`, `isStageTake`, the stand-in's words). Device checks:
+  docs/MANUAL_TEST.md DC16 and DC17.
+- **Decision:**
+  - **The bubble follows the recording, the setting stays.** "Record without <iPhone>" keeps
+    working as ADR-086 D9 has it: the Panel sends this one recording's settings with the refused
+    phone left out (`capture.ts` `withoutPhone`: no phone camera and no Mac camera, since a phone
+    choice replaces the Mac camera in the menu; the Mac's default microphone for a phone
+    microphone) and never saves them, so the choice comes back for the next recording. What
+    changes is the Preview window: from Record (its countdown included) until the recording
+    ends, the bubble's phone is the recording's own (`preview::bubble_phone`), taken from the
+    request's settings at Record and from its `remote` entries once they are armed
+    (`PreviewState.take_phone`); otherwise it is the settings' choice. A start that is cancelled
+    or fails drops it and the chosen phone's bubble comes back at once. With a Mac camera chosen
+    nothing changes: its bubble shows as before.
+  - **The page learns it from the app.** `stage-take` (`{phone_camera}` during a start or
+    recording, `null` otherwise; `preview_state.take` gives it at load) tells the Preview page
+    which phone the recording has, and the page reads its settings through it
+    (`capture.ts` `stageSettings`) for the bubble's outline, handles and words. The link is told
+    to stop asking the left-out phone for pictures as the bubble goes.
+  - **The request.** No change was needed, and it is now tested: with the phone left out,
+    `capture_prepare` arms no phone camera, so `dto::with_remote` sets `keys_without_camera`
+    false and `remote` lists no camera, and the recorder's layout points no overlay at the
+    phone's `camera` track (D7 `set_camera_layout`). Nothing is pending for a phone camera, so
+    the editor shows no stand-in.
+  - **The editor's stand-in words.** `editor-frame` carries `phone{name, picture, lost}` (the
+    `stage-phone` fields) while the drawn camera is the stand-in (`Composed::camera_stand_in`),
+    and the editor draws the Preview window's label (`PhoneBubbleLabel.svelte`, shared by both
+    pages) over the bubble, playing or not: "<iPhone> camera", with "No picture" over the
+    struck-through glyph while the phone is lost, and no words over its last picture. The name
+    is the one the recording saved for the phone. The stand-in is looked up every render pass
+    instead of only on edits, so a phone that is lost or found redraws it.
+- **Alternatives:** Clearing `phone_camera` in the settings on "Record without": simpler, but
+  silently drops a choice ADR-086 D9 promises to keep. Deciding in the page from the recording
+  state alone: the page cannot know which phones were armed. Copying the label's markup into the
+  editor: two copies to keep equal.
+- **Consequences:** During a recording the Preview window shows the camera actually recorded.
+  The bubble of a recording without the phone disappears at Record (not only at the start), and
+  the phone's bubble returns when the recording ends or the start is cancelled. The editor's
+  stand-in reads the same as the Preview window's placeholder.
+
+## ADR-091: Device link: progress on both sides, hashing while copying, link keys at rest
+
+- **Status:** Accepted (2026-12-04, from the device-link review's open items; ADR-090 is taken by
+  the shared-engine branch, the integrator renumbers if needed). Apple devices only; Windows and
+  Linux builds do not change. Extends docs/IOS_PLAN.md G.5 (frozen) and ADR-074, ADR-076 and
+  ADR-082; replaces, for the receiving side's hash check, G.5 landing step 3 "After each file the
+  Mac hashes the complete file on disk" (now: the file's SHA-256 is worked out while it is
+  written, with the same comparison and the same outcome). Protocol version stays 1 and no wire
+  message changes in this part. Provisional until ★ Gate D6.
+- **Context:** The side being copied with showed no percentage: a phone receiving a push, or a
+  Mac whose Library another device copies from, only said "Connected to …". Every received file
+  was read again after its last byte to hash it (`LinkClient.get` and `pullExport`, and
+  `StagingInbox.finish` for pushes), which adds seconds per gigabyte at the end of each file. A
+  sender hashed every file before `put_begin`, even the phone, whose `LinkHashCache` already has
+  those hashes. And the Mac keeps its link key and the keys of paired devices as 0600 files in
+  the app's data folder, which Time Machine backs up.
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (new `ServedProgressTests`: a
+  push reports 0 to the total on the receiving side, then its end, then `received`; a pull reports
+  on the sending side, ends when marked `done`, and a video ends when sent whole; posters report
+  nothing; a push cut off midway ends uncompleted and resumes above 0 under the same id; a fresh
+  download reads 0 bytes back from disk and a resumed one reads only what was already there, with
+  the same final hash; a damaged part already on disk still gives `shaMismatch` and is deleted;
+  the staging checks the hash worked out while writing (40 000 bytes of a resumed file read
+  once, nothing at `put_end`), falls back to reading the file without one, and still deletes a
+  damaged file; a push given hashes reads no file to hash it, and a wrong given hash is refused
+  with `error io`; the companion's `serve_progress` and `serve_ended` for a project copied from
+  the Mac, a video and a received push, with the device's name and `bps`). `cargo test --locked
+  -p simple-capture-app served` (`link::mac::served::*`: bytes on `link-serve-progress` without a
+  `link-changed` per step, titles from the Library or the folder name, cleared when sharing
+  stops). `pnpm --dir ui test` (`etaText`, `servedText`, the sheet listens to
+  `link-serve-progress`). Device checks: docs/MANUAL_TEST.md LR11 to LR14.
+- **Decision:**
+  - **Progress where items are served (SCLink).** `LinkServerEvent` gains
+    `transferProgress(ServedTransfer)` and `transferEnded(ServedTransfer, completed: Bool)`.
+    `ServedTransfer{id, direction, kind, name, peer, doneBytes, totalBytes}`: `id` is the
+    ADR-082 claim key (`push:<token>`, `project:<id>`, `export:<id>`), `direction` is
+    `receiving` (a push) or `sending` (a project's files or a video copied from this device),
+    `name` the pushed folder or file name, the project id or the video's name, `peer` the other
+    device from its `hello`. A push counts what `put_begin` found staged plus each `put`'s bytes
+    (a file `put_end` refuses goes back to 0); a project being copied counts the files before the
+    requested one in transfer order plus the bytes sent (a pull goes through them in that order);
+    a video counts from the requested offset. Progress is reported when an item starts (a resumed
+    item starts above 0), at most every `Configuration.progressInterval` (250 ms) and when its last
+    byte has moved. It ends `completed` when a push lands (`transferEnded` comes before
+    `received`), a project is marked `done`, a video went out whole, or the connection ended
+    after every byte moved; otherwise uncompleted (cancelled, refused by the receiver, or the
+    connection ended early; the other device may resume it, with the same id). Posters report
+    nothing. Server events now go straight into the stream, so they keep their order.
+  - **`TransferRate`** (SCLink, public): bytes a second since the first sample and the seconds
+    left at that pace; bytes already there when a transfer starts or resumes do not count. The
+    helper's `progress` events use it, as do the new served events; the phone can use it for its
+    own percentage and time left.
+  - **On the Mac.** `sc-companion` emits `serve_progress{id, dir, kind, name, device?,
+    device_name?, done_bytes, total_bytes, bps}` and `serve_ended{id, dir, kind, name, …,
+    completed}` while serving. The app keeps them in `link-changed`'s `sharing.transfers`
+    (`{id, dir, kind, title, device, from, done_bytes, total_bytes}`; the title is the Library
+    project's title for a copy from this Mac, the folder name without `.sc` and a leading
+    `YYYY-MM-DD HH.MM.SS ` for a received project, the file name for a video) and sends the bytes
+    on their own event, `link-serve-progress` (the same object with `bps`), so the sheet's state
+    is not rebuilt four times a second. Your Devices shows a row per item: "Receiving “Walk” from
+    Ada’s iPhone · 120 MB of 1.2 GB · About 2 minutes left" or "Ada’s iPhone is copying “Mac
+    take” · …", with a progress bar; the Mac's own copy gains the same time left. `etaText`:
+    "Less than a minute left", "About N minutes left" (rounded up), "About N hours left";
+    nothing while the pace is unknown or the copy is paused.
+  - **Hashing while copying.** `LinkClient.get` and `pullExport` feed every written chunk into a
+    SHA-256; a resumed file's bytes already on disk are read and hashed once before the request.
+    `StagingInbox.openForWrite` does the same for a push (hashing the staged prefix once), the
+    `StagedFileWriter` hashes what it writes, and the server hands the digest to the inbox
+    (`streamed(token:path:size:sha256:)`) when a `put` has written the file's last byte.
+    `finish` (`put_end`) compares that digest; without one (a restart between the `put` and the
+    `put_end`, or a `put_end` on another connection) it reads the file as before. The comparison,
+    the deletion of a damaged file, the one retry and every error stay as they were; only where
+    the digest comes from changed. A write that fails throws as before, so the digest is never
+    of bytes that did not reach the file.
+  - **Pushes with hashes the sender already has.** `LinkClient.push(kind:source:hashes:progress:)`
+    takes `PushHashes { file, path, size in … }`, asked once per file with its URL, the path the
+    push sends it under and its size; nil reads every file as before. It is a struct, not a bare
+    closure, so `push(kind:source:) { progress in … }` keeps meaning the progress closure. A
+    stale hash is caught by the receiver (`put_end` → `error io`, the file is sent once more,
+    then the push fails with `io`), so a cache must key on path, size and modification time, as
+    the phone's `LinkHashCache` does.
+  - **Link keys at rest (stopped for the owner).** The requested storage, generic password items
+    with this-device-only accessibility and no iCloud sync, is only honoured by the data-protection
+    keychain (`kSecUseDataProtectionKeychain`); the file-based login keychain ignores
+    `kSecAttrAccessible`, is itself backed up by Time Machine, and ties items to the code
+    signature of the binary that made them, so every rebuilt or ad hoc signed `sc-companion` would
+    raise a keychain access dialog (and steal focus). On macOS the data-protection keychain needs
+    an application identifier or `keychain-access-groups` in the process's entitlements (checked
+    on this Mac: a binary built without entitlements gets `errSecMissingEntitlement`, -34018, from
+    `SecItemAdd` with `kSecUseDataProtectionKeychain`, and nothing is stored). The keys
+    live only in `sc-companion`, whose entitlements are exactly `app-sandbox` + `inherit` (an
+    inheriting helper may carry no other key, ADR-076), and the direct-distribution app's
+    `entitlements.plist` has no application identifier either. Moving the keys into the app
+    process instead would break G.5's rule that keys never pass through Rust. So this needs an
+    entitlements decision (for example a non-inheriting helper with its own application
+    identifier and keychain group, or keys moved into the app with the identifier added to
+    `entitlements.plist` and a provisioning profile for the direct build), which C.3 reserves for
+    the owner. Nothing was changed; the question is in docs/STATUS.md. The keys stay 0600 files in
+    a 0700 folder.
+- **Alternatives:** Progress as a separate stream beside the events (two streams to keep in
+  order); a `transferProgress` per data frame (thousands of events a second on a fast link);
+  hashing on a background reader after each file (the same bytes read twice, as before);
+  passing a whole precomputed file list to `push` (the caller would have to repeat the link's
+  file rules); a bare closure parameter for the hashes (it would take the trailing progress
+  closure of every existing call, including the phone's).
+- **Consequences:** The iOS repo adopts this after `just engine-bump`: its exhaustive `switch`
+  over `LinkServerEvent` needs the two new cases (show the percentage of what is being received
+  or copied from the phone, and clear it on `transferEnded`), and it can pass `PushHashes` from
+  `LinkHashCache` to `push`. Older peers see no difference: nothing on the wire changed. The Mac's
+  link keys stay in files until the owner decides on entitlements.
+- **Update (2026-12-04, second pull request): a key for each pair, so Forget revokes.** Replaces,
+  for devices that pair with this build on both sides, docs/IOS_PLAN.md G.5 "Security" (normal
+  mode: identity `sc-link-1`, key = the phone's link key) and "Keys" (one link key per device;
+  only "Forget all Macs" stops a forgotten Mac), and ADR-076's "each keeps its ONE long-term link
+  key" and its rejected alternative "a separate key per pair", which the review asked for.
+  Protocol version stays 1: every change is an optional key or a feature.
+  - **Why.** With one link key per device, every device paired with it holds the same key.
+    Forgetting a device deleted only this side's record; the forgotten device kept the key and
+    could still connect, and the only cure, replacing the key, unpaired everyone.
+  - **Pairing (feature `pair_keys`).** A pairing listener of this build lists `pair_keys` in
+    `hello_ok.features`; a client with an identity sends `pair{…, epk, features:["pair_keys"]}`.
+    When both have it, the ADR-076 X25519 exchange (same code secret, salt, transcript) derives
+    `OKM = HKDF-SHA256(ikm: X25519 secret, salt: SHA-256("sc-pair-2 salt\0" ‖ code secret),
+    info: "sc-pair-3 keys\0" ‖ transcript, 72 bytes)`: bytes 0–31 confirm, 32–63 are the pair's
+    secret, 64–71 its key id (16 lowercase hex digits). The server answers `pair_ok{…, epk,
+    confirm, key_id}` with no `sealed` and no `key`; the client checks the confirmation
+    (HMAC-SHA256 over `"sc-pair-3 confirm server\0" ‖ transcript`) and the key id, saves the
+    peer, and sends `pair_done{confirm}` with its own (`…client\0`); only a confirmation that
+    checks out makes the server record the client (`pairedBothWays(Peer)` with `keyID`), else
+    `pairingFailed("bad_key")`. No link key crosses, so a later pairing never hands anyone a key
+    another device also holds. Either side without the feature pairs the ADR-076 way (or G.5),
+    exactly as before.
+  - **Connecting.** A client connects with TLS-PSK identity `sc-link-2.<key id>` and
+    `PSK = HKDF-SHA256(ikm: pair secret, salt: "sc-link-2 psk", info: server device id, 32
+    bytes)` (golden: secret 00…1f, server `89abcdef00112233445566778899aabb` →
+    `c9d64d6e…31ede`, computed independently with Python). Network.framework takes several PSKs
+    on one listener and picks by the identity the client sends (an unknown identity fails with
+    "unknown PSK identity", a wrong key with "bad MAC"; checked on this Mac), so the identity
+    tells the server which key to use. It names a random key id, not a device id, so the
+    handshake, which is in the clear, does not say which device is connecting. Because the PSK
+    depends on the server's id, a connection redirected back to the device that made it fails.
+    In `hello` the client sends `key_id` and `key_proof = HMAC-SHA256(PSK, "sc-link-2 hello\0" ‖
+    EKM)`, EKM being the session's 32-byte TLS exporter value (label `EXPORTER-sc-link-2`). The
+    server has no API to learn which PSK the handshake used, so the proof binds the connection
+    to one pair: the server checks it against the named key, refuses a `hello` whose
+    `device_id` is not that pair's device, and from then on takes the device id from the key
+    (so remote control and capture takeovers, ADR-082/085/086, can trust it). A proof cannot be
+    replayed on another session. TLS session resumption and tickets are now off on both sides:
+    a resumed session skips the PSK, so a revoked device could otherwise come back on a cached
+    one (the tests caught exactly that).
+  - **Accepting.** `LinkServer.Configuration` gains `pairKeys: [LinkPairKey]`,
+    `acceptsLinkKey` (default true) and `offersPairKeys`; `setKeys(pairKeys:
+    acceptsLinkKey:)` replaces the listener on the same port (a listener's keys are fixed when it
+    is made; accepted connections outlive it) and at once closes open connections made with a key
+    no longer accepted. A connection without `key_id` is refused at `hello` once the link key is
+    no longer accepted. `PeerStore.serverKeys()` gives both: every peer's pair key, and whether
+    any peer was paired before pair keys (`Peer.usesLinkKeys`).
+  - **Forget and migration.** Forgetting a device deletes its pair key on this side and calls
+    `setKeys`: its open connection ends and the next handshake fails. A device paired before
+    keeps its link key and keeps working, both ways, until it is re-paired or forgotten; this
+    device keeps accepting its own link key while any such device is paired. When the last one
+    goes, the link key stops being accepted (so every forgotten old-way device is locked out
+    too) and the Mac makes a new one (`LocalDevice.replaceLinkKey`), so a later old-way pairing
+    hands out a key no forgotten device holds. A device paired the new way never connects with,
+    and is never given, the link key. Re-pairing an old-way device replaces its record (same
+    device id) with a pair-key one.
+  - **Storage.** `Peer` gains `key_id` (optional in `peers.json`; files without it read as
+    before). With `key_id`, `key` is the pair's secret; without, the other device's link key.
+    `Peer.credential` (`LinkCredential.linkKey` / `.pairKey`) is what to connect with;
+    `LinkClient.connect(to:credential:options:)` and `LinkTransport.connect(to:credential:)`
+    replace the key-only forms (`connect(to:key:options:)` stays). `PairedPeer.keyID`.
+  - **Opt-in.** `Configuration.offersPairKeys` and `LinkClient.Options.usesPairKeys` default to
+    false, so an app that takes this engine without storing key ids keeps pairing the ADR-076
+    way instead of saving a pair secret as if it were a link key. `sc-companion` turns both on
+    (its pairing listener and `SystemLinkTransport`); the iPhone app turns them on when it adopts
+    the rest.
+  - **Cross-version compatibility (owner rule, 2026-12-04; also in CLAUDE.md).** Every Mac and
+    iOS version keeps working with every other, older or newer. Protocol version stays 1; changes
+    are additive and flag-gated (optional keys, new features); no field is removed, renamed or
+    changed in meaning; unknown keys and values still decode; golden bytes of existing messages
+    are unchanged (the old entries of `MessageTests` pass untouched). Part 1 of this ADR changes
+    nothing on the wire: progress events, hashing while copying and `PushHashes` are local to
+    each device. Pair keys turn on only when both sides advertise `pair_keys`; otherwise a
+    device of this build pairs and connects the ADR-076 (or G.5) way, and pairings made before
+    keep working. Forget revokes only where both sides have pair keys: `sc-companion`'s
+    `devices[]` carry `pair_key` (false for a device paired the old way), and Your Devices then
+    says under "Forget …": "Paired by an earlier version of simple-capture: forgetting it here may
+    not stop it reaching this Mac. To fix that, update simple-capture on it and pair again." Old-peer
+    tests: `CompatibilityTests` (a G.5-style client against a server of this build holding pair
+    keys: same `hello_ok.features`, list, pull, export pull and push; a client of this build
+    against a server without `pair_keys`: pairs the old way, connects with the link key, pulls and
+    pushes with given hashes) and `PairKeyTests.testOlderDevicesStillPairTheOldWay` (each side
+    older in turn).
+  - **Security reasoning.** Revocation: a forgotten device's pair key is gone from the server's
+    TLS configuration, so it fails the handshake; it never held the server's link key (new
+    pairings hand none out), and the link key itself is retired once no old-way device needs it.
+    Pairing keeps ADR-076's properties: a recorded pairing session plus an offline guess of the
+    code yields the TLS session but not the X25519 secret, hence not the pair secret; an active
+    attacker must know the code within its 120 s and three tries. Confirmations on both sides
+    bind the key id and transcript, and the client's confirmation arrives only after it saved the
+    peer, so a client that did not derive the same secret is never recorded. A paired device
+    cannot pose as another (`key_proof`), and the in-the-clear identity reveals only a random id.
+    What stays: no forward secrecy for normal sessions (as G.5: whoever later learns a pair
+    secret can read recorded sessions of that pair); a device keeps working with another until
+    one side forgets it; an old-way device still shares one key with every other old-way device
+    until the last of them goes.
+  - **Mac helper.** `serve_start` serves with `PeerStore.serverKeys()`; after `pair_begin` or
+    `pair_enter` pairs and after `forget`, the helper replaces the link key when the last old-way
+    device went and calls `setKeys`. `sc-link-fixture` and `SC_LINK_KEY` keep the link key (test
+    hooks).
+  - **Evidence:** `swift test --package-path apple/SimpleCaptureKit` (`PairKeyTests` 9: golden
+    PSK and proof; pairing the new way makes one key both keep and hands over no link key, twice
+    gives two keys; an older device on either side pairs the old way; each side connects to the
+    other with the pair key and not with a link key or a wrong secret; a key opens only the
+    device it was made for; forgetting closes the open connection and fails the next handshake;
+    an old-way device works until the link key is no longer accepted, then its connection ends
+    while pair-key connections stay and the listener comes back on the same port; `hello` must
+    prove the named key on this session, a proof from another session or a claimed id of another
+    device is refused, and a pair-key connection must name its key; `pair_done` without the
+    client's confirmation records nothing. `MessageTests` golden bytes for `hello.key_id/key_proof`,
+    `pair.features`, `pair_ok.key_id`, `pair_done.confirm`. `PeerStoreTests`: old files read,
+    `key_id` kept, `serverKeys`. `ServeAndEnterTests`: a phone of this build pairs by a typed code
+    with a pair key, each reaches the other with it and not the link key, `forget` ends its
+    connection and refuses the next; forgetting the last old-way device retires and replaces the
+    link key while a pair-key device stays connected; an older phone still pairs the old way).
+    `MutualPairingTests` now runs as an ADR-076 server (`offersPairKeys: false`), keeping that
+    path covered. `cargo test --locked -p simple-capture-app loopback` and `-p
+    simple-capture-helpers --test companion_link` with the release helper (the second Mac in the
+    loopback run is paired the old way in `peers.json`). Device checks: docs/MANUAL_TEST.md
+    LR15 to LR18.
+  - **Alternatives:** Keeping one link key and rotating it on every Forget (every other device
+    would have to pair again); a per-pair key checked only in `hello` behind the shared TLS key
+    (a forgotten device could still finish the handshake, and a legacy-looking `hello` would get
+    in); the client's device id as the PSK identity (sent in the clear, it would name the device
+    to anyone listening); one listener per paired device (one port and one Bonjour service each);
+    a PAKE (still not in CryptoKit).
+  - **Consequences (what the iPhone app must adopt after `just engine-bump`):** turn on
+    `offersPairKeys` (its pairing listener) and `usesPairKeys` (its `LinkClient.Options`); store `key_id`
+    beside each paired device and keep the pair secret in its Keychain item (the `peerKey`
+    slot); build `LinkServer.Configuration(pairKeys:acceptsLinkKey:)` from them (`acceptsLinkKey`
+    = any device without `key_id`, including G.5 Macs paired one way) and call `setKeys` after
+    every pairing and Forget; connect with `LinkClient.connect(to:credential:options:)` using
+    `.pairKey(LinkPairKey(id:secret:deviceID:))` for such devices; take `keyID` from
+    `pairedBothWays` and from `LinkClient.pair`'s result; on Forget, delete that key and, when no
+    device without `key_id` remains, replace its own link key (`LinkKeyStore.replace()`); "Forget
+    All Devices" stays as it is. Until it does, a phone of the previous build pairs with this
+    Mac the ADR-076 way and keeps working.
+- **Update (2026-12-04): names follow a renamed device.** The iPhone app lets the person rename
+  the device (iOS ADR-081); the new name travels only in the existing `device_name` of `hello`,
+  `hello_ok` and pairing, and as the Bonjour name, so nothing on the wire changes. The Mac's
+  `PeerStore.update(deviceID:name:model:)` keeps a paired device's new name and model (an empty
+  or absent value, as an older device sends, keeps the stored one; an unknown device is not
+  added). `sc-companion` calls it with `hello_ok` whenever it connects to a paired device, and
+  with `hello` when a paired device connects to it (`identified`); a change is saved and
+  `devices` is sent again, so Your Devices, the recorder's phone menus and Handoff's messages,
+  which all read that list, show the new name at once. A device paired with a pair key is
+  renamed only by a connection that proved its key (`ConnectedPeer.pairKeyID`, new and
+  optional), so another paired device cannot relabel it; an old-way device's name follows what
+  it says, as its identity always did. Evidence: `PeerStoreTests.testANewNameOrModelIsKeptAndAnEmptyOneIsNot`,
+  `LinkCompanionTests.testARenamedPhoneIsListedUnderItsNewName`,
+  `ServeAndEnterTests.testADeviceConnectingUnderANewNameIsKeptUnderIt`.
+
+## ADR-090: One copy of the logic the Mac and the phone share
+
+- **Status:** Accepted (2026-12-04). Follows ADR-084's pattern (`sc_core::landing`) and the
+  owner's rule of 2026-12-04: every Mac and phone version keeps working with every other one. Replaces,
+  once the phone moves its engine pin, the phone's ports listed in its `docs/PORTED_FROM.md` for
+  `app/src/captions.rs` (all but recognition), `app/src/library.rs`, `app/src/exports.rs`,
+  `app/src/dto.rs` (`export_state`, `export_progress`, `recovery`), `app/src/stage.rs` (`fit`)
+  and the bitrate target of `crates/export/src/encode.rs`. The project format and every JSON
+  shape are unchanged.
+- **Context:** The iPhone and iPad app's Rust (`simple-capture-ios` `rust/sc-mobile`) carried
+  copies of Mac app code: the captions track choice, WAV, cache and caption items; the Library
+  listing; the export store, options and estimate; three event shapes; the preview's `fit`; and
+  the bitrate a bitrate-only encoder is given. The copies had started to drift: the phone wrote its
+  own WAV header, kept its own `INCOMING` constant, skipped the transcript version check for a
+  cached transcript, and applied a 0.7 HEVC gain the Mac's table did not name. Every Mac change
+  had to be ported by hand.
+- **Evidence:** `cargo test --locked -p simple-capture-core captions:: library::`
+  (`captions::editor::tests`: cache, apply in one undo step, an edit keeps the caption key,
+  remove, regenerate after a cut, a take's microphone is not the recording's sound, no sound,
+  another device's captions, locales and a bad transcript refused, the reveal; `library::tests`:
+  unreadable folders listed, `.sc-incoming` skipped, a device marker at the top level,
+  `project_in`); `cargo test --locked -p simple-capture-decode --test speech_wav` (16 kHz mono
+  16-bit in recording time, every track of the kind mixed, take microphones and too long
+  refused); `cargo test --locked -p simple-capture-export --test export_store --test
+  export_poster` and `--lib` (`dto::tests`, `encode::tests::the_bitrate_target_follows_the_tier_and_hevc_needs_less`);
+  `cargo test --locked -p simple-capture-record --lib recovery::json`;
+  `cargo test --locked -p simple-capture-geometry --test geometry_fit`; the compatibility checks
+  `captions::editor::tests::a_captioned_project_saves_in_the_version_1_shape_older_apps_read`
+  (schema 1, the G.7 caption and output markers parse with no other keys, and the items load
+  back) and `export_store::an_older_app_reads_the_store_and_a_newer_ones_keys_are_kept` (the
+  store parses with the pre-ADR-090 shape, every settings key present; unknown keys at the top,
+  in a format's settings and in a preset survive `remember` and `save_preset`); no golden
+  fixture changed; the Mac's own
+  `cargo test --locked -p simple-capture-app` (captions with the fake recognizer, dto, import,
+  link and document tests that list the Library) unchanged and passing; `scripts/ci/ios-check.sh`.
+- **Decision:**
+  - **Captions** (`sc_core::captions`, the existing module): `TRACK_ORDER`, `track_name`,
+    `parse_track`, `choose_track` (camera-take tracks skipped), `resolve_track`, `check_locale`,
+    `wav_path`, `transcript_path`, `cached_locales`, `read_cached`, `check_transcript`,
+    `save_transcript` (checks, then writes `thumbs/transcript-v1-<track>-<locale>.json`),
+    `caption_style`, `words_anim`, `caption_items`, `with_captions`, `apply_transcript` and
+    `apply_cached` (one sealed undo step: `(count, changed)`), `remove_all` and `status` (the
+    Captions panel's keys, without `busy`, which the Mac adds). The WAV is
+    `sc_decode::speech::write_wav(decoder: Arc<dyn Decoder>, dir, project, track, len_ns)` with
+    `SAMPLE_RATE` 16000, written by `sc_helpers::wav::WavWriter` (`sc_decode` now depends on
+    `sc_helpers`, a workspace crate). Recognition stays in each app: the Mac's `sc-companion`
+    helper and fake recognizer, the phone's Speech framework.
+  - **Library** (`sc_core::library`): `ProjectSummary`, `summarize`, `list`, `latest_editable`,
+    `project_in`, `INCOMING`. Folders whose project does not load are listed as `unreadable` and
+    `.sc-incoming` is never listed (both already the Mac's behaviour). A device's own marker goes
+    in the new `ProjectSummary::extra` map, flattened into the summary and empty on the Mac, so
+    the Mac's JSON is unchanged: the phone puts `on_mac: true` there when its `.on-mac.json`
+    marker is in the folder. `free_folder_name` and the marker stay phone-side. The poster is
+    `sc_export::poster::poster(dir, decoder)` (and `poster_path`), since drawing it needs the
+    renderer.
+  - **Export sheet** (`sc_export::store`): `ExportStore` (its `folder_bookmarks` exists on macOS
+    only, as before), `NamedSettings`, `format_key`, `store_path`, `load`, `save`, `remember`,
+    `save_preset`, `delete_preset`, `availability(encoder_ok, gifski)`, `named_encoder_ok`,
+    `options(project, dir, data, available, formats)` and `estimate(project, dir, settings,
+    out_path, now, allowed)`. A device that exports fewer formats passes them: `formats` adds the
+    `formats` key to the options, and `allowed` checks the normalized settings before the
+    estimate (the phone's `phone_format_ok` and `PHONE_FORMATS` stay in the phone). Folder access,
+    `choose_folder`, the file actions and starting the export stay in each app.
+  - **Small shared pieces:** `sc_export::dto::{export_state, export_progress}`,
+    `sc_record::recovery::report_json`, `sc_geometry::even_fit` (the Mac's `stage::fit`), and
+    `sc_export::target_kbps(quality, video, canvas, fps)` with the now public `SOFTWARE_BPP` and
+    `HEVC_GAIN` (0.7). The Mac's software H.264 encoder uses `target_kbps`; its result for H.264
+    is the old `software_kbps` exactly. `sink::show` is not shared: the Mac's sink publishes
+    through its live hub and the phone's is one `Compositor::present` call.
+  - **Every version reads every other's files.** The project format, caption items and markers,
+    `export.json` and every JSON shape that reaches the pages or Swift are unchanged or only
+    added to, and a version that does not know a key keeps it: `ExportStore`, `NamedSettings`
+    and `ExportSettings` gain a flattened `extra` map, so a newer version's keys (and the Mac's
+    `folder_bookmarks` on a platform without that field) are written back as they were read.
+    `ProjectSummary::extra` and an empty `extra` add nothing to the JSON.
+  - The Mac's modules keep their names as thin re-exports (`library`, `stage::fit`,
+    `dto::recovery`), so callers are unchanged.
+- **Alternatives:** Generating the phone's copies from the Mac's files (still two compiled
+  copies, and the phone's differences become patches); a new `sc-shared` crate (another crate
+  for code whose dependencies already sit in `core`, `decode` and `export`); passing the phone's
+  format check as data (format, codec and sound lists) instead of a closure (cannot carry the
+  phone's sentence).
+- **Consequences:** Once the phone moves its pin and calls these, a Mac change to any of them
+  reaches the phone with no port. For the phone, behaviour changes slightly: a cached transcript
+  is version-checked before it is applied (the Mac's rule); its bitrate is
+  `target_kbps(...) * 1000`, rounded to the whole kbps instead of the whole bit per second (under
+  0.5 kbps different); `status` and the WAV are the Mac's byte for byte (they already matched).
+  On the Mac, Windows and Linux the only change is that unknown `export.json` keys are kept
+  instead of dropped. A future export setting must be a new optional key: a value an older
+  version cannot parse (a new `Format` or codec in `per_format` or a preset) still makes that
+  version read the whole store as empty, as before this ADR, so such a value is written only
+  once both sides understand it.
+
+## ADR-092: Import Video and blur boxes on the Mac, as on the phone
+
+- **Status:** Accepted (2026-12-04).
+- **Context:** The iPhone and iPad app imports any video as a new project (iOS ADR-028, ADR-063:
+  Photos, Files, drag and drop) and has a blur-box list with a Draw Box mode (iOS ADR-045,
+  `BlurPanel.swift`, `TextBlurOverlay.swift`). The Mac only added `.sc` folders ("Add from
+  folder…", opening a package) and only made blur boxes with B or the toolbar, with no list.
+- **Evidence:** `crates/av-apple/tests/import.rs` writes a landscape clip with the recorder's
+  writers, turns it portrait with a composition track's `preferredTransform`, adds 44.1 kHz mono
+  sound, and checks the import is 240×320 with the white half on top, 60 frames at exact 1/30 s
+  steps and about 96 000 sound frames (48 kHz) for two seconds; cancel and refusal cases too.
+  `app/src/video_import.rs` tests a clip becoming a finalized Library project (title, tracks,
+  length, segment, EDL, host times, nothing left in `.sc-incoming`) and that cancel, too little
+  space and an unreadable file leave nothing. `ui/tests/import_video.test.ts` and
+  `ui/tests/editor.test.ts` cover the Library wiring and the blur helpers.
+- **Decision:**
+  - **The phone's conversion rules** (iOS ADR-028 rules 1–5, 8) run in `sc_av_apple::import`,
+    shared Apple code: an `AVVideoComposition` applies the track's `preferredTransform` moved to
+    the origin, scales the long side to at most 3840, rounds to even sizes, renders a whole
+    frame rate clamped to 1…60 (30 when unknown) and converts to SDR BT.709 (HDR tone-mapped by
+    AVFoundation); every sound track is mixed to 48 kHz stereo float. The frames and sound go
+    through the recorder's own `VideoWriter`/`AudioWriter` (HEVC at the recorder's bits per
+    pixel, AAC 192 kbit/s, 1 s fragments), first frame at file time zero, earlier sound
+    trimmed. Free space: 500 MB plus the estimated tracks, with the shortfall in the message.
+  - **The project** has the phone import's shape: one segment `s0` from the source "Imported
+    video" (`mac:import`), `screen-000` and, with sound, `device_audio`; provenance
+    `recording.extra.mac = {"origin":"import","kind":"video"}` (the phone writes `extra.ios`
+    for its own imports; the Mac does not claim to be the phone).
+  - **Where it is built:** in `<Library>/.sc-incoming/<id>.part/`, finalized there, then moved
+    into the Library with one rename to a name made as `create_project_dir` makes one. The
+    Library never lists a half-made import; a crash leaves a `.part` folder that
+    `import::sweep` removes; a failure or Cancel deletes it.
+  - **Title:** the file's name without its extension, at most 100 characters ("Video" when
+    empty). The phone titles every import "Video" because Photos gives no name; on the Mac the
+    file name is what the person knows the clip by.
+  - **Entry points:** File › Import Video… (⌘I), a Library footer button "Import Video…" next to
+    "Add from folder…", and dropping files on the Library window (videos are imported, `.sc`
+    projects are added as when opened). MP4, MOV and M4V. One import runs at a time; others
+    wait in a queue. The Library shows "Preparing “name”… n%" with a bar and Cancel (which also
+    drops the queue); a new project is selected when it lands, as "Add from folder…" does. The
+    phone opens the editor; the Mac keeps the Library's behaviour.
+  - **Blur boxes** get an inspector tab, Blur, between Text and Camera (the Mac's tabs, where
+    the phone has a tool sheet), with the phone's words: Add Box, Draw Box / Cancel Drawing,
+    "Drag across the preview over what to hide.", the explanatory note, "On the Timeline" rows
+    ("Blur box"/"Black box" and where each first shows, or "Not on the timeline"), and for a
+    selected box ‹ All Boxes, Look (Blur/Black), Shows start – end, the Blur lane hint and
+    Delete Box. Selecting a box anywhere (preview, lane, list, B) shows this tab.
+  - **Draw Box** is a mouse drag over the screen picture (shaded, crosshair) drawing a dashed
+    box; release adds a box from the playhead covering it (`drawnRect`, sides at least 2 %) and
+    turns drawing off. A click without a drag adds nothing and stays armed; Escape, Clear
+    Selection and Cancel Drawing turn it off; arming pauses playback, as on the phone. The
+    phone's VoiceOver "double-tap adds a box in the middle" is Add Box and B on the Mac.
+- **Alternatives:** Remuxing the file without re-encoding (keeps rotation metadata and HDR the
+  editor does not handle, and variable frame rates). An `AVAssetExportSession` (cannot write
+  through the recorder's writers). Building in place in the Library (shows a "recording" item
+  during the import). A floating blur panel like Remove Silences (the box list belongs with the
+  selected item's inspector). Drawing on any preview drag without a mode (would steal the
+  drags that move the camera bubble and text).
+- **Consequences:** Imports cost a full re-encode (slow for long 4K clips). The import is
+  macOS-only (`cfg(target_os = "macos")`); Windows and Linux builds are unchanged. A Mac-made
+  import sent to a phone is an ordinary project there, without the phone's `extra.ios` marker.
+
+## ADR-093: The shared store subtitle stays "Screen Recorder & Editor"
+
+- **Status:** Accepted (2026-12-04; ADR-090 to ADR-092 are taken by other open branches, the
+  integrator renumbers if needed). Replaces docs/IOS_PLAN.md (frozen) Part A.3's "Before M11:
+  Change the shared App Store subtitle" owner step and the rule of Part I trap 33 ("the owner
+  changes the shared subtitle before the first iOS submission"). The plan's other store rules
+  stay.
+- **Context:** The Mac and the iPhone and iPad apps share one App Store record (bundle ID
+  `com.simplecapture.desktop`), so they share its name, subtitle, privacy policy URL, categories
+  and age rating, and `appstore/` sets them on every Mac release. The plan assumed the phone app
+  would only edit, so "Screen Recorder & Editor" would be untrue of it. Since the iOS repo's
+  ADR-058 (2026-12-03) the phone app records the screen (a broadcast upload extension: the
+  entire screen or a selection, with the microphone and the apps' sound) and edits it.
+- **Evidence:** simple-capture-ios `docs/DECISIONS.md` ADR-058 and its `docs/MANUAL_TEST.md`
+  "Screen recording"; `appstore/metadata/en-US/subtitle.txt` is "Screen Recorder & Editor" (24
+  of 30 characters). The other shared fields were checked against both apps on 2026-12-04:
+  categories Photo & Video and Productivity fit both; every age-rating answer is still "none" or
+  "no" (the device link, AirDrop and Handoff only move the person's own recordings between their
+  own devices: no messaging, user-generated content, web access or location); the privacy URL is
+  `docs/PRIVACY.md`, which covers both apps.
+- **Decision:** Keep the subtitle as it is, in this folder and in App Store Connect. Store text
+  for either app may say it records the screen.
+- **Alternatives:** "Record and Edit Videos" or "Video Recorder & Editor" (the plan's examples):
+  vaguer for the Mac, where screen recording is the main use, and no longer needed.
+- **Consequences:** No subtitle change before the first iOS submission. On the iOS side the
+  same conclusion is its ADR-075 (release branch, 2026-12-04): `appstore/ios/check.py --release`
+  now checks the shared name and subtitle against its listing rules instead of failing on
+  "Screen Recorder & Editor", and its `docs/RELEASING.md` says the subtitle stays.
+
+## ADR-094: The Mac's link folder is left out of backups
+
+- **Status:** Accepted (2026-12-05, the owner's answer (d) to ADR-091's "Link keys at rest"
+  question in docs/STATUS.md). Adds to ADR-091; the keys stay 0600 files in a 0700 folder.
+- **Context:** `<data>/link`, the `sc-companion` state folder (`crate::link::state_dir`), holds
+  this Mac's `mac_id`, `device_id` and `link_key` and `peers.json` with every paired device's
+  pair key or link key. They are per-device secrets. The folder is inside the app's data folder,
+  which Time Machine backs up, so restoring a backup onto another Mac (Migration Assistant, or a
+  second Mac set up from the same backup) would give it the same identity and keys: two Macs
+  answering as one paired device. Keychain storage needs entitlements the inheriting helper may
+  not carry (ADR-091).
+- **Evidence:** `swift test --package-path apple/SimpleCaptureKit --filter LinkCompanionTests`
+  (`testStateFolderIsLeftOutOfBackups`: a folder the link makes, a folder an older build made
+  without the flag, and one only `identity` made all read back
+  `isExcludedFromBackup == true` through a fresh `URL`'s resource values; the folder is 0700).
+- **Decision:** `LocalDevice.prepare(stateDir:)` makes the folder (0700) if needed and sets
+  `URLResourceValues.isExcludedFromBackup` (`NSURLIsExcludedFromBackupKey`, the sticky
+  `com_apple_backup_excludeItem` attribute Time Machine and other backup tools honour) on it.
+  It runs when `LinkCompanion` starts, when `sc-companion identity` runs and before every key
+  file is written. Setting it again is harmless, so a folder made by an older build gets it on
+  the next launch. Only the Mac's helper does this: the phone keeps its keys in its own Keychain
+  (iOS repo), and Windows and Linux have no device link.
+- **Alternatives:** The options (a) to (c) in docs/STATUS.md (a non-inheriting helper with its
+  own keychain group, keys in the app process, the login keychain): each needs an entitlements
+  change, breaks G.5's "keys never pass through Rust", or prompts whenever the helper's signature
+  changes. Excluding only the key files: `peers.json` holds keys too, and a backed-up identity
+  without its key is no use.
+- **Consequences:** A Mac restored from a backup, or a new Mac set up from one, starts with a new
+  identity and no paired devices; each device is paired again (a code, under a minute), and its
+  old entry for that Mac no longer connects and can be forgotten there. `link-cache` (posters, partial copies) is not
+  secret and stays as before. docs/PRIVACY.md says the keys are left out of backups; manual
+  check DL34.
+
 ## ADR-095: Permission screens say Continue, never Allow
 
 - **Status:** Accepted (2026-12-22).
@@ -2026,3 +4483,618 @@ they are not a substitute for an M1 run.
   allows it).
 - **Consequences:** the iPhone and iPad app follows the same rule. ADR-060 to ADR-094 are on the 0.2.0
   line; this one was written for 0.1.1 and carried into it.
+
+## ADR-096: A project sent back takes the original's place
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-074 (`push`) and ADR-084 (the
+  landing rule). The project format and link protocol version 1 are unchanged.
+- **Context:** A Mac project copied to a phone, edited there and sent to the Mac landed as a second
+  project beside the original. The owner wants the edited version to replace it, with a backup.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib landing::` (replaced and kept in the
+  bin, sent back twice, changed, gone, in use, a Trash that fails); `cargo test --locked
+  -p simple-capture-app link::` (the app's answers); `SendBackTests` over loopback, including a new
+  client with an older device and an older client with a new device; `ServeAndEnterTests`; the golden
+  bytes of every earlier message are unchanged.
+- **Decision:**
+  - A device that can do this lists `send_back` in `hello_ok.features`. The sender then adds
+    `replaces`, the original's project id (its copy's `imported_from.project_id`), to `put_begin`. A
+    device without the feature is not sent the key and lands a copy, as before.
+  - `sc_core::landing::land_back` is the one rule for the Mac and the phone. The original is replaced
+    only while its `rev` equals the copy's `imported_from.rev`, that is, unchanged since it was copied.
+    It first moves to the Trash (Recently Deleted on a phone); the replacement keeps its `id`, its own
+    `imported_from` and, with the same title, its folder.
+  - Original changed or deleted: the project lands as a copy by the ADR-084 rule and
+    `put_commit_ok.kept` says `changed` or `gone`. Original open in the editor or exporting:
+    `error not_ready`, nothing changes and what was sent stays staged, so a retry sends nothing twice.
+  - After replacing, `put_commit_ok` has `replaced` and the project's new `rev`. The sender stores it in
+    its copy's `imported_from.rev` (`landing::based_on`), so the copy can be edited and sent back again.
+  - Files the original already has (same path, size and SHA-256) are cloned into staging instead of
+    sent, so sending back an edit moves little more than `project.json`. Clones are hashed like any
+    other staged file.
+  - Update (2026-12-23, after an adversarial review): the original is compared by a stamp (sizes,
+    modification times and the bytes of `project.json`) taken before its files are read and checked
+    again just before the swap. The last check and the swap run while no project can be opened or
+    exported (`AppCore::opening`; the phone's engine does one thing at a time). So an edit saved while
+    the files were being hashed lands the project as a copy, and the `rev` in an `already` answer
+    never covers an edit the sender does not have. The new `project.json` is written and hashed
+    before the original moves, so a full disk leaves the original where it was.
+  - A replaced original that is put back has the `id` its replacement kept. Listing the Library
+    (`landing::separate_ids`) gives every project but the one changed last a fresh `id`, so a
+    device that asks for a project gets the one it chose.
+- **Alternatives:** replacing without comparing `rev` (loses edits made on the Mac); merging the two
+  edits (no sound rule for two timelines); asking on the Mac first (nobody may be at it; the Trash
+  gives the same safety); closing the Mac's editor (takes the project away from someone using it).
+- **Consequences:** a paired device can now change what the Library shows, always recoverably. If the
+  reply is lost after replacing, an identical retry answers `already` with the `rev`; edits made
+  before that retry land as a copy. A project recorded on the phone, copied to the Mac and edited again
+  on the phone still lands as a copy: the phone's project is the original there.
+
+## ADR-097: A recorded camera take is never thrown away by an error
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-080. The project format is
+  unchanged.
+- **Context:** The Mac editor deleted a take's files whenever adding it failed (a full disk, a project
+  closed meanwhile), when the window was closed while recording, and at the next take after a crash. An
+  autosave that was writing while a take arrived could write the project back without it.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib takes::` and `landing::`; `cargo test
+  --locked -p simple-capture-record --test camera_take` (a take cut off mid-recording is repaired and
+  added); `cargo test --locked -p simple-capture-app editor_take`; `ui/tests/takes.test.ts`.
+- **Decision:**
+  - `.takes/take.json` (`sc_core::takes::TakeNote`) holds the playhead the take started from and when the
+    timeline was heard, so a take can be added at any later time. `.takes/` is removed only when the
+    take is in the project, when it is deleted by hand, or when it never got past the countdown.
+  - A take that is not in the project is listed as `kept_take` in the editor's state, and the editor
+    offers **Add Take** and **Delete…** above the status line. Recording another take waits for that.
+  - Stop, the timeline's end, a recorder that stops itself (disk, sleep, an error) and Add Take run the
+    same steps. A recording cut off by a crash is repaired first, as recordings are.
+  - If the take can't be placed, its files go back to `.takes/`. If the timeline is now shorter than where
+    it was recorded, it goes to the playhead.
+  - Autosave notices that the project changed during its write and saves again.
+  - A project replaced by a sent-back version (ADR-096) hands its `.takes/` on to it.
+- **Alternatives:** adding the take when the window closes (it would change a project nobody is
+  looking at, with nothing to undo it with); a folder outside the project (it would have to follow
+  renames and deletions).
+- **Consequences:** a kept take uses disk space until it is added or deleted. Copies to other devices
+  leave it out, like every dot folder. Older versions ignore it and delete it at their next take.
+
+## ADR-098: New recordings can be captioned by themselves
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Extends ADR-079 (captions). The project format
+  is unchanged: the captions are the ones the panel makes.
+- **Context:** Captions took a visit to the editor and a few clicks for every recording.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib captions`; `cargo test --locked
+  -p simple-capture-app captions`; `ui/tests/captions.test.ts`.
+- **Decision:**
+  - A setting names the language (`auto_captions`, off at first). It is in the Panel's "When Recording
+    Stops" and in the Captions panel of the editor. macOS 26 or later, like captions themselves.
+  - Choosing a language whose speech model is not on the Mac downloads it from Apple then, as "Download
+    from Apple" does. Nothing is downloaded later on by itself: without the model, the recording stays
+    without captions and the app says why.
+  - After a recording is saved, and after a phone's sound for it has arrived, the sound is recognized
+    in the background. A project open in the editor gets the captions as one undo step; otherwise they
+    are written to its `project.json` (`sc_core::captions::caption_closed`). A project being exported
+    or recording a camera take is waited for.
+  - A recording is captioned once: not when it has captions or had them removed, and not at all when no
+    speech is found. "Export" after recording waits for the captions, so they are in the video.
+- **Alternatives:** on by default (it uses the processor for a while after every recording, and needs a
+  model); captioning every recording in the Library (much work nobody asked for).
+- **Consequences:** quitting during recognition leaves that recording without captions; the panel still
+  makes them.
+
+## ADR-099: Zooms, and the screen set into the background
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Takes "auto-zoom" and "background
+  beautification" off the SPEC's out-of-scope list. Extends ADR-019 (rendering) and ADR-092 (lanes
+  in recording time).
+- **Context:** Text on a recorded screen is often too small to read in the finished video, and a
+  bare screen recording looks plain in a frame of another shape.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib zoom`; `cargo test --locked -p
+  simple-capture-render` (GPU and CPU agree on zoomed, rounded and shadowed screens; a slow zoom moves
+  by less than a pixel); `cargo test --locked -p simple-capture-export --test export_zoom`;
+  `ui/tests/editor.test.ts`.
+- **Decision:**
+  - `ProjectV1.zooms` holds zooms in recording time, like blur boxes, so cuts, moves and speed changes
+    carry them along. A zoom has a size (1.1 to 4 times) and a place in fractions of the screen
+    picture. Zooms never overlap: an edit gives way to its neighbours. The view takes 0.7 s to move
+    in and out, and moves straight across between zooms that touch.
+  - `Canvas.frame` holds the space around the picture, its corner radius and its shadow, in 1080ths
+    of the output's short side, so every export size looks the same.
+  - Only the screen picture zooms. The camera and text stay where they are; blur boxes and click rings
+    follow what they are on.
+  - "Zoom to Clicks" makes zooms from the button presses in `cursor.jsonl`. It replaces the zooms it
+    made before and keeps the ones the user added or changed. A setting (`auto_zoom`, off at first)
+    does it for every new recording.
+  - The pointer log is now kept for every recording where the system reports the pointer (macOS and
+    Windows), so the choice can be made later. Our own click rings still show only when asked for.
+  - Both fields are additive and left out when unused. An older version keeps them when it saves and
+    shows the recording without zooms and frame.
+- **Alternatives:** zooming the whole canvas (the camera would be cut off); following the pointer all
+  the time (restless, and unusable without a pointer log); keyframes (a stretch with two ends is what
+  the timeline already does); keeping the pointer log only when the setting is on (no Zoom to Clicks
+  for recordings made before).
+- **Consequences:** on Linux there is no pointer log, so zooms are placed by hand. Recordings made
+  on an iPhone or iPad, and imported videos, have none either.
+
+## ADR-100: Arrows, boxes and highlights on the screen picture
+
+- **Status:** Accepted (2026-12-23), asked for by the owner. Takes "drawing/annotations" off the
+  SPEC's out-of-scope list. Extends ADR-092 (lanes in recording time) and ADR-099 (zooms).
+- **Context:** In a walkthrough people want to point at a button, box a field or mark a line of
+  text. Text overlays cannot do that, and they do not follow the screen through a zoom.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib annotations`; `cargo test --locked
+  -p simple-capture-text --lib shape`; `cargo test --locked -p simple-capture-export --test
+  export_zoom` (a box shows for its time, and moves and grows with a zoom); `ui/tests/editor.test.ts`.
+- **Decision:**
+  - `ProjectV1.annotations` holds shapes with two points in fractions of the screen picture, a color,
+    a line width in 1080ths of the output's short side, and a stretch of recording time. Cuts, moves
+    and speed changes carry them along, as they do blur boxes and zooms.
+  - They follow a zoom, and their lines grow with it. They are cut off at the edge of the screen
+    picture, and drawn under the text. Later ones are drawn on top.
+  - Skia draws each shape into an image the size of the shape, which the renderer places like text,
+    so the GPU and the CPU renderer give the same picture. A shape that has not moved is not drawn
+    again.
+  - A shape fades in and out over 0.15 s. There is no other animation.
+  - The field is additive and left out when unused. An older version keeps it when it saves, and
+    shows the recording without the shapes. A kind this version does not know is kept and not drawn.
+- **Alternatives:** shapes as text items (they are placed on the canvas in timeline time, so a cut or
+  a zoom would leave them behind); drawing in the shader (a second drawing path for the CPU renderer
+  and for every new shape); freehand drawing (hard to edit afterwards; can be added as a kind).
+- **Consequences:** shapes show only while the screen picture does, not over a full-frame camera.
+
+## ADR-101: Copies through the person's own iCloud Drive, both ways
+
+- **Status:** Accepted (2026-12-23) by the owner, who widened docs/IOS_PLAN.md D9.1, M12 and G.8 from
+  "iPhone to Mac, App Store build only" to both directions and every signed Mac build (App Store,
+  DMG, Homebrew). Built and tested against a stand-in folder; no released build offers it until the
+  owner has done the Apple setup (docs/RELEASING.md, "Turning on iCloud").
+- **Context:** Your Devices needs both devices on one network. A recording made on a trip should
+  reach the Mac at home without an account with us or a server of ours.
+- **Evidence:** `cargo test --locked -p simple-capture-core --lib cloud`; `cargo test --locked -p
+  sc-av-apple --lib icloud`; `cargo test --locked -p simple-capture-app icloud`;
+  `ui/tests/cloud.test.ts`. Not yet run against real iCloud.
+- **Decision:**
+  - One implementation in `sc_core::cloud`, used by the Mac and the phone, over a small `Drive`
+    trait. `Folder` is a plain folder (tests, `SC_ICLOUD_DIR`); `sc_av_apple::icloud::ICloud` is the
+    container `iCloud.com.simplecapture.desktop`.
+  - A copy is `Outbox/<project id>-<revision>/` with `files/` and an `item.json` (`v: 1`) that lists
+    every file with its size and SHA-256. `item.json` is written last. Unknown fields are kept, and
+    a newer `v` is listed as made by a newer simple-capture and is not opened.
+  - A copy is added to a Library only when the person asks. Every path and hash is checked in a
+    hidden folder, which then moves in with one rename. It always lands as a copy: iCloud never
+    replaces a project, so there is no Send Back here.
+  - The device that adds a copy deletes it from iCloud afterwards. Copying the same project again
+    from the same device replaces its older copy. A device deletes its own copies after 30 days,
+    the next time it starts with iCloud on.
+  - Off at first. The app does not touch the container until the person turns it on. A build that
+    is not signed for iCloud does not show it at all.
+  - The device identifier in `item.json` is made for this purpose and is not the device link's.
+- **Alternatives:** syncing the whole Library (large files, and conflicts between edits); CloudKit
+  records (no progress per file, and more code); keeping copies until the sender confirms (the
+  sender may not be opened for weeks, while the copy uses the person's storage).
+- **Consequences:** a copy can be added on one device only, unless it is copied again. macOS and iOS
+  decide when uploads run. Turning iCloud on for the App ID invalidates the current Mac App Store
+  profile, and the DMG build then needs a Developer ID profile.
+
+## ADR-102: ashpd stays at 0.13 while Flatpak hosts have an old xdg-dbus-proxy
+
+- **Status:** Accepted (2026-12-24).
+- **Context:** inside a Flatpak every D-Bus connection goes through the host's `xdg-dbus-proxy`.
+  Before 0.1.6 (August 2024) the proxy cannot take a sign-in sent in one write. zbus 5 waits for
+  each answer when it runs in a Flatpak; zbus 6, which ashpd 0.14 needs, dropped that.
+- **Evidence:** on a hosted Ubuntu 24.04 machine the Flatpak built with ashpd 0.14.3 failed every
+  screen pick with "D-Bus handshake failed: Unexpected EOF during handshake", so it could not
+  record. The same code with ashpd 0.13.13 picked the screen (temporary runs 51632295105 and
+  51638176974).
+- **Decision:** ashpd 0.13.13 with zbus 5. Dependabot does not offer 0.14.
+- **Alternatives:** asking people to update `xdg-dbus-proxy` (it comes with the distribution, and
+  Ubuntu 24.04 is the oldest system we support); a proxy inside the Flatpak (the sandbox's bus
+  connection is the host's).
+- **Consequences:** revisit when Ubuntu 24.04 is no longer supported, or if it gets 0.1.6.
+
+## ADR-103: A project says what it uses, so an older version can say what it leaves out
+
+- **Status:** Accepted (2026-12-24), asked for by the owner.
+- **Context:** version 1 of the project file only grows by adding fields. An app that does not know
+  a field keeps it but ignores it, so music added in a later version would be missing from an older
+  version's picture and export, and nobody would be told. Raising `schema_version` would stop the
+  older app from opening the project at all.
+- **Evidence:** `crates/core/src/uses.rs` tests: unknown features are named, malformed lists never
+  stop a project from opening, and the list and the unknown data survive a save by this version.
+- **Decision:**
+  - `project.json` may have a top-level `"uses": [{"id": "music", "name": "music"}]`. It is optional
+    and is not part of the `ProjectV1` struct. Unknown keys in an entry are kept.
+  - A version that adds something an older one would leave out of the picture or the sound writes an
+    entry while the project has it, removes the entry when it no longer does, and adds the `id` to
+    `KNOWN` in `uses.rs`. It leaves entries it does not know as they are. `name` is a short lower-case
+    English noun, because the older app has no other word for it.
+  - Entries this version does not know are named in the editor and in the export sheet, on the Mac,
+    Windows, Linux, iPhone and iPad. Exporting stays possible.
+  - Names are cut to 40 characters and five entries, because the file may come from someone else.
+  - 0.2.0 only reads the list. The one version older than it, 0.1.x, would not look at what it wrote.
+- **Alternatives:** a warning for any unknown field (most unknown fields change nothing people can
+  see, and `imported_from` is one); a minimum version number (it cannot say what is missing).
+- **Consequences:** every later feature that changes the picture or the sound needs an entry. 0.1.x
+  stays silent.
+
+## ADR-104: Captions in a 9:16 frame stay clear of the social apps' buttons
+
+- **Status:** Accepted (2026-12-24), asked for by the owner. Changes the look in IOS_PLAN.md G.7 for
+  9:16 only.
+- **Context:** captions sat at 86% of the height. TikTok, Reels and Shorts cover the bottom third of
+  a vertical video and a column on its right.
+- **Evidence:** the apps' ad templates, scaled to 1080 × 1920. All leave x 120 to 780, y 840 to 1248
+  clear. `crates/text/tests/captions.rs` draws captions and checks that they fit; 18 characters at
+  the centre reached x 812.
+- **Decision:**
+  - When the frame is 9:16, or "Original" with a 9:16 picture, captions are centred at 42% of the
+    width and 60% of the height, in lines of up to 16 characters. Other shapes keep 50%, 86% and 32.
+  - Changing the frame shape refits captions in the same undo step. If none has been changed since
+    they were made, their lines are split again. Otherwise only the ones still in their first place
+    move, and text, style and timing stay.
+- **Alternatives:** smaller text (hard to read on a phone); the centre of the frame (it covers what
+  is being shown, or the lines shrink to 12 characters); above y 840 (the middle of the picture).
+- **Consequences:** captions are a little left of centre when a vertical video is watched elsewhere.
+  They can be dragged like any text. A line in capitals can still reach the buttons.
+
+## ADR-105: A held frame is a clip played very slowly
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Hold a frame".
+- **Context:** keeping the picture still while someone explains it needs timeline time that uses up
+  no recording time. Clips have only an in point, an out point and a speed, and every version of both
+  apps has to show the result the same way.
+- **Evidence:** `crates/export/tests/export_hold.rs` renders the same picture for the whole hold and
+  the recording two seconds later after it. `crates/player/tests/timeline_audio.rs` hears silence, then
+  the sound going on; that test also passes with this version's special case taken out of the player,
+  which is how 0.1.x plays one.
+- **Decision:**
+  - A held frame is a muted clip of 10 µs of the recording at speed 1/n, so it lasts n × 10 µs. The
+    length is 0.1 s to 10 minutes, 2 s to begin with. `Clip::is_hold` recognises it by that shape;
+    there is no new field and no `uses` entry (ADR-103).
+  - Hold Frame (H) puts one at the playhead and moves everything after it along. On a held frame it
+    makes that one longer. An unlinked camera is held for as long as the screen.
+  - It has a length and nothing else: speed and mute skip it and it cannot be trimmed. Cutting it gives
+    two held frames.
+  - Zooms, drawings and blur boxes belong to recording time, so they stay as they are at that moment.
+    Their bars on the timeline run across the hold as one bar.
+- **Alternatives:** a `hold_ns` field on clips (0.1.x would play 10 µs and every later clip, title and
+  caption would be early there); a still picture as a new source (needs the picture and music work,
+  and would lose blur boxes and zooms).
+- **Consequences:** 0.1.x shows and exports a held frame correctly, labelled "0.00×". Dragging its edge
+  there makes a very long clip, because that version lets no clip be shorter than 10 ms of recording;
+  undo brings it back.
+
+## ADR-106: Voice-overs are sounds on the timeline, in their own lists
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Voice-over".
+- **Context:** narration recorded over a finished edit belongs to the timeline, not to the recording:
+  it plays over cuts, holds and speed changes at its own pace. Every sound so far belongs to
+  recording time and is cut with it.
+- **Evidence:** 0.1.x mixes every sound track in `recording.tracks` from the start of the recording,
+  so a voice-over listed there would be heard at the wrong time. `sounds/tests.rs` covers edits,
+  `timeline_audio.rs` what is heard, and `crates/record/tests/voice_over.rs` the recorder.
+- **Decision:**
+  - `project.json` gets two optional lists, left out when empty: `sound_tracks` (files, described like
+    any track) and `sounds` (`id`, `track_id`, `start_tl_ns`, `src_in_ns`, `src_out_ns`).
+    Music can use the same lists later.
+  - A project with a sound on the timeline has the `uses` entry "voice-over" (ADR-103), so a later 0.2
+    without it says so. 0.1.x opens the project and plays it without the voice-over.
+  - A cut under a voice-over never cuts it. One wholly inside what is cut goes with it, and one that
+    starts inside starts at the cut. Everything after a cut, hold or speed change moves with its picture.
+  - Volume and mute are per file, in `audio_mix` like every other track.
+  - Recording uses the flow of a camera take (ADR-080): from the playhead while the video plays, in
+    `.takes/voice` until it is added, kept if that fails.
+  - Remove Silences keeps the stretches a voice-over plays in.
+- **Alternatives:** a camera take with only a microphone (it would be cut with the camera lane and
+  replace the microphone there); a track in `recording.tracks` with an offset (wrong in 0.1.x).
+- **Consequences:** splitting, trimming and moving are edits of `sounds`; the file is never changed,
+  and it stays in the project when its last sound is deleted, so undo works.
+
+## ADR-107: Even loudness and less noise, measured once per track
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Even loudness, then less noise".
+- **Context:** a voice that drifts from the microphone is quiet and then loud, and laptops add hiss and
+  fan noise. Preview and export have to match on every system, wherever playback starts, and nothing may
+  need a new dependency.
+- **Evidence:** `crates/player/src/voice/tests.rs` checks the loudness meter against BS.1770's
+  reference tone. `timeline_audio.rs`: halves 14 dB apart end within 10%; steady noise in pauses drops by
+  more than 12 dB; starting in the middle gives the same samples. On 15 s of synthesized speech (not
+  kept in the repo) the signal-to-distortion ratio went from 22.5 to 28.6 dB with white noise and from
+  19.8 to 28.7 dB with hum, and stayed at 47 dB with no noise. Measuring and mixing ran about 180 times
+  faster than real time.
+- **Decision:**
+  - `project.json` gets an optional `sound_fix` with `even_loudness` and `less_noise`, both off to begin
+    with, and the `uses` entries of the same names (ADR-103). 0.1.x plays the original sound.
+  - Each track is measured once from end to end: K-weighted loudness and peak every 0.1 s, and the
+    average spectrum of its quietest tenth (30 s at most). The result is kept in `thumbs/`, made again
+    when missing.
+  - Even loudness: a gain curve that brings speech to -16 LUFS over 4 s windows. Pauses take the gain of
+    the speech around them, so noise is not pumped up. It keeps peaks under -1.5 dBFS and stays within
+    15 dB of the track's overall gain.
+  - Less noise: a Wiener filter with that spectrum as the noise, at most 17 dB down. It leaves a track
+    alone when its quiet parts are less than 6 dB below the voice.
+  - They work on microphones and voice-overs. When none can be heard they work on the other tracks
+    (an imported video). The volume sliders come after them.
+- **Alternatives:** RNNoise (a dependency and a model; better with keyboards and voices nearby); Apple's
+  voice isolation (Mac only, so exports would differ); a gain that follows the sound as it plays (depends
+  on where playback started).
+- **Consequences:** only steady noise goes; typing and other people stay. Turning a switch on takes a few
+  seconds for a long recording. The gain curve and filter may change only with a new cache version.
+
+## ADR-108: Speaker notes are a window of the app's own
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Speaker notes".
+- **Context:** people read from notes while recording. The notes must not be in the recording.
+- **Decision:**
+  - A resizable window that floats over other apps, opened from the recorder panel or the recording
+    bar. It starts at the top centre of the display, near a laptop's camera.
+  - It is configured at launch with the app's other windows, so it is left out of every recording on
+    macOS and Windows. Linux has no way to do that: the window says it shows up in a recording of the
+    screen it is on.
+  - The text scrolls at a steady speed, and can start with the recording and stop with a pause. Scrolling
+    by hand at any time is kept.
+  - One set of notes, in `notes.json` in the app's data folder. It is never part of a project, so it
+    cannot leave with one.
+- **Alternatives:** notes per project (there is no project before a recording); following the voice (the
+  part of teleprompter apps people complain about most).
+- **Consequences:** the window list, `tauri.conf.json` and the capability file have one more entry, and
+  the bar is 40 points wider.
+
+## ADR-109: Shortcuts pressed while recording become text
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Record keyboard shortcuts".
+- **Context:** tutorials show the shortcuts being pressed. Adding them by hand works but takes time. An app
+  that reads the keyboard has to be trusted.
+- **Decision:**
+  - A setting, off by default, on macOS and Windows. While recording, key presses with Command, Control
+    or the Windows key (Alt too on Windows), and F1 to F12, go to `keys.jsonl` with their time. The
+    platform code drops everything else before it reaches the recorder, so typing is never stored.
+  - When the recording is saved they become ordinary text items in the "Keys" look: two seconds each,
+    never two at once, a repeat counted (`⌘Z ×3`). The recorder's own shortcuts are left out.
+  - macOS uses a listen-only event tap, which needs Input Monitoring. The app asks when the switch is
+    turned on and at no other time. macOS hides password fields from it. Windows has no such permission;
+    the app looks at key states every 10 ms instead of installing a keyboard hook, which security software
+    distrusts, and ignores AltGr, which types characters.
+  - The name is the character the key has in the keyboard layout in use.
+- **Alternatives:** drawing the keys during playback from the log (every app version and the phone would
+  have to know it, and it could not be restyled); reading key states on macOS (it would avoid neither the
+  question nor the need to ask).
+- **Consequences:** older versions and the iPhone app show them, as they are plain text. Linux on Wayland
+  has no way for an app to see shortcuts pressed in others, so the setting is not shown there. A key press
+  shorter than 10 ms can be missed on Windows.
+
+## ADR-110: The screen above the camera in a tall frame
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Vertical layout".
+- **Context:** a wide screen in a 9:16 frame is a strip with empty space above and below, and the bubble
+  covers part of it. Vertical tutorials put the screen on top and the speaker underneath.
+- **Decision:**
+  - `output.canvas.screen_above` is the screen's share of the frame's height, 25 to 75%. It applies in a
+    frame taller than wide and is kept, unused, in any other shape.
+  - The screen is placed in the upper part as it would be in the whole frame: Fit or Fill, space around
+    it, zooms, blur boxes and drawings all follow. The camera fills the lower part from edge to edge; its
+    zoom, crop position and mirroring apply, its shape, size, border and shadow don't.
+  - Where the camera is hidden or cut out, the screen has the whole frame, and the other way round.
+- **Alternatives:** a preset of the existing camera settings (the screen can't be moved off the middle);
+  free placement of both (a layout editor, for a choice most people make once).
+- **Consequences:** older versions show the camera as a bubble, so a project that uses it says so
+  (ADR-103, `screen-above-camera`).
+
+## ADR-111: Markers can be edited, and named ones make a chapter list
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Markers you can add and name".
+- **Context:** markers could only be placed while recording, without a name from the Mac, and only jumped to.
+- **Decision:**
+  - Markers are part of the edited document, with undo. They stay in `recording.markers`, by recording
+    time, so they follow cuts and older versions show them with their names.
+  - M adds one at the playhead. The Markers panel names, deletes and jumps to them.
+  - Named markers make the chapter list, one `1:23 Name` line each, for a video description. If the first
+    isn't at 0:00 the list starts with "0:00 Intro", which YouTube requires. The panel says when YouTube
+    would not show them (fewer than three, or one under ten seconds).
+- **Alternatives:** chapters inside the exported file (few players show them, and upload sites ignore
+  them); a separate list of timeline markers (two kinds of the same thing).
+- **Consequences:** a marker needs a place in the recording, so none can sit in a gap where only the
+  camera shows.
+
+## ADR-112: Export a part, and save a frame as a picture
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Export a part of a project, and save a frame".
+- **Context:** a clip for a post, or a cover picture, meant cutting the project down and undoing it.
+- **Decision:**
+  - `ExportRequest.range` exports from one timeline time to another. Every frame and sample is the one
+    the whole export has at that time, so text, zooms and loudness don't start again at the edge.
+  - The part is the range already selected with I and O. The export sheet offers it next to Whole Video,
+    which stays the default, and it isn't remembered with the other settings.
+  - F, or the picture button beside Export, saves the frame at the playhead as a PNG at the project's full
+    size, in the folder of the last export settings.
+- **Alternatives:** cutting a copy of the project down to the range (fades and loudness would differ);
+  exporting the range by default when one is selected (the same selection is used for deleting).
+
+## ADR-113: Finding text to hide
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Find sensitive text".
+- **Context:** an address, a card number or a key that shows for a second is easy to miss, and the video
+  may already be public when someone sees it.
+- **Decision:**
+  - "Find Text to Hide" in the Blur tab looks at the recording every half second where the video shows it,
+    skips pictures that didn't change, and reads the text with what the system has: Apple's Vision, or
+    Windows' text recognition for the installed languages. Linux has none, so the button isn't there.
+  - `sc_core::sensitive` picks out email addresses, card numbers (with a valid check digit), access keys
+    (known beginnings, or long mixes of digits and both cases) and what follows a password label.
+  - A box starts at the look before the text was first seen and ends at the first one without it, and is
+    a little larger than the text.
+  - Everything found is a suggestion to look at and tick. The panel says something may be missing.
+  - Boxes are the ordinary blur boxes, so older versions show them. Where more than eight would show at
+    once, the closest new ones become one.
+- **Alternatives:** Tesseract on Linux (a large new dependency); hiding without asking (it would be
+  trusted); names and phone numbers (too many wrong hits to review).
+- **Consequences:** text that shows for less than half a second, or while it scrolls, can be missed. The
+  first search on a Mac takes up to a minute while macOS prepares its text recognition.
+
+## ADR-114: Which copy is newer
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Know which copy is newer".
+- **Context:** the same project can be on a phone and a Mac. Handoff opened the copy that was here even
+  when the other device's had later work, and neither iCloud nor Your Devices said which copy was which.
+- **Decision:**
+  - `project.json` gets `edited: {at, of}`: when the project was last changed, and a digest of what was
+    saved. Saving it unchanged, giving it another id, copying it or exporting it is no change.
+  - A version that doesn't know the field keeps the old time while it edits. The digest no longer fits
+    then, and the time counts as unknown.
+  - `imported_from.edited_at` is the time of the copy that arrived. With it, two copies that were each
+    changed are told apart from one that is only behind.
+  - One rule, `sc_core::edited::compare`, answers same, newer, older or both for iCloud (`item.json`
+    `edited`), the device link (`list_ok` projects `edited`) and Handoff (`edited_at`, `edited_base`).
+  - Handoff opens the copy that is here, and the editor's status line offers the other one. Taking it adds a
+    project; nothing is replaced.
+- **Alternatives:** the file's own time (a copy gets a new one); comparing `rev` (it says different, not
+  which is later, and needs every byte read); merging (two edits of one timeline have no right answer).
+- **Consequences:** every field is optional. A device on an older version sends none and is shown nothing
+  new, and it ignores what it is sent. The times come from each device's clock, so a clock that is wrong
+  can swap newer and older; it can't hide that both were changed.
+
+## ADR-115: Duplicates and earlier versions
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Duplicate a project, and go back to an earlier
+  version".
+- **Context:** undo ends when the editor closes, and trying another cut meant copying a folder by hand.
+- **Decision:**
+  - Duplicate, in the Library, copies the project under a new id as "<title> copy". It is not a copy of
+    another device's project any more, so sending it back can't replace that one. On a Mac the files are
+    clones, which take no space until they change.
+  - Before a change is saved, `project.json` is kept in `.versions` when it is the first one, when it had
+    stood for ten minutes, or when ten minutes of edits have passed since the last. At most 30 are kept;
+    the first, the recording as it was made, always stays.
+  - Edits never delete a recorded or added file, so `project.json` is all a version needs.
+  - Restoring is one undo step. What was there before it is kept as a version too.
+- **Alternatives:** a full copy per version (gigabytes); saving the undo history (it is bound to one session
+  and says nothing about when); macOS document versions (nothing for Windows, Linux or the phone).
+- **Consequences:** names that begin with a dot are never sent to another device or shared, by any version,
+  so versions stay on the device that made them. Older versions of the app leave the folder alone.
+
+## ADR-116: A pointer kept apart from the picture
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Change the pointer after recording".
+- **Context:** the pointer is part of the recorded picture on all three systems, so nothing about it can
+  change later. A pointer left out of the picture is missing in 0.1, which knows nothing of the log.
+- **Decision:**
+  - A recorder setting, "Change the pointer later", off by default. With it the system leaves the pointer
+    out, and `recording.screen.own_pointer` says so. `uses` names it, so 0.2 and later can warn; every
+    save writes `uses` now, not only an edit, because such a recording needs it from the start.
+  - `cursor.jsonl` gets two kinds of line: `c`, the pointer's look from then on (`null` while hidden),
+    with its picture in `pointers/<n>.png`, and `r`, where the recorded window is. `r` is written for
+    every window recorded, so clicks and zooms stay right when the window moves (a limit of ADR-055).
+  - The project's `pointer` holds the style: shown, size, smooth, hidden while it rests, and clicks as
+    nothing, a ring or a press. The player draws it over the screen and under the camera, so the
+    preview, thumbnails, exports and the phone match.
+  - Smoothing averages the path 180 ms to each side, less near a click, so the pointer is where it was
+    at every press. It never reaches across a pause or a source switch.
+  - Looks: `NSCursor.currentSystemCursor` on macOS, `GetCursorInfo` drawn on black and on white on
+    Windows, and the ScreenCast portal's metadata cursor on Linux.
+  - Linux decides when the screen is picked, so the pick, not the setting, says where the pointer is.
+    Its portal tells positions but not buttons. Zooms there are made where the pointer comes to rest.
+- **Alternatives:** erasing a recorded pointer and drawing another (it leaves traces); always keeping it
+  apart (0.1 would show recordings without a pointer); one arrow for every look (a hand or a text beam
+  says something).
+- **Consequences:** Apple says `currentSystemCursor` will answer nothing in a later macOS. It is asked
+  before each recording, and without an answer the pointer stays in the picture as before. Where a
+  portal has no metadata cursor, the setting isn't offered.
+
+## ADR-117: Another microphone or camera while recording
+
+- **Status:** Accepted (2026-12-24), for the roadmap's "Change the microphone or camera while recording".
+- **Context:** a microphone that dies, or the wrong camera, meant stopping. A recording has one microphone
+  and one camera track, and every version of both apps, the captions and the exports build on that.
+- **Decision:**
+  - The track and its file stay. The new device opens beside the old one and takes over once it has sent
+    something, so nothing is missed, and one that sends nothing changes nothing.
+  - The track's writer thread converts what the new device sends to the size, or the rate and channels,
+    the file began with: a picture of another shape fills the frame from its middle, sound is resampled.
+  - An unplugged device leaves its track open. Another can take its place; silence or the last picture
+    fills the time between. If none does, the file ends where it did before.
+  - The journal notes the new device as `connected`, which every version reads.
+  - The choice is offered in the Switch window for what the recording was started with, and becomes the
+    setting for the next one.
+- **Evidence:** AVAssetWriter accepted 32-bit float sound in a file begun with 16-bit sound without an error
+  and wrote noise (0.505 RMS for a 0.283 tone). `AudioWriter` now turns every later format into the first
+  one, and also reads 24-bit microphones, whose level showed as silence.
+- **Alternatives:** a second track for each device (two microphones to mix and two camera placements to keep,
+  and older versions show the wrong camera); stopping and joining two recordings.
+- **Consequences:** a sharper camera is scaled to the first one's size. Adding a microphone or camera to a
+  recording that started without one isn't possible. Phones that record their own files aren't in the list.
+
+## ADR-118: What the review of 0.2.0 changed
+
+- **Status:** Accepted (2026-12-24).
+- **Context:** the owner asked for a review of the whole pull request: bugs, dependencies, unused code and
+  speed. Most fixes only make the code do what its ADR says. These few are rules of their own.
+- **Decision:**
+  - Which copy is newer (ADR-114): with three devices, a copy taken after the other side was changed, but not
+    from that change, now counts as "both changed". It used to count as newer, and taking it lost the change.
+  - Earlier versions (ADR-115): a project that is replaced by one sent back hands over its versions, and
+    what it was becomes one more.
+  - Even loudness and less noise (ADR-107): a document that needs a track measured plays at once without
+    them and takes them when the measuring is done. Before, muting the microphone could stop playback for
+    seconds.
+  - A copy over the link that goes on after a stop needs room only for the bytes that are missing.
+  - A device that stops reading ends the connection after 30 seconds, like one that stops answering.
+  - Canceling a phone's recording while the phone is away keeps trying for ten minutes, after which the phone
+    ends its recording by itself.
+  - Handoff opens the copy with the same last change, then one made from it, before it looks at names.
+  - A new search for text to hide ends the one before.
+- **Alternatives:** asking which copy to keep more often (a question for every copy); measuring every track of
+  every project in advance (minutes of work most people never need).
+- **Consequences:** nothing on the wire or in the project format changed. TypeScript stays at 6: svelte-check
+  works with 7 only through one more package and calls it experimental. Skia, Rust and `ashpd` (ADR-102) stay.
+
+## ADR-119: What the second review of 0.2.0 changed
+
+- **Status:** Accepted (2026-12-25).
+- **Context:** the owner asked to fix every known issue, to remove unused and duplicated code in both
+  repositories and to review the changes again. Most of it only makes the code do what its ADR says. These
+  are rules of their own.
+- **Decision:**
+  - **Added files are in the project or where they came from.** A camera take or voice-over is linked into the
+    project folder, the project is saved with it, and only then does the first name go. A full disk, an error
+    or a crash leaves the take to be added later, never a file no project knows.
+  - **Which copy is newer (ADR-114):** a copy from before the one this was made from is "older" when it was
+    not changed since it was copied itself; it used to count as "both changed" (ADR-118's rule for three
+    devices). When it was changed, that change may be missing here, so it still is "both changed".
+  - **Finder:** double-clicking a `.sc` in the Library opens it in the editor. One from elsewhere is copied in.
+  - **Which key a connection used (ADR-091):** Network.framework doesn't tell a server. In TLS 1.2 a client
+    sends the key's name in the clear (RFC 4279), so a framer below TLS reads it. A `hello` that names no
+    pair key must have connected with the link key and may not say it is a device that has a pair key.
+    Forgetting a device closes exactly its connections.
+  - **Hashing never holds up a request.** A project is listed with `rev` null until its files are hashed, as
+    phones always did, and the Mac asks again after 3, 6, 12, 24 and 48 seconds. One cache, kept in a file,
+    serves both apps.
+  - **Landing:** one thread puts copies, pushes and phone recordings in place, one at a time. Locks are taken
+    in the order landing, opening a project, link state. A push whose sender gave up waiting and commits it
+    again gets the first answer.
+  - **A phone's recording waits for the editor** to close the project or open another, then is merged. Reload
+    takes the project out of the editor first, so no save can undo the merge. One copied whole before a
+    restart is merged without the phone. A copy whose project is renamed starts again in the new folder,
+    also when it was waiting for the phone, and keeps what it has.
+  - **Microphones** with more than two inputs are recorded as one channel, mixed from the inputs that carry a
+    sound. Two inputs stay stereo. An input takes its share of the level once it has carried sound for a
+    fifth of a second within 20 dB of the loudest, and the level then changes smoothly: a pop or a hiss on
+    another input must not make the voice quieter.
+  - **System audio** follows the default output device, trying again every half second. After two seconds
+    without it a notice says so; the gap is silence.
+  - **The pointer log** leaves out points within a quarter of a point of a straight line, with lines at most
+    40 ms apart, because readers join them only that far. Presses and looks stay exact.
+  - **A picture that fails** is asked for again with a newly opened file, the first one of a project too, so
+    the preview can't stay empty. A video file that is missing is still told when the project is opened.
+  - **A stop asks the thread that writes the picture which sections it opened.** It used to know them only from
+    messages, which a stop could overtake while an encoder was still starting: the file was written, but the
+    project had no section for it. Frames that find no room before the first section is open count as dropped.
+  - **Helpers:** an export's FFmpeg ends on SIGTERM. A recording's keeps it blocked, because a logout sends it
+    to every process and the track must be finished then.
+  - **gifski's `gifsicle` code** stays, under gifsicle's alternative license (docs/LICENSES.md §3.2).
+  - **A release tag** needs a dated CHANGELOG heading for its version.
+- **Alternatives:** a new `hello` field for the key (older devices wouldn't send it); hashing with a longer
+  time limit (older devices give up after 30 seconds); a microphone's first two inputs only (an interface
+  with the microphone on input 3 records silence).
+- **Consequences:** message bytes and the project format did not change. While a device paired before pair
+  keys is still paired, one that once held this Mac's link key can connect with it under a name without a
+  pair key; that ends with the last such device. If a handshake can't be read at all, a `hello` without a key
+  is still taken, so no older device is locked out.

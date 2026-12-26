@@ -4,9 +4,10 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use common::*;
-use sc_core::project::TrackKind;
+use sc_core::project::{ProjectV1, TrackKind};
 use sc_export::audio::{mix_samples, mix_to_wav};
 use sc_platform::synthetic::SctrkDecoder;
 
@@ -48,6 +49,11 @@ fn sample_budget() {
     }
 }
 
+fn mix(p: &ProjectV1, dir: &Path, samples: u64, wav: &Path) -> sc_platform::Result<bool> {
+    let decoder = Arc::new(SctrkDecoder);
+    mix_to_wav(p, dir, decoder, (0, samples), wav, &AtomicBool::new(false))
+}
+
 #[test]
 fn mix_sums_upmixes_clamps_and_offsets() {
     let t = TempDir::new("mix");
@@ -62,8 +68,7 @@ fn mix_sums_upmixes_clamps_and_offsets() {
     let dir = p.save();
     for (fps, frames) in [(24u32, 25u64), (30, 31), (29, 17)] {
         let wav = t.path().join(format!("mix-{fps}.wav"));
-        let had =
-            mix_to_wav(&p.project, &dir, Arc::new(SctrkDecoder), fps, frames, &wav).expect("mix");
+        let had = mix(&p.project, &dir, mix_samples(fps, frames), &wav).expect("mix");
         assert!(had);
         let (ch, rate, s) = read_wav_f32(&wav);
         assert_eq!((ch, rate), (2, 48_000));
@@ -96,7 +101,7 @@ fn no_audio_tracks_means_no_wav() {
     p.segment(Seg::new(0, 500, 64, 36));
     let dir = p.save();
     let wav = t.path().join("none.wav");
-    let had = mix_to_wav(&p.project, &dir, Arc::new(SctrkDecoder), 30, 15, &wav).expect("mix");
+    let had = mix(&p.project, &dir, 24_000, &wav).expect("mix");
     assert!(!had);
     assert!(!wav.exists());
 }

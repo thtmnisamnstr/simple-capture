@@ -33,7 +33,7 @@ export async function hideSelf(): Promise<void> {
 }
 
 export const OVERLAY_CONTEXT_EVENT = 'overlay-context';
-export interface OverlayContext { purpose: Purpose; display_id: string | null }
+interface OverlayContext { purpose: Purpose; display_id: string | null }
 
 export function isOverlayContext(v: unknown): v is OverlayContext {
   if (typeof v !== 'object' || v === null) return false;
@@ -42,7 +42,7 @@ export function isOverlayContext(v: unknown): v is OverlayContext {
 }
 
 /** Tells the region and pick overlays which purpose and display the next selection is for. */
-export async function announceOverlay(ctx: OverlayContext): Promise<void> {
+async function announceOverlay(ctx: OverlayContext): Promise<void> {
   try {
     await emitEvent(OVERLAY_CONTEXT_EVENT, ctx);
   } catch (err) {

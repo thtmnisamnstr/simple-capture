@@ -27,8 +27,10 @@ use super::wgc::os;
 
 fn startup() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
+    unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    ONCE.call_once(|| unsafe {
         if let Err(e) = MFStartup((MF_SDK_VERSION << 16) | MF_API_VERSION, MFSTARTUP_FULL) {
             tracing::warn!("MFStartup: {e}");
         }
@@ -147,15 +149,30 @@ fn open(
         })
         .ok_or_else(|| Error::NotFound(format!("camera {device_id}")))?;
     let name = string(&a, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME).unwrap_or_default();
+    let source: IMFMediaSource = unsafe { a.ActivateObject() }.map_err(os)?;
+    match read_from(&source, &name, limit) {
+        Ok((reader, size, format)) => Ok((reader, source, size, format)),
+        Err(e) => {
+            // Until then no app can use the camera.
+            let _ = unsafe { source.Shutdown() };
+            Err(e)
+        }
+    }
+}
+
+fn read_from(
+    source: &IMFMediaSource,
+    name: &str,
+    limit: CameraLimit,
+) -> Result<(IMFSourceReader, SizePx, String)> {
     unsafe {
-        let source: IMFMediaSource = a.ActivateObject().map_err(os)?;
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 1).map_err(os)?;
         let attrs = attrs.ok_or_else(|| Error::Other("MFCreateAttributes".into()))?;
         attrs
             .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
             .map_err(os)?;
-        let reader = MFCreateSourceReaderFromMediaSource(&source, &attrs).map_err(os)?;
+        let reader = MFCreateSourceReaderFromMediaSource(source, &attrs).map_err(os)?;
         let (native, size, fps) = choose(&reader, limit)
             .ok_or_else(|| Error::Other(format!("{name}: no format within the limit")))?;
         reader
@@ -176,7 +193,6 @@ fn open(
             .map_err(os)?;
         Ok((
             reader,
-            source,
             size,
             format!("{name} {}x{} {fps:.0} fps NV12", size.w, size.h),
         ))
@@ -237,10 +253,6 @@ pub fn start(
     let thread = std::thread::Builder::new()
         .name("camera".into())
         .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            startup();
             let (reader, source, size, format) = match open(&id, limit) {
                 Ok(v) => v,
                 Err(e) => {

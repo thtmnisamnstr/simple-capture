@@ -4,24 +4,37 @@
 mod about;
 #[cfg(target_os = "macos")]
 mod appmenu;
+mod captions;
+#[cfg(target_os = "macos")]
+mod capture;
 mod commands;
 mod core;
+mod document;
 #[cfg(debug_assertions)]
 mod driver;
 mod dto;
 mod editor;
 mod editor_media;
 mod editor_render;
+mod editor_take;
 mod exports;
+mod handoff;
+mod icloud;
+mod import;
 mod library;
+mod link;
 mod live;
 mod meter;
+mod notes;
 #[cfg(target_os = "macos")]
 mod objc;
+mod phone_cam;
 mod preview;
 mod protocol;
+mod remote;
 #[cfg(target_os = "macos")]
 mod sandbox;
+mod sensitive;
 mod settings;
 mod shortcuts;
 mod signals;
@@ -30,6 +43,8 @@ mod stage;
 mod state;
 mod still;
 mod tray;
+#[cfg(target_os = "macos")]
+mod video_import;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +82,7 @@ fn init_tracing(data_dir: &std::path::Path) -> Option<PathBuf> {
     use tracing_subscriber::util::SubscriberInitExt;
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_env("SC_LOG")
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,zbus::proxy=error"))
     };
     let logs = data_dir.join("logs");
     let log_path = logs.join("simple-capture-app.log");
@@ -139,6 +154,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    #[cfg(target_os = "linux")]
+    sc_capture_linux::set_state_dir(data_dir());
+    #[cfg(target_os = "linux")]
+    linux_windows(app)?;
     let platform = platform();
     let data = data_dir();
     let projects = projects_dir(&*platform);
@@ -168,6 +187,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     core.configure_windows()?;
+    #[cfg(target_os = "macos")]
+    appmenu::editor_keys_display_only();
     stage::spawn(&core);
     editor_render::spawn(&core);
     let tray = tray::Tray::build(app.handle(), core.clone())?;
@@ -207,8 +228,21 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
     match ev {
         RunEvent::Ready => {
             eprintln!("SC_READY");
+            document::flush(app);
+            handoff::install(app);
             if FIRST_LAUNCH.load(Ordering::SeqCst) && !driver_active() {
                 show_recorder(app);
+            }
+            #[cfg(target_os = "macos")]
+            if !driver_active()
+                && let Some(core) = app.try_state::<Arc<Core>>()
+            {
+                core.link_autostart();
+            }
+            if !driver_active()
+                && let Some(core) = app.try_state::<Arc<Core>>()
+            {
+                core.cloud_autostart();
             }
             #[cfg(debug_assertions)]
             if let Some(core) = app.try_state::<Arc<Core>>() {
@@ -283,7 +317,35 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
             }
         }
         #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(focused),
+            ..
+        } if label == "editor" => appmenu::editor_focused(app, focused),
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }),
+            ..
+        } if label == "library" => {
+            if let Some(core) = app.try_state::<Arc<Core>>() {
+                let core = core.inner().clone();
+                std::thread::spawn(move || {
+                    let found = document::packages(paths.iter().cloned());
+                    if !found.is_empty() {
+                        core.open_packages(&found);
+                    }
+                    core.import_videos(paths);
+                });
+            }
+        }
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if !driver_active() => show_recorder(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => document::opened(
+            app,
+            urls.iter().filter_map(|u| u.to_file_path().ok()).collect(),
+        ),
         RunEvent::ExitRequested { api, code, .. } => {
             let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
                 return;
@@ -298,7 +360,56 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
     }
 }
 
+/// On Linux only the panel is built from the config: `setup` builds the other windows sharing
+/// its WebKit web process (see `linux_windows`).
+fn context() -> tauri::Context<tauri::Wry> {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    for w in &mut context.config_mut().app.windows {
+        w.create = w.label == LINUX_FIRST_WINDOW;
+    }
+    context
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_FIRST_WINDOW: &str = "panel";
+
+/// WebKitGTK gives every web view a web process of its own: fourteen windows made fourteen
+/// processes, about a gigabyte before anything was recorded, and each loaded GStreamer (a plugin
+/// rescan after an update ran fourteen times at once). Views related to the panel's share its
+/// process instead. All windows still exist from launch, so none misses an event.
+#[cfg(target_os = "linux")]
+fn linux_windows(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use gtk::prelude::*;
+    let first = app
+        .get_webview_window(LINUX_FIRST_WINDOW)
+        .ok_or("the panel window is missing")?;
+    let view = first
+        .default_vbox()?
+        .children()
+        .into_iter()
+        .find_map(|w| w.downcast::<webkit2gtk::WebView>().ok())
+        .ok_or("the panel has no web view")?;
+    let configs: Vec<_> = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .filter(|w| w.label != LINUX_FIRST_WINDOW)
+        .cloned()
+        .collect();
+    for cfg in configs {
+        tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?
+            .with_related_view(view.clone())
+            .build()?;
+    }
+    Ok(())
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    sc_capture_linux::set_program_name();
     let log = init_tracing(&data_dir());
     if let Some(p) = &log {
         tracing::info!(log = %p.display(), "app log");
@@ -345,7 +456,7 @@ fn main() {
             commands::app,
         ])
         .setup(setup)
-        .build(tauri::generate_context!());
+        .build(context());
     match app {
         Ok(app) => app.run(on_run_event),
         Err(e) => {

@@ -21,7 +21,7 @@ const isStr = (v: unknown): v is string => typeof v === 'string';
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 
 
-export const isRectPt = (v: unknown): v is RectPt =>
+const isRectPt = (v: unknown): v is RectPt =>
   isObj(v) && isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) && v.w >= 0 && v.h >= 0;
 
 export function isSourceSpec(v: unknown): v is SourceSpecDto {
@@ -83,7 +83,10 @@ export function isNotice(v: unknown): v is NoticeDto {
     case 'stopped_for_sleep':
     case 'stopped_for_disk':
       return true;
-    case 'hotkey_unavailable': return isStr(v.error);
+    case 'system_audio_lost':
+    case 'hotkey_unavailable':
+    case 'export_failed':
+      return isStr(v.error);
     default: return false;
   }
 }

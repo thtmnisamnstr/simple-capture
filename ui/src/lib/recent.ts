@@ -5,7 +5,7 @@ import { sourceKey } from './sources.ts';
 import { isSourceSpec } from './guards.ts';
 
 export const RECENT_MAX = 5;
-export const RECENT_STORAGE_KEY = 'sc.recent-sources';
+const RECENT_STORAGE_KEY = 'sc.recent-sources';
 
 export interface RecentEntry { spec: SourceSpecDto; label: string; at: number }
 

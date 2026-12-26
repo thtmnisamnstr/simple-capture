@@ -54,6 +54,10 @@ fn stream<'a>(v: &'a Value, kind: &str) -> Option<&'a Value> {
 }
 
 fn export(dir: &Path, st: ExportSettings) -> std::path::PathBuf {
+    export_part(dir, st, None)
+}
+
+fn export_part(dir: &Path, st: ExportSettings, range: Option<(i64, i64)>) -> std::path::PathBuf {
     let obs = Arc::new(Obs::default());
     let job = ExportJob::start_with(
         platform(),
@@ -62,6 +66,7 @@ fn export(dir: &Path, st: ExportSettings) -> std::path::PathBuf {
             settings: st.clone(),
             out_path: None,
             canvas: None,
+            range,
         },
         obs.clone(),
     )
@@ -386,5 +391,77 @@ fn a_size_limit_keeps_the_file_under_it() {
         let v = probe(&path);
         assert_eq!(stream(&v, "video").expect("video")["codec_name"], "h264");
         assert!(stream(&v, "audio").is_some(), "{mb} MB keeps the sound");
+    }
+}
+
+fn decoded(file: &Path, args: &[&str]) -> Vec<u8> {
+    let ffmpeg = sc_helpers::locate(sc_helpers::HelperKind::Ffmpeg).expect("ffmpeg");
+    let out = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(args)
+        .arg("pipe:1")
+        .output()
+        .expect("decode");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    out.stdout
+}
+
+#[test]
+fn a_part_holds_the_same_picture_and_sound_as_that_part_of_the_whole() {
+    if !helpers_available() {
+        return;
+    }
+    let t = TempDir::new("part");
+    let mut p = new_project(t.path(), "Part", 2_000);
+    p.segment(Seg::new(0, 2_000, 640, 360));
+    let ramp: Vec<f32> = (0..96_000).map(|i| i as f32 / 200_000.0).collect();
+    p.audio("mic", TrackKind::Mic, 48_000, 1, 0, &ramp);
+    let dir = p.save();
+    let st = ExportSettings::for_format(Format::Mov);
+    let whole = export(&dir, st.clone());
+    let part = export_part(&dir, st, Some((1_000 * MS, 1_500 * MS)));
+
+    let frames = |f: &Path| -> Vec<Vec<u8>> {
+        decoded(f, &["-an", "-f", "rawvideo", "-pix_fmt", "gray"])
+            .as_chunks::<{ 640 * 360 }>()
+            .0
+            .iter()
+            .map(|f| f.to_vec())
+            .collect()
+    };
+    let (all, some) = (frames(&whole), frames(&part));
+    assert_eq!((all.len(), some.len()), (60, 15));
+    let off = |a: &[u8], b: &[u8]| {
+        let sum: u64 = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        sum as f64 / a.len() as f64
+    };
+    for i in [0, 7, 14] {
+        let (same, first) = (off(&some[i], &all[30 + i]), off(&some[i], &all[i]));
+        assert!(
+            same < 0.5 && first > 2.0 * same,
+            "frame {i}: {same} {first}"
+        );
+    }
+
+    let sound = |f: &Path| -> Vec<i16> {
+        let wav = decoded(f, &["-vn", "-f", "wav", "-c:a", "pcm_s16le"]);
+        let data = wav.windows(4).position(|w| w == b"data").expect("data") + 8;
+        wav[data..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect()
+    };
+    let (all, some) = (sound(&whole), sound(&part));
+    assert_eq!(some.len(), 2 * 24_000);
+    for i in [0, 24_000, 47_998] {
+        assert!(some[i].abs_diff(all[96_000 + i]) <= 1, "sample {i}");
     }
 }

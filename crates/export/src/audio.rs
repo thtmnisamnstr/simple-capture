@@ -8,7 +8,7 @@ use sc_core::project::ProjectV1;
 use sc_helpers::wav::{WavFormat, WavWriter};
 use sc_platform::{Decoder, Error, Result};
 
-use sc_player::audio::{TimelineAudio, audio_track_ids};
+use sc_player::audio::{TimelineAudio, has_audio};
 
 use crate::recipe::{MIX_CHANNELS, MIX_RATE};
 
@@ -23,51 +23,30 @@ pub fn mix_samples(fps: u32, frames: u64) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// The edited timeline's mix (track gains, clip mute and speed, cut fades), 48 kHz stereo f32. `false` = the project has no
-/// audio tracks and no WAV was written.
+/// `samples` of the edited timeline's mix (track gains, clip mute and speed, cut fades) from
+/// timeline time `start_ns`, 48 kHz stereo f32. `false` = the project has no audio tracks and no
+/// WAV was written.
 pub fn mix_to_wav(
     project: &ProjectV1,
     dir: &Path,
     decoder: Arc<dyn Decoder>,
-    fps: u32,
-    frames: u64,
-    wav: &Path,
-) -> Result<bool> {
-    mix_to_wav_cancelable(
-        project,
-        dir,
-        decoder,
-        fps,
-        frames,
-        wav,
-        &AtomicBool::new(false),
-    )
-}
-
-pub(crate) fn mix_to_wav_cancelable(
-    project: &ProjectV1,
-    dir: &Path,
-    decoder: Arc<dyn Decoder>,
-    fps: u32,
-    frames: u64,
+    (start_ns, samples): (i64, u64),
     wav: &Path,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    if audio_track_ids(project).is_empty() {
+    if !has_audio(project) {
         return Ok(false);
     }
-    let mut tl = TimelineAudio::new(
-        Arc::new(project.clone()),
-        dir,
-        decoder,
-        sc_player::timeline_doc(project),
-        MIX_RATE,
-    );
+    let doc = sc_player::timeline_doc(project);
+    let canceled = || cancel.load(Ordering::Relaxed);
+    sc_player::voice::prepare_unless(project, dir, &decoder, &doc, &canceled)?;
+    let mut tl = TimelineAudio::new(Arc::new(project.clone()), dir, decoder, doc, MIX_RATE);
+    tl.seek(start_ns);
     let mut w = WavWriter::create(wav, MIX_RATE, MIX_CHANNELS, WavFormat::F32)
         .map_err(|e| Error::Other(format!("sc_export: mix wav: {e}")))?;
     let ch = usize::from(MIX_CHANNELS);
     let mut mix = vec![0f32; BLOCK_FRAMES * ch];
-    let mut left = mix_samples(fps, frames);
+    let mut left = samples;
     while left > 0 {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Other("sc_export: audio mix canceled".into()));

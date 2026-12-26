@@ -2,12 +2,14 @@
   import { api, errorText } from '../lib/api.ts';
   import type { PermissionKind, PermissionStatus, PermissionsDto } from '../lib/types.ts';
   import Icon, { type IconName } from '../components/Icon.svelte';
+  import { hostOs } from '../lib/format.ts';
+  import { LOCAL_NETWORK_WHY } from '../lib/appinfo.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let busy = $state<PermissionKind | null>(null);
   let error = $state<string | null>(null);
 
-  const ROWS: { kind: PermissionKind; key: keyof PermissionsDto; title: string; why: string }[] = [
+  const ROWS: { kind: Exclude<PermissionKind, 'keyboard'>; key: keyof PermissionsDto; title: string; why: string }[] = [
     {
       kind: 'screen',
       key: 'screen',
@@ -18,7 +20,7 @@
     { kind: 'microphone', key: 'mic', title: 'Microphone', why: 'Only needed when you choose a microphone to narrate.' },
   ];
 
-  const LOOK: Record<PermissionKind, { icon: IconName; tint: string }> = {
+  const LOOK: Record<Exclude<PermissionKind, 'keyboard'>, { icon: IconName; tint: string }> = {
     screen: { icon: 'display', tint: '#5e5ce6' },
     camera: { icon: 'camera', tint: '#30b0c7' },
     microphone: { icon: 'mic', tint: '#ff9500' },
@@ -116,7 +118,7 @@
 
   <ul class="group">
     {#each ROWS as row (row.kind)}
-      {@const status = perms?.[row.key] ?? 'unknown'}
+      {const status = $derived(perms?.[row.key] ?? 'unknown')}
       <li class="grow perm" aria-labelledby="perm-{row.kind}">
         <span class="tile" style:background={LOOK[row.kind].tint}><Icon name={LOOK[row.kind].icon} size={16} /></span>
         <div class="glabel text">
@@ -138,12 +140,16 @@
               {busy === row.kind ? 'Waiting…' : 'Continue'}
             </button>
           {:else if status !== 'granted'}
-            <button class:primary={row.kind === 'screen'} onclick={() => openSettings(row.kind)}>Open Settings…</button>
+            <button class={{ primary: row.kind === 'screen' }} onclick={() => openSettings(row.kind)}>Open Settings…</button>
           {/if}
         </div>
       </li>
     {/each}
   </ul>
+
+  {#if hostOs() === 'macos'}
+    <p class="caption">{LOCAL_NETWORK_WHY}</p>
+  {/if}
 
   {#if error}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>{/if}
 

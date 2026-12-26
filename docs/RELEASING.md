@@ -4,7 +4,8 @@
 
 Releases are signed with the owner's **Developer ID Application** certificate and notarized, so
 macOS opens them without warnings and keeps Screen Recording, Camera and Microphone grants across
-updates. Without the secrets below, the package workflow still builds an ad hoc signed DMG.
+updates. Without the secrets below, the package workflow still builds an ad hoc signed DMG, except
+on a `v*` tag, where the macOS job stops at once and names the missing ones.
 
 The DMG and the Mac App Store build are the same sandboxed app with the LGPL helpers and no
 gifski (DECISIONS ADR-058); only the signing differs. `scripts/macos-sign.sh` signs both: the
@@ -196,9 +197,10 @@ go into the repository or a chat.
    built (in the plan job, and again in `asc.py preflight`), and the run fails if the section is
    missing or only about other platforms, is over 4000 characters, or contains beta, x264, x265,
    gifski, a price (price, prices, pricing, a `$` amount) or the word free (crash-free,
-   free-form and free disk space are fine), or says "no network" without "connections". The
-   workflow reads `CHANGELOG.md` at the tag, so check the section before tagging (Cutting a
-   version, step 2).
+   free-form and free disk space are fine), or says "no network" without "connections", or still
+   names another platform: Linux, Android, iOS, or Windows as in "for Windows" or "Windows and"
+   (give that sentence a bullet of its own, so it is left out). The workflow reads `CHANGELOG.md`
+   at the tag, so check the section before tagging (Cutting a version, step 2).
 3. App Review replies by email and in App Store Connect; answer there. Once approved, the
    version is released automatically: every run sets "Automatically release this version", so
    a manual-release choice made in App Store Connect is undone.
@@ -209,6 +211,37 @@ go into the repository or a chat.
    Connect for the next unused build number (`scripts/asc/asc.py next-build`). If a manual run
    already submitted the version, the run that Publish starts doesn't replace that build: it
    stops because the version is in review.
+
+### Turning on iCloud
+
+Copying through iCloud (DECISIONS ADR-101) is in the code, but a build shows it only when it is
+signed for the container. The steps marked "you" are the owner's. Wait until no version is in
+review: step 2 invalidates the Mac App Store profile, and app-store fails until step 3 is done.
+
+1. **You:** developer.apple.com → Certificates, Identifiers & Profiles → Identifiers → iCloud
+   Containers → +: `iCloud.com.simplecapture.desktop`. A container can never be deleted.
+2. **You:** Identifiers → App IDs → `com.simplecapture.desktop` → iCloud: choose iCloud Documents (CloudKit
+   is not needed) and assign the container.
+3. **You:** make the Mac App Store profile again (`scripts/appstore-setup.sh --renew-certs`, as below)
+   and a new **Developer ID** profile for the same App ID (Profiles → + → Developer ID), and store the
+   second one, base64-encoded, as the secret `DEVID_PROVISION_PROFILE`.
+4. In one pull request:
+   - Add these to `app/macos/entitlements.appstore.plist`:
+     `com.apple.developer.icloud-container-identifiers` and
+     `com.apple.developer.ubiquity-container-identifiers` (each `[iCloud.com.simplecapture.desktop]`)
+     and `com.apple.developer.icloud-services` (`[CloudDocuments]`). The DMG gets the same three plus
+     the application and team identifiers, in a file of its own, so that builds without a profile
+     keep signing with `app/macos/entitlements.plist`. macOS does not start an app that claims these
+     without a matching profile.
+   - `scripts/mas-check.sh`: the store file is the base plus exactly those five keys, the profile must
+     carry the same iCloud values, and `--dmg` accepts and checks a Developer ID profile.
+   - `.github/workflows/package.yml`: write the Developer ID profile to
+     `Contents/embedded.provisionprofile` before `scripts/macos-sign.sh`, and pass
+     `SC_ENTITLEMENTS`.
+   - `CHANGELOG.md`, the store description and the privacy answers: say that recordings can be copied
+     through the person's own iCloud. The developer still receives nothing.
+5. **You:** docs/MANUAL_TEST.md IC7 to IC9 with a TestFlight build, the DMG and an iPhone. That the DMG
+   and the App Store build share one container is expected, but has not been tried.
 
 ### Renewing the signing certificates
 
@@ -247,13 +280,38 @@ Developer ID app (`release/bundle/macos/simple-capture.app`) into
 run is killed, it stays in that folder and the next run refuses to start: move it back into
 `target/skia/release/bundle/macos`, or delete the folder.
 
+## iPhone and iPad
+
+The app for iPhone and iPad is released from its own repository, by hand with Xcode's tools:
+[docs/RELEASING.md](https://github.com/thtmnisamnstr/simple-capture-ios/blob/main/docs/RELEASING.md)
+there has every step. This repository never builds, uploads or submits it. What the two releases
+share:
+
+- **One App Store record** (bundle ID `com.simplecapture.desktop`). The name, subtitle, privacy policy
+  URL, categories, age rating, App Privacy answers, price and availability belong to both. They
+  live in `appstore/` here, and every Mac release writes them again, so change them here and not only
+  in App Store Connect.
+- **Separate versions, builds and reviews.** `scripts/asc/asc.py` reads and changes only the macOS ones:
+  an iOS build doesn't raise the Mac's build number, and an iOS version in review doesn't block a
+  Mac release or get canceled by one (`SharedRecord` in `scripts/asc/test_asc.py`).
+- **The privacy policy** is `docs/PRIVACY.md` on this repository's `main`. Its "iPhone and iPad" section
+  must say what the iOS repository's `docs/PRIVACY.md` says, and be on `main` before an iOS submission.
+- **Order.** Release the Mac version with the device link first (0.2.0): the iOS review notes ask App
+  Review to try it with the Mac app. The iOS repository's `engine` pin must be a commit on this
+  repository's `main`, so merge the release branch with a merge commit, not a squash.
+
 ## Cutting a version
 
 1. `main` has everything to release (merge the working branch through a pull request).
-2. The version in `Cargo.toml`, `app/tauri.conf.json` and `ui/package.json` matches, and
-   `CHANGELOG.md` has its `## <version>` section. From the second store version on, that
-   section is also the App Store's What's New (Mac App Store, Each release, step 2), so
-   `python3 -I appstore/check.py` must pass (CI runs it on pull requests and on `main`).
+2. The version in `Cargo.toml`, `app/tauri.conf.json`, `ui/package.json` and the newest
+   `<release>` in `app/linux/io.github.thtmnisamnstr.simple-capture.metainfo.xml` (the Snap takes
+   its version from it) matches; `scripts/ci/version-check.sh` checks all four. `CHANGELOG.md` has
+   its `## <version>` section. Before tagging, replace `(unreleased)` in that heading with the
+   release date, as in `## 0.2.0 (2027-01-15)`, and set the same date on the metainfo's
+   `<release>`. On a tag, `scripts/ci/version-check.sh <version>` fails without a dated heading.
+   From the second store version on, that section is also the App Store's What's New (Mac App
+   Store, Each release, step 2), so `python3 -I appstore/check.py` must pass (CI runs it on pull
+   requests and on `main`).
 3. Tag `main` (`git tag v0.1.0 && git push origin v0.1.0`). The package workflow checks the tag
    against the version, builds every installer and the helpers' source archive, and creates a
    **draft** GitHub release. Asset names are the ones GitHub would give them, with spaces and

@@ -28,6 +28,8 @@ use crate::{
 /// subtracting offsets never goes negative.
 pub const HOST_BASE_NS: i64 = 1_000_000_000_000;
 pub const MIC_DEVICE_ID: &str = "synthetic-mic";
+pub const OTHER_MIC_ID: &str = "synthetic-mic-2";
+pub const OTHER_CAMERA_ID: &str = "synthetic-camera-2";
 pub const CAMERA_DEVICE_ID: &str = "synthetic-camera";
 pub const BEEP_NS: i64 = 50_000_000;
 pub const BEEP_HZ: f64 = 1000.0;
@@ -309,6 +311,9 @@ impl EventGen {
                 device_id: device_id(kind).into(),
             },
             ScriptedEvent::DevicesChanged(kind) => SourceEvent::DevicesChanged { kind },
+            ScriptedEvent::SystemAudioLost => SourceEvent::SystemAudioLost {
+                error: "no output device".into(),
+            },
             ScriptedEvent::OwnWindowsChanged => SourceEvent::OwnWindowsChanged,
             ScriptedEvent::Resize(size) => SourceEvent::SourceResized {
                 stream: StreamTag(0),
@@ -387,12 +392,26 @@ struct State {
     describes: Vec<(String, usize)>,
 }
 
+type ShortcutSink = Box<dyn Fn(sc_core::keys::Shortcut) + Send>;
+
+struct ShortcutWatch(Arc<Mutex<Option<ShortcutSink>>>);
+
+impl Drop for ShortcutWatch {
+    fn drop(&mut self) {
+        *lock(&self.0) = None;
+    }
+}
+
 pub(super) struct Hub {
     pub(super) clock: Clock,
     scenario: Scenario,
     state: Mutex<State>,
     cv: Condvar,
     deliver: Mutex<()>,
+    pub(super) pointer: Mutex<Option<crate::Pointer>>,
+    pub(super) look: Mutex<Option<([u8; 3], u32)>>,
+    pub(super) windows_at: Mutex<Option<sc_geometry::RectPt>>,
+    pub(super) shortcuts: Arc<Mutex<Option<ShortcutSink>>>,
 }
 
 struct Handle {
@@ -453,7 +472,30 @@ impl Hub {
             }),
             cv: Condvar::new(),
             deliver: Mutex::new(()),
+            pointer: Mutex::new(None),
+            look: Mutex::new(None),
+            windows_at: Mutex::new(None),
+            shortcuts: Arc::default(),
         }
+    }
+
+    /// Queues `e` for every `watch_system` sink at the current host time; false when nothing
+    /// watches.
+    pub(super) fn emit_now(&self, e: ScriptedEvent) -> bool {
+        let now = self.clock.now();
+        let mut st = lock(&self.state);
+        let mut sent = false;
+        for em in &mut st.emitters {
+            if let Gen::Events(g) = &mut em.source {
+                let at = now - g.base;
+                let i = g.i + g.events[g.i..].partition_point(|(t, _)| *t <= at);
+                g.events.insert(i, (at, e.clone()));
+                sent = true;
+            }
+        }
+        drop(st);
+        self.cv.notify_all();
+        sent
     }
 
     pub(super) fn active_screen_streams(&self) -> usize {
@@ -488,6 +530,7 @@ impl Hub {
             PermissionKind::Screen => screen,
             PermissionKind::Camera => camera,
             PermissionKind::Microphone => mic,
+            PermissionKind::Keyboard => PermissionStatus::Granted,
         }
     }
 
@@ -891,6 +934,14 @@ impl SystemAudioStream for SynthSystemAudioStream {
 pub(super) struct HubRef(pub(super) Arc<Hub>);
 
 impl ScreenSource for HubRef {
+    fn pointer_apart(&self, _spec: &SourceSpec, asked: bool) -> bool {
+        asked || self.0.scenario.pointer_apart
+    }
+
+    fn window_rect(&self, _id: WindowId) -> Result<sc_geometry::RectPt> {
+        lock(&self.0.windows_at).ok_or(Error::Unsupported("synthetic: follow a window"))
+    }
+
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
         Ok(self.0.displays_list())
     }
@@ -1088,17 +1139,19 @@ impl SystemAudioSource for HubRef {
 impl AudioSource for HubRef {
     fn devices(&self) -> Result<Vec<CaptureDevice>> {
         let lost = lock(&self.0.state).lost_mic;
-        Ok(match (&self.0.scenario.mic, lost) {
-            (Some(_), false) => vec![CaptureDevice {
-                id: MIC_DEVICE_ID.into(),
-                name: "Synthetic Mic".into(),
-                model_id: Some("synthetic".into()),
-                is_default: true,
-                kind_hint: Some("builtin".into()),
-                unavailable: None,
-            }],
-            _ => Vec::new(),
-        })
+        let s = &self.0.scenario;
+        let device = |id: &str, name: &str, first: bool| CaptureDevice {
+            id: id.into(),
+            name: name.into(),
+            model_id: Some("synthetic".into()),
+            is_default: first,
+            kind_hint: Some("builtin".into()),
+            unavailable: None,
+        };
+        let first =
+            (s.mic.is_some() && !lost).then(|| device(MIC_DEVICE_ID, "Synthetic Mic", true));
+        let other = (s.other_mic.is_some()).then(|| device(OTHER_MIC_ID, "Synthetic Mic 2", false));
+        Ok(first.into_iter().chain(other).collect())
     }
 
     fn start(&self, device_id: &str, sink: Arc<dyn FrameSink>) -> Result<Box<dyn DeviceStream>> {
@@ -1109,15 +1162,17 @@ impl AudioSource for HubRef {
         {
             return Err(Error::NotFound(format!("synthetic: no mic {device_id:?}")));
         }
-        let script = self
-            .0
-            .scenario
-            .mic
+        let s = &self.0.scenario;
+        let other = device_id == OTHER_MIC_ID;
+        let script = if other { &s.other_mic } else { &s.mic }
             .as_ref()
             .ok_or_else(|| Error::NotFound("synthetic: the scenario has no mic".into()))?;
-        let handle =
-            self.0
-                .start_audio(AudioTrackKind::Mic, Some(DeviceKind::Mic), script, sink)?;
+        let handle = self.0.start_audio(
+            AudioTrackKind::Mic,
+            (!other).then_some(DeviceKind::Mic),
+            script,
+            sink,
+        )?;
         Ok(Box::new(SynthDeviceStream {
             handle,
             sound: None,
@@ -1154,17 +1209,20 @@ pub fn apply_camera_limit(script: &VideoScript, limit: CameraLimit) -> (SizePx, 
 impl CameraSource for HubRef {
     fn devices(&self) -> Result<Vec<CaptureDevice>> {
         let lost = lock(&self.0.state).lost_camera;
-        Ok(match (&self.0.scenario.camera, lost) {
-            (Some(_), false) => vec![CaptureDevice {
-                id: CAMERA_DEVICE_ID.into(),
-                name: "Synthetic Camera".into(),
-                model_id: Some("synthetic".into()),
-                is_default: true,
-                kind_hint: Some("builtin".into()),
-                unavailable: None,
-            }],
-            _ => Vec::new(),
-        })
+        let s = &self.0.scenario;
+        let device = |id: &str, name: &str, first: bool| CaptureDevice {
+            id: id.into(),
+            name: name.into(),
+            model_id: Some("synthetic".into()),
+            is_default: first,
+            kind_hint: Some("builtin".into()),
+            unavailable: None,
+        };
+        let first = (s.camera.is_some() && !lost)
+            .then(|| device(CAMERA_DEVICE_ID, "Synthetic Camera", true));
+        let other = (s.other_camera.is_some())
+            .then(|| device(OTHER_CAMERA_ID, "Synthetic Camera 2", false));
+        Ok(first.into_iter().chain(other).collect())
     }
 
     fn start(
@@ -1182,12 +1240,14 @@ impl CameraSource for HubRef {
                 "synthetic: no camera {device_id:?}"
             )));
         }
-        let script = self
-            .0
-            .scenario
-            .camera
-            .as_ref()
-            .ok_or_else(|| Error::NotFound("synthetic: the scenario has no camera".into()))?;
+        let s = &self.0.scenario;
+        let script = if device_id == OTHER_CAMERA_ID {
+            &s.other_camera
+        } else {
+            &s.camera
+        }
+        .as_ref()
+        .ok_or_else(|| Error::NotFound("synthetic: the scenario has no camera".into()))?;
         let (size, fps) = apply_camera_limit(script, limit);
         let tag = {
             let mut st = lock(&self.0.state);
@@ -1250,5 +1310,51 @@ impl Desktop for HubRef {
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>) {
         done(None);
+    }
+
+    fn pointer(&self) -> Result<crate::Pointer> {
+        let p = lock(&self.0.pointer);
+        (*p).ok_or(Error::Unsupported("synthetic: read the pointer"))
+    }
+
+    fn sees_pointer(&self) -> bool {
+        lock(&self.0.look).is_some()
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<crate::LookNow> {
+        let Some(([r, g, b], n)) = *lock(&self.0.look) else {
+            return Ok(crate::LookNow::Hidden);
+        };
+        let id = u64::from(u32::from_be_bytes([0, r, g, b])) << 32 | u64::from(n);
+        if last == Some(id) {
+            return Ok(crate::LookNow::Same);
+        }
+        let point = |v: u32| sc_geometry::PointF {
+            x: f64::from(v),
+            y: f64::from(v),
+        };
+        let half = point(n);
+        Ok(crate::LookNow::New(crate::PointerLook {
+            id,
+            image: sc_core::image::RgbaImage {
+                size: sc_geometry::SizePx { w: n, h: n },
+                stride: n as usize * 4,
+                data: [r, g, b, 255].repeat((n * n) as usize),
+            },
+            size: point(n),
+            hot: sc_geometry::PointF {
+                x: half.x / 2.0,
+                y: half.y / 2.0,
+            },
+        }))
+    }
+
+    fn can_watch_shortcuts(&self) -> bool {
+        true
+    }
+
+    fn watch_shortcuts(&self, on: ShortcutSink) -> Result<Box<dyn std::any::Any + Send>> {
+        *lock(&self.0.shortcuts) = Some(on);
+        Ok(Box::new(ShortcutWatch(self.0.shortcuts.clone())))
     }
 }

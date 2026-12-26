@@ -34,7 +34,7 @@ use crate::still::{self, StillCache};
 /// Windows that make the app a regular app (Dock icon, menu bar, focus) while they are open.
 pub const FULL_WINDOWS: [&str; 4] = ["editor", "library", "diagnostics", "about"];
 
-pub const WINDOWS: [(&str, OverlayRole); 13] = [
+pub const WINDOWS: [(&str, OverlayRole); 14] = [
     ("panel", OverlayRole::Panel),
     ("onboarding", OverlayRole::Onboarding),
     ("bar", OverlayRole::FloatingBar),
@@ -44,6 +44,7 @@ pub const WINDOWS: [(&str, OverlayRole); 13] = [
     ("pick", OverlayRole::PickOverlay),
     ("saved", OverlayRole::Saved),
     ("stage", OverlayRole::Stage),
+    ("notes", OverlayRole::Panel),
     ("editor", OverlayRole::Editor),
     ("library", OverlayRole::Editor),
     ("diagnostics", OverlayRole::Editor),
@@ -73,10 +74,11 @@ pub struct Core {
     pub data_dir: PathBuf,
     pub diagnostics_busy: std::sync::atomic::AtomicBool,
     projects_dir: PathBuf,
-    settings: SettingsStore,
+    pub notes_placed: std::sync::atomic::AtomicBool,
+    pub(crate) settings: SettingsStore,
     settings_write: Mutex<()>,
     phase: Mutex<Phase>,
-    session: Mutex<Option<Session>>,
+    pub(crate) session: Mutex<Option<Session>>,
     rec_started: Mutex<Option<Instant>>,
     paused_total: Mutex<std::time::Duration>,
     paused_since: Mutex<Option<Instant>>,
@@ -86,6 +88,8 @@ pub struct Core {
     /// The number of the start whose countdown was cancelled.
     countdown_cancel: AtomicU64,
     last_request: Mutex<Option<RecordRequestDto>>,
+    /// The camera and the microphone this recording uses.
+    recording_devices: Mutex<(Option<String>, Option<String>)>,
     raw_after_export: Mutex<HashMap<String, PathBuf>>,
     /// Files this session's exports wrote: with the license files, all `open_file` launches.
     exported: Mutex<HashSet<PathBuf>>,
@@ -103,6 +107,9 @@ pub struct Core {
     shortcuts_paused: AtomicBool,
     camera_hidden_for_switch: AtomicBool,
     folder_moves: Mutex<Vec<(PathBuf, String)>>,
+    /// Held while a project is being opened, an export starts, or a project another device sent
+    /// back takes its original's place, so none of them sees another half done.
+    pub(crate) opening: Mutex<()>,
     last_export: Mutex<Option<String>>,
     ui_log: Mutex<Vec<String>>,
     exiting: AtomicBool,
@@ -112,6 +119,10 @@ pub struct Core {
     pub exit_done: AtomicBool,
     pub no_key_windows: bool,
     pub tray: OnceLock<crate::tray::Tray>,
+    #[cfg(target_os = "macos")]
+    pub(crate) link: OnceLock<Arc<crate::link::Link>>,
+    pub(crate) remote: crate::remote::RemoteNotes,
+    pub(crate) cloud: crate::icloud::Slot,
 }
 
 impl Core {
@@ -124,8 +135,11 @@ impl Core {
     ) -> Core {
         let (platform, camera) = WithSharedCamera::new(platform);
         let screens = platform.screens();
+        let settings = SettingsStore::new(&data_dir);
+        #[cfg(target_os = "linux")]
+        settings.keep_only_restorable_pick(sc_capture_linux::has_last_pick());
         Core {
-            settings: SettingsStore::new(&data_dir),
+            settings,
             settings_write: Mutex::new(()),
             app,
             platform,
@@ -139,6 +153,7 @@ impl Core {
             data_dir,
             diagnostics_busy: std::sync::atomic::AtomicBool::new(false),
             projects_dir,
+            notes_placed: std::sync::atomic::AtomicBool::new(false),
             phase: Mutex::new(Phase::Idle),
             session: Mutex::new(None),
             rec_started: Mutex::new(None),
@@ -148,6 +163,7 @@ impl Core {
             start_seq: AtomicU64::new(0),
             countdown_cancel: AtomicU64::new(0),
             last_request: Mutex::new(None),
+            recording_devices: Mutex::default(),
             raw_after_export: Mutex::new(HashMap::new()),
             exported: Mutex::new(HashSet::new()),
             window_ids: Mutex::new(Vec::new()),
@@ -164,6 +180,7 @@ impl Core {
             shortcuts_paused: AtomicBool::new(false),
             camera_hidden_for_switch: AtomicBool::new(false),
             folder_moves: Mutex::new(Vec::new()),
+            opening: Mutex::new(()),
             last_export: Mutex::new(None),
             ui_log: Mutex::new(Vec::new()),
             exiting: AtomicBool::new(false),
@@ -172,6 +189,10 @@ impl Core {
             exit_done: AtomicBool::new(false),
             no_key_windows,
             tray: OnceLock::new(),
+            #[cfg(target_os = "macos")]
+            link: OnceLock::new(),
+            remote: crate::remote::RemoteNotes::default(),
+            cloud: crate::icloud::Slot::default(),
         }
     }
 
@@ -185,7 +206,7 @@ impl Core {
             let next = p.next(input)?;
             (std::mem::replace(&mut *p, next.clone()), next)
         };
-        if is_recording(&before) != is_recording(&next)
+        if before.is_recording() != next.is_recording()
             && let Err(e) = self.refresh_camera()
         {
             tracing::warn!("camera after {next:?}: {e}");
@@ -200,9 +221,22 @@ impl Core {
                 json!({"event": event, "rec_ns": self.rec_ns_now(), "payload": payload})
             );
         }
+        self.remote_note(event, &payload);
         if let Err(e) = self.app.emit(event, payload) {
             tracing::warn!(event, "emit failed: {e}");
         }
+    }
+
+    /// The source of the recording started last.
+    pub(crate) fn last_request_source(&self) -> Option<SourceSpecDto> {
+        lock(&self.last_request).as_ref().map(|r| r.source.clone())
+    }
+
+    /// The camera of the recording started last.
+    pub(crate) fn last_request_camera(&self) -> Option<String> {
+        lock(&self.last_request)
+            .as_ref()
+            .and_then(|r| r.settings.camera.clone())
     }
 
     /// Recording time now, extrapolated from the last 1 Hz health snapshot.
@@ -259,9 +293,13 @@ impl Core {
     pub fn pause_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        s.pause().map_err(|e| e.to_string())?;
+        let at = s.pause().map_err(|e| e.to_string())?;
         lock(&self.paused_since).get_or_insert_with(Instant::now);
         drop(guard);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Pause(at));
+        #[cfg(not(target_os = "macos"))]
+        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": true, "elapsed_ns": self.elapsed_ns() }),
@@ -273,11 +311,15 @@ impl Core {
     pub fn resume_recording(&self) -> Reply {
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
-        s.resume().map_err(|e| e.to_string())?;
+        let at = s.resume().map_err(|e| e.to_string())?;
         if let Some(p) = lock(&self.paused_since).take() {
             *lock(&self.paused_total) += p.elapsed();
         }
         drop(guard);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Resume(at));
+        #[cfg(not(target_os = "macos"))]
+        let _ = at;
         self.emit(
             "recording-paused",
             json!({ "paused": false, "elapsed_ns": self.elapsed_ns() }),
@@ -291,6 +333,35 @@ impl Core {
             self.resume_recording()
         } else {
             self.pause_recording()
+        }
+    }
+
+    /// Flags this moment of the recording (the Mark hotkey, or `source`, a paired device).
+    pub fn mark(&self, label: Option<String>, source: Option<String>) -> Reply {
+        let guard = lock(&self.session);
+        let s = guard.as_ref().ok_or("not recording")?;
+        let m = s.mark(label, source).map_err(|e| e.to_string())?;
+        let count = s.markers();
+        drop(guard);
+        let out = json!({
+            "id": m.id,
+            "t_rec_ns": m.t_rec_ns,
+            "label": m.label,
+            "markers": count,
+        });
+        self.emit("recording-marked", out.clone());
+        Ok(out)
+    }
+
+    /// The recorder's phase as a paired device sees it: `idle`, `countdown`, `recording`,
+    /// `paused` or `stopping`.
+    pub fn recorder_phase(&self) -> &'static str {
+        match self.phase() {
+            Phase::Stopping => "stopping",
+            Phase::Recording | Phase::Switching if self.is_paused() => "paused",
+            Phase::Recording | Phase::Switching => "recording",
+            _ if self.starting() => "countdown",
+            _ => "idle",
         }
     }
 
@@ -328,16 +399,10 @@ impl Core {
 
     /// Hotkey: hide or show the camera in the recording from now on.
     pub fn toggle_camera(&self) -> Reply {
-        let mut settings = self.settings.load();
-        settings.camera_key.visible = !settings.camera_key.visible;
-        let key = settings.camera_key.clone();
-        self.settings.save(&settings)?;
-        self.emit(
-            "settings-changed",
-            serde_json::to_value(&settings).unwrap_or(Value::Null),
-        );
+        let settings = self.edit_settings_pub(|s| s.camera_key.visible = !s.camera_key.visible)?;
         if let Some(s) = lock(&self.session).as_ref() {
-            s.camera_key(key).map_err(|e| e.to_string())?;
+            s.camera_key(settings.camera_key)
+                .map_err(|e| e.to_string())?;
         }
         Ok(Value::Null)
     }
@@ -538,6 +603,7 @@ impl Core {
             "screen": dto::permission_text(p.status(PermissionKind::Screen)),
             "camera": dto::permission_text(p.status(PermissionKind::Camera)),
             "mic": dto::permission_text(p.status(PermissionKind::Microphone)),
+            "keyboard": dto::permission_text(p.status(PermissionKind::Keyboard)),
         }))
     }
 
@@ -647,6 +713,8 @@ impl Core {
             self.settings.save(&s)?;
             let v = serde_json::to_value(&s).map_err(|e| e.to_string())?;
             self.emit("settings-changed", v.clone());
+            #[cfg(target_os = "macos")]
+            self.capture_follow_settings(&current, &s);
             (current.camera_key, v)
         };
         if s.camera_key != before {
@@ -727,7 +795,11 @@ impl Core {
             })
             .collect();
         let mut v = dto::capabilities(&caps, &per);
-        v["own_clicks"] = json!(!caps.show_clicks && self.platform.desktop().pointer().is_ok());
+        let follows = self.platform.desktop().pointer().is_ok();
+        v["own_clicks"] = json!(!caps.show_clicks && follows);
+        v["follows_clicks"] = json!(follows);
+        v["sees_pointer"] = json!(self.platform.desktop().sees_pointer());
+        v["sees_shortcuts"] = json!(self.platform.desktop().can_watch_shortcuts());
         Ok(v)
     }
 
@@ -786,16 +858,12 @@ impl Core {
             .filter(|_| !camera_only)
             .zip(placement.as_ref())
             .map(|(f, p)| (p, &f.buffer));
-        let png = still::compose_png(&bg, size, &bg_dir, main, cam, canvas.fit).or_else(|e| {
+        let frame = canvas.frame.as_ref().and_then(|f| f.checked());
+        let draw =
+            |bg: &_| still::compose_png(bg, size, &bg_dir, main, cam, canvas.fit, frame.as_ref());
+        let png = draw(&bg).or_else(|e| {
             tracing::warn!("still: {e}; retrying with a plain background");
-            still::compose_png(
-                &still::plain_background(),
-                size,
-                &bg_dir,
-                main,
-                cam,
-                canvas.fit,
-            )
+            draw(&still::plain_background())
         })?;
         let id = sc_core::ids::new_id();
         lock(&self.stills).insert(id.clone(), png);
@@ -809,6 +877,7 @@ impl Core {
         if title.is_empty() {
             return Err("A recording needs a name.".into());
         }
+        let _alone = lock(&self.opening);
         if self.editor_dir().as_deref() == Some(dir) {
             self.editor_retitle(title)?;
             self.renamed(dir, dir, title);
@@ -821,11 +890,21 @@ impl Core {
         Ok(self.move_folder_to_title(dir, title))
     }
 
+    /// [`sc_core::landing::separate_ids`], except for projects that are open or being exported.
+    pub(crate) fn separate_ids(&self, root: &Path) {
+        let _alone = lock(&self.opening);
+        let open = self.editor_dir();
+        sc_core::landing::separate_ids(root, |d| open.as_deref() == Some(d) || self.exporting(d));
+    }
+
+    pub(crate) fn exporting(&self, dir: &Path) -> bool {
+        matches!(&*lock(&self.phase), Phase::Exporting { project_dir, .. } if project_dir == dir)
+    }
+
     /// Moves `dir` to match `title`, or after the export that is reading it ends. Retries for a
     /// second: Windows refuses while a reader that is shutting down still holds a file.
     pub fn move_folder_to_title(&self, dir: &Path, title: &str) -> PathBuf {
-        let exporting = matches!(&*lock(&self.phase), Phase::Exporting { project_dir, .. } if project_dir == dir);
-        if exporting {
+        if self.exporting(dir) {
             lock(&self.folder_moves).push((dir.to_path_buf(), title.to_string()));
             return dir.to_path_buf();
         }
@@ -862,6 +941,8 @@ impl Core {
             {
                 *project_dir = to.to_path_buf();
             }
+            #[cfg(target_os = "macos")]
+            self.captures_moved(from, to);
         }
         self.emit(
             "project-renamed",
@@ -912,6 +993,26 @@ impl Core {
 
     fn picked(&self, id: &str) -> Option<PickedSource> {
         lock(&self.picks).get(id).cloned()
+    }
+
+    /// For recording: on Linux the last portal pick is reopened from its restore token when this
+    /// run has not opened it yet (after a relaunch), without the share dialog.
+    fn picked_for_recording(&self, id: &str) -> Option<PickedSource> {
+        if let Some(p) = self.picked(id) {
+            return Some(p);
+        }
+        #[cfg(target_os = "linux")]
+        if id == crate::settings::LAST_PICK {
+            match sc_capture_linux::restore_last(self.settings.load().pointer_apart) {
+                Ok(Some(p)) => {
+                    lock(&self.picks).insert(id.to_string(), p.clone());
+                    return Some(p);
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("reopen the last shared screen or window: {e}"),
+            }
+        }
+        None
     }
 
     fn set_purpose(&self, purpose: &str) -> Result<(), String> {
@@ -966,6 +1067,7 @@ impl Core {
         self.platform.picker().present(
             PickerRequest {
                 exclude: self.window_ids(),
+                pointer_apart: self.settings.load().pointer_apart,
             },
             Box::new(move |r| {
                 if let Some(core) = core.upgrade() {
@@ -979,6 +1081,13 @@ impl Core {
     fn on_system_pick(&self, purpose: &str, r: sc_platform::Result<Option<PickedSource>>) {
         match r {
             Ok(Some(p)) => {
+                // On Linux the pick is the one the portal can reopen later: one fixed id.
+                #[cfg(target_os = "linux")]
+                let id = {
+                    lock(&self.picks).insert(crate::settings::LAST_PICK.to_string(), p);
+                    crate::settings::LAST_PICK.to_string()
+                };
+                #[cfg(not(target_os = "linux"))]
                 let id = self.store_pick(p);
                 let source = SourceSpecDto::Picked {
                     pick_id: id,
@@ -1090,6 +1199,17 @@ impl Core {
     pub fn start_recording(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
         self.phase().next(Input::Start)?;
         let claim = self.claim_start()?;
+        let take = req.settings.phone_camera.clone().filter(|d| !d.is_empty());
+        lock(&self.preview).take_phone = Some(take.clone());
+        if take != self.settings.load().phone_camera
+            && let Err(e) = self.refresh_camera()
+        {
+            tracing::debug!("camera at Record: {e}");
+        }
+        #[cfg(target_os = "macos")]
+        let remote = self.capture_prepare(&req.settings)?;
+        #[cfg(not(target_os = "macos"))]
+        let remote = Vec::new();
         let n = if self.no_key_windows {
             0
         } else {
@@ -1110,16 +1230,58 @@ impl Core {
                 if self.countdown_cancel.load(Ordering::SeqCst) == claim.id {
                     self.emit("countdown", json!({ "left": 0, "cancelled": true }));
                     self.hide_window("bar");
+                    #[cfg(target_os = "macos")]
+                    self.capture_event(crate::link::CaptureEvent::Cancel);
                     return Ok(json!({ "cancelled": true }));
                 }
             }
             self.emit("countdown", json!({ "left": 0 }));
         }
-        self.start_recording_now(req)
+        self.start_or_release_phones(req, Some(remote))
     }
 
-    fn start_recording_now(self: &Arc<Self>, mut req: RecordRequestDto) -> Reply {
+    fn start_recording_now(self: &Arc<Self>, req: RecordRequestDto) -> Reply {
+        self.start_or_release_phones(req, None)
+    }
+
+    /// A start that fails lets the armed phones go; a start refused because a recording is already
+    /// on must not touch that recording's phones.
+    fn start_or_release_phones(
+        self: &Arc<Self>,
+        req: RecordRequestDto,
+        remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
+    ) -> Reply {
         self.phase().next(Input::Start)?;
+        let r = self.start_recording_with(req, remote);
+        #[cfg(target_os = "macos")]
+        if r.is_err() && !self.phase().is_recording() {
+            self.capture_event(crate::link::CaptureEvent::Cancel);
+        }
+        r
+    }
+
+    /// Starts now. `remote` is the phones armed during the countdown (ADR-086); without it the
+    /// chosen phones are prepared here.
+    fn start_recording_with(
+        self: &Arc<Self>,
+        mut req: RecordRequestDto,
+        remote: Option<Vec<sc_core::remote_capture::RemoteCapture>>,
+    ) -> Reply {
+        #[cfg(target_os = "macos")]
+        let remote = match remote {
+            Some(r) => r,
+            None => self.capture_prepare(&req.settings)?,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let remote = remote.unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        self.capture_wait_armed(&remote)?;
+        if remote.iter().any(|r| r.camera) {
+            req.settings.camera = None;
+        }
+        if remote.iter().any(|r| r.mic) {
+            req.settings.mic = None;
+        }
         if let Some(id) = req.settings.mic.clone() {
             let mics = self.platform.mic().devices().unwrap_or_default();
             if let Some(to) = stand_in(&mics, &id) {
@@ -1146,7 +1308,7 @@ impl Core {
         *lock(&self.last_request) = Some(req.clone());
         *lock(&self.paused_total) = std::time::Duration::ZERO;
         *lock(&self.paused_since) = None;
-        let spec = req.source.to_spec(|id| self.picked(id))?;
+        let spec = req.source.to_spec(|id| self.picked_for_recording(id))?;
         std::fs::create_dir_all(&self.projects_dir)
             .map_err(|e| format!("create {}: {e}", self.projects_dir.display()))?;
         let default_canvas = ProjectV1::new_recording(
@@ -1167,6 +1329,14 @@ impl Core {
                 default_canvas,
             },
         )?;
+        lock(&self.preview).take_phone = Some(
+            remote
+                .iter()
+                .find(|r| r.camera)
+                .map(|r| r.device_id.clone()),
+        );
+        *lock(&self.recording_devices) = (request.camera.clone(), request.mic.clone());
+        let request = dto::with_remote(request, remote);
         self.advance(Input::Start)?;
         self.emit(
             "recording-state",
@@ -1189,7 +1359,11 @@ impl Core {
             Ok(s) => {
                 *lock(&self.rec_started) = Some(Instant::now());
                 tracing::info!(project = %s.project_dir().display(), "recording started");
+                #[cfg(target_os = "macos")]
+                let dir = s.project_dir().to_path_buf();
                 *lock(&self.session) = Some(s);
+                #[cfg(target_os = "macos")]
+                self.capture_started(dir);
                 self.refresh_tray();
                 Ok(Value::Null)
             }
@@ -1205,16 +1379,37 @@ impl Core {
         self.stop_with(StopReason::User)
     }
 
+    /// The recording has really started (its session exists); while it is still starting there
+    /// is nothing to stop yet. Never waits for the lock: pause, resume and switch hold it while
+    /// the recorder's control thread answers, and that thread refreshes the tray, which asks
+    /// this. Whoever holds the lock for long holds a running session.
+    pub fn live(&self) -> bool {
+        match self.session.try_lock() {
+            Ok(s) => s.is_some(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+
     fn stop_with(&self, reason: StopReason) -> Reply {
         let Some(session) = lock(&self.session).take() else {
-            return Err("not recording".into());
+            return Err(if self.phase().is_recording() {
+                "the recording is still starting".into()
+            } else {
+                "not recording".into()
+            });
         };
         let _ = self.advance(Input::StopBegin);
         self.emit(
             "recording-state",
             dto::recording_state(&SessionState::Stopping, 0),
         );
-        match session.stop(reason) {
+        #[cfg(target_os = "macos")]
+        let at = self.platform.host_now().0;
+        let stopped = session.stop(reason);
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Stop(at));
+        match stopped {
             Ok(summary) => {
                 tracing::info!(
                     project = %summary.project_dir.display(),
@@ -1239,6 +1434,8 @@ impl Core {
             return Err("not recording".into());
         };
         let r = session.discard().map_err(|e| format!("discard: {e}"));
+        #[cfg(target_os = "macos")]
+        self.capture_event(crate::link::CaptureEvent::Cancel);
         let _ = self.advance(Input::Failed);
         *lock(&self.rec_started) = None;
         self.hide_window("bar");
@@ -1247,13 +1444,55 @@ impl Core {
         r.map(|_| Value::Null)
     }
 
+    /// What the recording uses: `null` for what it was started without.
+    pub fn recording_devices(&self) -> Reply {
+        let (camera, mic) = lock(&self.recording_devices).clone();
+        Ok(json!({ "camera": camera, "mic": mic }))
+    }
+
+    /// Moves the recording to another camera or microphone and returns once it has.
+    pub fn switch_device(&self, kind: &str, id: &str) -> Reply {
+        let device = match kind {
+            "camera" => sc_platform::DeviceKind::Camera,
+            "mic" => sc_platform::DeviceKind::Mic,
+            _ => return Err(format!("unknown device kind {kind:?}")),
+        };
+        let done = lock(&self.session)
+            .as_ref()
+            .ok_or("not recording")?
+            .switch_device(device, id)
+            .map_err(|e| e.to_string())?;
+        done.recv()
+            .map_err(|_| "The recording ended.".to_string())?
+            .map_err(|e| e.to_string())?;
+        let set = |s: &mut RecorderSettings| match device {
+            sc_platform::DeviceKind::Camera => s.camera = Some(id.to_string()),
+            sc_platform::DeviceKind::Mic => s.mic = Some(id.to_string()),
+        };
+        {
+            let mut now = lock(&self.recording_devices);
+            match device {
+                sc_platform::DeviceKind::Camera => now.0 = Some(id.to_string()),
+                sc_platform::DeviceKind::Mic => now.1 = Some(id.to_string()),
+            }
+        }
+        if let Some(r) = lock(&self.last_request).as_mut() {
+            set(&mut r.settings);
+        }
+        self.edit_settings_pub(set)?;
+        if let Err(e) = self.refresh_camera() {
+            tracing::warn!("preview after a change of {kind}: {e}");
+        }
+        self.recording_devices()
+    }
+
     pub fn switch_source(&self, source: SourceSpecDto) -> Reply {
         let via = if matches!(source, SourceSpecDto::Picked { .. }) {
             Via::SystemPicker
         } else {
             Via::OwnChooser
         };
-        let spec = source.to_spec(|id| self.picked(id))?;
+        let spec = source.to_spec(|id| self.picked_for_recording(id))?;
         let to_camera = matches!(spec, sc_platform::SourceSpec::Camera { .. });
         let guard = lock(&self.session);
         let s = guard.as_ref().ok_or("not recording")?;
@@ -1298,6 +1537,8 @@ impl Core {
                 if let Ok(mut s) = self.session.try_lock() {
                     s.take();
                 }
+                #[cfg(target_os = "macos")]
+                self.capture_event(crate::link::CaptureEvent::Stop(self.platform.host_now().0));
                 self.on_failed(error);
                 self.release_picker();
                 return;
@@ -1325,6 +1566,7 @@ impl Core {
         *lock(&self.last_health) = None;
         *lock(&self.last_project) = Some(project_dir.clone());
         let project_dir_for_editor = project_dir.clone();
+        self.fill_in_new(&project_dir);
         let project = sc_core::project::ProjectV1::load(&project_dir).ok();
         let duration = project.as_ref().and_then(|p| p.duration_ns());
         let mut kinds: Vec<&str> = Vec::new();
@@ -1349,6 +1591,32 @@ impl Core {
         self.refresh_tray();
     }
 
+    /// The zooms and shortcuts a new recording starts with.
+    fn fill_in_new(&self, project_dir: &Path) {
+        let settings = self.settings.load();
+        if settings.auto_zoom
+            && let Err(e) = sc_core::zoom::zoom_new(project_dir)
+        {
+            tracing::warn!("zooms for a new recording: {e}");
+        }
+        let own = crate::shortcuts::merged(&settings.shortcuts);
+        let own: Vec<String> = own.into_values().collect();
+        if let Err(e) = sc_core::keys::show_new(project_dir, &own) {
+            tracing::warn!("shortcuts for a new recording: {e}");
+        }
+    }
+
+    /// An iPhone's part of the recording in `dir` is not in it yet.
+    fn still_collecting(&self, dir: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        return !self.captures_waiting(dir).is_empty();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = dir;
+            false
+        }
+    }
+
     /// What happens when a recording is saved: the editor opens with it, unless the
     /// settings ask for the Saved window.
     fn after_recording(&self, project_dir: PathBuf) {
@@ -1360,6 +1628,11 @@ impl Core {
                 if let Err(e) = self.show_window("saved", false) {
                     tracing::warn!("{e}");
                 }
+                #[cfg(target_os = "macos")]
+                std::thread::spawn(move || {
+                    core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+                    core.auto_caption(&project_dir);
+                });
                 return;
             }
             crate::settings::AfterRecording::QuickExport => {
@@ -1367,6 +1640,11 @@ impl Core {
                     tracing::warn!("{e}");
                 }
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "macos")]
+                    {
+                        core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+                        core.auto_caption(&project_dir);
+                    }
                     if let Err(e) = core.export_with_last_settings(&project_dir) {
                         tracing::warn!("export after recording: {e}");
                         core.emit("notice", json!({ "kind": "export_failed", "error": e }));
@@ -1377,12 +1655,28 @@ impl Core {
             crate::settings::AfterRecording::Editor => {}
         }
         std::thread::spawn(move || {
-            if let Err(e) = core.editor_open(&project_dir) {
+            #[cfg(target_os = "macos")]
+            let waited = !core.captures_waiting(&project_dir).is_empty();
+            #[cfg(target_os = "macos")]
+            if waited {
+                if let Err(e) = core.show_window("saved", false) {
+                    tracing::warn!("{e}");
+                }
+                core.capture_wait_merged(&project_dir, crate::capture::MERGE_WITHIN);
+            }
+            let opened = core.editor_open(&project_dir);
+            #[cfg(target_os = "macos")]
+            if waited && opened.is_ok() {
+                core.hide_window("saved");
+            }
+            if let Err(e) = opened {
                 tracing::warn!("editor after recording: {e}");
                 if let Err(e) = core.show_window("saved", false) {
                     tracing::warn!("{e}");
                 }
             }
+            #[cfg(target_os = "macos")]
+            core.auto_caption(&project_dir);
         });
     }
 
@@ -1413,6 +1707,7 @@ impl Core {
                 self.elapsed_ns(),
                 self.is_paused(),
                 self.starting(),
+                self.live(),
             );
         }
     }
@@ -1420,7 +1715,10 @@ impl Core {
     /// The record hotkey and the tray's Start/Stop item: stops a recording, cancels a countdown
     /// (a second press must not start a second one), or starts.
     pub fn start_stop(self: &Arc<Self>) -> Reply {
-        if self.phase().is_recording() {
+        if self.phase().is_recording() && !self.live() {
+            tracing::info!("stop ignored: the recording is still starting");
+            Ok(Value::Null)
+        } else if self.phase().is_recording() {
             self.stop_recording()
         } else if self.starting() {
             self.cancel_countdown()
@@ -1432,14 +1730,21 @@ impl Core {
     /// Tray "Start Recording": the saved settings' source, or the panel when there is none.
     pub fn tray_start(self: &Arc<Self>) -> Reply {
         let settings = self.settings.load();
+        // On Linux the last portal pick reopens without a dialog, so it can start from here too.
+        #[cfg(target_os = "linux")]
+        let startable = |s: &SourceSpecDto| match s {
+            SourceSpecDto::Picked { pick_id, .. } => pick_id == crate::settings::LAST_PICK,
+            _ => true,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let startable = |s: &SourceSpecDto| !matches!(s, SourceSpecDto::Picked { .. });
         match settings.source.clone() {
-            Some(source) if !matches!(source, SourceSpecDto::Picked { .. }) => self
-                .start_recording(RecordRequestDto {
-                    source,
-                    via: Via::OwnChooser,
-                    title: None,
-                    settings,
-                }),
+            Some(source) if startable(&source) => self.start_recording(RecordRequestDto {
+                source,
+                via: Via::OwnChooser,
+                title: None,
+                settings,
+            }),
             _ => {
                 self.show_window("panel", true)?;
                 Ok(Value::Null)
@@ -1459,10 +1764,12 @@ impl Core {
     ) -> Reply {
         let job_id = sc_core::ids::new_id();
         let before = self.phase();
+        let opening = lock(&self.opening);
         self.advance(Input::ExportStart {
             project_dir: PathBuf::from(project_dir),
             job: job_id.clone(),
         })?;
+        drop(opening);
         let obs: Arc<dyn ExportObserver> = Arc::new(ExportObs {
             core: Arc::downgrade(self),
             id: job_id.clone(),
@@ -1482,75 +1789,48 @@ impl Core {
 
     /// The export sheet's last format and its remembered settings, without the sheet.
     pub fn export_with_last_settings(self: &Arc<Self>, project_dir: &Path) -> Reply {
-        let store = crate::exports::load(&self.data_dir);
-        let format = store
-            .last_format
-            .unwrap_or(sc_export::settings::Format::Mp4);
-        let key = serde_json::to_value(format)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        let settings = store
-            .per_format
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| sc_export::settings::ExportSettings::for_format(format))
-            .normalized();
+        let settings = crate::exports::load(&self.data_dir).last_settings();
         #[cfg(target_os = "macos")]
         let stage = crate::sandbox::export_stage(&self.data_dir, &settings, project_dir)?;
         #[cfg(not(target_os = "macos"))]
         let stage = None;
         let platform = self.platform.clone();
-        let d = project_dir.to_path_buf();
-        let r = self.run_export(&project_dir.to_string_lossy(), move |obs| {
-            ExportJob::start_staged(
-                platform,
-                sc_export::plan::ExportRequest {
-                    project_dir: d,
-                    settings,
-                    out_path: None,
-                    canvas: None,
-                },
-                stage,
-                obs,
-            )
-        })?;
+        let req = sc_export::plan::ExportRequest {
+            project_dir: project_dir.to_path_buf(),
+            settings,
+            out_path: None,
+            canvas: None,
+            range: None,
+        };
+        self.run_unattended_export(project_dir, move |obs| {
+            ExportJob::start_staged(platform, req, stage, obs)
+        })
+    }
+
+    pub fn quick_export(self: &Arc<Self>, project_dir: &str, size: &str) -> Reply {
+        let platform = self.platform.clone();
+        let req = QuickExportRequest {
+            project_dir: PathBuf::from(project_dir),
+            out_path: None,
+            size: dto::export_size(size)?,
+            fps: None,
+        };
+        self.run_unattended_export(Path::new(project_dir), move |obs| {
+            ExportJob::start(platform, req, obs)
+        })
+    }
+
+    /// An export without the sheet: the setting that deletes the raw files applies to it.
+    fn run_unattended_export(
+        self: &Arc<Self>,
+        project_dir: &Path,
+        start: impl FnOnce(Arc<dyn ExportObserver>) -> sc_export::Result<ExportJob>,
+    ) -> Reply {
+        let r = self.run_export(&project_dir.to_string_lossy(), start)?;
         if let Some(id) = r.as_str() {
             lock(&self.raw_after_export).insert(id.to_string(), project_dir.to_path_buf());
         }
         Ok(r)
-    }
-
-    pub fn quick_export(self: &Arc<Self>, project_dir: &str, size: &str) -> Reply {
-        let size = dto::export_size(size)?;
-        let job_id = sc_core::ids::new_id();
-        let before = self.phase();
-        self.advance(Input::ExportStart {
-            project_dir: PathBuf::from(project_dir),
-            job: job_id.clone(),
-        })?;
-        let obs = Arc::new(ExportObs {
-            core: Arc::downgrade(self),
-            id: job_id.clone(),
-        });
-        let req = QuickExportRequest {
-            project_dir: PathBuf::from(project_dir),
-            out_path: None,
-            size,
-            fps: None,
-        };
-        match ExportJob::start(self.platform.clone(), req, obs) {
-            Ok(job) => {
-                lock(&self.exports).insert(job_id.clone(), job);
-                *lock(&self.last_export) = Some(job_id.clone());
-                lock(&self.raw_after_export).insert(job_id.clone(), PathBuf::from(project_dir));
-                Ok(json!(job_id))
-            }
-            Err(e) => {
-                *lock(&self.phase) = before;
-                Err(format!("export: {e}"))
-            }
-        }
     }
 
     pub fn cancel_export(&self, id: &str) -> Reply {
@@ -1582,6 +1862,7 @@ impl Core {
             if let (ExportState::Done { .. }, Some(dir)) = (s, dir)
                 && self.settings.load().delete_raw_after_export
                 && self.editor_dir().as_deref() != Some(dir.as_path())
+                && !self.still_collecting(&dir)
             {
                 match self.platform.desktop().trash(&dir) {
                     Ok(()) => {
@@ -1594,6 +1875,7 @@ impl Core {
             }
             let moves: Vec<(PathBuf, String)> = lock(&self.folder_moves).drain(..).collect();
             for (dir, title) in moves {
+                let _alone = lock(&self.opening);
                 let open = self.editor_dir().as_deref() == Some(dir.as_path());
                 if !open && trashed.as_ref() != Some(&dir) {
                     self.move_folder_to_title(&dir, &title);
@@ -1616,6 +1898,9 @@ impl Core {
                 Ok(r) => {
                     for rep in &r {
                         tracing::info!(dir = %rep.dir.display(), outcome = ?rep.outcome, "recovery");
+                        if rep.outcome == sc_record::recovery::Outcome::Recovered {
+                            self.fill_in_new(&rep.dir);
+                        }
                     }
                     *lock(&self.recovery) = r;
                 }
@@ -1633,6 +1918,8 @@ impl Core {
                 }
             }
             tracing::info!(swept, "stale .part sweep");
+            let incoming = crate::import::sweep(&self.projects_dir);
+            tracing::info!(incoming, "stale .sc-incoming sweep");
         }
         match self.platform.screen().displays() {
             Ok(displays) => {
@@ -1945,12 +2232,7 @@ impl SessionObserver for Observer {
             return;
         }
         if let Some(c) = self.core.upgrade() {
-            let db = if peak <= 1e-6 {
-                -120.0
-            } else {
-                20.0 * peak.log10()
-            };
-            c.emit("mic-level", json!({ "peak_db": db }));
+            c.emit("mic-level", json!({ "peak_db": crate::meter::db(peak) }));
         }
     }
     fn on_notice(&self, n: &Notice) {
@@ -2009,11 +2291,22 @@ impl Drop for StartClaim<'_> {
                 .start_claim
                 .compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         self.core.refresh_tray();
+        if self.core.phase().is_recording() {
+            return;
+        }
+        let took = lock(&self.core.preview).take_phone.take();
+        if took.is_some()
+            && let Err(e) = self.core.refresh_camera()
+        {
+            tracing::debug!("camera after a start that did not record: {e}");
+        }
     }
 }
 
-fn is_recording(p: &Phase) -> bool {
-    matches!(p, Phase::Recording | Phase::Switching | Phase::Stopping)
+/// `stage-take` (ADR-089): the phone camera of the recording being started or made, `null`
+/// outside one.
+fn take_json(take: Option<&Option<String>>) -> Value {
+    take.map_or(Value::Null, |t| json!({ "phone_camera": t }))
 }
 
 impl Core {
@@ -2063,7 +2356,7 @@ impl Core {
     /// Opens or releases the camera and shows or hides the preview window to match the settings.
     pub fn refresh_camera(&self) -> Reply {
         let s = self.settings.load();
-        let recording = is_recording(&self.phase());
+        let recording = self.phase().is_recording();
         self.refresh_mic_meter(&s, recording);
         let active = lock(&self.preview).panel_open || recording;
         let device = if active { s.camera.clone() } else { None };
@@ -2101,12 +2394,24 @@ impl Core {
             tracing::warn!("device screen preview: {e}");
         }
         let show = active && s.preview_shown && source.is_some();
+        let camera_source = matches!(source, Some(crate::dto::SourceSpecDto::Camera { .. }));
+        let take = (recording || self.starting())
+            .then(|| lock(&self.preview).take_phone.clone())
+            .flatten();
+        self.emit("stage-take", take_json(take.as_ref()));
+        let phone_camera = crate::preview::bubble_phone(
+            s.phone_camera.as_deref(),
+            take.as_ref().map(Option::as_deref),
+        )
+        .filter(|_| show && !camera_source && cfg!(target_os = "macos"));
         let place = {
             let mut p = lock(&self.preview);
+            p.phone = phone_camera;
             p.key = Some(s.camera_key.clone());
             p.stage = source.filter(|_| show).map(|src| (src, s.canvas.clone()));
             show && !std::mem::replace(&mut p.placed, true)
         };
+        self.phone_preview_follow();
         if show {
             if place {
                 self.place_preview(&s);
@@ -2253,20 +2558,57 @@ impl Core {
 
     /// What the stage renderer draws, or `None` while the stage is hidden.
     pub fn stage_inputs(&self) -> Option<crate::stage::StageInputs> {
-        let (src, canvas, key) = {
+        let (src, canvas, key, phone) = {
             let b = lock(&self.preview);
             let (src, canvas) = b.stage.clone()?;
-            (src, canvas, b.key.clone())
+            (src, canvas, b.key.clone(), b.phone.clone())
         };
         let (background, background_dir) = still::canvas_background(&canvas);
         Some(crate::stage::StageInputs {
             source: src.to_spec(|id| self.picked(id)).ok(),
             aspect: canvas.aspect,
             fit: canvas.fit,
+            frame: canvas.frame.as_ref().and_then(|f| f.checked()),
             background,
             background_dir,
             key: key.filter(|k| k.visible),
+            phone,
         })
+    }
+
+    /// The phone chosen as the camera, as the Preview window shows it (ADR-088).
+    pub fn phone_view(&self, device: &str) -> crate::phone_cam::PhoneView {
+        #[cfg(target_os = "macos")]
+        if let Some(link) = self.link.get() {
+            return link.phone_view(device);
+        }
+        let _ = device;
+        crate::phone_cam::PhoneView {
+            name: "iPhone".into(),
+            ..Default::default()
+        }
+    }
+
+    /// Tells the link which phone's camera the Preview window shows, so it asks only that one
+    /// for pictures and stops while the window is hidden (ADR-088). Waits for the link to exist.
+    pub(crate) fn phone_preview_follow(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(link) = self.link.get() else {
+                return;
+            };
+            let (want, told) = {
+                let mut p = lock(&self.preview);
+                let want = p.phone.clone();
+                (want.clone(), std::mem::replace(&mut p.phone_told, want))
+            };
+            if let Some(old) = told.filter(|t| Some(t) != want.as_ref()) {
+                link.capture_preview(&old, false);
+            }
+            if let Some(device) = want {
+                link.capture_preview(&device, true);
+            }
+        }
     }
 
     /// Kept current by [`Core::stage_window_changed`]; measured once when unknown.
@@ -2334,7 +2676,7 @@ impl Core {
     /// During a recording, `key` becomes a camera keyframe now. Drags send at most 30 a second
     /// (`force` sends regardless, for the last position and discrete edits).
     fn send_camera_key(&self, key: &sc_core::project::CameraKey, force: bool) {
-        if !is_recording(&self.phase()) {
+        if !self.phase().is_recording() {
             return;
         }
         {
@@ -2367,7 +2709,7 @@ impl Core {
             .outer_size()
             .ok()
             .map(|p| p.to_logical::<f64>(w.scale_factor().unwrap_or(1.0)))
-            .map_or((520.0, 56.0), |l| (l.width, l.height));
+            .map_or((560.0, 56.0), |l| (l.width, l.height));
         let on_screen = |p: &sc_geometry::PointF| {
             displays.iter().any(|d| {
                 let f = d.frame_pt;
@@ -2421,6 +2763,7 @@ impl Core {
     }
 
     pub fn preview_state(&self) -> Reply {
+        let in_take = self.phase().is_recording() || self.starting();
         let p = lock(&self.preview);
         Ok(json!({
             "shown": p.stage.is_some(),
@@ -2432,6 +2775,7 @@ impl Core {
             "canvas": p.last.map(|f| f.canvas),
             "camera_px": p.last.and_then(|f| f.camera).map(|r| json!([r.x, r.y, r.w, r.h])),
             "camera_open": self.camera.open_device(),
+            "take": take_json(p.take_phone.as_ref().filter(|_| in_take)),
         }))
     }
 }

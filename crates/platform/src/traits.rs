@@ -54,6 +54,20 @@ pub trait ScreenSource: Send + Sync {
         sink: Arc<dyn FrameSink>,
     ) -> Result<Box<dyn ScreenStream>>;
     fn snapshot(&self, spec: &SourceSpec, max: SizePx) -> Result<RgbaImage>;
+    /// Where window `id` is now in global points; cheap enough to ask for with every frame.
+    fn window_rect(&self, _id: WindowId) -> Result<sc_geometry::RectPt> {
+        Err(crate::Error::Unsupported("follow a window"))
+    }
+    /// Whether a recording of `spec` that `asked` to keep the pointer out of its picture does.
+    /// A Linux screen decides that when it is picked, whatever is asked later.
+    fn pointer_apart(&self, _spec: &SourceSpec, asked: bool) -> bool {
+        asked
+    }
+    /// Where `source`'s picture is, in the units of [`Desktop::pointer`], when only the platform
+    /// knows.
+    fn picture_rect(&self, _source: &SourceDescriptor) -> Option<sc_geometry::RectPt> {
+        None
+    }
 }
 
 pub trait ScreenStream: Send {
@@ -101,6 +115,16 @@ pub trait CameraSource: Send + Sync {
         sink: Arc<dyn FrameSink>,
     ) -> Result<Box<dyn DeviceStream>>;
     /// The system's camera effects panel (macOS Video Effects); main-queue hop.
+    /// Another camera while a recording holds one, so the recording can move over to it.
+    fn start_beside(
+        &self,
+        device_id: &str,
+        limit: CameraLimit,
+        sink: Arc<dyn FrameSink>,
+    ) -> Result<Box<dyn DeviceStream>> {
+        self.start(device_id, limit, sink)
+    }
+
     fn show_video_effects(&self) -> Result<()> {
         Err(crate::Error::Unsupported("camera video effects"))
     }
@@ -177,6 +201,11 @@ pub trait Decoder: Send + Sync {
     }
 }
 
+/// Reads the text in a picture, on this device.
+pub trait TextReader: Send + Sync {
+    fn read(&self, frame: &crate::FrameBuffer) -> Result<Vec<sc_core::sensitive::TextLine>>;
+}
+
 pub trait Permissions: Send + Sync {
     /// NEVER prompts.
     fn status(&self, k: PermissionKind) -> PermissionStatus;
@@ -209,6 +238,15 @@ pub trait Desktop: Send + Sync {
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
         done(None);
     }
+    /// One file with one of the extensions `types`.
+    fn choose_video(
+        &self,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        let _ = types;
+        done(None);
+    }
     /// Puts the file on the clipboard, as a file (paste into Finder, Mail or a chat app).
     fn copy_file(&self, path: &Path) -> Result<()> {
         let _ = path;
@@ -224,12 +262,52 @@ pub trait Desktop: Send + Sync {
     fn pointer(&self) -> Result<Pointer> {
         Err(crate::Error::Unsupported("read the pointer"))
     }
+    /// Whether [`Desktop::pointer_look`] works, so a recording can keep the pointer apart.
+    fn sees_pointer(&self) -> bool {
+        false
+    }
+    /// What the pointer looks like now; `last` is the [`PointerLook::id`] the caller has.
+    fn pointer_look(&self, _last: Option<u64>) -> Result<LookNow> {
+        Err(crate::Error::Unsupported("see the pointer"))
+    }
+    /// Whether [`Desktop::watch_shortcuts`] can work here once it is allowed.
+    fn can_watch_shortcuts(&self) -> bool {
+        false
+    }
+    /// Calls `on` for every shortcut pressed in any app until the returned value is dropped, never
+    /// for typing. On macOS it needs [`crate::PermissionKind::Keyboard`] and does not ask for it.
+    fn watch_shortcuts(
+        &self,
+        on: Box<dyn Fn(sc_core::keys::Shortcut) + Send>,
+    ) -> Result<Box<dyn std::any::Any + Send>> {
+        drop(on);
+        Err(crate::Error::Unsupported("see keyboard shortcuts"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pointer {
     pub at: sc_geometry::PointF,
-    pub buttons: u8,
+    /// `None` where the system does not say.
+    pub buttons: Option<u8>,
+}
+
+/// The pointer's picture, with its size and hot spot in points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerLook {
+    /// The same for the same picture.
+    pub id: u64,
+    pub image: RgbaImage,
+    pub size: sc_geometry::PointF,
+    pub hot: sc_geometry::PointF,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LookNow {
+    Hidden,
+    /// As the caller has it.
+    Same,
+    New(PointerLook),
 }
 
 pub trait Platform: Send + Sync {
@@ -252,6 +330,9 @@ pub trait Platform: Send + Sync {
     fn picker(&self) -> &dyn SourcePicker;
     fn writers(&self) -> Arc<dyn WriterFactory>;
     fn decoder(&self) -> Arc<dyn Decoder>;
+    fn text_reader(&self) -> Option<Arc<dyn TextReader>> {
+        None
+    }
     fn permissions(&self) -> &dyn Permissions;
     fn overlays(&self) -> &dyn OverlayWindows;
     fn desktop(&self) -> &dyn Desktop;

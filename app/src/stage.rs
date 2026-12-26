@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use sc_core::camera::camera_at;
 use sc_core::image::RgbaImage;
 use sc_core::project::Background;
-use sc_geometry::{Ratio, RectPx, SizePx, camera_rects, even_round};
+use sc_geometry::{Ratio, RectPx, SizePx, camera_rects};
 use sc_platform::FrameBuffer;
 use sc_render::{Backend, Compositor, FrameJob, ScreenLayer};
 
 use crate::core::Core;
+use crate::phone_cam::{Feed, Shows};
 use crate::preview::StageFrame;
 use crate::sink::Sink;
 use crate::still::{plain_background, rgba_to_nv12};
@@ -30,26 +31,20 @@ const SNAPSHOT_EVERY: Duration = Duration::from_millis(1000);
 const OFFSCREEN_POLL: Duration = Duration::from_millis(100);
 const CLEAR: [u8; 3] = [0x11, 0x11, 0x11];
 
-/// The largest even-sized `ratio` rectangle inside `inner`.
-pub fn fit(ratio: Ratio, inner: SizePx) -> SizePx {
-    let r = ratio.as_f64();
-    let (w, h) = (f64::from(inner.w), f64::from(inner.h));
-    let (fw, fh) = if w / h > r { (h * r, h) } else { (w, w / r) };
-    let even_cap = |v: u32| (v & !1).max(2);
-    SizePx {
-        w: even_round(fw).min(even_cap(inner.w)),
-        h: even_round(fh).min(even_cap(inner.h)),
-    }
-}
+pub use sc_geometry::even_fit as fit;
 
 pub struct StageInputs {
     pub source: Option<sc_platform::SourceSpec>,
     pub aspect: sc_geometry::Aspect,
     pub fit: sc_core::project::Fit,
+    pub frame: Option<sc_core::project::FrameStyle>,
     pub background: Background,
     /// The folder `background`'s image is read from.
     pub background_dir: PathBuf,
     pub key: Option<sc_core::project::CameraKey>,
+    /// The phone chosen as the camera (ADR-088): its picture or a placeholder takes the camera's
+    /// place.
+    pub phone: Option<String>,
 }
 
 struct Snap {
@@ -61,6 +56,7 @@ struct Snap {
 #[derive(PartialEq)]
 struct Shown {
     camera: Option<sc_core::time::HostTime>,
+    phone: Option<Shows>,
     device: Option<sc_core::time::HostTime>,
     key: Option<sc_core::project::CameraKey>,
     background: u64,
@@ -84,6 +80,8 @@ pub fn render_loop(core: Weak<Core>) {
     let mut shown: Option<Shown> = None;
     let mut sink: Option<Sink> = None;
     let mut fitted: Option<f64> = None;
+    let mut phone_feed = Feed::default();
+    let mut told_phone: Option<serde_json::Value> = None;
     loop {
         let t0 = Instant::now();
         let Some(core) = core.upgrade() else { return };
@@ -94,6 +92,7 @@ pub fn render_loop(core: Weak<Core>) {
             snap = None;
             shown = None;
             fitted = None;
+            told_phone = None;
             if let Some(sink) = &mut sink {
                 sink.forget_page();
             }
@@ -152,6 +151,29 @@ pub fn render_loop(core: Weak<Core>) {
         }
         let cam_seen = core.camera.frames_seen();
         let cam_frame = core.camera.latest();
+        let phone = inputs
+            .phone
+            .as_ref()
+            .filter(|_| !camera_only)
+            .map(|d| core.phone_view(d));
+        let phone_frame = phone.as_ref().map(|v| phone_feed.frame(v, false));
+        let label = phone
+            .as_ref()
+            .zip(phone_frame.as_ref())
+            .map(|(v, (_, shows))| {
+                serde_json::json!({
+                    "name": v.name,
+                    "picture": matches!(shows, Shows::Picture(_)),
+                    "lost": *shows == Shows::Lost,
+                })
+            });
+        if label != told_phone {
+            core.emit(
+                "stage-phone",
+                label.clone().unwrap_or(serde_json::Value::Null),
+            );
+            told_phone = label;
+        }
         let content = if camera_only {
             cam_frame.as_ref().map(|f| f.buffer.0.size())
         } else if device {
@@ -191,6 +213,7 @@ pub fn render_loop(core: Weak<Core>) {
         }
         let now_showing = Shown {
             camera: cam_frame.as_ref().map(|f| f.pts),
+            phone: phone_frame.as_ref().map(|(_, shows)| *shows),
             device: device_frame.as_ref().map(|f| f.pts),
             key: inputs.key.clone(),
             background: bg_key,
@@ -221,6 +244,7 @@ pub fn render_loop(core: Weak<Core>) {
                 let (src, dst) = sc_player::video::place(
                     inputs.fit,
                     sc_geometry::PointF { x: 0.5, y: 0.5 },
+                    inputs.frame.as_ref(),
                     canvas,
                     RectPx {
                         x: 0,
@@ -234,6 +258,7 @@ pub fn render_loop(core: Weak<Core>) {
                     src,
                     dst,
                     redact: &[],
+                    style: sc_player::video::frame_look(inputs.frame.as_ref(), canvas),
                 }
             });
             let placement = inputs
@@ -242,10 +267,14 @@ pub fn render_loop(core: Weak<Core>) {
                 .filter(|_| !camera_only)
                 .and_then(|k| camera_at(std::slice::from_ref(k), 0));
             let mut camera_dst = None;
-            let camera = cam_frame.as_ref().zip(placement.as_ref()).map(|(f, p)| {
-                let rects = camera_rects(canvas, f.buffer.0.size(), p.shape.aspect(), &p.pose);
-                camera_dst = Some(rects.dst);
-                sc_render::camera_layer(p, &f.buffer, rects.dst)
+            let camera_frame = match &phone_frame {
+                Some((f, _)) => Some(f),
+                None => cam_frame.as_ref().map(|f| &f.buffer),
+            };
+            let camera = camera_frame.zip(placement.as_ref()).map(|(f, p)| {
+                let (layer, dst) = camera_layer(canvas, p, f);
+                camera_dst = Some(dst);
+                layer
             });
             let job = FrameJob {
                 text: &[],
@@ -253,6 +282,7 @@ pub fn render_loop(core: Weak<Core>) {
                 canvas,
                 background,
                 screen,
+                pointer: None,
                 camera,
             };
             match sink.show(&core, &mut compositor, &job, drawable, None, CLEAR) {
@@ -278,6 +308,17 @@ pub fn render_loop(core: Weak<Core>) {
     }
 }
 
+/// The camera bubble on a `canvas`: the same for a Mac camera's frame, a phone's picture and the
+/// phone placeholder (ADR-088), so they share shape, size, corners, border and shadow.
+pub fn camera_layer<'a>(
+    canvas: SizePx,
+    p: &sc_core::camera::CameraPlacement,
+    f: &'a FrameBuffer,
+) -> (sc_render::CameraLayer<'a>, sc_geometry::RectF) {
+    let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
+    (sc_render::camera_layer(p, f, rects.dst), rects.dst)
+}
+
 pub fn spawn(core: &Arc<Core>) {
     let weak = Arc::downgrade(core);
     if let Err(e) = std::thread::Builder::new()
@@ -289,22 +330,110 @@ pub fn spawn(core: &Arc<Core>) {
 }
 
 #[cfg(test)]
-mod tests {
+mod phone_tests {
     use super::*;
+    use crate::phone_cam::{Feed, PhonePicture, PhoneView, Shows};
+    use sc_core::camera::camera_at;
+    use sc_core::project::CameraKey;
+    use sc_render::OutputFormat;
 
+    const CANVAS: SizePx = SizePx { w: 640, h: 360 };
+    const BG: [u8; 3] = [0x20, 0x80, 0x20];
+
+    fn render(camera: Option<(&FrameBuffer, &sc_core::camera::CameraPlacement)>) -> Vec<u8> {
+        let mut c = Compositor::new(Backend::CpuOnly).expect("cpu");
+        let bg = RgbaImage {
+            size: CANVAS,
+            stride: CANVAS.w as usize * 4,
+            data: [BG[0], BG[1], BG[2], 255].repeat((CANVAS.w * CANVAS.h) as usize),
+        };
+        let job = FrameJob {
+            text: &[],
+            background_key: None,
+            canvas: CANVAS,
+            background: &bg,
+            screen: None,
+            pointer: None,
+            camera: camera.map(|(f, p)| camera_layer(CANVAS, p, f).0),
+        };
+        c.render(&job, OutputFormat::Rgba8).expect("render").data
+    }
+
+    fn at(img: &[u8], x: f64, y: f64) -> [u8; 3] {
+        let i = (y as usize * CANVAS.w as usize + x as usize) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    }
+
+    fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 12)
+    }
+
+    fn key() -> sc_core::camera::CameraPlacement {
+        let k = CameraKey {
+            mirror: false,
+            ..CameraKey::default_placement()
+        };
+        camera_at(&[k], 0).expect("placement")
+    }
+
+    /// ADR-088: a phone camera's bubble, with its picture or the placeholder, has a Mac camera's
+    /// place and shape; without a picture the placeholder fills it, never a hole.
     #[test]
-    fn fit_keeps_the_frame_shape_inside_the_window() {
+    fn a_phone_camera_bubble_is_drawn_like_a_mac_camera_with_and_without_a_picture() {
+        let p = key();
+        let mac = FrameBuffer(Arc::new(sc_platform::CpuNv12Frame::black(
+            SizePx { w: 1280, h: 720 },
+            false,
+        )));
+        let mut feed = Feed::default();
+        let mut view = PhoneView {
+            name: "Ada’s iPhone".into(),
+            ..Default::default()
+        };
+        let (none, shows) = feed.frame(&view, false);
+        assert_eq!(shows, Shows::Placeholder);
+        let (_, mac_dst) = camera_layer(CANVAS, &p, &mac);
+        let (_, phone_dst) = camera_layer(CANVAS, &p, &none);
         assert_eq!(
-            fit(Ratio::new(16, 9), SizePx { w: 960, h: 960 }),
-            SizePx { w: 960, h: 540 }
+            mac_dst, phone_dst,
+            "the same place and size as a Mac camera"
         );
-        assert_eq!(
-            fit(Ratio::new(9, 16), SizePx { w: 960, h: 600 }),
-            SizePx { w: 338, h: 600 }
+
+        let blank = render(None);
+        let (cx, cy) = (mac_dst.x + mac_dst.w / 2.0, mac_dst.y + mac_dst.h / 2.0);
+        assert!(near(at(&blank, cx, cy), BG));
+        let drawn = render(Some((&none, &p)));
+        assert!(
+            near(at(&drawn, cx, cy), [0x3a, 0x3a, 0x3c]),
+            "the placeholder fills the bubble: {:?}",
+            at(&drawn, cx, cy)
         );
-        assert_eq!(
-            fit(Ratio::new(1, 1), SizePx { w: 3, h: 3 }),
-            SizePx { w: 2, h: 2 }
+        assert!(near(at(&drawn, 4.0, 4.0), BG), "outside the bubble");
+
+        view.picture = Some(PhonePicture {
+            seq: 1,
+            jpeg: Arc::new(crate::phone_cam::tests::JPEG.to_vec()),
+            mirrored: false,
+            at: std::time::Instant::now(),
+        });
+        view.live = true;
+        let (pic, shows) = feed.frame(&view, false);
+        assert_eq!(shows, Shows::Picture(1));
+        let (_, pic_dst) = camera_layer(CANVAS, &p, &pic);
+        assert_eq!(pic_dst, mac_dst);
+        let drawn = render(Some((&pic, &p)));
+        let (lx, rx) = (cx - mac_dst.w * 0.2, cx + mac_dst.w * 0.2);
+        let (l, r) = (at(&drawn, lx, cy), at(&drawn, rx, cy));
+        assert!(l[0] > 150 && l[2] < 100, "red on the left: {l:?}");
+        assert!(r[2] > 150 && r[0] < 100, "blue on the right: {r:?}");
+
+        view.picture.as_mut().expect("picture").mirrored = true;
+        view.picture.as_mut().expect("picture").seq = 2;
+        let (flipped, _) = feed.frame(&view, false);
+        let drawn = render(Some((&flipped, &p)));
+        assert!(
+            at(&drawn, lx, cy)[2] > 150,
+            "a mirrored picture is flipped back"
         );
     }
 }

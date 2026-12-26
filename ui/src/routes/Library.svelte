@@ -1,11 +1,31 @@
 <script lang="ts">
-  import { api, errorText } from '../lib/api.ts';
+  import { api, errorText, mergeCalls } from '../lib/api.ts';
   import {
+    ADD_FROM_FOLDER,
+    CLOUD,
+    COPY_TO_CLOUD,
+    COPY_WITH_PHONE,
+    cloudApi,
+    IMPORT_VIDEO,
+    droppable,
+    importFailedText,
+    importProgressText,
+    type VideoImport,
+    SEND_TO_PHONE,
+    SHARE,
+    openedText,
+    shareAt,
+    addFromFolder,
     appApi,
     clickSelect,
     folderName,
+    isEditable,
     itemLength,
+    keyTargets,
+    linkApi,
     LIBRARY_SORTS,
+    PAIR_ASK_BODY,
+    pairAskTitle,
     posterUrl,
     sortItems,
     whenLabel,
@@ -15,17 +35,23 @@
   } from '../lib/appinfo.ts';
   import { editor } from '../lib/editor.ts';
   import { onEvent } from '../lib/events.ts';
-  import { formatBytes, formatElapsed, revealLabel } from '../lib/format.ts';
+  import { focusSelect } from '../lib/focus.ts';
+  import { formatBytes, formatElapsed, hostOs, revealLabel } from '../lib/format.ts';
   import { isObject } from '../lib/guards.ts';
   import Icon from '../components/Icon.svelte';
+  import Modal from '../components/Modal.svelte';
+  import CloudSheet from '../components/library/CloudSheet.svelte';
+  import LinkSheet from '../components/library/LinkSheet.svelte';
 
   const SORT_KEY = 'sc.library-sort';
 
   let lib = $state<LibraryData | null>(null);
   let error: string | null = $state(null);
+  let loadError: string | null = $state(null);
   let query = $state('');
   let selected = $state<string[]>([]);
   let anchor: string | null = null;
+  let tabbed: string | null = null;
   let confirming = $state<LibraryItem[] | null>(null);
   let recoveryOf = $state<LibraryItem | null>(null);
   const TRACK_NAMES: Record<string, string> = { mic: 'Microphone', camera: 'Camera', system_audio: 'System audio', device_audio: 'Device sound' };
@@ -35,6 +61,27 @@
   let renaming: string | null = $state(null);
   let draft = $state('');
   let renameTimer: ReturnType<typeof setTimeout> | undefined;
+  const mac = hostOs() === 'macos';
+  let linkSheet = $state<{ send: LibraryItem | null; notice?: string | null } | null>(null);
+  let cloudSheet = $state<{ put: LibraryItem | null } | null>(null);
+  /** This copy of the app can use iCloud (ADR-101). */
+  let hasCloud = $state(false);
+  /** The video import running now (ADR-092). */
+  let importing = $state<{ name?: string; fraction: number; waiting: number } | null>(null);
+  /** Files are being dragged over the window. */
+  let dropping = $state(false);
+  /** An opened `.scpair` file waiting for Pair or Cancel (ADR-082). */
+  let pairAsk = $state<{ name: string; code: string } | null>(null);
+
+  async function pairFromFile(code: string) {
+    pairAsk = null;
+    linkSheet = { send: null };
+    try {
+      await linkApi.pairEnter(code);
+    } catch (e) {
+      linkSheet = { send: null, notice: errorText(e) };
+    }
+  }
 
   function open(i: LibraryItem) {
     clearTimeout(renameTimer);
@@ -68,24 +115,49 @@
     }
   });
 
-  async function load() {
+  const load = mergeCalls(async () => {
     try {
       lib = await appApi.library();
       const dirs = new Set(lib.items.map((i) => i.dir));
       selected = selected.filter((d) => dirs.has(d));
-      error = null;
+      loadError = null;
     } catch (e) {
-      error = errorText(e);
+      loadError = errorText(e);
     }
-  }
+  });
 
   $effect(() => {
     load();
+    cloudApi.status().then(
+      (s) => (hasCloud = s.available),
+      () => {},
+    );
     const onFocus = () => load();
     window.addEventListener('focus', onFocus);
     const offs = [
       onEvent('library-changed', isObject, () => load()),
       onEvent('recording-state', isObject, () => load()),
+      onEvent('link-show', isObject, (v) => {
+        linkSheet = { send: null, notice: typeof v.error === 'string' ? v.error : null };
+      }),
+      onEvent('link-pair-ask', isObject, (v) => {
+        if (typeof v.code === 'string') pairAsk = { name: typeof v.name === 'string' && v.name ? v.name : 'the other device', code: v.code };
+      }),
+      onEvent('library-opened', isObject, (v) => {
+        const said = openedText(v as { dir?: string; error?: string; path?: string });
+        if (said) error = said;
+        else if (typeof v.dir === 'string') {
+          selected = [v.dir];
+          anchor = v.dir;
+        }
+      }),
+      onEvent('video-import', isObject, (v) => onImport(v as unknown as VideoImport)),
+      onEvent('tauri://drag-enter', isObject, (v) => {
+        const paths = Array.isArray(v.paths) ? (v.paths as unknown[]).map(String) : [];
+        dropping = mac && paths.some(droppable);
+      }),
+      onEvent('tauri://drag-leave', (v): v is unknown => true, () => (dropping = false)),
+      onEvent('tauri://drag-drop', (v): v is unknown => true, () => (dropping = false)),
       onEvent('project-renamed', isObject, (r) => {
         if (typeof r.from === 'string' && typeof r.to === 'string') selected = selected.map((d) => (d === r.from ? (r.to as string) : d));
       }),
@@ -108,9 +180,12 @@
     }
   }
 
-  const editable = (i: LibraryItem) => i.state !== 'recording';
+  const editable = isEditable;
+  const trashable = (i: LibraryItem) => !!i.unreadable || i.state !== 'recording';
 
   function pick(e: MouseEvent, i: LibraryItem) {
+    clearTimeout(renameTimer);
+    tabbed = null;
     if (renaming) return;
     const r = clickSelect(
       items.map((x) => x.dir),
@@ -154,27 +229,53 @@
     });
   }
 
-  function focusSelect(el: HTMLInputElement) {
-    el.focus();
-    el.select();
+  function addFolder() {
+    run(async () => {
+      const dir = await addFromFolder();
+      await load();
+      if (dir) {
+        selected = [dir];
+        anchor = dir;
+      }
+    });
+  }
+
+  function onImport(v: VideoImport) {
+    if (v.state === 'preparing') {
+      if (!importing) error = null;
+      importing = { name: v.name, fraction: v.fraction ?? 0, waiting: v.waiting ?? 0 };
+    } else if (v.state === 'queued') {
+      if (importing) importing = { ...importing, waiting: v.waiting ?? importing.waiting };
+    } else if (v.state === 'failed') {
+      error = importFailedText(v);
+    } else if (v.state === 'cancelled' || v.state === 'idle') {
+      importing = null;
+    }
+  }
+
+  function importVideo() {
+    run(() => appApi.importVideo());
   }
 
   function onKey(e: KeyboardEvent) {
-    if (confirming || renaming || (e.target as HTMLElement)?.tagName === 'INPUT') return;
+    const el = e.target as HTMLElement;
+    if (document.querySelector('dialog') || renaming || el.tagName === 'INPUT') return;
+    clearTimeout(renameTimer);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault();
       selected = items.map((i) => i.dir);
       return;
     }
     if (e.key === 'Escape') selected = [];
-    if (!chosen.length) return;
+    const at = el.dataset.dir;
+    const targets = keyTargets(items, selected, at === tabbed ? at : undefined);
     if ((e.key === 'Backspace' || e.key === 'Delete') && (e.metaKey || e.ctrlKey)) {
-      const list = chosen.filter(editable);
+      const list = targets.filter(trashable);
       if (list.length) confirming = list;
     }
-    if (!current) return;
-    if (e.key === 'Enter' && editable(current)) run(() => editor.open(current!.dir));
-    if (e.key === 'F2') startRename(current);
+    if (targets.length !== 1) return;
+    if (e.key === 'Enter' && !el.closest('button, select')) open(targets[0]);
+    if (e.key === 'F2') startRename(targets[0]);
   }
 </script>
 
@@ -195,7 +296,7 @@
     <button onclick={() => lib && api.reveal(lib.root)} title={revealLabel()}><Icon name="folder" size={14} />Open Folder</button>
   </header>
 
-  {#if error}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>{/if}
+  {#if error ?? loadError}<p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error ?? loadError}</span></p>{/if}
 
   {#if lib && !lib.items.length}
     <div class="empty">
@@ -207,26 +308,33 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <ul class="grid" role="listbox" aria-label="Recordings" aria-multiselectable="true" onclick={(e) => e.target === e.currentTarget && (selected = [])}>
       {#each items as i (i.dir)}
-        {@const on = selected.includes(i.dir)}
+        {const on = $derived(selected.includes(i.dir))}
         <li
           role="option"
           aria-selected={on}
-          class:selected={on}
+          aria-disabled={i.unreadable ? 'true' : undefined}
+          class={{ selected: on, unreadable: !!i.unreadable }}
+          title={i.unreadable}
           tabindex="0"
+          data-dir={i.dir}
+          onkeyup={(e) => e.key === 'Tab' && (tabbed = i.dir)}
           onclick={(e) => pick(e, i)}
           ondblclick={() => open(i)}
           onkeydown={(e) => e.key === ' ' && (selected = [i.dir])}
         >
           <div class="poster">
-            {#if i.state !== 'recording'}
+            {#if i.unreadable}
+              <span class="cant"><Icon name="warning" size={22} /></span>
+            {:else if i.state !== 'recording'}
               {#key `${i.state}-${i.duration_ns ?? 0}`}
                 <img src="{posterUrl(i.dir)}?v={i.state}-{i.duration_ns ?? 0}" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = 'hidden')} />
               {/key}
             {/if}
-            <span class="len tnum">{formatElapsed(itemLength(i))}</span>
-            {#if i.state === 'recording'}<span class="state live">Recording</span>
+            {#if !i.unreadable}<span class="len tnum">{formatElapsed(itemLength(i))}</span>{/if}
+            {#if i.unreadable}<span class="state bad">Can’t Open</span>
+            {:else if i.state === 'recording'}<span class="state live">Recording</span>
             {:else if i.state === 'recovered'}<span class="state">Recovered</span>
-            {:else if i.state === 'damaged'}<span class="state bad">Damaged</span>{/if}
+            {:else if i.state === 'damaged'}<span class="state damaged">Damaged</span>{/if}
           </div>
           <div class="meta">
             {#if renaming === i.dir}
@@ -235,7 +343,7 @@
                 aria-label="Name"
                 maxlength="100"
                 bind:value={draft}
-                use:focusSelect
+                {@attach focusSelect}
                 onclick={(e) => e.stopPropagation()}
                 ondblclick={(e) => e.stopPropagation()}
                 onkeydown={(e) => {
@@ -259,7 +367,11 @@
                 }}>{i.title}</span
               >
             {/if}
-            <span class="caption tnum">{whenLabel(i.created_at)} · {formatBytes(i.bytes)}{i.has_camera ? ' · camera' : ''}</span>
+            {#if i.unreadable}
+              <span class="caption">{i.unreadable}</span>
+            {:else}
+              <span class="caption tnum">{whenLabel(i.created_at)} · {formatBytes(i.bytes)}{i.has_camera ? ' · camera' : ''}</span>
+            {/if}
           </div>
         </li>
       {:else}
@@ -268,29 +380,61 @@
     </ul>
   {/if}
 
+  {#if importing}
+    <div class="importing" role="status">
+      <span class="caption tnum">{importProgressText(importing)}</span>
+      <progress max="1" value={importing.fraction} aria-label="Import progress"></progress>
+      <button onclick={() => void appApi.cancelImportVideo()} aria-label="Cancel the import">Cancel</button>
+    </div>
+  {/if}
+  {#if dropping}
+    <div class="dropzone" aria-hidden="true"><span>Drop to add to the Library: videos become new projects.</span></div>
+  {/if}
+
   <footer>
-    {#if current}
+    {#if !chosen.length}
+      <button class="add" disabled={busy} onclick={addFolder}>{ADD_FROM_FOLDER}</button>
+      {#if mac}<button class="add" disabled={busy} onclick={importVideo}><Icon name="film" size={14} />{IMPORT_VIDEO}</button>{/if}
+      {#if mac}<button class="add" onclick={() => (linkSheet = { send: null })}><Icon name="devices" size={14} />{COPY_WITH_PHONE}</button>{/if}
+      {#if hasCloud}<button class="add" onclick={() => (cloudSheet = { put: null })}><Icon name="cloud" size={14} />{CLOUD}</button>{/if}
+    {/if}
+    {#if current?.unreadable}
+      <span class="caption sel">{current.title}</span>
+      <button disabled={busy} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
+      <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
+    {:else if current}
       <span class="caption sel">{current.title}</span>
       <button disabled={busy || !editable(current)} onclick={() => (confirming = [current!])}><Icon name="trash" size={14} />Move to Trash</button>
       <button disabled={busy || !editable(current)} onclick={() => startRename(current!)}>Rename</button>
+      <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.duplicate(folderName(current!.dir)).then((r) => (selected = [r.dir])))}>Duplicate</button>
       {#if current.state === 'recovered' || current.state === 'damaged'}
         <button onclick={() => (recoveryOf = current)}>What Was Recovered…</button>
       {/if}
       <button onclick={() => api.reveal(current!.dir)}>{revealLabel()}</button>
+      {#if mac}<button disabled={busy || !editable(current)} onclick={(e) => run(() => appApi.shareProject(folderName(current!.dir), 'library', shareAt(e)))}>{SHARE}</button>{/if}
+      {#if mac}<button disabled={busy || !editable(current)} onclick={() => (linkSheet = { send: current })}>{SEND_TO_PHONE}</button>{/if}
+      {#if hasCloud}<button disabled={busy || !editable(current)} onclick={() => (cloudSheet = { put: current })}>{COPY_TO_CLOUD}</button>{/if}
       <button disabled={busy || !editable(current)} onclick={() => run(() => appApi.exportFrom(folderName(current!.dir)))}><Icon name="export" size={14} />Export…</button>
       <button class="primary" disabled={busy || !editable(current)} onclick={() => run(() => editor.open(current!.dir))}>Edit</button>
     {:else if chosen.length > 1}
       <span class="caption sel tnum">{chosen.length} recordings · {formatBytes(chosen.reduce((n, i) => n + i.bytes, 0))}</span>
-      <button disabled={busy || !chosen.some(editable)} onclick={() => (confirming = chosen.filter(editable))}><Icon name="trash" size={14} />Move {chosen.filter(editable).length} to Trash</button>
+      <button disabled={busy || !chosen.some(trashable)} onclick={() => (confirming = chosen.filter(trashable))}><Icon name="trash" size={14} />Move {chosen.filter(trashable).length} to Trash</button>
     {:else}
-      <span class="caption muted">Select a recording. Double-click to edit it; click its name to rename it.</span>
+      <span class="caption muted sel">Select a recording. Double-click to edit it; click its name to rename it.</span>
     {/if}
   </footer>
 
+  {#if linkSheet}
+    <LinkSheet send={linkSheet.send} notice={linkSheet.notice} onclose={() => ((linkSheet = null), load())} />
+  {/if}
+
+  {#if cloudSheet}
+    <CloudSheet put={cloudSheet.put} onclose={() => ((cloudSheet = null), load())} />
+  {/if}
+
   {#if recoveryOf}
-    {@const r = recoveryOf}
-    <div class="scrim" role="presentation" onclick={() => (recoveryOf = null)}></div>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rec-h">
+    {const r = $derived(recoveryOf)}
+    <Modal kind="ask" labelledby="rec-h" width={380} onclose={() => (recoveryOf = null)}>
       <h2 id="rec-h">{r.state === 'damaged' ? `“${r.title}” is damaged` : `“${r.title}” was recovered`}</h2>
       <p class="caption">
         {r.state === 'damaged'
@@ -316,13 +460,24 @@
         <button onclick={() => ((confirming = [r]), (recoveryOf = null))}><Icon name="trash" size={14} />Move to Trash</button>
         <button class="primary" disabled={!(r.duration_ns ?? 0)} onclick={() => run(() => editor.open(r.dir)).then(() => (recoveryOf = null))}>Edit</button>
       </div>
-    </div>
+    </Modal>
+  {/if}
+
+  {#if pairAsk}
+    {const ask = $derived(pairAsk)}
+    <Modal kind="ask" role="alertdialog" labelledby="pair-ask-h" width={380} onclose={() => (pairAsk = null)}>
+      <h2 id="pair-ask-h">{pairAskTitle(ask.name)}</h2>
+      <p class="caption">{PAIR_ASK_BODY}</p>
+      <div class="row">
+        <button onclick={() => (pairAsk = null)}>Cancel</button>
+        <button class="primary" onclick={() => pairFromFile(ask.code)}>Pair</button>
+      </div>
+    </Modal>
   {/if}
 
   {#if confirming && confirming.length}
-    {@const list = confirming}
-    <div class="scrim" role="presentation" onclick={() => (confirming = null)}></div>
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="trash-h">
+    {const list = $derived(confirming)}
+    <Modal kind="ask" role="alertdialog" labelledby="trash-h" width={380} onclose={() => (confirming = null)}>
       <h2 id="trash-h">{list.length === 1 ? `Move “${list[0].title}” to the Trash?` : `Move ${list.length} recordings to the Trash?`}</h2>
       <p class="caption">
         {list.length === 1 ? 'Its recording and edits go' : `Their recordings and edits (${formatBytes(list.reduce((n, i) => n + i.bytes, 0))}) go`} to the Trash, where you
@@ -332,7 +487,7 @@
         <button onclick={() => (confirming = null)}>Cancel</button>
         <button class="primary danger" onclick={() => trashAll(list)}>Move to Trash</button>
       </div>
-    </div>
+    </Modal>
   {/if}
 </div>
 
@@ -395,12 +550,23 @@
   li.selected .poster {
     box-shadow: 0 0 0 2px var(--accent);
   }
+  li.unreadable .poster,
+  li.unreadable .meta {
+    opacity: 0.5;
+  }
+  .cant {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--label-2);
+  }
   .poster {
     position: relative;
     aspect-ratio: 16 / 10;
     border-radius: 7px;
     overflow: hidden;
-    background: var(--fill-3, #0002);
+    background: #0002;
   }
   .poster img {
     width: 100%;
@@ -429,8 +595,9 @@
     font-size: 10.5px;
     font-weight: 600;
   }
-  .state.live {
-    background: var(--red, #d93025);
+  .state.live,
+  .state.damaged {
+    background: var(--red);
   }
   .state.bad {
     background: var(--label-2);
@@ -470,14 +637,41 @@
   }
   footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
     padding: 10px 16px 12px;
     border-top: 1px solid var(--separator);
   }
+  .add {
+    margin-right: 8px;
+  }
+  .importing {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--separator);
+  }
+  .importing progress {
+    flex: 1;
+    min-width: 80px;
+  }
+  .dropzone {
+    position: fixed;
+    inset: 8px;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--accent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    pointer-events: none;
+    font-weight: 600;
+  }
   .sel {
-    margin-right: auto;
+    flex: 1 1 40px;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -485,34 +679,18 @@
   .warn {
     margin: 8px 16px 0;
   }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: #0004;
-  }
-  .dialog {
-    position: fixed;
-    left: 50%;
-    top: 30%;
-    transform: translate(-50%, -30%);
-    width: min(380px, 90vw);
-    padding: 16px;
-    border-radius: 12px;
-    background: var(--window-bg, var(--bg));
-    box-shadow: 0 12px 40px #0006;
-  }
-  .dialog h2 {
+  h2 {
     margin: 0 0 6px;
     font-size: 14px;
   }
-  .dialog .row {
+  .row {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 12px;
   }
   .danger {
-    background: var(--red, #d93025);
+    background: var(--red);
   }
   .plainlist {
     margin: 0 0 10px;

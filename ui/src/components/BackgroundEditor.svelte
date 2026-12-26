@@ -11,6 +11,7 @@
   } from '../lib/backgrounds.ts';
   import { api, errorText } from '../lib/api.ts';
   import { basename } from '../lib/format.ts';
+  import FrameStyleRows from './FrameStyleRows.svelte';
 
   let { canvas = $bindable(), onclose }: { canvas: CanvasDto; onclose: () => void } = $props();
 
@@ -126,6 +127,8 @@
     </div>
   {/if}
 
+  <FrameStyleRows frame={canvas.frame ?? null} onchange={(frame) => (canvas = { ...canvas, frame })} />
+
   {#if error}<p class="warn" role="alert">{error}</p>{/if}
   <div class="row end"><button onclick={onclose}>Done</button></div>
 </div>
@@ -141,15 +144,6 @@
     box-shadow: 0 0 0 0.5px var(--group-border);
   }
   .swatches { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
-  .swatch {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 6px;
-    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-  }
-  .swatch[aria-checked='true'] { box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent); }
   .custom { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); }
   input[type='color'] {
     appearance: none;

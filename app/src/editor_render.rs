@@ -12,6 +12,7 @@ use sc_render::{Backend, Compositor};
 use serde_json::json;
 
 use crate::core::Core;
+use crate::phone_cam::{Feed, Shows};
 use crate::sink::Sink;
 
 const CLEAR: [u8; 3] = [0, 0, 0];
@@ -27,6 +28,8 @@ struct Shown {
     canvas: SizePx,
     drawable: SizePx,
     at: (u32, u32),
+    /// What the phone camera's stand-in shows (ADR-088): a newer picture or a lost phone redraws.
+    phone: Option<Shows>,
 }
 
 struct Snap {
@@ -73,6 +76,8 @@ pub fn render_loop(core: Weak<Core>) {
     let mut shown: Option<Shown> = None;
     let mut told: Option<serde_json::Value> = None;
     let mut last_emit = Instant::now();
+    let mut phone_feed = Feed::default();
+    let mut main_camera: Option<String> = None;
     loop {
         let Some(core) = core.upgrade() else { return };
         if core.exiting() {
@@ -88,8 +93,12 @@ pub fn render_loop(core: Weak<Core>) {
             continue;
         };
         if let Some(doc) = snap.doc.clone() {
+            main_camera = sc_player::video::main_camera_track(&snap.project, &doc);
             match video.as_mut() {
-                Some((id, v)) if *id == snap.id => v.set_doc(doc),
+                Some((id, v)) if *id == snap.id => {
+                    v.set_project(&snap.project);
+                    v.set_doc(doc);
+                }
                 _ => {
                     video = match TimelineVideo::open(
                         &snap.project,
@@ -105,19 +114,26 @@ pub fn render_loop(core: Weak<Core>) {
                     };
                 }
             }
-            seen = Some((snap.id, snap.revision));
+            seen = video.as_ref().map(|_| (snap.id, snap.revision));
         }
         let Some((_, v)) = video.as_mut() else {
             wait(&core, Duration::from_millis(250));
             continue;
         };
+        let stand_in = phone_stand_in(
+            &core,
+            &snap.project,
+            main_camera.as_deref(),
+            &mut phone_feed,
+        );
+        v.set_camera_stand_in(stand_in.as_ref().map(|s| s.frame.clone()));
         let mut tl = snap.playhead;
         if snap.playing {
             let now = lock(&core.editor.playback)
                 .as_ref()
                 .map_or(snap.playhead, |p| p.now_tl());
             if now >= snap.duration {
-                let _ = core.editor_pause();
+                core.editor_reached_end();
                 tl = snap.duration;
             } else {
                 tl = now;
@@ -177,6 +193,7 @@ pub fn render_loop(core: Weak<Core>) {
             canvas,
             drawable,
             at,
+            phone: stand_in.as_ref().map(|s| s.shows),
         };
         if shown == Some(now_showing) {
             if snap.playing {
@@ -224,12 +241,9 @@ pub fn render_loop(core: Weak<Core>) {
                 let cam = composed
                     .camera_dst(canvas)
                     .map(|r| json!({ "x": r.x * s, "y": r.y * s, "w": r.w * s, "h": r.h * s }));
-                let screen = composed.screen_dst(canvas).map(|r| {
-                    json!({
-                        "x": f64::from(r.x) * s, "y": f64::from(r.y) * s,
-                        "w": f64::from(r.w) * s, "h": f64::from(r.h) * s,
-                    })
-                });
+                let screen = composed
+                    .screen_dst()
+                    .map(|r| json!({ "x": r.x * s, "y": r.y * s, "w": r.w * s, "h": r.h * s }));
                 let text: Vec<serde_json::Value> = composed
                     .text
                     .iter()
@@ -254,6 +268,10 @@ pub fn render_loop(core: Weak<Core>) {
                     "rec_ns": composed.rec_ns,
                     "camera_rec_ns": composed.camera_rec_ns,
                     "segment": composed.screen.as_ref().map(|f| f.segment_id.clone()),
+                    "phone": stand_in
+                        .as_ref()
+                        .filter(|_| composed.camera_stand_in)
+                        .map(StandIn::label),
                 });
                 if told.as_ref() != Some(&frame) {
                     core.emit("editor-frame", frame.clone());
@@ -269,6 +287,51 @@ pub fn render_loop(core: Weak<Core>) {
     }
 }
 
+/// The phone camera's stand-in in the editor (ADR-088).
+struct StandIn {
+    frame: sc_platform::FrameBuffer,
+    shows: Shows,
+    name: String,
+}
+
+impl StandIn {
+    /// The page's words over it, as the Preview window's `stage-phone`.
+    fn label(&self) -> serde_json::Value {
+        json!({
+            "name": self.name,
+            "picture": matches!(self.shows, Shows::Picture(_)),
+            "lost": self.shows == Shows::Lost,
+        })
+    }
+}
+
+/// Between Stop and the merge, a phone chosen as the camera has no track in the project yet: its
+/// last picture, or the placeholder, stands in so the bubble shows and can be placed (ADR-088).
+fn phone_stand_in(
+    core: &Core,
+    project: &sc_core::project::ProjectV1,
+    main: Option<&str>,
+    feed: &mut Feed,
+) -> Option<StandIn> {
+    let main = main?;
+    if project.recording.tracks.iter().any(|t| t.id == main) {
+        return None;
+    }
+    let r =
+        project.recording.remote_captures.iter().find(|r| {
+            r.camera && r.state == sc_core::remote_capture::RemoteCaptureState::Pending
+        })?;
+    let view = core.phone_view(&r.device_id);
+    let (frame, shows) = feed.frame(&view, true);
+    Some(StandIn {
+        frame,
+        shows,
+        name: Some(r.device_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(view.name),
+    })
+}
+
 pub fn spawn(core: &Arc<Core>) {
     let weak = Arc::downgrade(core);
     if let Err(e) = std::thread::Builder::new()
@@ -276,5 +339,31 @@ pub fn spawn(core: &Arc<Core>) {
         .spawn(move || render_loop(weak))
     {
         tracing::warn!("editor renderer thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stand_in_carries_the_preview_windows_words() {
+        let label = |shows| {
+            StandIn {
+                frame: crate::phone_cam::placeholder(false),
+                shows,
+                name: "Ada’s iPhone".into(),
+            }
+            .label()
+        };
+        assert_eq!(
+            label(Shows::Placeholder),
+            json!({ "name": "Ada’s iPhone", "picture": false, "lost": false })
+        );
+        assert_eq!(
+            label(Shows::Lost),
+            json!({ "name": "Ada’s iPhone", "picture": false, "lost": true })
+        );
+        assert_eq!(label(Shows::Picture(7))["picture"], true);
     }
 }

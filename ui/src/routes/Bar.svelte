@@ -3,11 +3,14 @@
   import { onEvent } from '../lib/events.ts';
   import { isHealth, isNotice, isRecordingState } from '../lib/guards.ts';
   import type { NoticeDto, RecordingState } from '../lib/types.ts';
+  import { perFrame } from '../lib/editor.ts';
   import { formatBytes, formatElapsed } from '../lib/format.ts';
   import { beginPick, showWindow } from '../lib/windows.ts';
-  import { call as appCall } from '../lib/appinfo.ts';
+  import { call as appCall, linkApi, type LinkCapture } from '../lib/appinfo.ts';
+  import { chip } from '../lib/capture.ts';
   import { isObject } from '../lib/guards.ts';
   import type { HealthDto } from '../lib/types.ts';
+  import { notesApi } from '../lib/notes.ts';
   import Icon from '../components/Icon.svelte';
   import { hostOs } from '../lib/format.ts';
   import { keysLabel, shortcutsApi } from '../lib/shortcuts.ts';
@@ -28,7 +31,7 @@
   let elapsed = $state(0);
   let base = { ns: 0, at: 0, running: false };
   let dragging = false;
-  let pendingMove: { x: number; y: number } | null = null;
+  const moves = perFrame<{ x: number; y: number }>((p) => void api.barDrag('move', p.x, p.y).catch((err) => (error = errorText(err))));
 
   function gripDown(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -39,20 +42,13 @@
   }
 
   function gripMove(e: PointerEvent) {
-    if (!dragging) return;
-    const first = pendingMove === null;
-    pendingMove = { x: e.screenX, y: e.screenY };
-    if (first)
-      requestAnimationFrame(() => {
-        const p = pendingMove;
-        pendingMove = null;
-        if (p) api.barDrag('move', p.x, p.y).catch((err) => (error = errorText(err)));
-      });
+    if (dragging) moves.push({ x: e.screenX, y: e.screenY });
   }
 
   function gripUp() {
     if (!dragging) return;
     dragging = false;
+    moves.flush();
     api.barDrag('end', 0, 0).catch((err) => (error = errorText(err)));
   }
   let paused = $state(false);
@@ -68,10 +64,20 @@
   let error = $state<string | null>(null);
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
   let hint = $state<string | null>(null);
+  let remote = $state(false);
+  let captures = $state<LinkCapture[]>([]);
+  let seenLive = new Set<string>();
+  const chips = $derived(
+    captures
+      .filter((c) => c.stage !== 'failed' || seenLive.has(c.session))
+      .map((c) => ({ c, chip: chip(c) }))
+      .filter((x) => x.chip !== null),
+  );
 
   const hints = $derived({
     grip: 'Drag to move this bar',
-    switch: `Switch source: record another screen, window or area without stopping${keyHint('switch')}`,
+    switch: `Switch the screen, window, microphone or camera without stopping${keyHint('switch')}`,
+    notes: 'Show or hide your speaker notes',
     pause: paused ? `Resume recording${keyHint('pause')}` : `Pause recording; resume when you're ready${keyHint('pause')}`,
     stop: `Stop and save, then open it in the editor${keyHint('record')}`,
     restart: 'Restart: throw this take away and start again',
@@ -107,6 +113,7 @@
       case 'frames_dropping': return 'Frames are dropping: try 30 fps or 1× next time';
       case 'switch_failed': return n.restored ? `Switch failed, still recording the previous source (${n.error})` : `Switch failed: ${n.error}`;
       case 'device_lost': return `${n.device === 'camera' ? 'Camera' : 'Microphone'} “${n.name}” disconnected`;
+      case 'system_audio_lost': return `System audio can’t be recorded right now (${n.error})`;
       case 'disk_low': return `Disk almost full: ${formatBytes(n.bytes_left)} left`;
       case 'audio_gap': return `${n.track === 'mic' ? 'Microphone' : n.track === 'device_audio' ? 'Device sound' : 'System audio'} dropped out for ${(n.dur_ns / 1e9).toFixed(1)} s`;
       case 'hotkey_unavailable': return `Some shortcuts are unavailable: ${n.error}`;
@@ -160,6 +167,14 @@
       onEvent('settings-changed', isObject, (st) => {
         debug = st.debug_overlay === true;
       }),
+      onEvent('remote-peer', isObject, (p) => {
+        remote = p.connected === true;
+      }),
+      onEvent('capture-changed', isObject, (c) => {
+        const list = Array.isArray(c.captures) ? (c.captures as LinkCapture[]) : [];
+        for (const x of list) if (['arming', 'armed', 'recording', 'stopping'].includes(x.stage)) seenLive.add(x.session);
+        captures = list;
+      }),
       onEvent('notice', isNotice, (n) => {
         if (n.kind === 'source_lost') {
           sourceLost = true;
@@ -173,6 +188,10 @@
     api
       .getSettings()
       .then((st) => (debug = st.debug_overlay === true))
+      .catch(() => {});
+    linkApi
+      .status()
+      .then((s) => (remote = s.remote_connected === true))
       .catch(() => {});
     const tick = setInterval(() => {
       if (base.running && !paused) elapsed = base.ns + (performance.now() - base.at) * 1e6;
@@ -214,7 +233,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} onpointermove={gripMove} onpointerup={gripUp} />
+<svelte:window {onkeydown} onpointermove={gripMove} onpointerup={gripUp} onpointercancel={gripUp} />
 
 <div class="bar" role="toolbar" aria-label="Recording controls">
   <span class="grip" role="presentation" title={hints.grip} onpointerdown={gripDown} {...tip('grip')}>
@@ -222,11 +241,17 @@
       >{#each [3, 9, 15] as y (y)}<circle cx="2" cy={y} r="1.1" /><circle cx="6" cy={y} r="1.1" />{/each}</svg
     >
   </span>
-  <span class="rec" class:live={live && !paused} aria-hidden="true"></span>
+  <span class={['rec', { live: live && !paused }]} aria-hidden="true"></span>
   <span class="timer" role="timer" aria-label="Elapsed">{formatElapsed(elapsed)}</span>
+  {#each chips as { c, chip: ch } (c.session)}
+    <span class="remote phone {ch!.tone}" role="status" title={ch!.text} aria-label={ch!.text}><Icon name="phone" size={12} />{c.name}</span>
+  {/each}
+  {#if remote}
+    <span class="remote" role="status" title="A paired phone is controlling this recording" aria-label="Remote: a paired phone is controlling this recording"><Icon name="phone" size={12} />Remote</span>
+  {/if}
   {#if micDb !== null && live && !paused}
     <span class="mic" role="meter" aria-label="Microphone level" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(micDb)}>
-      {#each [-48, -36, -24, -12, -4] as step (step)}<i class:on={micDb >= step} class:hot={step === -4 && micDb >= step}></i>{/each}
+      {#each [-48, -36, -24, -12, -4] as step (step)}<i class={{ on: micDb >= step, hot: step === -4 && micDb >= step }}></i>{/each}
     </span>
   {/if}
 
@@ -259,7 +284,7 @@
       {:else if notice}
         <span class="notice" title={noticeText(notice)}>{noticeText(notice)}</span>
       {:else}
-        <span class="state" class:paused>{label}</span>
+        <span class={['state', { paused }]}>{label}</span>
         {#if debugText}<span class="debug tnum">{debugText}</span>{/if}
       {/if}
     </div>
@@ -268,6 +293,9 @@
         <Icon name="switch" size={16} />
       </button>
     {/if}
+    <button class="hud round" onclick={() => act(notesApi.toggle)} title={hints.notes} aria-label="Speaker notes" {...tip('notes')}>
+      <Icon name="notes" size={14} />
+    </button>
     <button
       class="hud round"
       onclick={() => act(() => appCall(paused ? 'resume' : 'pause'))}
@@ -293,6 +321,9 @@
 <style>
   :global(body:has(.bar)) {
     overflow: hidden;
+  }
+  :global(:root:not([data-native]) body:has(.bar)) {
+    background: rgb(30, 30, 32);
   }
   .bar {
     height: 100vh;
@@ -344,6 +375,30 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.01em;
     min-width: 52px;
+  }
+  .phone::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+  .phone.away::before {
+    background: var(--warn-label);
+  }
+  .phone.stopped::before {
+    background: var(--danger);
+  }
+  .remote {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
   }
   .mic {
     display: flex;

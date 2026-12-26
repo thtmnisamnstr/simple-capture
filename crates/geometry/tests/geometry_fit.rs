@@ -1,6 +1,6 @@
 use sc_geometry::{
     Aspect, PointF, Ratio, RectPx, SizeClass, SizePx, contain_fit, cover_src_rect, even_round,
-    natural_canvas, preset_size, reference_canvas_size, small_content,
+    preset_size, reference_canvas_size,
 };
 
 struct XorShift(u64);
@@ -111,24 +111,6 @@ fn contain_fit_properties_100k() {
             }
         }
     }
-}
-
-#[test]
-fn small_content_rule() {
-    assert!(small_content(sz(1080, 1920), sz(7680, 2160)));
-    assert!(!small_content(sz(1920, 1080), sz(7680, 2160)));
-    assert!(!small_content(sz(1080, 1920), sz(3024, 1964)));
-    assert!(small_content(sz(1920, 1080), sz(100, 4000)));
-}
-
-#[test]
-fn natural_canvas_rule() {
-    let n = natural_canvas(Ratio::new(16, 9), sz(7680, 2160));
-    assert_eq!(n, (7680.0, 4320.0));
-    let n = natural_canvas(Ratio::new(16, 9), sz(3024, 1964));
-    assert!((n.0 - 1964.0 * 16.0 / 9.0).abs() < 1e-9 && n.1 == 1964.0);
-    let n = natural_canvas(Ratio::new(9, 16), sz(7680, 2160));
-    assert!(n.0 == 7680.0 && (n.1 - 7680.0 * 16.0 / 9.0).abs() < 1e-9);
 }
 
 #[test]
@@ -383,4 +365,26 @@ fn cover_src_rect_properties() {
             "ratio: {ctx}"
         );
     }
+}
+
+#[test]
+fn even_fit_keeps_the_frame_shape_inside_the_window() {
+    use sc_geometry::even_fit;
+    assert_eq!(
+        even_fit(Ratio::new(16, 9), SizePx { w: 960, h: 960 }),
+        SizePx { w: 960, h: 540 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(9, 16), SizePx { w: 960, h: 600 }),
+        SizePx { w: 338, h: 600 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(1, 1), SizePx { w: 3, h: 3 }),
+        SizePx { w: 2, h: 2 }
+    );
+    assert_eq!(
+        even_fit(Ratio::new(16, 9), SizePx { w: 1001, h: 2000 }),
+        SizePx { w: 1000, h: 564 },
+        "an odd width is capped to the even pixel below"
+    );
 }

@@ -63,6 +63,7 @@ fn placed(
         key,
         to_canvas: [a, b, -b, a, cx - a * ax + b * ay, cy - b * ax - a * ay],
         opacity,
+        clip: None,
     }
 }
 
@@ -76,6 +77,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
         key: 1,
         to_canvas: [1.0, 0.0, 0.0, 1.0, 10.0, 12.0],
         opacity: 1.0,
+        clip: None,
     }];
     let job = FrameJob {
         text: &layers,
@@ -83,6 +85,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
         background: &bg,
         background_key: None,
         screen: None,
+        pointer: None,
         camera: None,
     };
     let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
@@ -92,12 +95,64 @@ fn cpu_draws_an_unrotated_image_exactly() {
     assert_eq!(px(18, 14), vec![10, 20, 30, 255]);
     let half = [TextLayer {
         opacity: 0.5,
+        clip: None,
         ..layers[0].clone()
     }];
     let job = FrameJob { text: &half, ..job };
     let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     let p = out.data[(14 * 64 + 12) * 4..(14 * 64 + 12) * 4 + 3].to_vec();
     assert_eq!(p, vec![105, 60, 40]);
+}
+
+#[test]
+fn the_pointer_goes_under_the_camera_the_same_way_on_both() {
+    let canvas = SizePx { w: 320, h: 180 };
+    let bg = solid(canvas, [10, 20, 30, 255]);
+    let arrow = solid(SizePx { w: 40, h: 40 }, [250, 0, 0, 255]);
+    let camera = sc_platform::synthetic::coded_frame(
+        SizePx { w: 160, h: 90 },
+        sc_platform::synthetic::FrameCode {
+            source_hash: 1,
+            index: 0,
+            pts_ms: 0,
+        },
+        false,
+    );
+    let frame = sc_platform::FrameBuffer(std::sync::Arc::new(camera));
+    let part = |x, y, w, h| sc_geometry::RectPx { x, y, w, h };
+    let layer = sc_render::CameraLayer {
+        frame: &frame,
+        src: part(0, 0, 160, 90),
+        dst: part(160, 90, 160, 90),
+        radius_px: 0,
+        mirror: false,
+        border: None,
+        shadow: 0,
+    };
+    let job = FrameJob {
+        canvas,
+        background: &bg,
+        background_key: None,
+        screen: None,
+        pointer: Some(TextLayer {
+            clip: Some(part(0, 0, 320, 175)),
+            ..placed(&arrow, 160.0, 90.0, 1.0, 0.0, 1.0, 9)
+        }),
+        camera: Some(layer),
+        text: &[],
+    };
+    let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
+    let without = FrameJob {
+        pointer: None,
+        ..job.clone()
+    };
+    let plain = cpu::render_cpu(&without, OutputFormat::Rgba8).expect("cpu");
+    let px = |d: &[u8], x: usize, y: usize| d[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4].to_vec();
+    assert_eq!(px(&out.data, 150, 80), vec![250, 0, 0, 255]);
+    assert_eq!(px(&out.data, 170, 100), px(&plain.data, 170, 100));
+    let Some(mut g) = gpu() else { return };
+    let d = diff(&out, &g.render(&job, OutputFormat::Rgba8).expect("gpu"));
+    assert!(d.max <= 2 && d.mean < 0.1, "{d:?}");
 }
 
 #[test]
@@ -135,6 +190,7 @@ fn gpu_matches_cpu_for_placed_scaled_rotated_and_faded_text() {
                 background: &bg,
                 background_key: None,
                 screen: None,
+                pointer: None,
                 camera: None,
             };
             let want = cpu::render_cpu(&job, out).expect("cpu");

@@ -1,10 +1,11 @@
 //! Atomic file writes (ARCHITECTURE §6 Rules).
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::project::ProjectV1;
 use crate::{Error, Result};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +59,102 @@ fn write_synced(tmp: &Path, bytes: &[u8]) -> Result<()> {
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
         .map_err(|e| Error::io_at(e, "write temp file", tmp))
+}
+
+/// Moves `from` to `to`, also to another volume, where only a whole copy gets the name.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    fs::copy(from, &part)
+        .and_then(|_| fs::rename(&part, to))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&part);
+        })?;
+    let _ = fs::remove_file(from);
+    Ok(())
+}
+
+pub(crate) fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::{BufRead, BufReader};
+    let open = |p: &Path| {
+        let f = File::open(p).ok()?;
+        Some((
+            f.metadata().ok()?.len(),
+            BufReader::with_capacity(1 << 20, f),
+        ))
+    };
+    let (Some((la, mut a)), Some((lb, mut b))) = (open(a), open(b)) else {
+        return false;
+    };
+    if la != lb {
+        return false;
+    }
+    loop {
+        let (Ok(x), Ok(y)) = (a.fill_buf(), b.fill_buf()) else {
+            return false;
+        };
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return x.len() == y.len();
+        }
+        if x[..n] != y[..n] {
+            return false;
+        }
+        a.consume(n);
+        b.consume(n);
+    }
+}
+
+/// Files going into a project. Until [`Placed::save`] has saved the project with them, each
+/// is also still where it came from when the disk can link files, and dropping this takes them out
+/// again, so neither an error nor a crash loses one.
+#[derive(Debug, Default)]
+pub(crate) struct Placed(Vec<(PathBuf, PathBuf)>);
+
+impl Placed {
+    pub fn add(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if fs::hard_link(from, to).is_err() && fs::rename(from, to).is_err() {
+            fs::copy(from, to).map_err(|e| {
+                let _ = fs::remove_file(to);
+                Error::io_at(e, "copy", from)
+            })?;
+        }
+        self.0.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    /// Saves `p`, which lists these files, and lets go of where they came from. When that fails,
+    /// the project and the files are as they were.
+    pub fn save(mut self, p: &ProjectV1, dir: &Path) -> Result<()> {
+        let path = dir.join(ProjectV1::FILE_NAME);
+        let before = fs::read(&path);
+        if let Err(e) = p.save(dir) {
+            if let Ok(b) = before {
+                let _ = atomic_write(&path, &b);
+            }
+            return Err(e);
+        }
+        for (from, _) in self.0.drain(..) {
+            let _ = fs::remove_file(from);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        for (from, to) in self.0.iter().rev() {
+            let _ = if from.exists() {
+                fs::remove_file(to)
+            } else {
+                fs::rename(to, from)
+            };
+        }
+    }
 }
 
 pub(crate) fn parent_dir(path: &Path) -> PathBuf {

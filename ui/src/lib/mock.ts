@@ -4,6 +4,7 @@
 // camera chosen). Exports offer what the macOS helpers encode; `?helpers=full` offers the Windows
 // and Linux set (x264, x265, gifski).
 
+import type { KeptTake, Sound, Zoom } from './editor.ts';
 import type {
   Background,
   GradientStop,
@@ -111,6 +112,7 @@ const permissions: PermissionsDto = {
   screen: status('screen', 'granted'),
   camera: status('camera', 'not_determined'),
   mic: status('mic', 'not_determined'),
+  keyboard: status('keyboard', 'not_determined'),
 };
 
 const capabilities: CapabilitiesDto = {
@@ -118,6 +120,9 @@ const capabilities: CapabilitiesDto = {
   application_source: true,
   app_audio: true,
   show_clicks: q.get('clicks') !== 'off',
+  follows_clicks: q.get('os') !== 'linux',
+  sees_pointer: true,
+  sees_shortcuts: true,
   mic_modes: true,
   switch_source: true,
   exclusion: 'per_window',
@@ -255,6 +260,7 @@ function bootScenario() {
       source_lost: { kind: 'source_lost', segment: 'seg-2' },
       frames_dropping: { kind: 'frames_dropping', track: 'screen', pct: 7.5 },
       switch_failed: { kind: 'switch_failed', error: 'The window closed before the switch', restored: true },
+      system_audio_lost: { kind: 'system_audio_lost', error: 'no output device to capture' },
       disk_low: { kind: 'disk_low', bytes_left: 1_800_000_000 },
       stopped_for_sleep: { kind: 'stopped_for_sleep' },
       stopped_for_disk: { kind: 'stopped_for_disk' },
@@ -332,7 +338,7 @@ const handlers: Record<string, Handler> = {
   reveal: () => null,
   recovery_report: () => recovery,
   camera_preview: () => null,
-  preview_state: () => ({ shown: false, key: settings.camera_key, frame: 0, camera_open: null }),
+  preview_state: () => ({ shown: false, key: settings.camera_key, frame: 0, camera_open: null, take: null }),
   camera_key_live: () => null,
   show_video_effects: () => null,
   bar_drag: () => null,
@@ -361,6 +367,11 @@ const library = [
     ...libItem('2026-11-12 14.44.02', 'Onboarding demo', 3.2, 402, true, 'recovered'),
     recovery: { dropped: [{ track_id: 'camera', reason: 'empty file' }], notes: ['segment s1 ended at its last readable frame'] },
   },
+  {
+    ...libItem('2026-11-08 11.20.00', 'From a newer Mac', 0, 37, false, 'damaged'),
+    duration_ns: null,
+    unreadable: 'This recording was made by a newer version of simple-capture.',
+  },
 ];
 const folderOf = (a: Record<string, unknown>) => library.find((i) => i.dir.endsWith(`/${String(a.name)}`));
 
@@ -369,6 +380,7 @@ const SHORTCUT_ACTIONS: [string, string, string][] = [
   ['pause', 'Pause or resume', 'Alt+Shift+KeyP'],
   ['switch', 'Switch source', 'Alt+Shift+KeyS'],
   ['camera', 'Show or hide the camera', 'Alt+Shift+KeyC'],
+  ['mark', 'Add a marker', 'Alt+Shift+KeyM'],
   ['open', 'Open the recorder', 'Alt+Shift+KeyO'],
 ];
 const mockShortcuts: Record<string, string> = Object.fromEntries(SHORTCUT_ACTIONS.map(([id, , k]) => [id, k]));
@@ -382,7 +394,341 @@ function shortcutRows() {
   });
 }
 
+// The device link (D6.3): one paired iPhone with two projects and two exported videos.
+// `?link=new` starts unpaired, `?link=denied` without Local Network access.
+/** What Share… was asked for (ADR-077), for tests. */
+export const shared: string[] = [];
+
+const LINK_PHONE = { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'My iPhone', model: 'iPhone', role: 'phone', online: true };
+// ADR-076: a Mac paired by typing its code, and this Mac's own sharing switch.
+const LINK_MAC = { id: '89abcdef00112233445566778899aabb', name: 'Studio Mac', model: 'Mac14,2', role: 'mac', online: true };
+const phoneProjects = [
+  { id: 'phone-take-1', name: 'Bike ride.sc', title: 'Bike ride', created_at: '2026-12-01T08:30:00-08:00', duration_ns: 95 * S, bytes: 48_000_000, rev: 'r1', state: 'ready', poster: null },
+  { id: 'phone-take-2', name: 'Kitchen demo.sc', title: 'Kitchen demo', created_at: '2026-12-02T18:05:00-08:00', duration_ns: 210 * S, bytes: 130_000_000, rev: 'r7', state: 'ready', poster: null },
+];
+const phoneExports = [
+  { id: 'Bike ride.mp4', name: 'Bike ride.mp4', bytes: 21_000_000, created_at: '2026-12-01T09:00:00-08:00', kind: 'video' },
+  { id: 'Loop.gif', name: 'Loop.gif', bytes: 3_400_000, created_at: '2026-12-02T19:00:00-08:00', kind: 'gif' },
+];
+const link = {
+  paired: q.get('link') !== 'new',
+  denied: q.get('link') === 'denied',
+  running: false,
+  pairing: null as Record<string, unknown> | null,
+  pairError: null as string | null,
+  macPaired: false,
+  share: true,
+  keep: true,
+  remote: true,
+  remoteConnected: q.get('remote') === '1',
+  codeShared: 0,
+  peer: null as Record<string, unknown> | null,
+  pulled: new Set<string>(),
+  onPhone: new Set<string>(),
+  transfer: null as Record<string, unknown> | null,
+  timer: null as ReturnType<typeof setInterval> | null,
+  result: null as Record<string, unknown> | null,
+  projects: {} as Record<string, unknown>,
+  exports: {} as Record<string, unknown>,
+  /** ADR-091: what another device copies with this Mac (`?served=1` starts one when the sheet opens). */
+  served: [] as Record<string, unknown>[],
+};
+const linkDevices = () =>
+  link.running && !link.denied ? [...(link.paired ? [LINK_PHONE] : []), ...(link.macPaired ? [LINK_MAC] : [])] : [];
+const linkSnapshot = () => ({
+  available: true,
+  running: link.running,
+  browse: link.running ? (link.denied ? 'denied' : 'ready') : null,
+  devices: linkDevices(),
+  pairing: link.pairing,
+  pair_error: link.pairError,
+  sharing: { on: link.share, active: link.share && (link.running || link.keep), port: link.share ? 52000 : null, peer: link.peer, error: null, keep: link.keep, remote: link.remote, remote_connected: link.remote && link.remoteConnected, transfers: link.served },
+  projects: link.projects,
+  exports: link.exports,
+  transfer: link.transfer,
+  result: link.result,
+});
+const linkChanged = () => busEmit('link-changed', linkSnapshot());
+const phoneListing = () => ({
+  device: LINK_PHONE.id,
+  items: phoneProjects.map((p) => ({ ...p, on_mac: link.pulled.has(p.id) ? 'same' : null })),
+  error: null,
+});
+function linkTransfer(t: Record<string, unknown>, total: number, finish: () => Record<string, unknown>) {
+  if (link.transfer) throw new Error('Another copy is running. Wait for it or cancel it first.');
+  link.transfer = { kind: null, paused: false, done_bytes: 0, total_bytes: total, device: LINK_PHONE.id, ...t };
+  link.result = null;
+  linkChanged();
+  let done = 0;
+  link.timer = setInterval(() => {
+    done = Math.min(total, done + Math.ceil(total / 4));
+    busEmit('link-progress', { ...link.transfer, done_bytes: done, total_bytes: total, bps: 40_000_000 });
+    if (done < total) return;
+    if (link.timer) clearInterval(link.timer);
+    link.timer = null;
+    link.transfer = null;
+    link.result = { device: LINK_PHONE.id, ok: true, ...finish() };
+    linkChanged();
+  }, 40);
+}
+
+function mockServed() {
+  const total = 64_000_000;
+  const t = { id: 'push:0f1e2d3c4b5a69788796a5b4c3d2e1f0', dir: 'receiving', kind: 'project', title: 'Bike ride', device: LINK_PHONE.id, from: LINK_PHONE.name, done_bytes: 0, total_bytes: total };
+  link.served = [t];
+  let done = 0;
+  const timer = setInterval(() => {
+    done = Math.min(total, done + 4_000_000);
+    t.done_bytes = done;
+    busEmit('link-serve-progress', { ...t, bps: 16_000_000 });
+    if (done < total) return;
+    clearInterval(timer);
+    link.served = [];
+    linkChanged();
+  }, 250);
+}
+
+/** `?icloud=off|signed-out|none`: the iCloud sheet's other faces; on with one copy otherwise. */
+const cloud = {
+  on: q.get('icloud') === null,
+  items: [
+    { name: 'c1', title: 'Whiteboard', created_at: '2026-12-22T10:12:00-08:00', duration_ns: 95e9, device_name: 'Ada’s iPhone', mine: false, copied_at: 1_798_000_000, bytes: 184_000_000, here_bytes: 0, sent_bytes: 184_000_000, in_library: false, other: 'newer', usable: true },
+    { name: 'c2', title: 'Weekly update', created_at: '2026-12-20T09:00:00-08:00', duration_ns: 312e9, device_name: 'This Mac', mine: true, copied_at: 1_797_900_000, bytes: 640_000_000, here_bytes: 640_000_000, sent_bytes: 256_000_000, in_library: true, usable: true },
+  ] as Record<string, unknown>[],
+  running: null as Record<string, unknown> | null,
+  last: null as Record<string, unknown> | null,
+};
+function mockCloud(action: string, a: Record<string, unknown>): unknown {
+  if (q.get('icloud') === 'none') return { available: false };
+  const run = (op: string, title: string, total: number, finish: () => void) => {
+    if (cloud.running) throw new Error(`“${cloud.running.title}” is still being copied.`);
+    cloud.running = { op, title, done_bytes: total / 4, total_bytes: total };
+    cloud.last = null;
+    setTimeout(() => {
+      if (!cloud.running) return;
+      cloud.running = null;
+      cloud.last = { op, title, ok: true };
+      finish();
+      busEmit('cloud-changed', cloud.last);
+    }, 300);
+    return null;
+  };
+  const item = cloud.items.find((i) => i.name === a.item);
+  switch (action) {
+    case 'cloud_status':
+      return cloud.on ? { available: true, on: true, ready: q.get('icloud') !== 'signed-out', items: cloud.items.map((i) => ({ ...i })), running: cloud.running ?? undefined, last: cloud.last ?? undefined } : { available: true, on: false };
+    case 'cloud_enable':
+      cloud.on = a.on === true;
+      return null;
+    case 'cloud_put': {
+      const it = folderOf(a);
+      if (!it) throw new Error('no such recording in the library');
+      return run('put', it.title, it.bytes, () => {
+        cloud.items = [{ name: `put-${it.title}`, title: it.title, created_at: it.created_at, device_name: 'This Mac', mine: true, copied_at: Date.now() / 1000, bytes: it.bytes, here_bytes: it.bytes, sent_bytes: 0, in_library: true, usable: true }, ...cloud.items];
+      });
+    }
+    case 'cloud_take':
+      if (!item) throw new Error('This copy was removed from iCloud.');
+      return run('take', String(item.title), Number(item.bytes), () => {
+        cloud.items = cloud.items.filter((i) => i !== item);
+        busEmit('library-changed', {});
+      });
+    case 'cloud_cancel':
+      cloud.running = null;
+      cloud.last = null;
+      return null;
+    case 'cloud_remove':
+      cloud.items = cloud.items.filter((i) => i !== item);
+      return null;
+    default:
+      throw new Error(`unknown app action "${action}"`);
+  }
+}
+
+function mockLink(action: string, a: Record<string, unknown>): unknown {
+  switch (action) {
+    case 'link_status':
+      return { available: true, on: link.share, keep: link.keep, active: link.share && (link.running || link.keep), browse: link.running ? 'ready' : null, remote: link.remote, remote_connected: link.remote && link.remoteConnected };
+    case 'link_open':
+      link.running = true;
+      if (q.get('served') === '1' && link.share && !link.served.length) mockServed();
+      linkChanged();
+      return linkSnapshot();
+    case 'link_close':
+      link.running = !!link.transfer;
+      link.pairing = null;
+      link.peer = null;
+      linkChanged();
+      return null;
+    case 'link_pair_begin':
+      link.pairError = null;
+      link.pairing = { mode: 'show', code: '7KQ4M-X2D9P', expires_s: 120 };
+      linkChanged();
+      later(800, () => {
+        if (!link.pairing) return;
+        link.pairing = null;
+        link.paired = true;
+        linkChanged();
+      });
+      return null;
+    case 'link_pair_enter': {
+      const typed = String(a.code ?? '').toUpperCase().replace(/[\s-]/g, '');
+      if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(typed)) {
+        link.pairError = 'bad_code';
+        linkChanged();
+        return null;
+      }
+      link.pairError = null;
+      link.pairing = { mode: 'enter', name: '', expires_s: 120 };
+      linkChanged();
+      later(400, () => {
+        if (!link.pairing) return;
+        link.pairing = null;
+        link.macPaired = true;
+        linkChanged();
+      });
+      return null;
+    }
+    case 'link_captures':
+      return { available: true, captures: [], phones: {} };
+    case 'link_capture_reload':
+      return null;
+    case 'link_remote':
+      link.remote = !!a.on;
+      busEmit('remote-peer', { connected: link.remote && link.remoteConnected });
+      linkChanged();
+      return null;
+    case 'link_keep':
+      link.keep = !!a.on;
+      if (link.keep) link.share = true;
+      linkChanged();
+      return null;
+    case 'link_share_code':
+      if (!link.pairing || link.pairing.mode !== 'show') throw new Error('Show a code first; it has expired.');
+      link.codeShared++;
+      return null;
+    case 'link_serve':
+      link.share = !!a.on;
+      if (!link.share) link.keep = false;
+      link.peer = null;
+      linkChanged();
+      if (link.share)
+        later(60, () => {
+          if (!link.share) return;
+          link.peer = { device: LINK_PHONE.id, name: LINK_PHONE.name, model: LINK_PHONE.model, role: 'phone' };
+          link.result = {
+            op: 'receive', ok: true, kind: 'export', device: LINK_PHONE.id, from: LINK_PHONE.name, title: 'Beach.mp4', name: 'Beach.mp4',
+            path: `${LIB_ROOT}/Beach.mp4`,
+          };
+          linkChanged();
+        });
+      return null;
+    case 'link_pair_cancel':
+      link.pairing = null;
+      linkChanged();
+      return null;
+    case 'link_forget':
+      if (a.device === LINK_MAC.id) link.macPaired = false;
+      else link.paired = false;
+      linkChanged();
+      return null;
+    case 'link_projects': {
+      const l = a.device === LINK_MAC.id ? { device: LINK_MAC.id, items: [], error: null } : phoneListing();
+      link.projects = { ...link.projects, [l.device]: l };
+      linkChanged();
+      return l;
+    }
+    case 'link_exports': {
+      const l = a.device === LINK_MAC.id ? { device: LINK_MAC.id, items: [], error: null } : { device: LINK_PHONE.id, items: phoneExports, error: null };
+      link.exports = { ...link.exports, [l.device]: l };
+      linkChanged();
+      return l;
+    }
+    case 'link_pull': {
+      const p = phoneProjects.find((x) => x.id === a.project);
+      if (!p) throw new Error('argument "project": not a project id');
+      if (link.pulled.has(p.id)) throw new Error('Already on this Mac');
+      linkTransfer({ op: 'pull', id: p.id, title: p.title }, p.bytes, () => {
+        const it = libItem(p.created_at.slice(0, 19).replace('T', ' ').replace(/:/g, '.'), p.title, p.duration_ns / 60 / S, Math.round(p.bytes / 1e6), false);
+        library.push(it);
+        link.pulled.add(p.id);
+        busEmit('library-changed', {});
+        return { op: 'pull', title: p.title, dir: it.dir };
+      });
+      return null;
+    }
+    case 'link_pull_export': {
+      const e = phoneExports.find((x) => x.id === a.export);
+      if (!e) throw new Error('argument "export": not an export name');
+      linkTransfer({ op: 'pull_export', id: e.id, title: e.name }, e.bytes, () => ({
+        op: 'pull_export',
+        title: e.name,
+        name: e.name,
+        path: `${LIB_ROOT}/${e.name}`,
+      }));
+      return null;
+    }
+    case 'link_save_export': {
+      const name = String(a.path).split('/').pop();
+      return { path: `${a.folder ?? LIB_ROOT}/${name}` };
+    }
+    case 'link_push': {
+      if (a.kind === 'project') {
+        const it = folderOf(a);
+        if (!it) throw new Error('no such recording in the library');
+        const name = it.dir.split('/').pop()!;
+        const already = link.onPhone.has(name);
+        linkTransfer({ op: 'push', kind: 'project', id: it.dir, title: it.title }, it.bytes, () => {
+          link.onPhone.add(name);
+          return { op: 'push', kind: 'project', title: it.title, name, already };
+        });
+        return null;
+      }
+      const path = String(a.path ?? `${LIB_ROOT}/Q4 roadmap walkthrough.mp4`);
+      const name = path.split('/').pop()!;
+      const already = link.onPhone.has(name);
+      linkTransfer({ op: 'push', kind: 'export', id: path, title: name }, 18_000_000, () => {
+        link.onPhone.add(name);
+        return { op: 'push', kind: 'export', title: name, name, already };
+      });
+      return { path };
+    }
+    case 'link_cancel':
+      if (link.timer) clearInterval(link.timer);
+      link.timer = null;
+      if (link.transfer) link.result = { ...link.transfer, ok: false, code: 'canceled', message: 'canceled', resumable: true };
+      link.transfer = null;
+      linkChanged();
+      return null;
+    default:
+      throw new Error(`unknown app action "${action}"`);
+  }
+}
+
+let mockNotes: unknown = {
+  text: 'Welcome. Today I will show how to trim a recording.\n\n1. Open the project.\n2. Press S to split.\n3. Delete the part you do not want.\n\nThank people for watching.',
+  font_px: 24,
+  lines_per_min: 20,
+  follow_recording: true,
+};
+
+const recordingDevices: { camera: string | null; mic: string | null } = { camera: 'cam-1', mic: 'mic-1' };
+
 function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action === 'recording_devices') return { ...recordingDevices };
+  if (action === 'switch_device') {
+    if (scenario().has('devicefail')) throw new Error('Shure MV7 sent nothing');
+    recordingDevices[a.kind as 'camera' | 'mic'] = String(a.id);
+    return { ...recordingDevices };
+  }
+  if (action === 'notes') return mockNotes;
+  if (action === 'notes_save') {
+    mockNotes = a.notes;
+    return null;
+  }
+  if (action === 'notes_toggle') return { shown: true };
+  if (action.startsWith('link_')) return mockLink(action, a);
+  if (action.startsWith('cloud_')) return mockCloud(action, a);
   switch (action) {
     case 'about':
       return {
@@ -409,6 +755,14 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       return { root: LIB_ROOT, free_bytes: 212_000_000_000, items: library.map((i) => ({ ...i })) };
     case 'library_item':
       return folderOf(a) ?? null;
+    case 'library_duplicate': {
+      const it = folderOf(a);
+      if (!it) throw new Error('no such recording in the library');
+      const dir = `${it.dir.replace(/\.sc$/, '')} copy.sc`;
+      library.unshift({ ...it, title: `${it.title} copy`, dir });
+      busEmit('library-changed', {});
+      return { dir };
+    }
     case 'library_rename': {
       const it = folderOf(a);
       const title = String(a.title ?? '').trim();
@@ -418,6 +772,29 @@ function mockApp(action: string, a: Record<string, unknown> = {}): unknown {
       it.dir = `${LIB_ROOT}/${it.dir.split('/').pop()!.slice(0, 19)} ${title}.sc`;
       return { dir: it.dir };
     }
+    case 'library_import': {
+      const it = libItem('2026-11-30 09.05.07', 'From the phone', 0.5, 12, true);
+      if (library.some((i) => i.dir === it.dir)) throw new Error('Already on this Mac');
+      library.push(it);
+      return { dir: it.dir };
+    }
+    case 'library_import_video': {
+      const it = libItem('2026-12-04 10.00.00', 'Team demo', 0.8, 20, true);
+      if (!library.some((i) => i.dir === it.dir)) library.push(it);
+      return { started: true };
+    }
+    case 'library_import_video_cancel':
+      return null;
+    case 'library_share': {
+      if (!folderOf(a)) throw new Error('no such recording in the library');
+      if (!(Number(a.x) >= 0 && Number(a.y) >= 0) || !['library', 'editor'].includes(String(a.window))) throw new Error('argument "x": not a position');
+      shared.push(String(a.name));
+      return null;
+    }
+    case 'share_file':
+      if (!String(a.path ?? '').startsWith('/')) throw new Error('not a file');
+      shared.push(String(a.path));
+      return null;
     case 'library_trash': {
       const i = library.findIndex((x) => x.dir.endsWith(`/${String(a.name)}`));
       if (i >= 0) library.splice(i, 1);
@@ -483,8 +860,177 @@ function setPlaying(on: boolean) {
   }, 33);
 }
 let mockRevision = 3;
+let mockTakes: string[] = [];
+let mockVoices = 0;
+let takeVoice = false;
+let takeAt: number | null = null;
+let keptTake: KeptTake | null = null;
+/** The next take is kept instead of added, as when the disk is full. */
+export function mockKeepNextTake() {
+  keepNext = true;
+}
+let keepNext = false;
+
+/** A take recorded from `at` for 4 s: its clip over the camera lane there (ADR-080). */
+function mockAddTake(at: number, voice = takeVoice) {
+  if (voice) {
+    mockVoices += 1;
+    const doc = mockDoc as unknown as { sounds?: Sound[] };
+    doc.sounds = [
+      ...(doc.sounds ?? []),
+      { id: `sound-${mockVoices}`, track_id: `voice-${mockVoices}`, start_tl_ns: at, src_in_ns: 0, src_out_ns: 4 * S },
+    ];
+    mockRevision += 1;
+    return;
+  }
+  const id = `camera-${mockTakes.length + 2}`;
+  mockTakes.push(id);
+  const d = mockDoc as unknown as {
+    edl: { clips: { src_in_rec_ns: number; src_out_rec_ns: number }[] };
+    camera_edl?: { clips: Record<string, unknown>[] } | null;
+    camera_layout: { overlays: { id: string; track_id: string; keyframes: unknown[] }[] };
+  };
+  const total = d.edl.clips.reduce((n, c) => n + c.src_out_rec_ns - c.src_in_rec_ns, 0);
+  const len = Math.min(4 * S, total - at);
+  const before = at > 0 ? [{ id: `${id}-gap`, src_in_rec_ns: 0, src_out_rec_ns: at, speed: { num: 1, den: 1 }, muted: false, hidden: true }] : [];
+  const clip = { id: `${id}-clip`, src_in_rec_ns: 0, src_out_rec_ns: len, speed: { num: 1, den: 1 }, muted: false, source: id };
+  d.camera_edl = { clips: [...before, clip] };
+  d.camera_layout.overlays.push({ id, track_id: id, keyframes: [{ ...settings.camera_key, t_rec_ns: 0 }] });
+  mockRevision += 1;
+}
+
+const captionsMock = {
+  installed: new Set(['en-US']),
+  cached: new Set<string>(),
+  busy: false,
+};
+const MOCK_WORDS: [number, number, string][] = [
+  [0.4, 0.8, 'Hi,'],
+  [0.85, 1.2, 'this'],
+  [1.25, 1.5, 'is'],
+  [1.55, 1.9, 'the'],
+  [1.95, 2.4, 'demo.'],
+  [9.8, 10.2, 'Let’s'],
+  [10.25, 10.6, 'look'],
+  [10.65, 10.9, 'at'],
+  [10.95, 11.4, 'the'],
+  [11.45, 12.0, 'editor.'],
+];
+
+const mockTexts = () => (mockDoc as unknown as { text: Record<string, unknown>[] }).text;
+const mockOutput = () => mockDoc.output as Record<string, unknown>;
+const mockCaptionCount = () => mockTexts().filter((t) => 'caption' in t).length;
+const mockFingerprint = () => `fp-${mockDoc.edl.clips.map((c) => `${c.src_in_rec_ns}-${c.src_out_rec_ns}`).join('.')}`;
+
+function mockCaptionsDocUpdate(extra: Record<string, unknown>) {
+  mockRevision += 1;
+  return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false, ...extra };
+}
+
+async function mockCaptions(action: string, a: Record<string, unknown>): Promise<unknown> {
+  const mac = q.get('os') !== 'windows' && q.get('os') !== 'linux';
+  if (!mac) return { available: false };
+  const locale = String(a.locale ?? '');
+  const step = (stage: string, fraction?: number) => busEmit('captions-progress', fraction === undefined ? { stage } : { stage, fraction });
+  const pause = () => new Promise((r) => setTimeout(r, 5));
+  switch (action) {
+    case 'captions_status': {
+      const marker = mockOutput().captions as { fingerprint?: string } | undefined;
+      const count = mockCaptionCount();
+      return {
+        available: true,
+        track: 'mic',
+        cached: [...captionsMock.cached].sort(),
+        count,
+        captions: marker ?? null,
+        fingerprint: mockFingerprint(),
+        regenerate: count > 0 && !!marker && marker.fingerprint !== mockFingerprint(),
+        busy: captionsMock.busy,
+      };
+    }
+    case 'captions_locales':
+      if (q.get('captions') === 'old') return { supported: false, message: 'Captions need macOS 26 or later.' };
+      return { supported: true, auto: settings.auto_captions ?? null, locales: ['de-DE', 'en-GB', 'en-US', 'fr-FR'].map((id) => ({ id, installed: captionsMock.installed.has(id) })) };
+    case 'captions_auto':
+      settings.auto_captions = (a.locale as string | null) ?? null;
+      busEmit('settings-changed', settings);
+      return null;
+    case 'captions_download': {
+      if (!['de-DE', 'en-GB', 'en-US', 'fr-FR'].includes(locale)) throw new Error(`Captions aren't available in ${locale}.`);
+      captionsMock.busy = true;
+      for (const f of [0, 0.5, 1]) {
+        step('downloading', f);
+        await pause();
+      }
+      captionsMock.installed.add(locale);
+      captionsMock.busy = false;
+      const done = { kind: 'download', ok: true, locale };
+      busEmit('captions-ready', done);
+      return done;
+    }
+    case 'captions_generate': {
+      if (captionsMock.busy) throw new Error('Captions are already being made. Wait for them to finish.');
+      if (!captionsMock.installed.has(locale)) throw new Error(`The speech model for ${locale} isn't on this Mac. Download it from Apple first.`);
+      captionsMock.busy = true;
+      step('reading');
+      await pause();
+      step('recognizing');
+      await pause();
+      captionsMock.cached.add(locale);
+      captionsMock.busy = false;
+      const done = { kind: 'generate', ok: true, locale, track: 'mic', words: MOCK_WORDS.length };
+      busEmit('captions-ready', done);
+      return done;
+    }
+    case 'captions_apply': {
+      if (!captionsMock.cached.has(locale)) throw new Error(`There is no saved transcript in ${locale} for this recording; generate captions first.`);
+      const keep = mockTexts().filter((t) => !('caption' in t));
+      const groups = [MOCK_WORDS.slice(0, 5), MOCK_WORDS.slice(5)];
+      const vertical = (mockOutput() as { canvas?: { aspect?: string } }).canvas?.aspect === '9:16';
+      const items = groups.map((g, i) => ({
+        ...JSON.parse(JSON.stringify(mockTexts()[0] ?? {})),
+        id: `caption-${i}`,
+        start_tl_ns: g[0][0] * S,
+        end_tl_ns: g[g.length - 1][1] * S,
+        content: g.map((w) => w[2]).join(' '),
+        transform: { center_norm: vertical ? { x: 0.42, y: 0.6 } : { x: 0.5, y: 0.86 }, scale: 1, rotation_deg: 0 },
+        anim: { in: { kind: 'words', duration_s: 1, easing: 'linear' } },
+        caption: { v: 1, track: 'mic', locale, words: g.map(([s0, e0, t]) => [Math.round((s0 - g[0][0]) * S), Math.round((e0 - g[0][0]) * S), t]) },
+      }));
+      mockTexts().splice(0, mockTexts().length, ...keep, ...items);
+      mockOutput().captions = { v: 1, track: 'mic', locale, fingerprint: mockFingerprint() };
+      return mockCaptionsDocUpdate({ count: items.length, locale, track: 'mic' });
+    }
+    case 'captions_remove': {
+      const removed = mockCaptionCount();
+      mockTexts().splice(0, mockTexts().length, ...mockTexts().filter((t) => !('caption' in t)));
+      delete mockOutput().captions;
+      return mockCaptionsDocUpdate({ removed });
+    }
+    default:
+      throw new Error(`unknown editor action "${action}"`);
+  }
+}
+
+/** `?newer=1`: a project from a later version, with something this one can't show. */
+const MOCK_NEWER = q.has('newer')
+  ? "This project uses music and pictures, which this version of simple-capture can't show or export. Update simple-capture to see everything in it."
+  : null;
+
+async function mockSensitive(): Promise<unknown> {
+  for (let i = 1; i <= 4; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    busEmit('sensitive-progress', { fraction: i / 4 });
+  }
+  const place = (a: number, b: number, y: number) => ({ start_rec_ns: a * S, end_rec_ns: b * S, rect_norm: { x: 0.2, y, w: 0.18, h: 0.03 } });
+  return [
+    { kind: 'email', text: 'ana.berg@example.org', places: [place(3, 9, 0.2), place(40, 44, 0.5)] },
+    { kind: 'key', text: 'sk-0000000000000000demo', places: [place(10, 16, 0.6)] },
+  ];
+}
 
 function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
+  if (action.startsWith('captions_')) return mockCaptions(action, a);
   if (action === 'silences') {
     const t = typeof a.threshold_db === 'number' ? a.threshold_db : -44;
     const min = typeof a.min_ms === 'number' ? a.min_ms : 1000;
@@ -516,14 +1062,22 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       reference: { w: 3024, h: 1964 },
       ratio: [16, 9],
       default_dir: '/Users/me/Movies/simple-capture',
+      newer: MOCK_NEWER,
     };
   }
+  if (action === 'versions') {
+    return [40, 95, 2880].map((min) => ({ name: String(min), at: Date.now() - min * 60_000, duration_ns: 57 * S + min * 1e7 }));
+  }
+  if (action === 'restore_version') return mockEditor('undo');
+  if (action === 'sensitive_find') return mockSensitive();
+  if (action === 'export_frame') return `/Users/me/Movies/simple-capture/${editorTitle} at 0.12.0.png`;
   if (action === 'export_estimate') {
+    const part = (a.range as [number, number] | null) ?? [0, 57 * S];
     return {
       canvas: { w: 3492, h: 1964 },
       fps: 30,
       frames: 1710,
-      duration_ns: 57 * S,
+      duration_ns: part[1] - part[0],
       file: '/Users/me/Movies/simple-capture/2026-11-21 10.00.00 Recording.mp4',
       bytes_low: 48_000_000,
       bytes_high: 172_000_000,
@@ -555,16 +1109,79 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         { id: 'camera', kind: 'camera' },
         { id: 'mic', kind: 'mic' },
         { id: 'system_audio', kind: 'system_audio' },
+        ...mockTakes.flatMap((t, i) => [
+          { id: t, kind: 'camera', take: t },
+          { id: `mic-${i + 2}`, kind: 'mic', take: t },
+        ]),
+        ...Array.from({ length: mockVoices }, (_, i) => ({ id: `voice-${i + 1}`, kind: 'voice_over', duration_ns: 4 * S })),
       ],
       segments: [{ id: 's1', start_rec_ns: 0, end_rec_ns: 75 * S }],
       doc: mockDoc,
-      revision: 3,
+      markers: [
+        { id: 'm1', tl_ns: 6 * S },
+        { id: 'm2', tl_ns: 21 * S, label: 'Intro done' },
+      ],
+      chapters: { text: '0:00 Intro\n0:21 Intro done', youtube: false },
+      kept_take: keptTake,
+      has_clicks: true,
+      knows_clicks: q.get('os') !== 'linux',
+      pointer_apart: true,
+      finds_text: true,
+      offer: scenario().has('offer') ? 'This project was changed later on Ada’s iPhone.' : null,
+      newer: MOCK_NEWER,
+      revision: mockRevision,
       can_undo: true,
       can_redo: false,
       playhead_tl_ns: playheadNs,
       playing: playTimer !== undefined,
       clipboard_ns: 0,
     };
+  }
+  if (action === 'take_start' || action === 'take_voice') {
+    if (takeAt !== null) throw new Error('The camera is already recording.');
+    takeVoice = action === 'take_voice';
+    takeAt = playheadNs;
+    busEmit('editor-take', { state: 'ready', at_tl_ns: takeAt });
+    return { at_tl_ns: takeAt };
+  }
+  if (action === 'take_roll') {
+    if (takeAt === null) throw new Error('the camera is not recording');
+    setPlaying(true);
+    busEmit('editor-take', { state: 'recording', at_tl_ns: takeAt });
+    return null;
+  }
+  if (action === 'take_cancel') {
+    takeAt = null;
+    setPlaying(false);
+    busEmit('editor-take', { state: 'cancelled' });
+    return null;
+  }
+  if (action === 'take_stop') {
+    if (takeAt === null) throw new Error('the camera is not recording');
+    setPlaying(false);
+    if (keepNext) {
+      keepNext = false;
+      keptTake = { at_tl_ns: takeAt, duration_ns: 4 * S, voice: takeVoice };
+      takeAt = null;
+      const error = 'The take could not be added. No space left on device.';
+      busEmit('editor-take', { state: 'failed', error, kept: true });
+      throw new Error(error);
+    }
+    mockAddTake(takeAt);
+    takeAt = null;
+    busEmit('editor-take', { state: 'added' });
+    return mockEditor('state');
+  }
+  if (action === 'take_add') {
+    if (!keptTake) throw new Error('Nothing was recorded.');
+    mockAddTake(keptTake.at_tl_ns, keptTake.voice);
+    keptTake = null;
+    busEmit('editor-take', { state: 'added' });
+    return mockEditor('state');
+  }
+  if (action === 'take_delete') {
+    keptTake = null;
+    return mockEditor('state');
   }
   if (action === 'play' || action === 'pause') {
     setPlaying(action === 'play');
@@ -591,6 +1208,18 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     });
     return null;
   }
+  if (action === 'sound_fix') {
+    (mockDoc as { sound_fix?: unknown }).sound_fix = { even_loudness: a.even_loudness, less_noise: a.less_noise };
+    mockRevision += 1;
+    return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
+  }
+  if (action === 'zoom_to_clicks') {
+    const zoomed = mockDoc as { zooms?: Zoom[] };
+    const made = [4, 15].map((s, i) => ({ id: `auto-${i}`, start_rec_ns: s * S, end_rec_ns: (s + 4) * S, scale: 1.8, focus_norm: { x: 0.3 + i * 0.4, y: 0.4 }, auto: true }));
+    zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => !z.auto), ...made].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
+    mockRevision += 1;
+    return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
+  }
   if (action === 'edit' && a.op && typeof a.op === 'object') {
     const op = JSON.parse(JSON.stringify(a.op)) as { op: string; item?: { id: string }; ids?: string[] };
     const list = (mockDoc as { redactions?: { id: string }[] }).redactions ?? [];
@@ -608,6 +1237,25 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
     }
     if (op.op === 'delete_text') texts.splice(0, texts.length, ...texts.filter((t) => !op.ids?.includes(t.id)));
     (mockDoc as { redactions?: unknown[] }).redactions = list;
+    const zoomed = mockDoc as { zooms?: Zoom[] };
+    const heard = mockDoc as unknown as { sounds?: Sound[] };
+    if (op.op === 'set_pointer') (mockDoc as { pointer?: unknown }).pointer = (op as { style?: unknown }).style;
+    if (op.op === 'upsert_sound' && op.item) {
+      heard.sounds = [...(heard.sounds ?? []).filter((x) => x.id !== op.item!.id), op.item as unknown as Sound];
+    }
+    if (op.op === 'delete_sounds') heard.sounds = (heard.sounds ?? []).filter((x) => !op.ids?.includes(x.id));
+    if (op.op === 'upsert_zoom' && op.item) {
+      zoomed.zooms = [...(zoomed.zooms ?? []).filter((z) => z.id !== op.item!.id), op.item as Zoom].sort((x, y) => x.start_rec_ns - y.start_rec_ns);
+    }
+    if (op.op === 'delete_zooms') zoomed.zooms = (zoomed.zooms ?? []).filter((z) => !op.ids?.includes(z.id));
+    const drawn = mockDoc as { annotations?: { id: string }[] };
+    if (op.op === 'upsert_annotation' && op.item) {
+      const i = (drawn.annotations ??= []).findIndex((x) => x.id === op.item!.id);
+      if (i >= 0) drawn.annotations[i] = op.item;
+      else drawn.annotations.push(op.item);
+    }
+    if (op.op === 'delete_annotations') drawn.annotations = (drawn.annotations ?? []).filter((x) => !op.ids?.includes(x.id));
+    if (op.op === 'set_canvas') (mockDoc as { output: { canvas: unknown } }).output.canvas = (op as unknown as { canvas: unknown }).canvas;
     mockRevision += 1;
     return { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false };
   }

@@ -3,7 +3,7 @@
 import type { PointF, RectPt } from './types.ts';
 
 export interface Size { w: number; h: number }
-export interface RectPx { x: number; y: number; w: number; h: number }
+interface RectPx { x: number; y: number; w: number; h: number }
 export interface Ratio { num: number; den: number }
 
 export type GeoAspect = 'original' | '16:9' | '4:3' | '1:1' | '9:16' | '4:5';
@@ -11,12 +11,12 @@ export type SizeClass = 2160 | 1440 | 1080 | 720 | 480 | 360 | 240;
 export type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw' | 'move';
 
 export const HANDLES: readonly Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
-export const SHORT_SIDE_CAP = 2160;
-export const ORIGINAL_LONG_CAP = 8192;
-export const MIN_REGION_PT = 4;
+const SHORT_SIDE_CAP = 2160;
+const ORIGINAL_LONG_CAP = 8192;
+const MIN_REGION_PT = 4;
 
 /** f64::round semantics: half away from zero. */
-export function roundHalfAway(x: number): number {
+function roundHalfAway(x: number): number {
   return Math.sign(x) * Math.round(Math.abs(x));
 }
 
@@ -61,15 +61,7 @@ export function containFit(canvas: Size, content: Size): RectPx {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-export function coverSrcRect(image: Size, dst: Size, focus: PointF): RectPt {
-  const s = Math.max(dst.w / image.w, dst.h / image.h);
-  const w = dst.w / s;
-  const h = dst.h / s;
-  const clampTo = (v: number, hi: number) => Math.min(Math.max(v, 0), Math.max(hi, 0));
-  return { x: clampTo(focus.x * image.w - w / 2, image.w - w), y: clampTo(focus.y * image.h - h / 2, image.h - h), w, h };
-}
-
-export function naturalCanvas(r: Ratio, content: Size): [number, number] {
+function naturalCanvas(r: Ratio, content: Size): [number, number] {
   const a = ratioF(r);
   return content.w / content.h >= a ? [content.w, content.w / a] : [content.h * a, content.h];
 }
@@ -102,22 +94,12 @@ export function referenceCanvasSize(aspect: GeoAspect, r: Ratio, segments: Size[
   return { w: evenRound(w), h: evenRound(h) };
 }
 
-export function presetSize(cls: SizeClass, r: Ratio, gif: boolean): Size {
-  const [w, h] = sidesFromShort(cls, ratioF(r));
-  const round = gif ? roundHalfAway : evenRound;
-  return { w: round(w), h: round(h) };
-}
-
 export function ptToPx(r: RectPt, scale: number): RectPx {
   const x0 = roundHalfAway(r.x * scale);
   const y0 = roundHalfAway(r.y * scale);
   const x1 = roundHalfAway((r.x + r.w) * scale);
   const y1 = roundHalfAway((r.y + r.h) * scale);
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-export function flipY(r: RectPt, containerHPt: number): RectPt {
-  return { x: r.x, y: containerHPt - r.y - r.h, w: r.w, h: r.h };
 }
 
 export function snapRegionEvenPx(r: RectPt, scale: number): RectPt {
@@ -240,13 +222,6 @@ export function fitRatioInside(r: RectPt, lock: Ratio): RectPt {
   return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
 }
 
-/** The largest box with `shape`'s aspect that fits inside a `max`×`max` square. */
-export function fitBox(shape: Size, max: number): Size {
-  if (!(shape.w > 0 && shape.h > 0)) return { w: max, h: max };
-  const k = max / Math.max(shape.w, shape.h);
-  return { w: Math.max(1, Math.round(shape.w * k)), h: Math.max(1, Math.round(shape.h * k)) };
-}
-
 export function smallContent(canvas: Size, content: Size): boolean {
   const d = containFit(canvas, content);
   return d.w < canvas.w * 0.25 || d.h < canvas.h * 0.25;
@@ -261,11 +236,11 @@ export function rectContains(r: RectPt, p: PointF): boolean {
 export const CAMERA_SIZE_PRESETS = [0.18, 0.26, 0.36] as const;
 export const CAMERA_SIZE_MIN = 0.08;
 export const CAMERA_SIZE_MAX = 0.9;
-export const CAMERA_MARGIN = 0.03;
+const CAMERA_MARGIN = 0.03;
 export const CAMERA_ZOOM_MAX = 4;
 
-export interface CameraPose { center: PointF; size: number; zoom: number; pan: PointF; radius: number }
-export interface CameraRects { dst: RectPt; src: RectPt; radius_px: number }
+interface CameraPose { center: PointF; size: number; zoom: number; pan: PointF; radius: number }
+interface CameraRects { dst: RectPt; src: RectPt; radius_px: number }
 export type Corner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
 
 export function shapeSize(short: number, aspect: Ratio): Size {

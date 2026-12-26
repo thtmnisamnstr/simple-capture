@@ -295,7 +295,7 @@ struct Shared(State);
 // SAFETY: see `Shared`: every access goes through the `Mutex` that owns it.
 unsafe impl Send for Shared {}
 
-type OnFrame = Box<dyn Fn(i64, Vec<u8>, u32, u32, usize) + Send>;
+type OnFrame = Box<dyn Fn(i64, Vec<u8>, u32, u32, usize) + Send + Sync>;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
@@ -307,7 +307,7 @@ fn grab(
     deliver: &OnFrame,
 ) -> windows::core::Result<()> {
     let frame = pool.TryGetNextFrame()?;
-    let t_ns = frame.SystemRelativeTime()?.Duration * 100;
+    let t_ns = frame.SystemRelativeTime()?.duration * 100;
     let content = frame.ContentSize()?;
     if content.Width != st.content.Width || content.Height != st.content.Height {
         st.content = content;
@@ -424,7 +424,7 @@ fn open(
     let _ = session.SetIsBorderRequired(false);
     let min_interval_ns = 1_000_000_000 / i64::from(fps.max(1));
     let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan {
-        Duration: min_interval_ns / 100,
+        duration: min_interval_ns / 100,
     });
     let state = Arc::new(Mutex::new(Shared(State {
         gpu,

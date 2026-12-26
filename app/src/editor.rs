@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use sc_core::edit::{Clipboard, EditOp, History, Limits, copy_clips, copy_range};
+use sc_core::edit::{
+    Clipboard, Doc, EditOp, History, Limits, copy_clips, copy_range, markers_on_timeline,
+};
 use sc_core::project::MAX_BACKGROUND_BYTES;
 use sc_core::project::{ProjectState, ProjectV1, TrackKind};
 use serde::Deserialize;
@@ -47,6 +49,8 @@ pub struct Session {
     pub opened_at: Instant,
     pub first_frame_ms: Option<u64>,
     pub retitled: bool,
+    /// `project` has something the file on disk does not: a take or a title.
+    pub unsaved: bool,
     pub loudness: Option<Arc<Loudness>>,
 }
 
@@ -71,8 +75,12 @@ pub struct EditorHost {
     #[cfg(target_os = "macos")]
     pub view: Mutex<Option<usize>>,
     pub frames: AtomicU64,
+    pub take: Mutex<Option<crate::editor_take::TakeRec>>,
+    pub offer: Mutex<Option<crate::handoff::Offer>>,
     next_id: AtomicU64,
     scan: Mutex<()>,
+    /// Held while project.json is written from the session.
+    pub saving: Mutex<()>,
 }
 
 impl EditorHost {
@@ -90,6 +98,34 @@ struct Range {
 
 use crate::commands::{arg, opt_arg as opt};
 
+/// Leaves out sound tracks that never got a sample: their writer deletes the file, but recordings
+/// made before 0.2.0 still list them, and they would count as missing files.
+fn drop_empty_sound(p: &mut ProjectV1, dir: &Path) {
+    let empty: Vec<String> = p
+        .recording
+        .tracks
+        .iter()
+        .filter(|t| !matches!(t.kind, TrackKind::Screen | TrackKind::Camera))
+        .filter(|t| t.duration_ns.is_none() && t.path_in(dir).is_ok_and(|f| !f.exists()))
+        .map(|t| t.id.clone())
+        .collect();
+    p.recording.tracks.retain(|t| !empty.contains(&t.id));
+    p.audio_mix.retain(|id, _| !empty.contains(id));
+}
+
+/// The editor refuses a project whose track files are not all there.
+fn missing_files_error(p: &ProjectV1, dir: &Path) -> Result<(), String> {
+    let missing = p.missing_files(dir);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "This recording is missing files: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
 fn track_json(p: &ProjectV1) -> Value {
     let kind = |k: TrackKind| match k {
         TrackKind::Screen => "screen",
@@ -102,7 +138,12 @@ fn track_json(p: &ProjectV1) -> Value {
         p.recording
             .tracks
             .iter()
-            .map(|t| json!({ "id": t.id, "kind": kind(t.kind) }))
+            .map(|t| json!({ "id": t.id, "kind": kind(t.kind), "take": t.take }))
+            .chain(
+                p.sound_tracks.iter().map(
+                    |t| json!({ "id": t.id, "kind": "voice_over", "duration_ns": t.duration_ns }),
+                ),
+            )
             .collect(),
     )
 }
@@ -150,13 +191,36 @@ impl Core {
     }
 
     pub fn editor(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
+        if self.take_active()
+            && matches!(
+                action,
+                "edit"
+                    | "sound_fix"
+                    | "undo"
+                    | "redo"
+                    | "cut"
+                    | "paste"
+                    | "seek"
+                    | "play"
+                    | "silences"
+                    | "restore_version"
+            )
+        {
+            return Err("Stop recording first.".into());
+        }
         match action {
+            "pause" if self.take_active() => self.editor_take("take_stop", args),
+            a if a.starts_with("take_") => self.editor_take(a, args),
             "open" => self.editor_open(Path::new(&arg::<String>(args, "project_dir")?)),
             "state" => self.editor_state(),
             "edit" => self.editor_edit(
                 &arg::<EditOp>(args, "op")?,
                 opt::<String>(args, "coalesce")?.as_deref(),
             ),
+            "zoom_to_clicks" => self.editor_zoom_to_clicks(),
+            "sound_fix" => {
+                self.editor_sound_fix(arg(args, "even_loudness")?, arg(args, "less_noise")?)
+            }
             "undo" => self.editor_history(|h| h.undo()),
             "redo" => self.editor_history(|h| h.redo()),
             "seal" => self.editor_history(|h| {
@@ -176,8 +240,8 @@ impl Core {
             "close" => self.editor_close(),
             "silences" => self.editor_silences(
                 opt(args, "threshold_db")?,
-                opt(args, "min_ms")?.unwrap_or(750),
-                opt(args, "pad_ms")?.unwrap_or(150),
+                opt(args, "min_ms")?.unwrap_or(sc_core::silence::DEFAULT_MIN_MS),
+                opt(args, "pad_ms")?.unwrap_or(sc_core::silence::DEFAULT_PAD_MS),
             ),
             "rename" => {
                 let dir = self
@@ -188,6 +252,25 @@ impl Core {
             }
             "background_image" => self.editor_background_image(&arg::<String>(args, "path")?),
             "fonts" => Ok(editor_fonts()),
+            a if a.starts_with("captions_") => self.editor_captions(a, args),
+            "sensitive_find" => self.sensitive_find(),
+            "sensitive_stop" => self.sensitive_stop(),
+            "take_offer" => {
+                self.handoff_take_offer();
+                Ok(json!(null))
+            }
+            "drop_offer" => {
+                *lock(&self.editor.offer) = None;
+                Ok(json!(null))
+            }
+            "versions" => {
+                self.editor_save_now();
+                let dir = self
+                    .editor_dir()
+                    .ok_or("no project is open in the editor")?;
+                Ok(json!(sc_core::versions::list(&dir)))
+            }
+            "restore_version" => self.editor_restore(&arg::<String>(args, "name")?),
             "pick_color" => self.pick_color(),
             a if a.starts_with("export_")
                 || matches!(a, "choose_folder" | "copy_file" | "open_file") =>
@@ -198,7 +281,7 @@ impl Core {
         }
     }
 
-    fn with_session<T>(
+    pub(crate) fn with_session<T>(
         &self,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -208,22 +291,21 @@ impl Core {
     }
 
     pub fn editor_open(self: &Arc<Self>, dir: &Path) -> Reply {
-        let project = ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
+        self.take_keep();
+        self.editor_save_now();
+        let opening = lock(&self.opening);
+        let mut project =
+            ProjectV1::load(dir).map_err(|e| format!("open {}: {e}", dir.display()))?;
         if project.state == ProjectState::Recording {
             return Err("this recording is still in progress".into());
         }
-        self.editor_save_now();
+        drop_empty_sound(&mut project, dir);
+        missing_files_error(&project, dir)?;
+        if sc_core::takes::kept_take(dir).is_none() {
+            let _ = std::fs::remove_dir_all(crate::editor_take::takes_dir(dir));
+        }
         let doc = sc_player::timeline_doc(&project);
-        let rec_len = project.duration_ns().unwrap_or_else(|| doc.duration()).max(
-            doc.edl
-                .clips
-                .iter()
-                .chain(doc.camera_clips().clips.iter())
-                .filter(|c| !c.hidden)
-                .map(|c| c.src_out_rec_ns)
-                .max()
-                .unwrap_or(0),
-        );
+        let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
         let project = Arc::new(project);
         if let Some(p) = lock(&self.editor.playback).take() {
@@ -250,9 +332,7 @@ impl Core {
             dir: dir.to_path_buf(),
             project: project.clone(),
             history: History::new(doc),
-            limits: Limits {
-                rec_len_ns: rec_len,
-            },
+            limits,
             clipboard: Clipboard::default(),
             playhead: 0,
             playing: false,
@@ -263,13 +343,61 @@ impl Core {
             opened_at: Instant::now(),
             first_frame_ms: None,
             retitled,
+            unsaved: false,
             loudness: None,
         });
+        drop(opening);
+        #[cfg(target_os = "macos")]
+        self.captures_let_go();
         self.editor.poke();
         self.emit("editor-open", json!({ "project_dir": dir }));
+        self.handoff_advertise(dir, &project);
         crate::editor_media::spawn(self, id, dir.to_path_buf(), project);
         self.show_editor_window();
         self.editor_state()
+    }
+
+    /// Opens `dir` again after `change`, which alters it on disk. The editor lets go of it
+    /// meanwhile, so that no save can put the project back as it was.
+    #[cfg(target_os = "macos")]
+    pub fn editor_reopen(self: &Arc<Self>, dir: &Path, change: impl FnOnce()) -> Reply {
+        self.take_keep();
+        let _ = self.editor_pause();
+        let held = if self.editing(dir) {
+            self.take_session()
+        } else {
+            None
+        };
+        change();
+        let opened = self.editor_open(dir);
+        let Some(held) = held.filter(|s| s.retitled) else {
+            return opened;
+        };
+        match opened {
+            Ok(_) => {
+                self.with_session(|s| {
+                    s.retitled |= s.dir == held.dir;
+                    Ok(())
+                })?;
+            }
+            Err(_) => self.settle_folder(held),
+        }
+        opened
+    }
+
+    /// Takes the open project out of the editor, with its last edits on disk.
+    fn take_session(&self) -> Option<Session> {
+        self.editor_save_now();
+        let _one_at_a_time = lock(&self.editor.saving);
+        let s = lock(&self.editor.session).take()?;
+        if s.unsaved || s.history.revision() != s.saved_rev {
+            let mut p = (*s.project).clone();
+            s.history.doc().apply_to(&mut p);
+            if let Err(e) = p.save(&s.dir) {
+                tracing::warn!(dir = %s.dir.display(), "save on closing: {e}");
+            }
+        }
+        Some(s)
     }
 
     fn show_editor_window(&self) {
@@ -279,8 +407,16 @@ impl Core {
     }
 
     pub fn editor_state(&self) -> Reply {
-        self.with_session(|s| {
-            Ok(json!({
+        let recording = self.take_active();
+        let (dir, project) = self.with_session(|s| Ok((s.dir.clone(), s.project.clone())))?;
+        let kept = sc_core::takes::kept_take(&dir).filter(|_| !recording);
+        let has_clicks = sc_core::pointer::has_log(&project, &dir);
+        let knows_clicks = sc_core::pointer::knows_clicks(&dir);
+        let state = self.with_session(|s| {
+            if s.dir != dir {
+                return Ok(None);
+            }
+            Ok(Some(json!({
                 "project_dir": s.dir,
                 "title": s.project.title,
                 "rec_len_ns": s.limits.rec_len_ns,
@@ -290,6 +426,18 @@ impl Core {
                     "id": g.id, "start_rec_ns": g.start_rec_ns, "end_rec_ns": g.end_rec_ns,
                 })).collect::<Vec<_>>(),
                 "doc": s.history.doc(),
+                "markers": timeline_markers(s.history.doc()),
+                "chapters": chapters(s.history.doc()),
+                "kept_take": kept.map(|k| json!({
+                    "at_tl_ns": k.note.at_tl_ns, "duration_ns": k.duration_ns,
+                    "voice": k.voice.is_some(),
+                })),
+                "finds_text": self.platform.text_reader().is_some(),
+                "has_clicks": has_clicks,
+                "knows_clicks": knows_clicks,
+                "pointer_apart": sc_core::pointer::is_apart(&s.project),
+                "newer": sc_core::uses::newer_notice(&s.project),
+                "offer": lock(&self.editor.offer).as_ref().filter(|o| o.dir == s.dir).map(|o| o.text()),
                 "revision": s.history.revision(),
                 "can_undo": s.history.can_undo(),
                 "can_redo": s.history.can_redo(),
@@ -298,11 +446,16 @@ impl Core {
                 "clipboard_ns": s.clipboard.len(),
                 "frames_presented": self.editor.frames.load(Ordering::Relaxed),
                 "first_frame_ms": s.first_frame_ms,
-            }))
-        })
+            })))
+        })?;
+        match state {
+            Some(state) => Ok(state),
+            // Another project was opened while this one's files were read.
+            None => self.editor_state(),
+        }
     }
 
-    fn doc_changed(&self, s: &mut Session) -> Value {
+    pub(crate) fn doc_changed(&self, s: &mut Session) -> Value {
         s.changed_at = Some(Instant::now());
         let dur = s.duration();
         if s.playhead > dur {
@@ -313,6 +466,8 @@ impl Core {
         }
         let v = json!({
             "doc": s.history.doc(),
+            "markers": timeline_markers(s.history.doc()),
+                "chapters": chapters(s.history.doc()),
             "revision": s.history.revision(),
             "can_undo": s.history.can_undo(),
             "can_redo": s.history.can_redo(),
@@ -323,11 +478,24 @@ impl Core {
         v
     }
 
+    fn editor_zoom_to_clicks(&self) -> Reply {
+        let (items, had) = self.with_session(|s| {
+            Ok((
+                sc_core::zoom::from_clicks(&s.project, &s.dir),
+                s.history.doc().zooms.iter().any(|z| z.auto),
+            ))
+        })?;
+        if items.is_empty() && !had {
+            return Err("No clicks were recorded to zoom to.".into());
+        }
+        self.editor_edit(&EditOp::SetAutoZooms { items }, None)
+    }
+
     fn editor_edit(&self, op: &EditOp, coalesce: Option<&str>) -> Reply {
         self.with_session(|s| {
             let changed = s
                 .history
-                .apply(op, s.limits, coalesce)
+                .apply(op, &s.limits, coalesce)
                 .map_err(|e| e.to_string())?;
             Ok(if changed {
                 self.doc_changed(s)
@@ -337,9 +505,42 @@ impl Core {
         })
     }
 
+    /// Measures the voices first, which takes a few seconds the first time.
+    fn editor_sound_fix(&self, even_loudness: bool, less_noise: bool) -> Reply {
+        let op = EditOp::SetSoundFix {
+            even_loudness,
+            less_noise,
+        };
+        let (dir, project, doc) = self.with_session(|s| {
+            let mut doc = s.history.doc().clone();
+            doc.sound_fix.even_loudness = even_loudness;
+            doc.sound_fix.less_noise = less_noise;
+            Ok((s.dir.clone(), s.project.clone(), doc))
+        })?;
+        sc_player::voice::prepare(&project, &dir, &self.platform.decoder(), &doc)
+            .map_err(|e| e.to_string())?;
+        if self.editor_dir().as_deref() != Some(&*dir) {
+            return Err("The project was closed first.".into());
+        }
+        self.editor_edit(&op, None)
+    }
+
     fn editor_history(&self, f: impl FnOnce(&mut History) -> bool) -> Reply {
         self.with_session(|s| {
             Ok(if f(&mut s.history) {
+                self.doc_changed(s)
+            } else {
+                json!({ "revision": s.history.revision() })
+            })
+        })
+    }
+
+    fn editor_restore(&self, name: &str) -> Reply {
+        self.editor_save_now();
+        self.with_session(|s| {
+            let doc = sc_core::versions::doc(&s.dir, &s.project, name)?;
+            sc_core::versions::keep_saved(&s.dir)?;
+            Ok(if s.history.commit(doc, None) {
                 self.doc_changed(s)
             } else {
                 json!({ "revision": s.history.revision() })
@@ -369,7 +570,7 @@ impl Core {
             if cut {
                 s.history.seal();
                 s.history
-                    .apply(&del, s.limits, None)
+                    .apply(&del, &s.limits, None)
                     .map_err(|e| e.to_string())?;
                 let mut v = self.doc_changed(s);
                 v["clipboard_ns"] = json!(len);
@@ -390,13 +591,13 @@ impl Core {
             };
             s.history.seal();
             s.history
-                .apply(&op, s.limits, None)
+                .apply(&op, &s.limits, None)
                 .map_err(|e| e.to_string())?;
             Ok(self.doc_changed(s))
         })
     }
 
-    fn editor_play(&self, from: Option<i64>) -> Reply {
+    pub(crate) fn editor_play(&self, from: Option<i64>) -> Reply {
         let start = self.with_session(|s| {
             let dur = s.duration();
             let mut at = from.unwrap_or(s.playhead).clamp(0, dur);
@@ -465,6 +666,12 @@ impl Core {
         );
     }
 
+    pub(crate) fn editing(&self, project_dir: &Path) -> bool {
+        lock(&self.editor.session)
+            .as_ref()
+            .is_some_and(|s| s.dir == project_dir)
+    }
+
     pub fn editor_save_now(&self) {
         self.editor_save(false);
     }
@@ -472,26 +679,32 @@ impl Core {
     /// Writes to disk outside the session lock, which playback takes every frame; saves run
     /// one at a time so an older revision never lands after a newer one.
     fn editor_save(&self, force: bool) {
-        static SAVING: Mutex<()> = Mutex::new(());
-        let _one_at_a_time = lock(&SAVING);
-        let (dir, rev, p) = {
+        let _one_at_a_time = lock(&self.editor.saving);
+        let (dir, rev, base, p) = {
             let guard = lock(&self.editor.session);
             let Some(s) = guard.as_ref() else { return };
             let rev = s.history.revision();
-            if !force && rev == s.saved_rev {
+            if !force && rev == s.saved_rev && !s.unsaved {
                 return;
             }
             let mut p = (*s.project).clone();
             s.history.doc().apply_to(&mut p);
-            (s.dir.clone(), rev, p)
+            (s.dir.clone(), rev, s.project.clone(), p)
         };
         if let Err(e) = p.save(&dir) {
             tracing::warn!(dir = %dir.display(), "autosave: {e}");
             return;
         }
+        self.handoff_saved(&dir);
         let mut guard = lock(&self.editor.session);
         if let Some(s) = guard.as_mut().filter(|s| s.dir == dir) {
             s.saved_rev = rev;
+            // A take or title that arrived during the write is in `s.project`, not in `p`.
+            s.unsaved = !Arc::ptr_eq(&s.project, &base);
+            if s.unsaved {
+                s.changed_at = Some(Instant::now());
+                return;
+            }
             s.project = Arc::new(p);
             if s.history.revision() == rev {
                 s.changed_at = None;
@@ -541,15 +754,22 @@ impl Core {
     /// `settle`: move a renamed project's folder to its title; skipped when the folder is about
     /// to go to the Trash.
     pub fn editor_close_then(&self, settle: bool) -> Reply {
+        self.take_keep();
         let _ = self.editor_pause();
-        self.editor_save_now();
         if let Some(p) = lock(&self.editor.playback).take() {
             p.pause();
         }
-        let closed = lock(&self.editor.session).take();
+        let opening = lock(&self.opening);
+        let closed = self.take_session();
+        self.handoff_stop();
         self.editor.poke();
         if let Some(s) = closed.filter(|_| settle) {
             self.settle_folder(s);
+        }
+        drop(opening);
+        #[cfg(target_os = "macos")]
+        if settle {
+            self.captures_let_go();
         }
         self.hide_window("editor");
         Ok(Value::Null)
@@ -614,6 +834,7 @@ impl Core {
             let mut p = (*s.project).clone();
             p.title = title.to_string();
             s.project = Arc::new(p);
+            s.unsaved = true;
             s.retitled = true;
             Ok(())
         })?;
@@ -699,5 +920,104 @@ impl Core {
         *lock(&self.editor.view) = Some(view);
         *lock(&self.editor.page) = Some(page);
         std::ptr::NonNull::new(layer as *mut std::ffi::c_void).ok_or_else(|| "null layer".into())
+    }
+}
+
+/// The markers where they show on `doc`'s timeline: `[{id, tl_ns, label?}]`.
+fn timeline_markers(doc: &Doc) -> Value {
+    json!(markers_on_timeline(&doc.edl, &doc.markers))
+}
+
+fn chapters(doc: &Doc) -> Value {
+    let shown = markers_on_timeline(&doc.edl, &doc.markers);
+    json!(sc_core::markers::chapters(&shown, doc.duration()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_silences_default_is_where_the_panel_starts() {
+        let panel = include_str!("../../ui/src/components/editor/SilencePanel.svelte");
+        let start = format!("let minMs = $state({});", sc_core::silence::DEFAULT_MIN_MS);
+        assert!(panel.contains(&start), "the panel starts at {start}");
+        assert!(
+            !panel.contains("pad_ms"),
+            "the panel sends no padding, so it gets DEFAULT_PAD_MS"
+        );
+    }
+
+    #[test]
+    fn editor_markers_follow_the_edited_timeline() {
+        let mut p = ProjectV1::new_recording(
+            "id".into(),
+            "T".into(),
+            "2026-12-04T10:00:00+00:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        p.edl =
+            sc_core::edit::edl_between_pauses(10_000_000_000, &[(2_000_000_000, 5_000_000_000)]);
+        p.recording.markers = serde_json::from_value(json!([
+            {"id": "m1", "t_rec_ns": 1_000_000_000_i64},
+            {"id": "m2", "t_rec_ns": 3_000_000_000_i64, "label": "paused"},
+            {"id": "m3", "t_rec_ns": 6_000_000_000_i64, "label": "Intro done"},
+        ]))
+        .expect("markers");
+        assert_eq!(
+            timeline_markers(&Doc::of(&p)),
+            json!([
+                {"id": "m1", "tl_ns": 1_000_000_000_i64},
+                {"id": "m3", "tl_ns": 3_000_000_000_i64, "label": "Intro done"},
+            ])
+        );
+        assert_eq!(
+            chapters(&Doc::of(&p)),
+            json!({"text": "0:00 Intro\n0:03 Intro done", "youtube": false})
+        );
+    }
+
+    #[test]
+    fn a_project_with_missing_track_files_does_not_open() {
+        let dir =
+            std::env::temp_dir().join(format!("sc-editor-missing-{}", sc_core::ids::new_id()));
+        std::fs::create_dir_all(dir.join("tracks")).expect("dir");
+        let mut p = ProjectV1::new_recording(
+            "id".into(),
+            "T".into(),
+            "2026-12-02T10:00:00+00:00".into(),
+            "0.1.0".into(),
+            sc_core::time::ClockKind::MachHost,
+        );
+        for (id, kind) in [("screen-000", TrackKind::Screen), ("mic", TrackKind::Mic)] {
+            p.recording.tracks.push(
+                serde_json::from_value(json!({
+                    "id": id, "kind": kind, "file": format!("tracks/{id}.mov"),
+                    "container": "mov_fragmented", "codec": "hevc", "first_sample_offset_ns": 0,
+                    "duration_ns": null, "fragment_interval_s": 1.0,
+                    "health": { "frames": 0, "dropped": 0, "writer_not_ready": 0, "gaps": [] }
+                }))
+                .expect("track"),
+            );
+        }
+        std::fs::write(dir.join("tracks/screen-000.mov"), b"x").expect("screen");
+        let err = missing_files_error(&p, &dir).expect_err("mic is missing");
+        assert_eq!(err, "This recording is missing files: tracks/mic.mov");
+
+        let mut recorded = p.clone();
+        recorded.recording.tracks[1].duration_ns = Some(5);
+        drop_empty_sound(&mut recorded, &dir);
+        assert!(missing_files_error(&recorded, &dir).is_err());
+        let mut empty = p.clone();
+        drop_empty_sound(&mut empty, &dir);
+        assert!(missing_files_error(&empty, &dir).is_ok());
+        assert_eq!(empty.recording.tracks.len(), 1);
+
+        std::fs::write(dir.join("tracks/mic.mov"), b"x").expect("mic");
+        assert!(missing_files_error(&p, &dir).is_ok());
+        drop_empty_sound(&mut p, &dir);
+        assert_eq!(p.recording.tracks.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

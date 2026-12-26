@@ -13,7 +13,7 @@ use sc_helpers::{HelperKind, HelperProcess, Interrupter, SpawnSpec};
 use sc_platform::{Error, Platform, Result};
 use sc_render::{Backend, OutputFormat};
 
-use crate::audio::mix_to_wav_cancelable;
+use crate::audio::{mix_samples, mix_to_wav};
 use crate::encode;
 use crate::plan::{ExportRequest, Plan};
 use crate::recipe::{FrameRenderer, quick_canvas};
@@ -85,7 +85,8 @@ impl std::fmt::Debug for ExportJob {
 }
 
 impl ExportJob {
-    /// The quick export (MP4, H.264, Balanced) at `req.size`.
+    /// The quick export (MP4, H.264, Balanced) at `req.size`, at the recording's frame rate unless
+    /// `req.fps` says otherwise.
     pub fn start(
         platform: Arc<dyn Platform>,
         req: QuickExportRequest,
@@ -98,9 +99,10 @@ impl ExportJob {
             ))
         })?;
         let mut settings = ExportSettings::for_format(Format::Mp4);
-        if let Some(f) = req.fps {
-            settings.fps = f;
-        }
+        // The plan caps this at the recording's rate.
+        settings.fps = req
+            .fps
+            .unwrap_or_else(|| settings.fps_choices().iter().copied().max().unwrap_or(60));
         let out_path = match req.out_path {
             Some(p) => p,
             None => crate::recipe::default_out_path(&req.project_dir)?,
@@ -112,6 +114,7 @@ impl ExportJob {
                 project_dir: req.project_dir,
                 settings,
                 out_path: Some(out_path),
+                range: None,
             },
             obs,
         )
@@ -239,12 +242,11 @@ impl Worker {
                 PathBuf::from(s)
             };
             let wp = PartFile::create(&wav_final)?;
-            let wrote = mix_to_wav_cancelable(
+            let wrote = mix_to_wav(
                 &self.project,
                 &self.dir,
                 self.platform.decoder(),
-                plan.fps,
-                plan.frames,
+                (plan.start_ns, mix_samples(plan.fps, plan.frames)),
                 wp.path(),
                 &self.control.cancel,
             );
@@ -405,7 +407,7 @@ impl Worker {
         let mut done = plan.frames * pass;
         for t in cfr_frame_times(plan.duration_ns, plan.fps) {
             self.check_cancel()?;
-            let (frame, _) = renderer.render(t)?;
+            let (frame, _) = renderer.render(plan.start_ns + t)?;
             helper.write_frame_parts(&[y4m::FRAME, &frame.data])?;
             done += 1;
             let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);

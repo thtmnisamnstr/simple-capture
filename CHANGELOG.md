@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+simple-capture now works with the simple-capture app for iPhone and iPad, and with your other
+Macs. It still has no account and never connects to the internet: devices talk to each other
+directly on your local network, encrypted, and only after you pair them.
+
+### Your devices (Mac)
+- Pair an iPhone, iPad or another Mac with a short code, then copy projects and exported videos either
+  way from Library › Your Devices. Copies resume after a dropped connection.
+- Edit a Mac project on your iPhone or iPad and send it back: it takes the original's place, which goes
+  to the Trash. If both changed, both are kept.
+- Paired devices can copy while the app is open, unless you turn that off. macOS asks once for
+  Local Network access.
+- Handoff continues a project open in the editor on your other device, and Share… sends one with AirDrop,
+  Messages or Mail.
+
+### Record (Mac)
+- Your iPhone as a remote: start, pause, stop, switch the source and add markers.
+- Your iPhone or iPad as the camera or microphone, kept in sync, with a live picture in the preview.
+- Speaker notes: a window to read from that scrolls by itself and is not in the recording.
+- Show keyboard shortcuts, off by default: the shortcuts you press appear in the video as text you can
+  change. What you type is never noted. macOS asks for Input Monitoring when you turn it on.
+- Change the microphone or camera while you record, from the Switch button. If one is
+  unplugged, choose another and the recording goes on.
+
+### Edit
+- Captions on macOS 26 or later: speech recognized on your Mac becomes text that follows your cuts, by
+  itself for new recordings if you like. In 9:16 it stays clear of the buttons TikTok, Reels and Shorts
+  draw over the video.
+- Voice-over: play the video and talk over it. It has its own lane and volume.
+- Even loudness and less noise: two switches in the Audio tab.
+- Hold a frame (H) while you explain it.
+- Zoom in on part of the screen (Z), or let Zoom to Clicks do it for you.
+- Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
+- More camera takes, each cut and placed like the first.
+- Space, round corners and a shadow around the screen.
+- In a tall frame, put the screen above the camera, which fills the space below (Frame tab).
+- Turn on "Change the pointer later" before recording, and the Frame tab can make the pointer larger,
+  smooth how it moves, hide it while it rests, or show clicks another way. Version 0.1
+  shows no pointer in these recordings.
+- Add Shortcut, in the Text tab, shows a keyboard shortcut at the playhead.
+- Markers show as flags on the ruler; `;` and `'` jump between them. Press M to add one, name them under
+  Markers…, and copy the named ones as chapters for a video description.
+- Export only the part you marked with I and O, or save the frame you are on as a picture (F).
+- Blur boxes have their own tab, with Blur or Black. Find Text to Hide looks for email addresses, card
+  numbers, keys and passwords on the screen, and suggests boxes for you to check.
+- When a project is on two devices, the app says which copy was changed later, and can bring the other
+  here next to yours.
+- Duplicate a project in the Library, and go back to an earlier version of it in the editor.
+
+### Library
+- Import Video… turns any video into a project. Or drag videos and `.sc` projects onto the Library.
+- Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
+- Double-click a recording in Finder to open it in the editor.
+- The editor says when a project has something from a later version that this one can't show.
+
+### Changed
+- Stop is offered only once a recording has started, and an early Stop keeps the last part.
+- Quick export and the vertical export keep the recording's frame rate.
+- System audio goes on when you change the output device, and any input of an audio interface is heard.
+- Canceling an export stops it at once, and a frozen editor preview recovers by itself.
+- Sheets and panels work from the keyboard.
+
+### Linux
+- Speaker notes show in a recording of the screen they are on, because Linux can't leave a window out.
+  Show keyboard shortcuts and Find Text to Hide are not available.
+- With "Change the pointer later" on, zooms can go to where the pointer stops.
+- The last screen or window you shared is remembered: Record, the tray and the record shortcut
+  start on it without the share dialog, even after a relaunch.
+- Global shortcuts work on Wayland, on desktops that offer them to apps: GNOME 48 and newer, and KDE
+  Plasma.
+- Recordings start right away. On some desktops they could take 25 seconds or longer.
+- Screens are recorded at their real resolution instead of a scaled-down one, and a window recorded
+  on GNOME fills the picture instead of sitting in the corner of a black one. Without a hardware
+  encoder, recordings are scaled to fit 1920×1200.
+- Fixed a crash when recording on Sway and similar desktops.
+- The recorder shows a preview of the screen or window you picked. The floating Preview window now
+  starts off, because Linux can't keep it out of recordings.
+- The microphone list shows only real microphones, names the default one and says when one is muted.
+- The tray icon is visible on dark panels, and its menu stays available while you record.
+- Copying an exported file no longer needs `wl-copy` or `xclip`.
+- The app uses much less memory: its windows share one web process instead of running 13.
+- An `.rpm` joins the `.deb` and `.AppImage`, and all three now come for arm64 as well as x86_64.
+- On Linux and Windows, the floating bar has a solid background, and the editor's shortcut hints
+  say Ctrl instead of ⌘.
+- The Linux build is still experimental: it has been tried on a real GNOME desktop, but on KDE
+  Plasma only in an automated session.
+
+### Windows
+- The Windows build is still experimental: it has been installed, and has recorded, edited and
+  exported, only in an automated session on a hosted machine, not on a real desktop.
+
 ## 0.1.1 (2026-12-22)
 
 ### Changed

@@ -64,11 +64,12 @@ fn files_in(dir: &Path, filter: impl Fn(&str) -> bool + Copy) -> Vec<PathBuf> {
 }
 
 fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
-    let (app_license, helpers, notices) = match &bundled {
+    let (app_license, helpers, notices, native) = match &bundled {
         Some(d) => (
             d.join("LICENSE"),
             d.join("helpers"),
             Some(d.join("THIRD_PARTY_RUST.html")),
+            d.join("native"),
         ),
         None => (
             repo().join("LICENSE"),
@@ -77,13 +78,14 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
                 .join(sc_helpers::platform_dir_name())
                 .join("licenses"),
             None,
+            repo().join("third_party/native/all"),
         ),
     };
     let fonts = sc_text::fonts::default_fonts_dir();
     let mut out = vec![Entry {
         title: "simple-capture",
         license: "MIT",
-        note: "This app. It has no networking code: nothing you record leaves this computer.",
+        note: "This app. It never connects to the internet: what you record leaves this computer only when you copy or share it.",
         files: [app_license].into_iter().filter(|p| p.is_file()).collect(),
         source: false,
     }];
@@ -95,22 +97,12 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
         source: true,
     });
     if !cfg!(target_os = "macos") {
-        let mut gifski = files_in(&helpers, |n| n.starts_with("gifski"));
-        if gifski.is_empty() {
-            let dev = repo()
-                .join("third_party/out")
-                .join(sc_helpers::platform_dir_name())
-                .join("gifski.LICENSE");
-            if dev.is_file() {
-                gifski.push(dev);
-            }
-        }
         out.push(Entry {
             title: "gifski GIF helper",
             license: "AGPL-3.0-or-later",
-            note: "A separate program the app runs to make GIFs. Its source code is published \
-                   with each release.",
-            files: gifski,
+            note: "A separate program the app runs to make GIFs, built with libimagequant \
+                   (GPL-3.0-or-later) and code from gifsicle (GPL-2.0). Its source code is published with each release.",
+            files: files_in(&helpers, |n| n.starts_with("gifski")),
             source: true,
         });
     }
@@ -128,6 +120,16 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
         license: "MIT, Apache-2.0, BSD and others",
         note: "Every library compiled into the app, with its license text.",
         files: notices.into_iter().filter(|p| p.is_file()).collect(),
+        source: false,
+    });
+    out.push(Entry {
+        title: "Graphics, text and interface libraries",
+        license: "BSD, MIT, FreeType License and others",
+        note: "Skia, FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng, zlib, Wuffs, Svelte and \
+               others. Portions of this software are copyright © 2026 The FreeType Project \
+               (www.freetype.org). All rights reserved. This software is based in part on the \
+               work of the Independent JPEG Group.",
+        files: files_in(&native, |_| true),
         source: false,
     });
     out
@@ -178,12 +180,16 @@ impl Core {
                     .map_err(|e| e.to_string())
             }
             "diagnostics_run" => self.diagnostics_run(),
+            a if a.starts_with("notes") => self.notes_action(a, args),
             "pause" => self.pause_recording(),
             "resume" => self.resume_recording(),
-            "toggle_pause" => self.toggle_pause(),
+            "recording_devices" => self.recording_devices(),
+            "switch_device" => {
+                let text = |k: &str| args[k].as_str().ok_or(format!("switch_device needs {k}"));
+                self.switch_device(text("kind")?, text("id")?)
+            }
             "restart" => self.restart_recording(),
             "cancel_countdown" => self.cancel_countdown(),
-            "toggle_camera" => self.toggle_camera(),
             #[cfg(target_os = "macos")]
             "open_iphone_mirroring" => {
                 match sc_capture_macos::workspace::open_app("com.apple.ScreenContinuity") {
@@ -212,7 +218,10 @@ impl Core {
             })),
             "library" => {
                 let root = self.projects_dir();
-                let items = crate::library::list(&root);
+                let (items, one_id_twice) = crate::library::scan(&root);
+                if one_id_twice {
+                    self.separate_ids(&root);
+                }
                 Ok(json!({
                     "root": root,
                     "free_bytes": self.platform.free_disk_bytes(&root).ok(),
@@ -258,6 +267,37 @@ impl Core {
                 let to = self.rename_recording(&dir, title)?;
                 Ok(json!({ "dir": to }))
             }
+            "library_duplicate" => {
+                let dir = self.library_dir(args)?;
+                if self.editor_dir().as_deref() == Some(&dir) {
+                    self.editor_save_now();
+                }
+                let to = crate::library::duplicate(&self.projects_dir(), &dir)?;
+                self.emit("library-changed", json!({}));
+                Ok(json!({ "dir": to }))
+            }
+            "library_import" => self.library_import(),
+            #[cfg(target_os = "macos")]
+            "library_import_video" => self.import_video_choose(),
+            #[cfg(target_os = "macos")]
+            "library_import_video_cancel" => self.import_video_cancel(),
+            "library_share" => {
+                let dir = self.library_dir(args)?;
+                self.share_path(&dir, args)
+            }
+            "share_file" => {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or("missing argument \"path\"")?;
+                let path = std::path::Path::new(path);
+                if !path.is_file() {
+                    return Err(format!("{} is not a file", path.display()));
+                }
+                self.share_path(path, args)
+            }
+            a if crate::link::ACTIONS.contains(&a) => self.link_action(a, args),
+            a if crate::icloud::ACTIONS.contains(&a) => self.cloud_action(a, args),
             "library_export" => {
                 let dir = self.library_dir(args)?;
                 self.editor_open(&dir)?;
@@ -268,19 +308,40 @@ impl Core {
         }
     }
 
-    fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
+    pub(crate) fn library_dir(&self, args: &Value) -> Result<PathBuf, String> {
         let name = args
             .get("name")
             .and_then(Value::as_str)
             .ok_or("missing argument \"name\"")?;
         let dir = crate::library::project_in(&self.projects_dir(), name)
             .ok_or("no such recording in the library")?;
-        let project = sc_core::project::ProjectV1::load(&dir).map_err(|e| e.to_string())?;
-        if project.state == sc_core::project::ProjectState::Recording && self.phase().is_recording()
-        {
+        // A folder whose project does not load is still listed (unreadable) and can be trashed.
+        let recording = sc_core::project::ProjectV1::load(&dir)
+            .is_ok_and(|p| p.state == sc_core::project::ProjectState::Recording);
+        if recording && self.phase().is_recording() {
             return Err("This recording is still in progress.".into());
         }
         Ok(dir)
+    }
+
+    /// "Add from folder…": the person picks a `.sc` folder, which is copied into the Library
+    /// through `.sc-incoming` and landed (`import::import_folder`). `null` when they cancel.
+    fn library_import(&self) -> Reply {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.platform.desktop().choose_folder(Box::new(move |p| {
+            let _ = tx.send(p);
+        }));
+        let Some(src) = rx
+            .recv()
+            .map_err(|_| "the folder chooser went away".to_string())?
+        else {
+            return Ok(Value::Null);
+        };
+        let root = self.projects_dir();
+        let free = self.platform.free_disk_bytes(&root).ok();
+        let dir = crate::document::import_package(&src, &root, free)?;
+        self.emit("library-changed", json!({}));
+        Ok(json!({ "dir": dir }))
     }
 
     fn diagnostics_run(self: &Arc<Self>) -> Reply {
@@ -320,5 +381,34 @@ impl Core {
             return Err(e.to_string());
         }
         Ok(Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bundled_license_is_listed() {
+        let tmp = std::env::temp_dir().join(format!("sc-about-{}", sc_core::ids::new_id()));
+        let mut names = vec![
+            "LICENSE",
+            "THIRD_PARTY_RUST.html",
+            "helpers/ffmpeg/ffmpeg-LICENSE.md",
+            "native/skia-LICENSE",
+            "native/freetype-FTL.TXT",
+        ];
+        if !cfg!(target_os = "macos") {
+            names.push("helpers/gifski/gifski-LICENSE");
+            names.push("helpers/gifski/gifski-dependencies.txt");
+            names.push("helpers/gifski/gifski-gifsicle-NOTICE.txt");
+        }
+        for n in names {
+            let path = tmp.join(n);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "text").unwrap();
+            assert!(allowed(Some(tmp.clone()), &path), "{n}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

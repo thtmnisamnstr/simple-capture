@@ -4,7 +4,7 @@
 mod compositor;
 mod diff;
 mod gpu;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod iosurface;
 mod maths;
 mod surface;
@@ -13,7 +13,7 @@ pub mod cpu;
 
 pub use compositor::{
     AdapterSummary, Backend, CameraLayer, Compositor, FrameJob, MAX_REDACTIONS, OutputFormat,
-    Redact, RenderedFrame, ScreenLayer, TextLayer, camera_layer,
+    Redact, RenderedFrame, ScreenLayer, ScreenStyle, TextLayer, camera_layer, camera_panel,
 };
 pub use diff::{DiffStats, diff};
 pub use sc_platform::{Error, Result};

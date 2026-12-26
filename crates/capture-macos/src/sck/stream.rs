@@ -143,6 +143,10 @@ impl ScreenSource for MacScreenSource {
         content::list(hide)
     }
 
+    fn window_rect(&self, id: WindowId) -> Result<RectPt> {
+        content::window_rect(id).ok_or(Error::Unsupported("follow a window that is gone"))
+    }
+
     fn window_app(&self, id: WindowId) -> Result<Option<AppRef>> {
         content::window_app(id)
     }

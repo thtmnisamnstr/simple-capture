@@ -96,7 +96,7 @@ impl Compositor {
     ///
     /// # Safety
     /// `layer` points to a live `CAMetalLayer`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub unsafe fn metal_layer_surface(
         &self,
         layer: std::ptr::NonNull<std::ffi::c_void>,
@@ -134,6 +134,8 @@ pub struct FrameJob<'a> {
     /// of uploading again. `None` always uploads.
     pub background_key: Option<u64>,
     pub screen: Option<ScreenLayer<'a>>,
+    /// Drawn over the screen and under the camera.
+    pub pointer: Option<TextLayer<'a>>,
     pub camera: Option<CameraLayer<'a>>,
     /// Drawn over the camera, in order.
     pub text: &'a [TextLayer<'a>],
@@ -148,6 +150,8 @@ pub struct TextLayer<'a> {
     pub key: u64,
     pub to_canvas: [f32; 6],
     pub opacity: f32,
+    /// Canvas pixels it may draw on; `None`: all.
+    pub clip: Option<RectPx>,
 }
 
 /// BT.709 limited input.
@@ -158,6 +162,17 @@ pub struct ScreenLayer<'a> {
     pub dst: RectPx,
     /// Drawn as a mosaic or black, in order; at most [`MAX_REDACTIONS`].
     pub redact: &'a [Redact],
+    pub style: ScreenStyle,
+}
+
+/// How the screen fills its `dst`: zoomed in, with rounded corners and a soft shadow (0..=255).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScreenStyle {
+    /// The part of `src` shown, x, y, w, h as fractions of it. `Some` of all of it draws with a
+    /// zoom's filter, so a picture that zooms keeps one sharpness.
+    pub view: Option<[f64; 4]>,
+    pub radius_px: u32,
+    pub shadow: u8,
 }
 
 /// Redactions drawn at once; later ones are left out.
@@ -238,5 +253,30 @@ pub fn camera_layer<'a>(
             )
         }),
         shadow: placement.shadow.as_ref().map_or(0, |s| byte(s.strength)),
+    }
+}
+
+/// The camera filling `dst` from edge to edge: only its zoom, pan and mirroring apply.
+pub fn camera_panel<'a>(
+    placement: &sc_core::camera::CameraPlacement,
+    frame: &'a FrameBuffer,
+    dst: RectPx,
+) -> CameraLayer<'a> {
+    let size = SizePx { w: dst.w, h: dst.h };
+    let aspect = sc_geometry::Ratio::of(size);
+    let src = sc_geometry::camera_rects(size, frame.0.size(), aspect, &placement.pose).src;
+    CameraLayer {
+        frame,
+        src: RectPx {
+            x: src.x.round() as i32,
+            y: src.y.round() as i32,
+            w: src.w.round().max(1.0) as u32,
+            h: src.h.round().max(1.0) as u32,
+        },
+        dst,
+        radius_px: 0,
+        mirror: placement.mirror,
+        border: None,
+        shadow: 0,
     }
 }

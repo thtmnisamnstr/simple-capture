@@ -6,24 +6,20 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use sc_geometry::Ratio;
+
 use crate::project::{
-    AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra, Output, ProjectV1, Redaction,
-    SegmentFraming, Speed, TextItem,
+    Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
+    Marker, Output, PointerStyle, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed, TextItem,
+    Zoom,
 };
+use crate::sounds::{self, Sound};
 use crate::{Error, Result};
 
 /// Shortest clip an edit may leave behind.
 pub const MIN_CLIP_NS: i64 = 10_000_000;
 /// Shortest text item an edit may leave behind.
 pub const MIN_TEXT_NS: i64 = 100_000_000;
-
-pub const SPEEDS: [Speed; 5] = [
-    Speed { num: 1, den: 2 },
-    Speed { num: 1, den: 1 },
-    Speed { num: 3, den: 2 },
-    Speed { num: 2, den: 1 },
-    Speed { num: 4, den: 1 },
-];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Doc {
@@ -33,6 +29,18 @@ pub struct Doc {
     pub text: Vec<TextItem>,
     #[serde(default)]
     pub redactions: Vec<Redaction>,
+    #[serde(default)]
+    pub zooms: Vec<Zoom>,
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
+    #[serde(default)]
+    pub sounds: Vec<Sound>,
+    #[serde(default)]
+    pub sound_fix: SoundFix,
+    #[serde(default)]
+    pub pointer: PointerStyle,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
     pub camera_layout: CameraLayout,
     pub audio_mix: BTreeMap<String, AudioMixEntry>,
     pub output: Output,
@@ -45,6 +53,12 @@ impl Doc {
             camera_edl: p.camera_edl.clone(),
             text: p.text.clone(),
             redactions: p.redactions.clone(),
+            zooms: p.zooms.clone(),
+            annotations: p.annotations.clone(),
+            sounds: p.sounds.clone(),
+            sound_fix: p.sound_fix.clone(),
+            pointer: p.pointer.clone(),
+            markers: p.recording.markers.clone(),
             camera_layout: p.camera_layout.clone(),
             audio_mix: p.audio_mix.clone(),
             output: p.output.clone(),
@@ -56,9 +70,16 @@ impl Doc {
         p.camera_edl = self.camera_edl.clone();
         p.text = self.text.clone();
         p.redactions = self.redactions.clone();
+        p.zooms = self.zooms.clone();
+        p.annotations = self.annotations.clone();
+        p.sounds = self.sounds.clone();
+        p.sound_fix = self.sound_fix.clone();
+        p.pointer = self.pointer.clone();
+        p.recording.markers = self.markers.clone();
         p.camera_layout = self.camera_layout.clone();
         p.audio_mix = self.audio_mix.clone();
         p.output = self.output.clone();
+        crate::uses::refresh(p);
     }
 
     pub fn duration(&self) -> i64 {
@@ -161,6 +182,7 @@ pub fn edl_between_pauses(duration_ns: i64, pauses_rec: &[(i64, i64)]) -> Edl {
                 speed: Speed::ONE,
                 muted: false,
                 hidden: false,
+                source: None,
                 extra: Extra::new(),
             });
         }
@@ -172,6 +194,51 @@ pub fn edl_between_pauses(duration_ns: i64, pauses_rec: &[(i64, i64)]) -> Edl {
     }
 }
 
+/// A recording marker where it shows on the edited timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineMarker {
+    pub id: String,
+    pub tl_ns: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Where each marker shows on the timeline of `edl` (the screen clips), sorted by time. A marker
+/// shows inside every clip that isn't hidden and whose source range holds its time, both ends
+/// included (a marker placed while paused sits on the cut the pause left), at `start_tl +
+/// (t_rec − src_in) / speed`; one in a cut-out range doesn't show, and one in a duplicated clip
+/// shows once per copy. The same id at the same time shows once. On a held frame it shows where the
+/// frame starts, and not again where the recording goes on.
+pub fn markers_on_timeline(edl: &Edl, markers: &[Marker]) -> Vec<TimelineMarker> {
+    let st = starts(edl);
+    let mut out: Vec<TimelineMarker> = Vec::new();
+    for m in markers {
+        let mut held_here = false;
+        for (c, start) in edl.clips.iter().zip(&st) {
+            let after_hold = std::mem::take(&mut held_here);
+            if c.hidden || c.source.is_some() {
+                continue;
+            }
+            held_here = c.is_hold() && c.src_in_rec_ns == m.t_rec_ns;
+            if (c.is_hold() && !held_here) || (after_hold && c.src_in_rec_ns == m.t_rec_ns) {
+                continue;
+            }
+            if (c.src_in_rec_ns..=c.src_out_rec_ns).contains(&m.t_rec_ns) {
+                let tl_ns = start + tl_of(m.t_rec_ns - c.src_in_rec_ns, c.speed);
+                if !out.iter().any(|o| o.id == m.id && o.tl_ns == tl_ns) {
+                    out.push(TimelineMarker {
+                        id: m.id.clone(),
+                        tl_ns,
+                        label: m.label.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.tl_ns.cmp(&b.tl_ns).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
 pub fn duration(edl: &Edl) -> i64 {
     edl.clips.iter().map(Clip::tl_len).sum()
 }
@@ -180,8 +247,6 @@ pub fn duration(edl: &Edl) -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Located {
     pub index: usize,
-    pub clip_start_tl: i64,
-    pub clip_end_tl: i64,
     pub rec_ns: i64,
 }
 
@@ -196,12 +261,9 @@ pub fn locate_in(edl: &Edl, starts: &[i64], tl: i64) -> Option<Located> {
     }
     let index = starts.partition_point(|s| *s <= tl).saturating_sub(1);
     let clip = edl.clips.get(index)?;
-    let start = starts[index];
     Some(Located {
         index,
-        clip_start_tl: start,
-        clip_end_tl: starts[index + 1],
-        rec_ns: clip.rec_at(tl - start),
+        rec_ns: clip.rec_at(tl - starts[index]),
     })
 }
 
@@ -278,6 +340,15 @@ pub enum EditOp {
         ids: Vec<String>,
         muted: bool,
     },
+    /// Keeps the picture still at the time for `len_ns` (ADR-105).
+    Hold {
+        at_tl_ns: i64,
+        len_ns: i64,
+    },
+    SetHoldLength {
+        id: String,
+        len_ns: i64,
+    },
     SetCameraKey {
         overlay_id: String,
         key: CameraKey,
@@ -296,6 +367,13 @@ pub enum EditOp {
         gain_db: f64,
         muted: bool,
     },
+    SetPointer {
+        style: PointerStyle,
+    },
+    SetSoundFix {
+        even_loudness: bool,
+        less_noise: bool,
+    },
     SetCanvas {
         canvas: Canvas,
     },
@@ -305,11 +383,47 @@ pub enum EditOp {
     DeleteText {
         ids: Vec<String>,
     },
+    UpsertSound {
+        item: Sound,
+    },
+    DeleteSounds {
+        ids: Vec<String>,
+    },
+    SplitSound {
+        id: String,
+        at_tl_ns: i64,
+    },
     UpsertRedaction {
         item: Redaction,
     },
+    /// Several at once; see [`crate::sensitive`].
+    AddRedactions {
+        items: Vec<Redaction>,
+    },
     DeleteRedactions {
         ids: Vec<String>,
+    },
+    UpsertZoom {
+        item: Zoom,
+    },
+    DeleteZooms {
+        ids: Vec<String>,
+    },
+    UpsertAnnotation {
+        item: Annotation,
+    },
+    DeleteAnnotations {
+        ids: Vec<String>,
+    },
+    UpsertMarker {
+        marker: Marker,
+    },
+    DeleteMarkers {
+        ids: Vec<String>,
+    },
+    /// Swaps the zooms made from clicks for these.
+    SetAutoZooms {
+        items: Vec<Zoom>,
     },
     /// Linking drops the camera's own clips and the gaps in the screen track; unlinking gives the
     /// camera a copy of the screen's clips to edit on its own.
@@ -326,15 +440,95 @@ pub enum EditOp {
         segment_id: String,
         framing: Option<SegmentFraming>,
     },
+    /// Puts a camera take (ADR-079) on the camera lane at `at_tl_ns`, over whatever camera was
+    /// there: its `src_in_rec_ns..src_out_rec_ns` (the take's clock), cut short at the end of the
+    /// timeline. Unlinks the camera first. The take gets its own overlay, placed by `key` or, by
+    /// default, like the camera it covers.
+    AddCameraTake {
+        track_id: String,
+        at_tl_ns: i64,
+        src_in_rec_ns: i64,
+        src_out_rec_ns: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<CameraKey>,
+    },
 }
 
 /// Fixed facts the edits are checked against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Limits {
     pub rec_len_ns: i64,
+    /// Each camera take's length in its own clock, by its camera track id (ADR-079).
+    pub takes: BTreeMap<String, i64>,
+    /// Each `sound_tracks` file's length.
+    pub sounds: BTreeMap<String, i64>,
+    /// The picture's own shape, which `Aspect::Original` shows.
+    pub original: Option<Ratio>,
 }
 
-pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
+impl Limits {
+    /// The recording's length and the project's camera takes.
+    pub fn of(p: &ProjectV1, rec_len_ns: i64) -> Limits {
+        Limits {
+            rec_len_ns,
+            takes: p
+                .recording
+                .tracks
+                .iter()
+                .filter(|t| t.take.as_deref() == Some(t.id.as_str()))
+                .map(|t| {
+                    let len = t
+                        .duration_ns
+                        .map_or(i64::MAX, |d| t.first_sample_offset_ns.saturating_add(d));
+                    (t.id.clone(), len)
+                })
+                .collect(),
+            sounds: p
+                .sound_tracks
+                .iter()
+                .map(|t| (t.id.clone(), t.duration_ns.unwrap_or(0)))
+                .collect(),
+            original: match p.recording.screen.segments.as_slice() {
+                [] => None,
+                [only] => Some(Ratio::new(only.content_px.w, only.content_px.h)),
+                _ => Some(p.output.canvas.ratio),
+            },
+        }
+    }
+
+    pub fn shape(&self, canvas: &Canvas) -> Option<Ratio> {
+        canvas.aspect.ratio().or(self.original)
+    }
+
+    /// The limits an editor of `doc` works within: the recording's length (at least as long as
+    /// any clip of the recording reaches) and the project's camera takes.
+    pub fn for_project(p: &ProjectV1, doc: &Doc) -> Limits {
+        let rec_len = p.duration_ns().unwrap_or_else(|| doc.duration()).max(
+            doc.edl
+                .clips
+                .iter()
+                .chain(doc.camera_clips().clips.iter())
+                .filter(|c| !c.hidden && c.source.is_none())
+                .map(|c| c.src_out_rec_ns)
+                .max()
+                .unwrap_or(0),
+        );
+        Limits::of(p, rec_len)
+    }
+
+    /// How far a clip playing `source` may reach in that source's clock.
+    pub fn src_len(&self, source: Option<&str>) -> i64 {
+        source
+            .and_then(|s| self.takes.get(s).copied())
+            .unwrap_or(self.rec_len_ns)
+    }
+
+    pub fn is_take(&self, track_id: &str) -> bool {
+        self.takes.contains_key(track_id)
+    }
+}
+
+pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
     let mut d = doc.clone();
     match op {
         EditOp::Split { at_tl_ns, track } => {
@@ -346,6 +540,13 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
             {
                 split_at(cam, *at_tl_ns);
             }
+        }
+        EditOp::Hold { at_tl_ns, len_ns } => hold::hold(&mut d, *at_tl_ns, *len_ns)?,
+        EditOp::SetHoldLength { id, len_ns } => hold::set_len(&mut d, id, *len_ns)?,
+        EditOp::Trim { clip_id, .. } if hold::is_hold(&d, clip_id) => {
+            return Err(Error::Invalid(
+                "a held frame has a length, not an in and out point".into(),
+            ));
         }
         EditOp::Trim {
             clip_id,
@@ -388,10 +589,16 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
             let to = (*to_index).min(edl.clips.len());
             edl.clips.insert(to, c);
         }
-        EditOp::SetSpeed { ids, speed } if !d.linked() => tracks::set_speed(&mut d, ids, *speed)?,
-        EditOp::SetSpeed { ids, speed } => set_speed(&mut d, ids, *speed)?,
+        EditOp::SetSpeed { ids, speed } => {
+            let ids = hold::without_holds(&d, ids);
+            if d.linked() {
+                set_speed(&mut d, &ids, *speed)?;
+            } else {
+                tracks::set_speed(&mut d, &ids, *speed)?;
+            }
+        }
         EditOp::SetMuted { ids, muted } => {
-            for id in ids {
+            for id in &hold::without_holds(&d, ids) {
                 let edl = tracks::edl_mut(&mut d, tracks::track_of(doc, id)?);
                 let i = index_of(edl, id)?;
                 edl.clips[i].muted = *muted;
@@ -429,16 +636,29 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
             gain_db,
             muted,
         } => {
-            d.audio_mix.insert(
-                track_id.clone(),
-                AudioMixEntry {
-                    gain_db: gain_db.clamp(-60.0, 12.0),
+            let gain_db = gain_db.clamp(-60.0, 12.0);
+            d.audio_mix
+                .entry(track_id.clone())
+                .and_modify(|m| (m.gain_db, m.muted) = (gain_db, *muted))
+                .or_insert_with(|| AudioMixEntry {
+                    gain_db,
                     muted: *muted,
                     extra: Extra::new(),
-                },
-            );
+                });
         }
-        EditOp::SetCanvas { canvas } => d.output.canvas = canvas.clone(),
+        EditOp::SetPointer { style } => d.pointer = style.checked(),
+        EditOp::SetSoundFix {
+            even_loudness,
+            less_noise,
+        } => {
+            d.sound_fix.even_loudness = *even_loudness;
+            d.sound_fix.less_noise = *less_noise;
+        }
+        EditOp::SetCanvas { canvas } => {
+            let (from, to) = (lim.shape(&d.output.canvas), lim.shape(canvas));
+            crate::captions::refit_captions(&mut d.text, from, to);
+            d.output.canvas = canvas.checked();
+        }
         EditOp::UpsertText { item } => {
             if item.end_tl_ns - item.start_tl_ns < MIN_TEXT_NS {
                 return Err(Error::Invalid(
@@ -451,9 +671,22 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
             }
         }
         EditOp::DeleteText { ids } => d.text.retain(|t| !ids.contains(&t.id)),
+        EditOp::UpsertSound { item } => sounds::upsert(&mut d, item, lim)?,
+        EditOp::DeleteSounds { ids } => d.sounds.retain(|s| !ids.contains(&s.id)),
+        EditOp::SplitSound { id, at_tl_ns } => sounds::split(&mut d, id, *at_tl_ns)?,
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
+        EditOp::AddRedactions { items } => crate::sensitive::add_all(&mut d, items, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),
-        EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked)?,
+        EditOp::UpsertZoom { item } => crate::zoom::upsert(&mut d.zooms, item, lim.rec_len_ns)?,
+        EditOp::UpsertAnnotation { item } => upsert_annotation(&mut d, item, lim)?,
+        EditOp::DeleteAnnotations { ids } => d.annotations.retain(|a| !ids.contains(&a.id)),
+        EditOp::UpsertMarker { marker } => {
+            crate::markers::upsert(&mut d, marker, lim.rec_len_ns)?;
+        }
+        EditOp::DeleteMarkers { ids } => d.markers.retain(|m| !ids.contains(&m.id)),
+        EditOp::DeleteZooms { ids } => d.zooms.retain(|z| !ids.contains(&z.id)),
+        EditOp::SetAutoZooms { items } => crate::zoom::replace_auto(&mut d.zooms, items),
+        EditOp::SetLinked { linked } => tracks::set_linked(&mut d, *linked, lim)?,
         EditOp::SlideClip { id, by_tl_ns } => tracks::slide(&mut d, id, *by_tl_ns)?,
         EditOp::SetSegmentFraming {
             segment_id,
@@ -482,6 +715,23 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: Limits) -> Result<Doc> {
                 d.output.segment_framing = None;
             }
         }
+        EditOp::AddCameraTake {
+            track_id,
+            at_tl_ns,
+            src_in_rec_ns,
+            src_out_rec_ns,
+            key,
+        } => tracks::add_take(
+            &mut d,
+            tracks::NewTakeClip {
+                track_id,
+                at: *at_tl_ns,
+                src_in: *src_in_rec_ns,
+                src_out: *src_out_rec_ns,
+                key: key.as_ref(),
+            },
+            lim,
+        )?,
     }
     if d.edl.clips.is_empty() && !doc.edl.clips.is_empty() {
         return Err(Error::Invalid(
@@ -539,11 +789,8 @@ pub fn split_at(edl: &mut Edl, tl: i64) -> usize {
     if e - tl < MIN_CLIP_NS {
         return i + 1;
     }
-    let c = edl.clips[i].clone();
-    let cut = c.rec_at(tl - s);
-    let mut right = c.fresh();
-    right.src_in_rec_ns = cut;
-    edl.clips[i].src_out_rec_ns = cut;
+    let (left, right) = edl.clips[i].cut(tl - s);
+    edl.clips[i] = left;
     edl.clips.insert(i + 1, right);
     i + 1
 }
@@ -568,7 +815,7 @@ fn delete_range(d: &mut Doc, a: i64, b: i64) {
 /// Blur boxes showing at one moment that the renderer draws.
 pub const MAX_REDACTIONS: usize = 8;
 
-fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: Limits) -> Result<()> {
+pub(crate) fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: &Limits) -> Result<()> {
     let mut item = item.clone();
     item.start_rec_ns = item.start_rec_ns.clamp(0, lim.rec_len_ns);
     item.end_rec_ns = item.end_rec_ns.clamp(0, lim.rec_len_ns);
@@ -606,6 +853,41 @@ fn upsert_redaction(d: &mut Doc, item: &Redaction, lim: Limits) -> Result<()> {
     match d.redactions.iter().position(|t| t.id == item.id) {
         Some(i) => d.redactions[i] = item,
         None => d.redactions.push(item),
+    }
+    Ok(())
+}
+
+const MIN_ANNOTATION: f64 = 0.005;
+
+fn upsert_annotation(d: &mut Doc, item: &Annotation, lim: &Limits) -> Result<()> {
+    let mut item = item.clone();
+    item.start_rec_ns = item.start_rec_ns.clamp(0, lim.rec_len_ns);
+    item.end_rec_ns = item.end_rec_ns.clamp(0, lim.rec_len_ns);
+    if item.end_rec_ns - item.start_rec_ns < MIN_TEXT_NS {
+        return Err(Error::Invalid("a drawing must last at least 0.1 s".into()));
+    }
+    let (a, b) = (&mut item.from_norm, &mut item.to_norm);
+    if ![a.x, a.y, b.x, b.y, item.width_1080]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(Error::Invalid("a drawing needs a place".into()));
+    }
+    for v in [&mut a.x, &mut a.y, &mut b.x, &mut b.y] {
+        *v = v.clamp(0.0, 1.0);
+    }
+    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+    let small = match item.kind {
+        AnnotationKind::Arrow => w.max(h) < MIN_ANNOTATION,
+        _ => w.min(h) < MIN_ANNOTATION,
+    };
+    if small {
+        return Err(Error::Invalid("a drawing needs a size".into()));
+    }
+    item.width_1080 = item.width_1080.clamp(1.0, 60.0);
+    match d.annotations.iter().position(|t| t.id == item.id) {
+        Some(i) => d.annotations[i] = item,
+        None => d.annotations.push(item),
     }
     Ok(())
 }
@@ -725,10 +1007,12 @@ fn within<T: Timed>(items: &[T], a: i64, b: i64, origin: i64) -> Vec<T> {
 
 fn ripple_remove_all(d: &mut Doc, a: i64, b: i64) {
     ripple_remove(&mut d.text, a, b);
+    sounds::ripple_remove(&mut d.sounds, a, b);
 }
 
 fn ripple_insert_all(d: &mut Doc, at: i64, len: i64) {
     ripple_insert(&mut d.text, at, len);
+    sounds::ripple_insert(&mut d.sounds, at, len);
 }
 
 fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
@@ -746,13 +1030,13 @@ fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
     d.text.extend(within(&cb.text, i64::MIN, i64::MAX, -at));
 }
 
-fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: Limits) -> Result<()> {
+fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<()> {
     let i = index_of(&d.edl, id)?;
     let st = starts(&d.edl);
     let c = d.edl.clips[i].clone();
     match edge {
         Edge::Start => {
-            let new_in = rec_ns.clamp(0, c.src_out_rec_ns - MIN_CLIP_NS);
+            let new_in = rec_ns.clamp(0, (c.src_out_rec_ns - MIN_CLIP_NS).max(0));
             let delta_tl = tl_of(new_in - c.src_in_rec_ns, c.speed);
             d.edl.clips[i].src_in_rec_ns = new_in;
             if delta_tl > 0 {
@@ -762,7 +1046,8 @@ fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: Limits) -> Result<(
             }
         }
         Edge::End => {
-            let new_out = rec_ns.clamp(c.src_in_rec_ns + MIN_CLIP_NS, lim.rec_len_ns);
+            let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
+            let new_out = rec_ns.clamp(shortest, lim.rec_len_ns.max(shortest));
             let new_len = tl_of(new_out - c.src_in_rec_ns, c.speed);
             let end = st[i + 1];
             d.edl.clips[i].src_out_rec_ns = new_out;
@@ -790,15 +1075,31 @@ fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()> {
             c.src_out_rec_ns = c.src_in_rec_ns + src_of(MIN_CLIP_NS, speed);
         }
     }
-    retime(&mut d.text, &old, &d.edl);
+    retime_all(d, &old);
     Ok(())
 }
 
 /// Moves timeline items along when clips keep their order and identity but change length.
+fn retime_all(d: &mut Doc, old: &Edl) {
+    retime(&mut d.text, old, &d.edl);
+    let map = time_map(old, &d.edl);
+    for s in &mut d.sounds {
+        s.start_tl_ns = map(s.start_tl_ns);
+    }
+}
+
 fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
+    let map = time_map(old, new);
+    for t in items.iter_mut() {
+        let (s, e) = (map(t.span().0), map(t.span().1));
+        t.set_span(s, e.max(s + MIN_TEXT_NS));
+    }
+}
+
+fn time_map(old: &Edl, new: &Edl) -> impl Fn(i64) -> i64 + use<> {
     let (so, sn) = (starts(old), starts(new));
     let (to, tn) = (*so.last().unwrap_or(&0), *sn.last().unwrap_or(&0));
-    let map = |t: i64| -> i64 {
+    move |t: i64| -> i64 {
         if t >= to {
             return t - to + tn;
         }
@@ -809,10 +1110,6 @@ fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
             return na;
         }
         na + ((i128::from(t - a) * i128::from(nb - na)) / i128::from(b - a)) as i64
-    };
-    for t in items.iter_mut() {
-        let (s, e) = (map(t.span().0), map(t.span().1));
-        t.set_span(s, e.max(s + MIN_TEXT_NS));
     }
 }
 
@@ -892,7 +1189,7 @@ impl History {
         !self.redo.is_empty()
     }
 
-    pub fn apply(&mut self, op: &EditOp, lim: Limits, coalesce: Option<&str>) -> Result<bool> {
+    pub fn apply(&mut self, op: &EditOp, lim: &Limits, coalesce: Option<&str>) -> Result<bool> {
         let next = apply(&self.doc, op, lim)?;
         Ok(self.commit(next, coalesce))
     }
@@ -942,6 +1239,8 @@ impl History {
     }
 }
 
+mod hold;
+pub use hold::{HOLD_SRC_NS, MAX_HOLD_NS, MIN_HOLD_NS};
 mod tracks;
 
 #[cfg(test)]

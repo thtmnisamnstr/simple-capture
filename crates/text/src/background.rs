@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::Arc;
 
 use sc_core::image::RgbaImage;
@@ -199,13 +199,7 @@ pub(crate) fn linear_endpoints(size: SizePx, angle_deg: f64) -> (Point, Point) {
 }
 
 fn load_asset(project_dir: &Path, asset: &str) -> Result<Image> {
-    let rel = Path::new(asset);
-    if asset.is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(Error::Invalid(format!(
-            "background asset path {asset:?} must be relative to the project, without '..'"
-        )));
-    }
-    let path = project_dir.join(rel);
+    let path = sc_core::project::file_in(project_dir, asset)?;
     let bytes = sc_core::project::read_background_file(&path)?;
     Image::from_encoded(Data::new_copy(&bytes)).ok_or_else(|| {
         Error::Invalid(format!(

@@ -44,7 +44,7 @@ TOTAL_PASSED=0 TOTAL_FAILED=0 STATUS=0
 LOG=$(mktemp "${TMPDIR:-/tmp}/sc-test-live.XXXXXX")
 while IFS=$'\t' read -r MANIFEST NAME BIN; do
   DIR=$(dirname "$MANIFEST")
-  if (cd "$DIR" && "$BIN" --help 2>&1) | grep -q -- '--test-threads'; then
+  if (cd "$DIR" && "$BIN" --help 2>&1) | grep -- '--test-threads' >/dev/null; then
     ARGS=(--ignored --test-threads=1 ${FILTERS[@]+"${FILTERS[@]}"})
   else
     ARGS=(${FILTERS[@]+"${FILTERS[@]}"})

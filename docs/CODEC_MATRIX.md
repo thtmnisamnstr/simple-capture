@@ -17,7 +17,7 @@ Important caveats:
 
 - **Each spike has a REPORT.md** (saved at close-out from the consistency pass's drafts). The verifiers' corrected numbers were never saved to disk, so in the 2026-11-19 consistency pass every number below was re-read from the saved results files (S1: medians of the three verification runs `run-20261119T214043Z`, `T214312Z`, `T214545Z`; S3: `out/bench-quiet{,2,3}/summary.json`, committed; only the recordings are gitignored). Claims with no saved source were either re-measured in that pass (marked "re-measured") or removed.
 - **All measurements are from an Apple M3 Pro (5P + 6E cores, 18 GB, macOS 26.7.2).** No base M1 8 GB was available. The "4-thread proxy" removes the M3 Pro's core-count advantage but not its faster cores, and the verifier found it noisy (up to 1.7x spread between runs, S1). VideoToolbox speed depends on the chip's media engine, so an M1 must be measured directly. Treat every speed figure as an upper bound for an M1.
-- "Status" legend: **verified** = run and checked on this Mac in M0; **researched** = read in docs or source, never run; **planned** = the spec's choice, with no M0 evidence either way.
+- "Status" legend: **verified** = run and checked on this Mac in M0; **researched** = read in docs or source, never run; **planned** = the spec's choice, with no M0 evidence either way; **built** = in the shipped code, as the named ADR says.
 
 ## 1. Media jobs per OS
 
@@ -45,8 +45,8 @@ Important caveats:
 | Editor decode | Media Foundation Source Reader with DXVA, NV12 out | **researched** (R-dec) | Cap falls back to FFmpeg D3D11VA, then software. |
 | Frames into wgpu | Shared D3D11 texture opened on D3D12, wrapped by wgpu; CPU upload fallback | **researched** (R-dec) | Cap's D3D11 zero-copy appears unused in its editor at the audited commit; CPU upload may be the realistic v1 path (R-dec). |
 | Preview to UI | Raw frames into WebGL2 (webview) | **planned** (S2) | A native child swap chain cannot sit under HTML in WebView2 without visual hosting, which wry does not expose (S2). |
-| Export encode + mux | Pinned FFmpeg-Builds (BtbN) `gpl` release | **researched** (R-eco) | BtbN's stated floor is Windows 10 22H2, newer than the spec's 2004 (R-eco). See docs/LICENSES.md about networking in these builds. |
-| GIF | gifski built from the same pinned crate with cargo in CI | **planned** | Not built for Windows in M0. |
+| Export encode + mux | Our own GPL FFmpeg 9.1 (`third_party/ffmpeg/build-linux.sh windows`, networking off) | **built** (ADR-048) | Cross-built with mingw-w64 in the `package` workflow. |
+| GIF | gifski built from the same pinned crate with cargo in CI | **built** (ADR-048) | |
 
 ### Linux (M6)
 
@@ -58,8 +58,8 @@ Important caveats:
 | Editor decode | FFmpeg LGPL libraries + VAAPI | **planned** | Cap has no VAAPI decode path to learn from (R-dec). |
 | Frames into wgpu | dmabuf import, or CPU upload | **planned** | |
 | Preview to UI | Raw frames into WebGL2 at 960x540 or smaller | **planned** (S2) | WebKitGTK is untested. Gate the decision on a real-hardware bench at the end of M0/M1 (S2). |
-| Export encode + mux | Pinned FFmpeg-Builds `gpl` release | **researched** (R-eco) | Same notes as Windows. |
-| GIF | gifski, cargo build in CI | **planned** | |
+| Export encode + mux | Our own GPL FFmpeg 9.1 (`third_party/ffmpeg/build-linux.sh linux`, networking off) | **built** (ADR-048) | x86_64 and arm64. |
+| GIF | gifski, cargo build in CI | **built** (ADR-048) | |
 
 ## 2. Export
 
@@ -92,7 +92,7 @@ Speed: 1080p30, 10 s synthetic clip, Y4M input, **median of 3 quiet-machine runs
 | AV1 | Best | `libsvtav1 -preset 8 -pix_fmt yuv420p` | CRF 38 / 32 / 26 | CRF 32 | 189.1 (6.30x) on 10 s; 181.8 and 185.0 on 30 s (re-measured) | lp=2: 90.5; lp=1: 39.5 (medians of the 3 runs) | 114.7 | Preset 6: 95.8 fps, 1.17-1.29 GB RSS, too heavy for an 8 GB M1 by default. An earlier "153.6 fps on 30 s" had no saved source and did not reproduce. |
 | AV1 | Fast | none on macOS (no AV1 hardware encoder through VideoToolbox here); `av1_nvenc`, `av1_qsv`, `av1_amf`, `av1_vaapi` on capable PCs | – | – | – | – | – | Hide AV1 Fast unless the probe opens one (S1). |
 | VP9 | Best | `libvpx-vp9 -deadline good -cpu-used 4 -row-mt 1 -tile-columns 2 -b:v 0 -pix_fmt yuv420p` | CRF 38 / 33 / 28 | CRF 32 | 64.3 (2.14x) | 42.6 (1.44x) | not run | `-cpu-used 2`: 56.7 fps. Slowest Best option; may end up near realtime on an M1 (S1). |
-| VP9 | Fast | none on macOS. Possible `vp9_qsv` (Windows) / `vp9_vaapi` (Linux) | – | – | – | – | – | Unverified whether the BtbN builds include them. |
+| VP9 | Fast | none on macOS. Possible `vp9_qsv` (Windows) / `vp9_vaapi` (Linux) | – | – | – | – | – | Neither is in our helper builds. |
 | VP8 | Best only | `libvpx -deadline good -cpu-used 4` with `-crf` and a required `-b:v` cap | CRF/cap 20/4M, 10/8M, 6/16M | CRF 10, 8M | 115.3 (3.84x) | not run | not run | **Converted to the BT.601 matrix and tagged smpte170m**: the VP8 bitstream cannot signal BT.709 and FFmpeg ignores container tags for it (S1). This is an exception to Pitfall 5 and is **Proposed, needs owner OK** (ADR-029). Legacy option. |
 | ProRes 422 (MOV, nice-to-have) | Best / Fast | `prores_ks` / `prores_videotoolbox` | – | – | not measured | – | – | Compiled into the helper, never benchmarked. |
 

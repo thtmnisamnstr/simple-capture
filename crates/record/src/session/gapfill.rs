@@ -14,7 +14,6 @@ pub struct Gap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub silence_frames: u32,
-    pub silence_file_ns: i64,
     /// File time of the buffer's first sample; writing starts `skip_frames` later.
     pub buffer_file_ns: i64,
     pub skip_frames: u32,
@@ -63,7 +62,6 @@ impl GapFiller {
         self.rate
     }
 
-    #[cfg(test)]
     pub fn written_frames(&self) -> u64 {
         self.written
     }
@@ -71,6 +69,12 @@ impl GapFiller {
     pub fn expected_host(&self) -> Option<i64> {
         self.anchor
             .map(|a| a + frames_to_ns(self.written, self.rate))
+    }
+
+    /// Frames from what is written to host time `end`.
+    pub fn missing(&self, end: i64) -> u64 {
+        self.expected_host()
+            .map_or(0, |at| ns_to_frames(end - at, self.rate))
     }
 
     /// Count-based end minus host-time end of the last committed buffer.
@@ -84,7 +88,6 @@ impl GapFiller {
     pub fn plan(&self, pts_ns: i64, frames: u32) -> Step {
         let mut s = Step {
             silence_frames: 0,
-            silence_file_ns: 0,
             buffer_file_ns: 0,
             skip_frames: 0,
             drop: false,
@@ -101,7 +104,6 @@ impl GapFiller {
         if diff > self.threshold_ns {
             let silence = ns_to_frames(diff, self.rate).clamp(1, u64::from(u32::MAX)) as u32;
             s.silence_frames = silence;
-            s.silence_file_ns = frames_to_ns(pos, self.rate);
             s.buffer_file_ns = frames_to_ns(pos + u64::from(silence), self.rate);
             s.gap = Some(Gap {
                 kind: GapKind::Gap,
@@ -135,8 +137,8 @@ impl GapFiller {
         s
     }
 
-    pub fn commit_silence(&mut self, s: &Step) {
-        self.written += u64::from(s.silence_frames);
+    pub fn commit_silence(&mut self, frames: u32) {
+        self.written += u64::from(frames);
     }
 
     /// Also for a buffer that `plan` dropped.
@@ -151,7 +153,7 @@ impl GapFiller {
 
     pub fn feed(&mut self, pts_ns: i64, frames: u32) -> Step {
         let s = self.plan(pts_ns, frames);
-        self.commit_silence(&s);
+        self.commit_silence(s.silence_frames);
         self.commit_buffer(&s);
         s
     }
@@ -221,7 +223,7 @@ mod tests {
             .find(|s| s.silence_frames > 0)
             .expect("silence");
         assert_eq!(filled.silence_frames, 1920);
-        assert_eq!(filled.buffer_file_ns - filled.silence_file_ns, 40_000_000);
+        assert_eq!(filled.buffer_file_ns, 1_040_000_000);
         assert!(worst <= 1, "worst {worst}");
         assert_eq!(g.written_frames(), 300 * 480 + 1920);
     }

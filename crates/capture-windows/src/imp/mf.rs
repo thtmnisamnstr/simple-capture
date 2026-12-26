@@ -12,12 +12,13 @@ use std::time::Instant;
 
 use sc_geometry::SizePx;
 use sc_platform::{
-    Append, AudioBuffer, AudioData, AudioReader, AudioWriterSpec, CpuNv12Frame, DecodedFrame,
-    Decoder, Error, FinishedTrack, FrameBuffer, Result, TrackProbe, TrackWriter, VideoCodec,
-    VideoFrame, VideoReader, VideoWriterSpec, WriterFactory,
+    Append, AudioBuffer, AudioReader, AudioWriterSpec, CpuNv12Frame, DecodedFrame, Decoder, Error,
+    FinishedTrack, FrameBuffer, Result, TrackProbe, TrackWriter, VideoCodec, VideoFrame,
+    VideoReader, VideoWriterSpec, WriterFactory,
 };
 use sc_tracks::HelperWriters;
 use sc_tracks::nv12::{even, pack_nv12};
+use sc_tracks::timeline::AudioTimeline;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -254,7 +255,11 @@ impl WriterFactory for MfWriters {
         frames: u32,
         codec: VideoCodec,
     ) -> Result<f64> {
-        let dir = std::env::temp_dir().join(format!("sc-mf-bench-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "sc-mf-bench-{}-{}",
+            std::process::id(),
+            sc_core::ids::new_id()
+        ));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("bench-{}.mp4", sc_core::ids::new_id()));
         let spec = VideoWriterSpec {
@@ -508,13 +513,33 @@ enum AudioMsg {
 
 pub struct MfAudioWriter {
     path: PathBuf,
-    rate: u32,
-    channels: u16,
+    timeline: AudioTimeline,
+    pipe: AudioPipe,
+    thread: Option<JoinHandle<Option<String>>>,
+}
+
+struct AudioPipe {
     tx: SyncSender<AudioMsg>,
     inflight: Arc<AtomicUsize>,
     failed: Arc<Mutex<Option<String>>>,
-    thread: Option<JoinHandle<Option<String>>>,
-    written: u64,
+    channels: u16,
+}
+
+impl AudioPipe {
+    fn send(&self, at: u64, samples: &[f32]) -> Result<()> {
+        if let Some(e) = self.failed.lock().ok().and_then(|f| f.clone()) {
+            return Err(Error::Other(e));
+        }
+        let bytes = samples
+            .iter()
+            .flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())
+            .collect();
+        let frames = (samples.len() / usize::from(self.channels)) as u64;
+        self.inflight.fetch_add(1, Ordering::AcqRel);
+        self.tx
+            .send(AudioMsg::Pcm { bytes, at, frames })
+            .map_err(|_| Error::Other("audio track writer stopped".into()))
+    }
 }
 
 impl MfAudioWriter {
@@ -583,61 +608,15 @@ impl MfAudioWriter {
             .map_err(|_| Error::Other("audio writer thread ended early".into()))??;
         Ok(MfAudioWriter {
             path: path.to_path_buf(),
-            rate,
-            channels,
-            tx,
-            inflight,
-            failed,
+            timeline: AudioTimeline::new(rate, channels),
+            pipe: AudioPipe {
+                tx,
+                inflight,
+                failed,
+                channels,
+            },
             thread: Some(thread),
-            written: 0,
         })
-    }
-
-    fn frame_at(&self, file_ns: i64) -> i64 {
-        (file_ns as f64 * f64::from(self.rate) / NS).round() as i64
-    }
-
-    fn send(&mut self, bytes: Vec<u8>, frames: u64) -> Result<()> {
-        if let Some(e) = self.failed.lock().ok().and_then(|f| f.clone()) {
-            return Err(Error::Other(e));
-        }
-        self.inflight.fetch_add(1, Ordering::AcqRel);
-        let at = self.written;
-        self.tx
-            .send(AudioMsg::Pcm { bytes, at, frames })
-            .map_err(|_| Error::Other("audio track writer stopped".into()))?;
-        self.written += frames;
-        Ok(())
-    }
-
-    fn write_silence(&mut self, frames: u64) -> Result<()> {
-        const CHUNK: u64 = 4_800;
-        let mut left = frames;
-        while left > 0 {
-            let n = left.min(CHUNK);
-            self.send(vec![0; n as usize * usize::from(self.channels) * 2], n)?;
-            left -= n;
-        }
-        Ok(())
-    }
-
-    fn write_samples(&mut self, samples: &[f32], src_channels: u16) -> Result<()> {
-        let src_ch = usize::from(src_channels.max(1));
-        let out_ch = usize::from(self.channels);
-        let frames = samples.len() / src_ch;
-        let mut bytes = Vec::with_capacity(frames * out_ch * 2);
-        for f in samples.chunks_exact(src_ch) {
-            for c in 0..out_ch {
-                let v = if out_ch == 1 && src_ch > 1 {
-                    f.iter().sum::<f32>() / src_ch as f32
-                } else {
-                    f[c.min(src_ch - 1)]
-                };
-                let s = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                bytes.extend_from_slice(&s.to_le_bytes());
-            }
-        }
-        self.send(bytes, frames as u64)
     }
 }
 
@@ -650,56 +629,26 @@ impl TrackWriter for MfAudioWriter {
         if !self.is_ready() {
             return Ok(Append::NotReady);
         }
-        let AudioData::F32Interleaved(samples) = &a.data else {
-            return Err(Error::Unsupported(
-                "native audio buffers in Media Foundation tracks",
-            ));
-        };
-        if a.sample_rate != self.rate {
-            return Err(Error::Other(format!(
-                "audio at {} Hz into a {} Hz track",
-                a.sample_rate, self.rate
-            )));
-        }
-        let ch = usize::from(a.channels.max(1));
-        let start = self.frame_at(file_ns) + i64::from(skip_frames);
-        let expected = self.written as i64;
-        let tolerance = i64::from(self.rate) / 500;
-        let mut skip = skip_frames as usize;
-        if start > expected + tolerance {
-            self.write_silence((start - expected) as u64)?;
-        } else if start < expected - tolerance {
-            skip += (expected - start) as usize;
-        }
-        let total = samples.len() / ch;
-        if skip < total {
-            self.write_samples(&samples[skip * ch..total * ch], a.channels)?;
-        }
+        self.timeline
+            .append(a, file_ns, skip_frames, |at, s| self.pipe.send(at, s))?;
         Ok(Append::Written)
     }
 
     fn append_silence(&mut self, file_ns: i64, frames: u32) -> Result<Append> {
-        let end = self.frame_at(file_ns) + i64::from(frames);
-        let written = self.written as i64;
-        if end > written {
-            self.write_silence((end - written) as u64)?;
-        }
+        self.timeline
+            .silence(file_ns, frames, |at, s| self.pipe.send(at, s))?;
         Ok(Append::Written)
     }
 
     fn is_ready(&self) -> bool {
-        self.inflight.load(Ordering::Acquire) < AUDIO_QUEUE / 2
+        self.pipe.inflight.load(Ordering::Acquire) < AUDIO_QUEUE / 2
     }
 
     fn finish(mut self: Box<Self>, end_file_ns: Option<i64>) -> Result<FinishedTrack> {
         if let Some(end) = end_file_ns {
-            let end = self.frame_at(end);
-            let written = self.written as i64;
-            if end > written {
-                self.write_silence((end - written) as u64)?;
-            }
+            self.append_silence(end, 0)?;
         }
-        let _ = self.tx.send(AudioMsg::End);
+        let _ = self.pipe.tx.send(AudioMsg::End);
         let outcome = match self.thread.take() {
             Some(t) => t
                 .join()
@@ -711,8 +660,8 @@ impl TrackWriter for MfAudioWriter {
         }
         Ok(FinishedTrack {
             path: self.path.clone(),
-            duration_ns: Some((self.written as f64 * NS / f64::from(self.rate)) as i64),
-            samples: self.written,
+            duration_ns: Some(self.timeline.duration_ns()),
+            samples: self.timeline.written(),
         })
     }
 }
@@ -1220,6 +1169,7 @@ fn probe_mp4(path: &Path) -> Result<TrackProbe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_platform::AudioData;
 
     #[test]
     fn nv12_copy_skips_row_padding_and_plane_gaps() {
@@ -1477,14 +1427,20 @@ mod tests {
             w.append_video(&frame(size, 100), i * 1_000_000_000 / 30)
                 .expect("append");
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        std::mem::forget(w);
+        let decoder = MfDecoder::new(Arc::new(sc_platform::unsupported::Nothing::new("helper")));
         let copy = dir.join("copy.mp4");
-        std::fs::copy(&path, &copy).expect("copy");
-        let p = MfDecoder::new(Arc::new(sc_platform::unsupported::Nothing::new("helper")))
-            .probe(&copy)
-            .expect("probe");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let (len, p) = loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            std::fs::copy(&path, &copy).expect("copy");
+            let p = probe_mp4(&copy);
+            let done = p.as_ref().is_ok_and(|p| p.readable && p.samples >= 30);
+            if done || std::time::Instant::now() >= deadline {
+                break (len, decoder.probe(&copy).expect("probe"));
+            }
+        };
+        std::mem::forget(w);
         assert!(
             p.readable && p.samples >= 30,
             "an unfinished track keeps its completed fragments: {len} bytes, {p:?}"

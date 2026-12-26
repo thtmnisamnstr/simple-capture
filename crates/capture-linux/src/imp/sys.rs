@@ -47,22 +47,48 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
 }
 
-/// `XDG_VIDEOS_DIR` from user-dirs.dirs, else ~/Videos.
+/// `XDG_VIDEOS_DIR` from user-dirs.dirs, else ~/Videos. A Snap's own `$HOME` belongs to one
+/// revision of the snap, and removing the snap deletes it, so recordings use the real one.
 pub fn videos_dir() -> PathBuf {
     let config =
         std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from);
-    let from_file = std::fs::read_to_string(config.join("user-dirs.dirs"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .filter_map(|l| l.trim().strip_prefix("XDG_VIDEOS_DIR="))
-                .map(|v| {
-                    v.trim_matches('"')
-                        .replace("$HOME", &home().to_string_lossy())
-                })
-                .next()
+    let user_dirs = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let real = std::env::var_os("SNAP_REAL_HOME").map_or_else(home, PathBuf::from);
+    videos_dir_in(&user_dirs, &real)
+}
+
+fn videos_dir_in(user_dirs: &str, home: &Path) -> PathBuf {
+    user_dirs
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("XDG_VIDEOS_DIR="))
+        .map(|v| {
+            v.trim_matches('"')
+                .replace("$HOME", &home.to_string_lossy())
         })
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && p != &home());
-    from_file.unwrap_or_else(|| home().join("Videos"))
+        .filter(|p| p.is_absolute() && p != home)
+        .unwrap_or_else(|| home.join("Videos"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recordings_go_to_the_videos_folder() {
+        let dir = |f: &str| videos_dir_in(f, Path::new("/home/u"));
+        assert_eq!(dir(""), Path::new("/home/u/Videos"));
+        assert_eq!(
+            dir("# c\nXDG_VIDEOS_DIR=\"$HOME/Vidéos\"\n"),
+            Path::new("/home/u/Vidéos")
+        );
+        assert_eq!(
+            dir("XDG_VIDEOS_DIR=\"/media/big\""),
+            Path::new("/media/big")
+        );
+        assert_eq!(
+            dir("XDG_VIDEOS_DIR=\"$HOME/\""),
+            Path::new("/home/u/Videos")
+        );
+    }
 }

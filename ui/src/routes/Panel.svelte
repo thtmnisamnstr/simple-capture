@@ -1,5 +1,7 @@
 <script lang="ts">
   import { hostOs, revealLabel } from '../lib/format.ts';
+  import AutoCaptions from '../components/AutoCaptions.svelte';
+  import ShowShortcuts from '../components/ShowShortcuts.svelte';
   import { keysFromEvent, keysLabel, shortcutsApi, type ShortcutRow } from '../lib/shortcuts.ts';
   import { editor } from '../lib/editor.ts';
   import { api, errorText } from '../lib/api.ts';
@@ -41,10 +43,13 @@
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../lib/camera.ts';
   import { backgroundCss, backgroundSummary } from '../lib/backgrounds.ts';
   import { rememberSource } from '../lib/recent.ts';
+  import { keepEdits } from '../lib/settings.ts';
   import { beginPick, beginRegion, hideSelf, showWindow, systemPicker } from '../lib/windows.ts';
   import BackgroundEditor from '../components/BackgroundEditor.svelte';
+  import { notesApi } from '../lib/notes.ts';
   import Icon from '../components/Icon.svelte';
-  import { call as appCall } from '../lib/appinfo.ts';
+  import { call as appCall, linkApi, SHARING_NOTE, sharingNoteDue, sharingNoteSeen, type LinkCaptures } from '../lib/appinfo.ts';
+  import { phoneOf, phoneOptions, phoneStatus, phoneValue, withoutPhone, type CapturePhone } from '../lib/capture.ts';
 
   let perms = $state<PermissionsDto | null>(null);
   let caps = $state<CapabilitiesDto | null>(null);
@@ -76,6 +81,10 @@
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
   });
+  let sharingNote = $state(false);
+  $effect(() => {
+    if (hostOs() === 'macos') sharingNoteDue().then((due) => (sharingNote = due));
+  });
   let appDisplay = $state<string | null>(null);
   const PREVIEW_W = 316;
   const PREVIEW_H = 138;
@@ -92,6 +101,12 @@
   let shortcuts = $state<ShortcutRow[]>([]);
   let capturing = $state<string | null>(null);
   const mac = hostOs() === 'macos';
+  let capture = $state<LinkCaptures | null>(null);
+  let refused = $state<{ device: string; name: string } | null>(null);
+  const phones = $derived((capture?.devices ?? []) as CapturePhone[]);
+  const phoneName = (id: string) => phones.find((p) => p.id === id)?.name ?? 'your iPhone';
+  const cameraPhones = $derived(phoneOptions(phones, 'camera', settings?.phone_camera));
+  const micPhones = $derived(phoneOptions(phones, 'mic', settings?.phone_mic));
 
   async function startCapture(e: MouseEvent, id: string) {
     (e.currentTarget as HTMLElement).focus();
@@ -125,7 +140,9 @@
   }
 
   type Mode = 'screen' | 'both' | 'camera';
-  const mode = $derived<Mode>(settings?.source?.kind === 'camera' ? 'camera' : settings?.camera ? 'both' : 'screen');
+  const mode = $derived<Mode>(
+    settings?.source?.kind === 'camera' ? 'camera' : settings?.camera || settings?.phone_camera ? 'both' : 'screen',
+  );
   const noCamera = $derived(
     perms && perms.camera !== 'granted'
       ? 'Needs Camera permission'
@@ -133,6 +150,7 @@
         ? 'No camera is connected'
         : null,
   );
+  const noBoth = $derived(cameraPhones.length || settings?.phone_camera ? null : noCamera);
 
   const ASPECTS: { value: Aspect; label: string }[] = [
     { value: 'original', label: 'Original' },
@@ -190,8 +208,13 @@
 
   const portalOnly = $derived(!!caps?.system_picker && loaded && displays.length === 0);
 
+  let changedWhileLoading: RecorderSettings | null = null;
+  /** The settings as last loaded, saved or announced. */
+  let known: RecorderSettings | null = null;
+
   async function load() {
     error = null;
+    changedWhileLoading = null;
     try {
       const [p, c, d, s, dev, rec] = await Promise.all([
         api.getPermissions(),
@@ -211,7 +234,9 @@
       shortcuts = await shortcutsApi.list().catch(() => []);
       recovery = rec.filter((r) => r.outcome === 'recovered' || r.outcome === 'damaged');
       const main = mainDisplay(d);
-      settings = { ...s, source: s.source ?? (main ? { kind: 'display', display_id: main.id } : null) };
+      const now = changedWhileLoading ?? s;
+      known = now;
+      settings = { ...now, source: now.source ?? (main ? { kind: 'display', display_id: main.id } : null) };
       appDisplay = main?.id ?? null;
       await loadSources();
       loaded = true;
@@ -239,7 +264,10 @@
       onEvent('devices-changed', isObject, () => {
         void api
           .listDevices()
-          .then((d) => (devices = d))
+          .then((d) => {
+            devices = d;
+            devicesError = null;
+          })
           .catch(() => undefined);
       }),
       onEvent('source-picked', isPicked, (p) => {
@@ -260,9 +288,18 @@
           .catch((e) => (error = errorText(e)));
       }),
       onEvent('settings-changed', isObject, (next) => {
-        if (settings && JSON.stringify(next) !== JSON.stringify($state.snapshot(settings))) {
-          settings = next as unknown as RecorderSettings;
+        const theirs = next as unknown as RecorderSettings;
+        if (!settings) {
+          changedWhileLoading = theirs;
+          return;
         }
+        const mine = $state.snapshot(settings) as RecorderSettings;
+        const merged = keepEdits(known ?? mine, mine, theirs);
+        known = theirs;
+        if (JSON.stringify(merged) !== JSON.stringify(mine)) settings = merged;
+      }),
+      onEvent('shortcuts-changed', (v: unknown): v is ShortcutRow[] => Array.isArray(v), (rows) => {
+        shortcuts = rows;
       }),
       onEvent('mic-level', isObject, (m) => {
         if (typeof m.peak_db !== 'number') return;
@@ -273,6 +310,10 @@
       onEvent('recording-state', isRecordingState, (s) => {
         recording = s.state === 'preparing' || s.state === 'recording' || s.state === 'switching' || s.state === 'stopping';
         if (s.state === 'failed') error = s.error;
+      }),
+      onEvent('capture-changed', isObject, (c) => (capture = { ...capture, ...(c as LinkCaptures) })),
+      onEvent('capture-refused', isObject, (r) => {
+        if (typeof r.device === 'string') refused = { device: r.device, name: typeof r.name === 'string' ? r.name : phoneName(r.device) };
       }),
     ];
     const onFocus = () =>
@@ -319,13 +360,45 @@
       if (!cam) return;
       if (cur && cur.kind !== 'camera') lastScreen = cur;
       settings.camera = cam;
+      settings.phone_camera = null;
       settings.source = { kind: 'camera', device_id: cam };
       via = 'own_chooser';
       return;
     }
     if (!cur || cur.kind === 'camera') settings.source = screenSource();
-    settings.camera = next === 'both' ? defaultCamera() : null;
+    if (next === 'screen') {
+      settings.camera = null;
+      settings.phone_camera = null;
+    } else if (!settings.phone_camera) {
+      settings.camera = defaultCamera();
+      if (!settings.camera && cameraPhones.length) settings.phone_camera = cameraPhones[0].id;
+    }
   }
+
+  /** The camera menu: a Mac camera, or `phone:<id>` (ADR-086), which replaces it. */
+  function pickCamera(value: string) {
+    if (!settings) return;
+    const id = phoneOf(value);
+    settings.phone_camera = id;
+    settings.camera = id ? null : value;
+  }
+
+  function pickMic(value: string | null) {
+    if (!settings) return;
+    const id = phoneOf(value);
+    settings.phone_mic = id;
+    settings.mic = id ? null : value;
+  }
+
+  $effect(() => {
+    if (!mac || !loaded) return;
+    void settings?.phone_camera;
+    void settings?.phone_mic;
+    linkApi
+      .captures()
+      .then((c) => (capture = c))
+      .catch(() => undefined);
+  });
 
   $effect(() => {
     if (!settings || settings.source?.kind !== 'camera') return;
@@ -338,7 +411,10 @@
     if (!loaded || !settings) return;
     const snap = $state.snapshot(settings) as RecorderSettings;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => api.setSettings(snap).catch((e) => (error = errorText(e))), 300);
+    saveTimer = setTimeout(() => {
+      known = snap;
+      api.setSettings(snap).catch((e) => (error = errorText(e)));
+    }, 300);
   });
 
   let stillTimer: ReturnType<typeof setTimeout> | undefined;
@@ -393,12 +469,22 @@
 
   async function record() {
     if (!settings?.source) return;
+    await start($state.snapshot(settings) as RecorderSettings, true);
+  }
+
+  /** "Record without <iPhone>": this recording leaves the phone out; the choice stays for the next. */
+  async function recordWithout() {
+    if (!settings?.source || !refused) return;
+    await start(withoutPhone($state.snapshot(settings) as RecorderSettings, refused.device, fallbackMic?.id ?? null), false);
+  }
+
+  async function start(snap: RecorderSettings, save: boolean) {
     starting = true;
     error = null;
-    const snap = $state.snapshot(settings) as RecorderSettings;
+    refused = null;
     const src = snap.source!;
     try {
-      await api.setSettings(snap);
+      if (save) await api.setSettings(snap);
       await api.startRecording({ source: src, via, title: null, settings: snap });
       rememberSource(src, sourceLabel(src, all, devices.cameras));
       await api.cameraPreview(false).catch(() => undefined);
@@ -444,6 +530,16 @@
       </button>
     {/if}
 
+    {#if sharingNote}
+      <p class="warn" role="status">
+        <Icon name="devices" size={14} />
+        <span>
+          {SHARING_NOTE}
+          <button class="link" onclick={() => ((sharingNote = false), sharingNoteSeen())}>OK</button>
+        </span>
+      </p>
+    {/if}
+
     {#if recovery.length}
       <p class="warn" role="status">
         <Icon name="warning" size={14} />
@@ -459,7 +555,7 @@
     {#if settings}
       <div class="segmented modes" role="radiogroup" aria-label="What to record">
         <button role="radio" aria-checked={mode === 'screen'} onclick={() => setMode('screen')}>Screen</button>
-        <button role="radio" aria-checked={mode === 'both'} disabled={!!noCamera} title={noCamera ?? 'The screen, with the camera in a corner'} onclick={() => setMode('both')}>Screen + Camera</button>
+        <button role="radio" aria-checked={mode === 'both'} disabled={!!noBoth} title={noBoth ?? 'The screen, with the camera in a corner'} onclick={() => setMode('both')}>Screen + Camera</button>
         <button role="radio" aria-checked={mode === 'camera'} disabled={!!noCamera} title={noCamera ?? 'The camera fills the frame'} onclick={() => setMode('camera')}>Camera Only</button>
       </div>
     {/if}
@@ -496,7 +592,7 @@
       <div class="group list" role="tabpanel" aria-label="Sources">
         {#if tab === 'displays'}
           {#each displays as d (d.id)}
-            {@const spec: SourceSpecDto = { kind: 'display', display_id: d.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'display', display_id: d.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="display" />
               <span class="name">{d.name}</span>
@@ -506,7 +602,7 @@
           {/each}
         {:else if tab === 'iphone'}
           {#each devices.screens ?? [] as d (d.id)}
-            {@const spec: SourceSpecDto = { kind: 'device', device_id: d.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'device', device_id: d.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)} title="The screen of the iPhone or iPad on the cable">
               <Icon name="phone" />
               <span class="name">{d.name}</span>
@@ -514,7 +610,7 @@
             </button>
           {/each}
           {#each mirrorWindows as w (w.id)}
-            {@const spec: SourceSpecDto = { kind: 'window', window_id: w.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'window', window_id: w.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)} title="The iPhone Mirroring window: your iPhone over Wi-Fi">
               <Icon name="phone" />
               <span class="name">iPhone Mirroring</span>
@@ -544,7 +640,7 @@
           </div>
         {:else if tab === 'windows'}
           {#each all.windows.filter((w) => w.on_screen) as w (w.id)}
-            {@const spec: SourceSpecDto = { kind: 'window', window_id: w.id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'window', window_id: w.id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="window" />
               <span class="name">{windowTitle(w)}</span>
@@ -563,7 +659,7 @@
             </label>
           {/if}
           {#each all.apps as a (a.app.pid)}
-            {@const spec: SourceSpecDto = { kind: 'application', display_id: appDisplay ?? displays[0]?.id ?? '', pid: a.app.pid, bundle_id: a.app.bundle_id }}
+            {const spec = $derived<SourceSpecDto>({ kind: 'application', display_id: appDisplay ?? displays[0]?.id ?? '', pid: a.app.pid, bundle_id: a.app.bundle_id })}
             <button class="item" aria-pressed={sameSource(source, spec)} onclick={() => choose(spec)}>
               <Icon name="app" />
               <span class="name">{a.name}</span>
@@ -653,7 +749,14 @@
             <span class="glabel">Show the Preview window</span>
             <input class="switch" type="checkbox" bind:checked={settings.preview_shown} />
           </label>
+          <div class="grow">
+            <span class="glabel">Speaker notes</span>
+            <div class="gcontrol"><button onclick={() => run(() => notesApi.toggle())} title="Notes to read while you record; they are not in the recording">Show or Hide</button></div>
+          </div>
         </div>
+        {#if portalOnly && settings.preview_shown}
+          <p class="muted note">The Preview window shows up in a recording of the screen it's on.</p>
+        {/if}
         {#if isSmall}
           <p class="warn" role="status">
             <Icon name="warning" size={14} />
@@ -672,11 +775,23 @@
           <div class="grow">
             <span class="glabel with-icon"><Icon name="camera" />Camera</span>
             <div class="gcontrol">
-              <select id="camera" aria-label="Camera" bind:value={settings.camera}>
+              <select
+                id="camera"
+                aria-label="Camera"
+                value={settings.phone_camera ? phoneValue(settings.phone_camera) : settings.camera}
+                onchange={(e) => pickCamera(e.currentTarget.value)}
+              >
                 {#each devices.cameras as c (c.id)}<option value={c.id} disabled={!!c.unavailable && c.id !== settings.camera}>{c.name}{c.unavailable ? ` (${c.unavailable})` : ''}</option>{/each}
+                {#if mode === 'both'}
+                  {#each cameraPhones as p (p.id)}<option value={phoneValue(p.id)}>{p.label}</option>{/each}
+                {/if}
               </select>
             </div>
           </div>
+          {#if settings.phone_camera && mode === 'both'}
+            {const st = $derived(phoneStatus(capture?.phones?.[settings.phone_camera], phoneName(settings.phone_camera), 'camera'))}
+            <p class={['caption', { 'mic-missing': !st.ready }]} role="status">{st.text}</p>
+          {/if}
           {#if cameraBusy}
             <p class="caption mic-missing">{cameraBusy}. Recordings use {fallbackCamera?.name ?? 'no camera'} until it’s free.</p>
           {/if}
@@ -697,8 +812,8 @@
               <div class="gcontrol"><button onclick={() => run(() => api.showVideoEffects())}>Effects…</button></div>
             </div>
           {/if}
-          {#if settings.camera && mode === 'both'}
-            {@const k = settings.camera_key}
+          {#if (settings.camera || settings.phone_camera) && mode === 'both'}
+            {const k = $derived(settings.camera_key)}
             <div class="grow stack">
               <span class="glabel">Shape</span>
               <div class="segmented shapes" role="radiogroup" aria-label="Camera shape">
@@ -765,10 +880,16 @@
           <div class="grow">
             <span class="glabel with-icon"><Icon name="mic" />Microphone</span>
             <div class="gcontrol">
-              <select id="mic" aria-label="Microphone" bind:value={settings.mic}>
+              <select
+                id="mic"
+                aria-label="Microphone"
+                value={settings.phone_mic ? phoneValue(settings.phone_mic) : settings.mic}
+                onchange={(e) => pickMic(e.currentTarget.value || null)}
+              >
                 <option value={null}>None</option>
                 {#each devices.mics as m (m.id)}<option value={m.id} disabled={!!m.unavailable && m.id !== settings.mic}>{m.name}{m.unavailable ? ` (${m.unavailable})` : ''}</option>{/each}
                 {#if micMissing && !micBusy}<option value={settings.mic}>Not connected</option>{/if}
+                {#each micPhones as p (p.id)}<option value={phoneValue(p.id)}>{p.label}</option>{/each}
               </select>
               {#if caps?.mic_modes && settings.mic}
                 <button class="icon" title="Mic Mode" aria-label="Mic Mode" onclick={() => run(() => api.showMicModes())}>⋯</button>
@@ -778,6 +899,10 @@
           {#if devicesError}
             <p class="caption mic-missing" role="alert">{devicesError}.</p>
           {/if}
+          {#if settings.phone_mic}
+            {const st = $derived(phoneStatus(capture?.phones?.[settings.phone_mic], phoneName(settings.phone_mic), 'mic'))}
+            <p class={['caption', { 'mic-missing': !st.ready }]} role="status">{st.text}</p>
+          {/if}
           {#if micMissing && !devicesError}
             <p class="caption mic-missing">
               {micBusy ? `${micBusy}.` : 'The chosen microphone isn’t connected.'} Recordings use {fallbackMic?.name ?? 'no microphone'} until it {micBusy ? 'is free' : 'is'}.
@@ -785,7 +910,7 @@
           {/if}
           {#if settings.mic && micDb !== null}
             <div class="meter" role="meter" aria-label="Microphone level" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(micDb)}>
-              <span style:width={`${Math.max(0, Math.min(100, ((micDb + 60) / 60) * 100))}%`} class:hot={micDb > -3}></span>
+              <span style:width={`${Math.max(0, Math.min(100, ((micDb + 60) / 60) * 100))}%`} class={{ hot: micDb > -3 }}></span>
             </div>
           {/if}
           <div class="grow">
@@ -845,7 +970,20 @@
               <input class="switch" type="checkbox" bind:checked={settings.click_highlight} disabled={!settings.cursor} />
             </label>
           {/if}
+          {#if caps?.sees_pointer}
+            <label class="grow">
+              <span class="glabel">Change the pointer later</span>
+              <input class="switch" type="checkbox" bind:checked={settings.pointer_apart} disabled={!settings.cursor} />
+            </label>
+          {/if}
         </div>
+        {#if caps?.sees_pointer && settings.cursor && settings.pointer_apart}
+          <p class="caption note">
+            The editor draws the pointer, so its size, movement and clicks can change after recording.
+            {hostOs() === 'linux' ? 'Choose the screen or window again after changing this.' : ''}
+            simple-capture 0.1 shows no pointer in these recordings.
+          </p>
+        {/if}
         {#if why60}<p class="caption note">60 fps: {why60}.</p>{/if}
         {#if why60x1 && why60x1 !== why60}<p class="caption note">60 fps at 1×: {why60x1}.</p>{/if}
       </section>
@@ -868,6 +1006,29 @@
           </div>
         </div>
         <p class="caption note">The editor keeps its recording; only exports from the summary or right after recording move it.</p>
+        {#if caps?.follows_clicks}
+          <div class="group">
+            <div class="grow">
+              <label class="glabel" for="auto-zoom">Zoom to the clicks</label>
+              <div class="gcontrol"><input id="auto-zoom" type="checkbox" class="switch" bind:checked={settings.auto_zoom} /></div>
+            </div>
+          </div>
+          <p class="caption note">New recordings zoom in around each click. Change or remove the zooms in the editor.</p>
+        {:else if caps?.sees_pointer && settings.pointer_apart}
+          <div class="group">
+            <div class="grow">
+              <label class="glabel" for="auto-zoom">Zoom to where the pointer stops</label>
+              <div class="gcontrol"><input id="auto-zoom" type="checkbox" class="switch" bind:checked={settings.auto_zoom} /></div>
+            </div>
+          </div>
+          <p class="caption note">Linux does not tell apps about clicks. Change or remove the zooms in the editor.</p>
+        {/if}
+        {#if caps?.sees_shortcuts}
+          <ShowShortcuts bind:value={settings.show_shortcuts} status={perms?.keyboard ?? 'granted'} onstatus={(k) => perms && (perms.keyboard = k)} />
+        {/if}
+        {#if hostOs() === 'macos'}
+          <AutoCaptions value={settings.auto_captions ?? null} onchange={(l) => (settings!.auto_captions = l)} />
+        {/if}
       </section>
 
       <section aria-labelledby="start-h">
@@ -877,7 +1038,7 @@
             <label class="glabel" for="countdown">Countdown</label>
             <div class="gcontrol">
               <select id="countdown" bind:value={settings.countdown_s}>
-                <option value={0}>None</option>
+                <option value={0}>Off</option>
                 <option value={3}>3 seconds</option>
                 <option value={5}>5 seconds</option>
                 <option value={10}>10 seconds</option>
@@ -899,9 +1060,7 @@
                     <button class="link small" onclick={() => shortcutsApi.set(sc.id, sc.default).then((r) => (shortcuts = r)).catch((e) => (error = errorText(e)))}>Default</button>
                   {/if}
                   <button
-                    class="keycap"
-                    class:capturing={capturing === sc.id}
-                    class:bad={!!sc.error}
+                    class={['keycap', { capturing: capturing === sc.id, bad: !!sc.error }]}
                     aria-label="{sc.label} shortcut"
                     title={sc.error ?? (capturing === sc.id ? 'Type the new shortcut. Delete clears it, Escape keeps it.' : 'Click to change')}
                     onclick={(e) => startCapture(e, sc.id)}
@@ -911,6 +1070,7 @@
                 </div>
               </div>
               {#if sc.error}<p class="caption note bad-note">{sc.label}: {sc.error}</p>{/if}
+              {#if sc.system && !sc.error}<p class="caption note">{sc.label}: {sc.system} in the system’s keyboard settings</p>{/if}
             {/each}
           </div>
           <p class="caption note">Click a shortcut, then press the new keys. Delete clears it.</p>
@@ -919,7 +1079,12 @@
     {/if}
 
     {#if error}
-      <p class="warn" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>
+      <p class="warn" role="alert">
+        <Icon name="warning" size={14} /><span
+          >{error}
+          {#if refused}<button class="link" disabled={starting} onclick={recordWithout}>Record without {refused.name}</button>{/if}</span
+        >
+      </p>
     {/if}
   </div>
 
@@ -928,7 +1093,7 @@
       {#if source}
         <span class="summary-name">{sourceLabel(source, all, devices.cameras)}{via === 'system_picker' ? ' (System Picker)' : ''}</span>
         <span class="caption tnum">
-          {mode === 'camera' ? 'Camera only' : canvasPx ? `${canvasPx.w} × ${canvasPx.h}` : ''}{settings && mode !== 'camera' ? ` · ${settings.fps} fps` : ''}{mode === 'both' ? ' · Camera' : ''}{settings?.mic ? ' · Mic' : ''}{settings && settings.system_audio !== 'off' ? ' · System audio' : ''}
+          {mode === 'camera' ? 'Camera only' : canvasPx ? `${canvasPx.w} × ${canvasPx.h}` : ''}{settings && mode !== 'camera' ? ` · ${settings.fps} fps` : ''}{mode === 'both' ? ' · Camera' : ''}{settings?.mic || settings?.phone_mic ? ' · Mic' : ''}{settings && settings.system_audio !== 'off' ? ' · System audio' : ''}
         </span>
       {:else}
         <span class="caption">Choose what to record.</span>

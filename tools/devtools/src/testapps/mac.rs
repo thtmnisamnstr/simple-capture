@@ -522,9 +522,9 @@ fn fixture_specs() -> Vec<FixtureSpec> {
                 "--second-window-on-signal",
                 "USR2",
                 "--second-pos",
-                "720,600",
+                "880,220",
             ],
-            Some([720.0, 600.0, 320.0, 240.0]),
+            Some([880.0, 220.0, 320.0, 240.0]),
         ),
         (
             "SC-TONE-440",

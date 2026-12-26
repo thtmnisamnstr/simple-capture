@@ -198,6 +198,9 @@ fn switch_every_500ms_with_real_writers() {
         resolution: Resolution::Native,
         show_cursor: true,
         click_highlight: false,
+        log_pointer: false,
+        pointer_apart: false,
+        log_shortcuts: false,
         camera: Some(sc_platform::synthetic::CAMERA_DEVICE_ID.into()),
         mic: Some(sc_platform::synthetic::MIC_DEVICE_ID.into()),
         system_audio: SystemAudioMode::Off,
@@ -206,6 +209,8 @@ fn switch_every_500ms_with_real_writers() {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     };
     let obs = Arc::new(Obs::default());
@@ -213,11 +218,28 @@ fn switch_every_500ms_with_real_writers() {
     let s = Session::start(platform, req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
     let mut calls = Vec::new();
+    let recordings = || {
+        obs.states
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(_, st)| *st == SessionState::Recording)
+            .count()
+    };
     for i in 1..12 {
         std::thread::sleep(Duration::from_millis(500));
         calls.push(Instant::now());
         s.switch_source(specs[i % 3].clone(), Via::OwnChooser)
             .expect("switch");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while recordings() <= i && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            recordings() > i,
+            "switch {i} never cut over; states: {:?}",
+            obs.states.lock().expect("lock")
+        );
     }
     std::thread::sleep(Duration::from_millis(500));
     let t_stop = Instant::now();

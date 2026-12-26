@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { editor } from '../../lib/editor.ts';
+  import { errorText } from '../../lib/api.ts';
+  import { editor, formatTime } from '../../lib/editor.ts';
   import { formatBytes } from '../../lib/format.ts';
   import {
     AUDIO_LABELS,
@@ -11,6 +12,7 @@
     VIDEO_LABELS,
     destinationOf,
     forFormat,
+    sizeOptions,
     type Destination,
     type FrameShape,
     type ExportEstimate,
@@ -18,17 +20,21 @@
     type ExportSettings,
     type Format,
   } from '../../lib/exporting.ts';
+  import Modal from '../Modal.svelte';
 
   let {
     onclose,
     onstarted,
     frame = 'original',
     onframe,
+    range = null,
   }: {
     onclose: () => void;
     onstarted: (job: string) => void;
     frame?: FrameShape;
     onframe?: (shape: FrameShape) => Promise<void>;
+    /** The part of the timeline selected with I and O. */
+    range?: [number, number] | null;
   } = $props();
 
   let opts = $state<ExportOptions | null>(null);
@@ -36,6 +42,8 @@
   let est = $state<ExportEstimate | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let onlyPart = $state(false);
+  const part = $derived(onlyPart && range ? range : null);
   let presetName = $state('');
   let customW = $state(0);
   let customH = $state(0);
@@ -57,7 +65,7 @@
       opts = (await editor.exportOptions()) as ExportOptions;
       st = { ...st };
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       reshaping = false;
     }
@@ -80,7 +88,7 @@
       const f = opts.store.last_format ?? 'mp4';
       st = opts.store.per_format[f] ? { ...forFormat(f), ...opts.store.per_format[f] } : forFormat(f);
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     }
   }
 
@@ -96,23 +104,30 @@
     if (opts && st.encoder === 'best' && !avail(st.video, 'best') && avail(st.video, 'fast')) st.encoder = 'fast';
   });
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const snap = JSON.stringify(st);
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
+    const snap = $state.snapshot(st);
+    const wanted = part;
+    let stale = false;
+    const timer = setTimeout(async () => {
       try {
-        est = (await editor.exportEstimate(JSON.parse(snap))) as ExportEstimate;
+        const next = (await editor.exportEstimate(snap, wanted)) as ExportEstimate;
+        if (stale) return;
+        est = next;
         error = null;
         if (st.size.kind !== 'width' && st.size.kind !== 'height') {
           customW = est.canvas.w;
           customH = est.canvas.h;
         }
       } catch (e) {
+        if (stale) return;
         est = null;
-        error = String(e);
+        error = errorText(e);
       }
     }, 120);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
   });
 
   function setFormat(f: Format) {
@@ -139,34 +154,45 @@
     st.size = { kind: 'height', value: h };
   }
 
-  async function chooseFolder() {
-    const p = await editor.chooseFolder();
-    if (p) st.out_dir = p;
+  async function attempt(f: () => Promise<void>) {
+    try {
+      await f();
+    } catch (e) {
+      error = errorText(e);
+    }
   }
 
-  async function savePreset() {
-    if (!presetName.trim()) return;
-    opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
-    presetName = '';
-  }
+  const chooseFolder = () =>
+    attempt(async () => {
+      const p = await editor.chooseFolder();
+      if (p) st.out_dir = p;
+    });
 
-  async function usePreset(name: string) {
+  const savePreset = () =>
+    attempt(async () => {
+      if (!presetName.trim()) return;
+      opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
+      presetName = '';
+    });
+
+  function usePreset(name: string) {
     const p = opts?.store.presets.find((x) => x.name === name);
-    if (p) st = { ...forFormat(p.settings.format), ...structuredClone(p.settings) };
+    if (p) st = { ...forFormat(p.settings.format), ...$state.snapshot(p.settings) };
   }
 
-  async function deletePreset(name: string) {
-    opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
-  }
+  const deletePreset = (name: string) =>
+    attempt(async () => {
+      opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
+    });
 
   async function start() {
     busy = true;
     try {
-      const job = await editor.exportStart($state.snapshot(st));
+      const job = await editor.exportStart($state.snapshot(st), part);
       onstarted(job);
       onclose();
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
@@ -177,24 +203,10 @@
     return `${Math.round(s / 60)} min`;
   }
 
-  const sizes = $derived.by(() => {
-    const list: [string, string][] = [['original', opts ? `Original (${opts.reference.w} × ${opts.reference.h})` : 'Original']];
-    if (isAnim) list.push(['long:960', 'Long side 960 (default)']);
-    for (const c of isAnim ? [1080, 720, 480, 360, 240] : [2160, 1440, 1080, 720, 480]) list.push([`class:${c}`, `${c}p`]);
-    list.push(['custom', 'Custom…']);
-    return list;
-  });
-
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onclose();
-    }
-  }
+  const sizes = $derived(sizeOptions(isAnim, opts?.reference ?? null, st.size));
 </script>
 
-<div class="scrim" role="presentation" onpointerdown={onclose}></div>
-<div class="sheet" role="dialog" aria-label="Export" tabindex="-1" {onkeydown}>
+<Modal kind="hanging" label="Export" width={520} {onclose}>
   <header>
     <h1>Export</h1>
     {#if opts?.store.presets.length}
@@ -213,6 +225,9 @@
     </div>
     {#if dest}
       <p class="caption hint">{DESTINATIONS.find((d) => d.id === dest)?.hint}</p>
+    {/if}
+    {#if opts?.newer}
+      <p class="frame-note" role="status"><span>{opts.newer}</span></p>
     {/if}
     {#if wantsFrame && wantsFrame !== frame}
       <p class="frame-note" role="status">
@@ -294,7 +309,7 @@
           </div>
         {/if}
         {#if st.quality.tier === 'custom'}
-          {@const q = st.quality}
+          {const q = $derived(st.quality)}
           <div class="grow">
             <span class="glabel">{q.kbps != null ? 'Bitrate' : 'Constant quality'}</span>
             <span class="gcontrol">
@@ -408,6 +423,16 @@
 
     <div class="group">
       <div class="grow">
+        <span class="glabel">Export</span>
+        <span class="gcontrol">
+          <span class="segmented" role="radiogroup" aria-label="How much to export">
+            <button role="radio" aria-checked={!part} onclick={() => (onlyPart = false)}>Whole Video</button>
+            <button role="radio" aria-checked={!!part} disabled={!range} title={range ? undefined : 'Mark a part on the timeline with I and O first'} onclick={() => (onlyPart = true)}
+              >{range ? `${formatTime(range[0])} to ${formatTime(range[1])}` : 'Selected Part'}</button>
+          </span>
+        </span>
+      </div>
+      <div class="grow">
         <span class="glabel">Save to</span>
         <span class="gcontrol path">
           <span class="ell muted">{st.out_dir ?? opts?.default_dir ?? 'Next to the recording'}</span>
@@ -425,7 +450,7 @@
 
     <div class="estimate" aria-live="polite">
       {#if est}
-        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
+        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {formatTime(est.duration_ns)} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
         <span class="caption ell">{est.file}</span>
         {#if est.less_compatible}<span class="warn small">{est.less_compatible}</span>{/if}
         {#if est.too_large_for_fast}<span class="warn small">The hardware H.264 encoder stops at 4096 pixels; choose a smaller size, HEVC, or Best Quality.</span>{/if}
@@ -449,29 +474,9 @@
     <button onclick={onclose}>Cancel</button>
     <button class="primary" onclick={start} disabled={busy || !est || est.too_large_for_fast}>Export</button>
   </footer>
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.25);
-    z-index: 20;
-  }
-  .sheet {
-    position: fixed;
-    top: 52px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 520px;
-    max-height: calc(100vh - 70px);
-    display: flex;
-    flex-direction: column;
-    background: var(--window);
-    border-radius: 0 0 12px 12px;
-    box-shadow: var(--shadow-pop);
-    z-index: 21;
-  }
   header {
     display: flex;
     align-items: center;

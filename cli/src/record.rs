@@ -200,6 +200,9 @@ fn build_request(platform: &dyn Platform, plan: &Plan) -> Result<RecordRequest, 
         },
         show_cursor: a.cursor,
         click_highlight: a.clicks,
+        log_pointer: true,
+        pointer_apart: false,
+        log_shortcuts: false,
         camera: device(|| platform.camera().devices(), &a.camera, "--camera")?,
         mic: device(|| platform.mic().devices(), &a.mic, "--mic")?,
         system_audio: match a.system_audio.as_str() {
@@ -212,6 +215,8 @@ fn build_request(platform: &dyn Platform, plan: &Plan) -> Result<RecordRequest, 
         exclude: Vec::new(),
         duration_ns: a.duration_s.map(|d| (d * 1e9).round() as i64),
         camera_key: Some(sc_core::project::CameraKey::default_placement()),
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     })
 }
@@ -403,6 +408,9 @@ pub fn notice_json(n: &Notice) -> Value {
         Notice::SourceLost { segment } => json!({ "notice": "source_lost", "segment": segment }),
         Notice::DeviceLost { kind, name } => {
             json!({ "notice": "device_lost", "kind": kind, "name": name })
+        }
+        Notice::SystemAudioLost { error } => {
+            json!({ "notice": "system_audio_lost", "error": error })
         }
         Notice::DiskLow { bytes_left } => json!({ "notice": "disk_low", "bytes_left": bytes_left }),
         Notice::AudioGap { track, dur_ns } => {

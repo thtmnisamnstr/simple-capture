@@ -719,7 +719,7 @@ stop. The editor opens by itself. Check, in order:
 
 | # | Step | Expected |
 |---|---|---|
-| E1 | Look at the editor | Preview of the composed video on top; inspector on the right (Clip, Camera, Audio, Frame); timeline with thumbnails and a waveform filling in within a few seconds |
+| E1 | Look at the editor | Preview of the composed video on top; inspector on the right (Clip, Text, Camera, Frame, Audio); timeline with thumbnails and a waveform filling in within a few seconds |
 | E2 | Space; Space again after a few seconds | Plays with sound from the playhead, picture and sound in step; pauses |
 | E3 | Click and drag on the ruler | The playhead follows and the preview shows that moment |
 | E4 | Put the playhead somewhere and press S | The clip splits there |
@@ -744,7 +744,7 @@ stop. The editor opens by itself. Check, in order:
 | E23 | Change the frame to 9:16 or add padding | The box stays on the same screen content |
 | E24 | Drag the Blur item's edges on the timeline; cut a range before it; ⌘Z | It moves and ripples like text; undo restores it |
 | E25 | Export | The exported video hides the area for exactly that stretch |
-| E26 | Record 30 s with screen, camera and mic; open the editor | The timeline shows Screen (system audio waveform), Camera (microphone waveform), Text and, once there is one, Blur; the chain button between Screen and Camera is on (linked) |
+| E26 | Record 30 s with screen, camera and mic; open the editor | The timeline shows, top to bottom, Text, Blur (once there is one), Screen (system audio waveform) and Camera (microphone waveform), as on the phone; the chain button between Screen and Camera is on (linked) |
 | E27 | Linked: split, delete a clip, drag a clip | Both tracks change together, as before |
 | E28 | Click the chain to unlink; select a camera clip, ⌫ | A striped gap is left; the screen does not move; playing over it shows the screen with no camera and no mic |
 | E29 | Drag the camera clip after the gap left | It slides in time and stops at the start; the camera's mouth and voice stay in step |
@@ -754,6 +754,29 @@ stop. The editor opens by itself. Check, in order:
 | E33 | Export while unlinked | The export matches the preview: camera gaps, the full-frame camera and the slid camera clip |
 | E34 | Add text; select it | The dashed box sits exactly on the drawn text; the camera and blur boxes sit exactly on the camera and the blurred area |
 | E35 | Text tab | Text colour and Background (box, colour, opacity, corners) are separate sections |
+
+
+Camera takes (ADR-080, owner): record yourself again in the editor. Use a recording with screen,
+camera and mic, and one with screen only. Headphones help for CT5.
+
+| # | Step | Expected |
+|---|---|---|
+| CT1 | Screen-only recording → editor → put the playhead at 0:05 → Record Camera… | A panel with Camera, Microphone (or None) and "Play the video's sound" (off); no window jumps forward |
+| CT2 | Record | "Starting the camera…", then 3, 2, 1 (the camera light is already on), then the video plays from 0:05 with no sound and "● Recording 0:00" counts up |
+| CT3 | Talk for 8 s, then Stop | "Saving the take…", then the panel closes; a Camera lane appears with a coloured "Take 1" clip from 0:05, a gap before it; the take shows as a bubble from 0:05 and its voice plays only there |
+| CT4 | ⌘Z, then ⇧⌘Z | The take leaves the lane in one step and comes back |
+| CT5 | Record Camera… again at 0:09 with "Play the video's sound" on (headphones), for 6 s | "Take 2" from 0:09 replaces the end of Take 1 from there on; at no moment do two voices play |
+| CT6 | Play across 0:05 and 0:09 | Each take's lips match its voice; the bubble switches cleanly between takes; the video under them is unchanged |
+| CT7 | Select Take 1's clip: S (split), drag the right half later, drag its right edge, 2× in Clip, ⌘D, ⌫ | Each works as on a camera clip; trimming stops at the take's end; deleting leaves a gap with no picture and no voice |
+| CT8 | Camera tab with the playhead over Take 2; change shape and size, drag the bubble | Only Take 2's bubble changes; it says "Take 2: placement of this take"; over the recording's own camera the tab edits that camera |
+| CT9 | Audio tab | "Take 1 microphone" and "Take 2 microphone" have their own volume and mute, which playback and the export follow |
+| CT10 | Click the chain to link | Refused with a message until the take clips are deleted |
+| CT11 | Export MP4 | The export matches the preview: each take's picture and voice where its clips are |
+| CT12 | Recording with screen + camera: Record Camera… at 0:10 for 5 s | Take 1 replaces the recorded camera from 0:10 to 0:15 only; the recorded camera and mic continue after it |
+| CT13 | Record a take until the end of the video | It stops by itself at the end and is added |
+| CT14 | Start a take and press Cancel during the countdown | Nothing is added; no `.takes` folder is left in the project |
+| CT15 | Start a take, talk for 8 s, close the editor window, open the project again | "A camera take recorded at 0:05.0 (0:08.0 long) is not on the timeline yet." Add Take puts it at 0:05 with lips matching; ⌘Z takes it off |
+| CT16 | As CT15, but quit simple-capture with `kill -9` in Terminal while recording; then again and choose Delete… | The first is offered and can be added (at most the last second is missing); the second is gone after Delete, and Record Camera… works again |
 
 ## 10d. Text (M4)
 
@@ -797,6 +820,7 @@ In the editor with any recording, press ⌘E:
 | X13 | Start an export and press Cancel | "Export cancelled"; no `.part` file left |
 | X14 | After an export: Show in Finder, Copy (paste into Finder or Messages), Open | Each works |
 | X15 | Output folder: choose another folder; name template `{title} {size}` | The file lands there with that name; a second export gets " 2" |
+| X16 | With the app closed, add `"uses": [{"id": "test", "name": "music"}]` at the top level of a copied project's `project.json`; open it, then the export sheet; rename the project | The editor and the sheet say the project uses music, which this version can't show or export; the export still works; the `uses` line is still in the file |
 
 ## 10f. Recording controls (M7)
 
@@ -846,6 +870,35 @@ In the editor with any recording, press ⌘E:
 | R42 | Open iPhone Mirroring, then open the recorder | The iPhone's camera and microphone are listed as In use by iPhone Mirroring and can't be chosen; one already chosen shows a note, and recording uses the Mac's default camera or mic instead. Nothing freezes |
 | R43 | With an iPhone's Continuity Camera stuck or busy, launch simple-capture | The menu bar icon appears within a few seconds; a camera that won't start shows an error after about 8 s instead of freezing the app |
 | R44 | While macOS's camera system is stuck (`system_profiler SPCameraDataType` never finishes), launch simple-capture and click its menu bar icon | The menu opens; the recorder opens and records the screen; the Audio section says the camera system isn't responding and that restarting the Mac fixes it |
+| RM1 | While recording, press ⌥⇧M three times a few seconds apart, once while paused; stop | The project's `recording.markers` lists m1 to m3; the one placed while paused sits where the pause starts |
+| RM2 | Panel → Starting and Shortcuts | "Add a marker" is listed with ⌥⇧M and can be changed like the others; Countdown offers Off, 3, 5 and 10 seconds |
+| RM3 | Open RM1's recording in the editor | Orange flags on the ruler at each marker (hover shows the label); the one from the pause sits on the cut |
+| RM4 | Press `'` and `;` repeatedly; cut out the stretch holding one marker; speed another clip up 2× | The playhead jumps to the next and previous flag; the cut-out marker's flag disappears; the sped-up one moves with its clip |
+| RM5 | Library › Your Devices with sharing on | "Let paired devices control recording" is shown and on; it stays as set after quitting and reopening |
+| RM6 | iPhone (paired, same Wi-Fi) → Your Devices → this Mac → Remote | The phone shows Idle and the Mac's source; the Mac's bar (once recording) shows a Remote chip |
+| RM7 | On the phone, Record | The Mac counts down (the phone shows "Starting in 3…") and records; the phone's timer ticks with the bar's |
+| RM8 | On the phone, Pause, Resume, Mark (long-press: type a label), Camera, Stop | Each happens on the Mac within a moment; Stop shows Saving, then Idle; the editor shows the phone's marker with its label |
+| RM9 | Tap Stop twice quickly on the phone | One stop; the second tap does nothing (it says the recorder changed) |
+| RM10 | With no source chosen on the Mac (fresh settings), tap Record on the phone | The phone says "Choose what to record on the Mac first"; the Mac does not record |
+| RM11 | Switch Source on the phone → another display; then Pick on Mac | The recording switches display; Pick on Mac shows the picker on the Mac |
+| RM12 | Turn "Let paired devices control recording" off; try the phone | The phone says remote control is off on this Mac; Forget the phone on the Mac: it can't control recording any more |
+| DC1 | iPhone (paired, same Wi-Fi) → Your Devices → this Mac → Record for this Mac, Camera for Mac (Front) and Mic for Mac on; on the Mac, Panel → Screen + Camera | The Camera menu lists "<iPhone> (simple-capture)", and so does the Microphone menu; choosing them shows "Ready · front camera" and "Ready" under the menus |
+| DC2 | Close Record for this Mac on the phone (or lock it); press Record on the Mac | The start is refused: "Open simple-capture on <iPhone> and choose Camera for Mac." with "Record without <iPhone>"; that button records without the phone (no camera, the Mac's mic) and the phone stays chosen for the next recording |
+| DC3 | Phone back in Record for this Mac; record 30 s with one pause; clap on camera once after the start and once after the pause; stop | The bar shows a green phone chip while recording; the phone shows Ready during the countdown, then Recording and Paused with the Mac; after Stop the Saved window says "Adding <iPhone>'s recording…", then the editor opens with the phone as the camera (picture-in-picture) and its sound |
+| DC4 | In DC3's editor, step to each clap | The phone's picture and sound meet the clap within a frame; the paused stretch is cut out on the phone's tracks exactly as on the screen |
+| DC5 | Choose the phone as the camera only (the Mac's mic as the microphone); record 20 s | The phone's sound is in the project as an extra, muted microphone track; unmuting it plays in step |
+| DC6 | Choose the phone as the microphone only (Mic for Mac on the phone, Camera off); lock the phone after the start; record 60 s | Recording carries on with the phone locked; the editor has the phone's sound in step with the screen |
+| DC7 | While recording with the phone, turn its Wi-Fi off for 20 s, then on; stop a minute later | The chip turns amber while it is away and green again; the merged tracks stay in step after the gap (`.sync/<device>.jsonl` has bursts from before and after) |
+| DC8 | Record with the phone and open the project in the editor before it lands (wait under 20 s with the phone's app in the background, so the copy pauses) | The editor opens with "Adding <iPhone>'s recording…"; once copied the banner reads "<iPhone>'s recording is ready — Reload"; Reload keeps your edits and shows the phone's camera |
+| DC9 | Record with the phone; quit simple-capture on the Mac (or force-quit it) before the phone's recording lands; start it again with the phone in Record for this Mac | The recording is in the Library; within a minute of the phone being online its recording is copied and merged without asking |
+| DC10 | Record with the phone as the camera for 60 minutes | The Mac's merge reports no drift warning; lip sync at the end matches the start (60-minute drift check) |
+| DC11 | Call the phone while it records for the Mac | The chip turns red ("stopped: a phone call"); after Stop, what it recorded before the call is merged |
+| DC12 | Panel → Screen + Camera; choose a Mac camera, look at the Preview window; then choose "<iPhone> (simple-capture)" as the camera with the phone in Record for this Mac, Camera for Mac (Front) (ADR-088) | The Preview window shows the phone's bubble where the Mac camera's was, with the same shape, size, corners, border and shadow, dashed outline and four handles; within a second it shows the phone's picture (about 4 a second), the right way round as the recording will be (front camera: as the Mac camera with the same Mirror setting) |
+| DC13 | Before recording, drag the phone's bubble to the top-left and make it bigger; record 10 s; during the recording drag it to the bottom-right; stop and let it merge | The editor shows the phone's camera starting top-left at the bigger size and moving bottom-right at the moment you dragged it |
+| DC14 | With the phone's bubble showing, wave a hand in front of the phone | The picture follows within about half a second; it is never mistaken for the recording's quality (the merged camera is sharp) |
+| DC15 | With the phone's bubble showing, turn the phone's Wi-Fi off (or leave Record for this Mac); then back on. Also: an iPhone build without the preview; then Record with the phone and open the editor before it lands (DC8) | Off: within about 2 s the bubble shows the grey placeholder with a struck-through phone and "<iPhone> camera · No picture" (never an empty hole); back on: the picture returns. Older build: the placeholder with "<iPhone> camera" and no "No picture". Editor before the merge: the bubble shows the phone's last picture (or the placeholder) and can be dragged; after Reload the phone's camera is in that place |
+| DC16 | Record with the phone as the camera and stop; open the editor before it lands (DC8); then turn the phone's Wi-Fi off; play and pause (ADR-089) | The bubble reads "<iPhone> camera" over the placeholder exactly as in the Preview window (no words over the phone's last picture, when there is one); with the phone lost and no picture: the struck-through glyph and "No picture"; the words stay while playing; after Reload they are gone and the phone's camera shows |
+| DC17 | Choose the phone as the camera and leave its app closed; press Record; choose "Record without <iPhone>"; watch the Preview window; stop; open the Panel again (ADR-089) | While it counts down and records: no phone bubble and no outline or handles in the Preview window (with no Mac camera there is no bubble at all); the editor shows no camera and no "Adding <iPhone>'s recording…"; afterwards the Panel still has "<iPhone> (simple-capture)" as the camera and the Preview window shows its bubble again |
 | E44 | Open a recording with a camera in the editor; scrub, trim and split the camera track | The camera lane shows frames from the camera, like the screen lane does, and they stay after scrubbing and edits |
 | Y13 | A recording that crashed (end the app from Activity Monitor while recording, start it again) → Library → What Was Recovered… | The sheet says what was kept and left out; Edit opens what was saved |
 | E36 | Record a 16:9 frame from one window, switch to a much wider window; in the editor put the playhead in the second part → Frame → This section → Fill, drag Keep to Left | Only that part changes: it fills the frame and keeps its left side; the first part is unchanged; the export matches |
@@ -913,6 +966,414 @@ just run
 | AS15 | About simple-capture → Privacy Policy | The browser opens docs/PRIVACY.md on GitHub |
 | AS16 | About → Licenses → FFmpeg export helper → Source code | LGPL-2.1-or-later; the note says the source is attached to this version's GitHub release, and the Source code button opens `https://github.com/thtmnisamnstr/simple-capture/releases/tag/v<version>` in the browser, which (once the release is published) has `simple-capture-helper-sources.tar.gz`; no x264, x265 or gifski entries |
 
+## 10i. Device link and phone projects (D6, owner)
+
+The device link copies both ways between the Mac app and simple-capture on an iPhone or iPad
+(docs/IOS_PLAN.md G.5, ADR-074, ADR-075). Run it on the locally built signed bundle, never under
+the dev host (it has no Local Network strings):
+
+```bash
+scripts/local-bundle.sh
+```
+
+Needs: an iPhone or iPad with the iOS M9 build (or later), on the same Wi-Fi as the Mac, with
+at least two finished projects and one exported video; for DL9 a second iPhone or iPad. Keep the
+phone unlocked with simple-capture open on Copy to Mac unless a step says otherwise. Write each
+Local Network prompt in §12.
+
+| # | Step | Expected |
+|---|---|---|
+| DL0 | On a Mac that never ran simple-capture (or after deleting `~/Library/Containers/com.simplecapture.desktop/Data/Library/Application Support/com.simplecapture.desktop/link-prefs.json`): open the bundle | The recorder opens with the note "Your Devices is on: …" and the Local Network prompt appears with our wording ("…copy recordings between your own devices."); Permissions shows the Local Network line. Allow. Activity Monitor shows `sc-companion` while the app runs. OK hides the note for good (ADR-081) |
+| DL1 | Pair a Device… → type the code on the phone (simple-capture → Copy to Mac → Enter a Code) | The sheet shows a 10-character code (`XXXXX-XXXXX`, no QR code) with a countdown from 2:00; after the phone takes it, the phone appears in the device list with a green dot, and the phone shows this Mac's name |
+| DL2 | Pair again, but on the phone type a code shown on another Mac, or an older code | Nothing pairs with this Mac; the countdown keeps running; Cancel closes the code |
+| DL3 | Pair a Device… and wait 2 minutes without typing the code anywhere; then type the old code on the phone | "The code works once, for …" counts down to 0:00 and the sheet says "The code has expired." with Show a New Code, then "The code expired before the other device used it. Try again with a new code."; the late code pairs nothing |
+| DL4 | Select the phone → Projects → Copy to Mac on a project | Progress with sizes; then "“title” is in the Library."; the Library lists it; it opens in the editor and plays with sound |
+| DL5 | Start Copy to Mac on a large project; halfway, press the phone's Home button (or switch apps) | Within a few seconds the sheet says "Paused: open simple-capture on your iPhone or iPad…"; nothing appears in the Library |
+| DL6 | Within 10 minutes, open simple-capture on the phone again (Copy to Mac) | The copy goes on by itself from where it stopped (the size does not restart from zero) and lands; the project plays |
+| DL7 | Quit simple-capture; System Settings → Privacy & Security → Local Network: turn simple-capture off; open simple-capture (no prompt, no message beyond the sheet), then open the sheet | "simple-capture can’t look for your iPhone or iPad" and "To look for them, simple-capture needs Local Network…"; System Settings does not open by itself. Turn it back on afterwards |
+| DL8 | Turn Wi-Fi off on both, connect the phone with a USB cable, open the sheet | Record what happens: the phone may appear (expected) or not (not promised). If it appears, copy a small project |
+| DL9 | With two paired phones online, start a copy from one, then press Copy to Mac on the other | Both are listed; buttons are disabled while one copy runs; a copy started anyway says "Another copy is running" |
+| DL10 | Select a phone → Forget <name> | It leaves the list and its projects are no longer shown; it comes back only after pairing again (DL1) |
+| DL11 | Copy the DL4 project again; then edit it on the phone (trim), and look at the sheet again | First: the card shows "Already on this Mac" and no button. After the edit: "Copy Again", which lands a second Library copy; the first copy is unchanged |
+| DL12 | Fill the Mac's disk until less than the project's size is free (or copy a project larger than the free space) | "There isn't enough free space for this copy."; nothing half-copied in the Library |
+| DL13 | Library → select a recording → Send to iPhone or iPad… → Send | Progress, then "Sent"; the phone lists the project and plays it. Send it again: "Already on your iPhone" (or iPad) |
+| DL14 | In the sheet → Send a video… → pick an MP4 you exported on the Mac | A file panel shows only MP4, MOV, M4V and GIF files; then "Sent", and the video is in the phone's exports (and can be shared from there); sending it again says "Already on your iPhone" |
+| DL15 | Select the phone → Videos → Copy to Mac on an exported video → Save… → choose a folder (Desktop) | "Copied “name”. Save it to a folder."; after Save…, Show in Finder finds it in that folder and it plays in QuickTime; saving the same video again gives "name 2" |
+
+Every Apple device copies with every other (ADR-076). Needs: two Macs with this build (B is the
+second one), both on the same Wi-Fi; for DL21 two iPhones or iPads with an iOS build that has
+adopted ADR-076. "Sharing" below means Copy with Your Devices… is open on that Mac and "Let other
+devices copy with this Mac" is on.
+
+| # | Step | Expected |
+|---|---|---|
+| DL16 | Mac A: Your Devices… → turn the switch off; wait a minute. In Terminal: `dns-sd -B _simplecapture._tcp` | A does not appear in the browse list while the switch is off, nor after the sheet closes or a relaunch; it appears while the switch is on, with or without the sheet (kept sharing, ADR-081) |
+| DL17 | Mac A: Pair a Device…. Mac B: Copy with Your Devices… → Enter a Code… → type A's code (lower case, with a space instead of the dash) → Pair | A shows a 10-character code (`XXXXX-XXXXX`, no QR code anywhere) with "The code works once, for 2:00"; B says "Waiting for …"; within seconds both list the other under "Your devices" (a display icon, green dot when sharing) and the code on A goes away |
+| DL18 | Repeat DL17 but type one character wrong on B; then type a code that is too short | Wrong character: no pairing; B ends with "The code didn’t match…" (after three tries at most) or "The code expired…"; too short: "That isn’t a pairing code…". Neither Mac lists the other |
+| DL19 | Mac B: turn sharing on. Mac A: select B → Projects → Copy to Mac; Videos → Copy to Mac → Save… | B shows "Connected to <A's name>" while A copies; the project lands in A's Library and plays; the video saves and plays. B's own exports in its Library folder are listed; exports saved elsewhere are not (by design) |
+| DL20 | Mac A: turn sharing on. Mac B: select a recording → Send to Another Device… → A → Send; then In the sheet → Send a video… | A says "Received “title” from <B>. It is in the Library." and its Library lists it; the video arrives as "Received “name” from <B>. Save it to a folder." with Save…; B says "Sent", and sending the project again says "Already on your Mac" |
+| DL21 | Phone 1 shows its pairing code; phone 2 types it. Then copy a project from phone 1 to phone 2 and back | Both phones list each other; copies land on each side (this checks the iOS adoption, not this repo alone) |
+| DL22 | Mac A paired with a phone before this build (DL1 on an older build): open the sheet with this build | The phone is still listed and copies still work (old `peers.json` entries read as phones) |
+| DL34 | After DL1, in Terminal: `tmutil isexcluded ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/link` (on a Mac paired with an older build: open this build once first) | `[Excluded]` (ADR-094): the link keys are left out of Time Machine; the phone stays paired |
+
+AirDrop and the share sheet, no pairing (ADR-077). Needs this build installed (so Launch Services
+knows the `.sc` type) and, for DL24 and DL26, an iOS build that declares the same type.
+
+| # | Step | Expected |
+|---|---|---|
+| DL23 | Finder → ~/Movies/simple-capture | Each recording shows as one item (a document icon, kind "simple-capture project"), not a folder; double-clicking one opens it in the editor; double-clicking a `.sc` folder kept elsewhere copies it into the Library |
+| DL24 | Library → select a recording → Share… → AirDrop → your iPhone | A share menu appears under the button (no window jumps forward before the click); the phone receives one item and offers to open it in simple-capture, where it appears in its Library and plays |
+| DL25 | On another Mac: AirDrop a recording to this Mac, then Open (or double-click it in ~/Downloads) | simple-capture comes forward with the Library and the recording selected; it plays in the editor; the copy in ~/Downloads is still there; opening it again says "Already on this Mac" |
+| DL26 | On the iPhone: share a project to this Mac with AirDrop | As DL25: it lands in the Library and plays |
+| DL27 | Editor → export an MP4 → in the "Exported …" toast press Share… → AirDrop → your iPhone | The video arrives in the phone's Photos and plays; Messages and Mail appear in the same menu |
+
+Review fixes (ADR-078): one vocabulary, visible videos, pairing without typing.
+
+| # | Step | Expected |
+|---|---|---|
+| DL28 | Library footer and Your Devices on the Mac; Settings › Your Devices on the iPhone | Both say "Your Devices", "Show a Code…", "Enter a Code…", "Copy Here", "Send to Device…", "Let Other Devices Copy with This Mac", "Share…"; nothing on the Mac says "Copy to Mac", "Pair a Mac" or "scan" |
+| DL29 | Mac: Your Devices → Show a Code… → Send Code with AirDrop… → the iPhone | A share menu appears under the button; the phone receives "Pair with <Mac name>", opens it in simple-capture, and both pair without typing |
+| DL30 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | simple-capture comes forward with Your Devices open, "Waiting for …"; pairing finishes without typing. On a second try, copy the code on the phone and paste it into Enter a Code… on the Mac (Universal Clipboard): it pairs too |
+| DL31 | iPhone: send an exported video to the Mac (Send to Device…), with the Mac sharing | The Mac says "Received “name” from <phone>. It is in the simple-capture folder." with Show in Finder, which shows it in ~/Movies/simple-capture; sending it again says it is already there, with no "name 2" |
+| DL32 | Mac: select the phone → Videos → Copy Here; then Save… | "Copied “name” to the simple-capture folder." with Show in Finder; Save… moves it to the chosen folder |
+| DL33 | Mac: turn on "Let Other Devices Copy with This Mac", then "Keep sharing while simple-capture is open"; close Your Devices; copy from the phone; quit and reopen simple-capture | The phone still sees the Mac after the sheet closes and after the relaunch (no Local Network prompt, since it was allowed before). Turn the switch off: the checkbox goes off too, and after a relaunch nothing serves. On a fresh Mac it is on from the first launch (DL0, ADR-081) |
+
+Handoff (ADR-081). Needs: this Mac and the iPhone (or iPad) signed by the same team (K9LZ5QLRFQ),
+signed in to the same Apple Account, Bluetooth and Wi-Fi on, Handoff allowed in System Settings ›
+General › AirDrop & Handoff and in the phone's Settings › General › AirPlay & Continuity; the
+phone paired with this Mac both ways (DL1) unless a step says otherwise.
+
+| # | Step | Expected |
+|---|---|---|
+| HO1 | iPhone: open a project that is not on the Mac in the editor. Mac: click the simple-capture Handoff icon at the end of the Dock (or in ⌘-Tab) | simple-capture comes forward; Your Devices opens over the Library with "Copying “title” …" and progress; then the editor opens the landed project, which plays; the Library lists it once |
+| HO2 | Repeat HO1 with the same project (now in the Library) | The editor opens the Library's copy at once, without Your Devices and without a second copy |
+| HO3 | Mac: open a project in the editor. iPhone: open the App Switcher (or the Dock on iPad) and tap the simple-capture Handoff banner | The phone opens that project (copying it first if it does not have it, as its own rules say). Close the editor on the Mac: the banner goes away within a few seconds |
+| HO4 | Forget the phone on the Mac (or use an unpaired phone with the same account), then HO1 | Your Devices opens with "Pair <phone name> in Your Devices to continue its projects here."; nothing is copied |
+| HO5 | HO1 with Local Network access off for simple-capture on the Mac (DL7) | Your Devices shows its denied state or the copy's failure; no prompt, no crash; the Library is unchanged |
+
+Link reliability (ADR-082). Needs: the phone paired both ways (DL1), this Mac sharing.
+
+| # | Step | Expected |
+|---|---|---|
+| LR1 | Mac: open Your Devices and select the phone ten times in a row, closing and reopening the sheet each time | Projects and Videos both list every time; nothing says "busy" or "Another copy is running" |
+| LR2 | HO1 with the phone's project not on the Mac, five times with different projects | Each copy starts, finishes and opens; none fails with "busy" while Your Devices lists the phone |
+| LR3 | Start copying a large phone project to the Mac; on the phone go to the Home Screen for 10 s, then open simple-capture again (Wi-Fi stays on) | The Mac shows Paused, then within a few seconds of the phone's app coming back the copy continues by itself, without turning Wi-Fi off and on |
+| LR4 | LR3, but leave the phone's app in the background | The copy stays Paused (it may try again every few seconds); 10 minutes after it first paused it ends with "simple-capture on the iPhone stayed closed. Open it and try again." |
+| LR5 | Mac on battery, System Settings › Lock Screen › "Turn display off on battery when inactive" at 1 minute; copy a project of several GB from the phone (or from the Mac to the phone) and leave the Mac alone | The display may turn off but the Mac does not sleep: the copy finishes. `pmset -g assertions` during the copy lists `sc-companion` with "Copying …" or "Another device is copying with this Mac" |
+| LR6 | iPhone: send a project to the Mac and, at the same moment, list the Mac from a second device (an iPad) | Both work; the iPad listing does not say busy |
+| LR7 | Mac: `ls ~/Movies/simple-capture/.sc-incoming/link-staging` after a push that was cancelled half-way; set a folder's date back (`touch -t 202601010000` on it and everything in it); turn sharing off and on | Items untouched for more than 7 days are gone; the newer ones stay |
+| LR8 | iPhone: Your Devices → Show a Code → Send Code with AirDrop… → this Mac, then Open | The Library shows "Pair with “<phone name>”?" and "Pair only with your own devices. A paired device can copy projects and videos to and from this Mac." with Cancel and Pair. Cancel: nothing pairs, Your Devices does not open. Repeat and press Pair: Your Devices opens, "Waiting for …", and pairing finishes |
+| LR9 | iPhone: open a project the Mac does not have; turn off "Let Other Devices Copy" on the phone (or quit its app); Mac: accept the Handoff | Your Devices opens and says "Open simple-capture on <phone name> and turn on Your Devices, then try again." |
+| LR10 | Editor → Export → Cancel while exporting | The status line reads "Export cancelled." (British spelling, as "colour" elsewhere on the Mac) |
+| LR11 | iPhone: send a project of a few hundred MB to the Mac (Your Devices open on the Mac) | Your Devices shows "Receiving “<title>” from <phone> · X of Y · About N minutes left" with a bar that fills; the row goes when it lands and the result says it is in the Library (ADR-091) |
+| LR12 | iPhone or a second Mac: Copy Here a Mac project and a Mac video while Your Devices is open on the Mac | The Mac shows "<device> is copying “<title>” · …" for each in turn, with time left, and the rows go when each finishes |
+| LR13 | LR11, then turn Wi-Fi off on the phone midway | The Mac's row goes within a minute; sending again resumes and the row starts above zero |
+| LR14 | Mac: copy a project of several GB from the phone and watch the bar at the end of each large file | No pause of several seconds after the last byte of each file before the next one starts (the hash is worked out while copying); the project lands and plays |
+| LR15 | Pair the iPhone (this build) with the Mac by a code, then copy a project each way | Both copies work; the Mac's `link/peers.json` (in the app's data folder; look, do not edit) has a `key_id` for the phone (ADR-091) |
+| LR16 | LR15, then on the Mac: Your Devices → Forget the phone while the phone is connected (for example listing the Mac) | The phone's listing fails at once; Copy Here or Send on the phone to this Mac fails ("can't reach"); pairing again with a new code works |
+| LR17 | A phone paired with an earlier build (no `key_id`), then update only the Mac | Both directions keep working without pairing again |
+| LR18 | LR17, then forget that phone on the Mac (no other old-way device paired) | The phone can no longer reach the Mac; `link_key` in the Mac's link folder has changed; devices paired with this build keep working |
+
+Send back (ADR-096). Start with a Mac project copied to the phone (DL13):
+
+| # | Step | Expected |
+|---|---|---|
+| SB1 | iPhone: cut the copy and change its title → Send to Device… → Send Back to <Mac> | It takes seconds even for a long recording. The Mac's Library shows one project with the phone's edit; the old one is in the Trash and opens after Put Back. Your Devices says "“<title>” was updated from <phone>. The version it replaced is in the Trash." |
+| SB2 | Edit the copy on the phone again and send it back again | It replaces the Mac's project again; still one project in the Library |
+| SB3 | Mac: open that project in the editor. iPhone: edit and Send Back | The phone says it is open on the Mac; the Mac's project is unchanged. Close the editor and send back again: it replaces it |
+| SB4 | Mac: edit that project and close it. iPhone: Send Back without copying it again | The phone says it was added as a copy because the Mac's changed; the Library has both |
+| SB5 | iPhone: Send Back to a Mac with an earlier 0.2.0 build | Nothing is sent; the phone says that Mac has an earlier simple-capture that can't replace the original, and sending a copy still works |
+
+Phone projects arrive on the desktop by other routes too (D5, all three OSes):
+
+| # | Step | Expected |
+|---|---|---|
+| PH0 | Open a project pulled in DL4; cut a part, add text; export it as WebM, then as GIF | Both exports play (WebM in a browser, GIF in a browser); the phone-made tracks look upright and in sync |
+| PH1 | Copy a phone project folder (`… .sc`) to the Mac another way (AirDrop the folder from Files, or a USB drive) → Library → Add from folder… → pick it | It lands in the Library with its title and plays |
+| PH2 | Add from folder… with the same folder again | "Already on this Mac"; no second copy |
+| PH3 | Copy a phone project folder, delete one file from its `tracks` folder, then Add from folder… | "This recording is missing files: tracks/…"; nothing lands |
+| PH4 | Windows or Linux: copy a phone `.sc` folder to the PC (USB or a shared folder) → Library → Add from folder… → open it → export MP4 | It lands, opens, plays and exports; no Copy with Your Devices… button on Windows or Linux |
+
+## 10j. Captions (D7, owner)
+
+Captions on the Mac (docs/IOS_PLAN.md D7.3 and G.7, ADR-079). Run them on the locally built
+signed bundle (`scripts/local-bundle.sh`) on macOS 26 or later; CP8 also needs a Mac on macOS 14
+or 15 (or a Windows or Linux PC) and an iPhone or iPad with the M10 build. Needs: a recording of
+about a minute with you speaking into the microphone (two or three sentences, a pause, two more),
+and Activity Monitor open on the Network tab. Write any prompt in §12.
+
+| # | Step | Expected |
+|---|---|---|
+| CP0 | Open the recording in the editor → Captions… | The panel says recognition runs on this Mac; the Language menu lists languages, the installed ones with "(on this Mac)", and defaults to your Mac's language. Nothing downloads and no prompt appears just from opening it; `sc-companion` runs only for a moment |
+| CP1 | Pick a language without "(on this Mac)" (or your own, the first time) | "The speech model for … isn’t on this Mac yet. Apple provides it; your recording stays here." and Download from Apple; Generate Captions is disabled. Press Download from Apple: "Downloading from Apple… N %" counts up, then the language shows "(on this Mac)" and Generate Captions is enabled |
+| CP2 | Turn Wi-Fi off. Generate Captions | "Reading the sound…", "Recognizing speech on this Mac…", then "Made N captions."; white text on dark lines at the bottom centre, each word appearing as it is spoken; the timeline shows them as text items. Activity Monitor shows no network traffic from simple-capture or `sc-companion`. The project's `thumbs` folder holds `transcript-v1-mic-<language>.json` and no `speech-mic.wav`. Turn Wi-Fi back on |
+| CP3 | ⌘Z once, then ⇧⌘Z | One undo takes away every caption (other text stays as it was); redo brings them all back |
+| CP4 | Select a caption; in the Text inspector fix a word and change its colour; reopen Captions… | The fix and the colour stay; the panel still counts the same captions (the edited one is still a caption). Generate Again (hint "Replaces the current captions") replaces them, edits included |
+| CP5 | Cut the first sentence out of the timeline; then drag a later clip before an earlier one; reopen Captions… | After the cut the captions of the cut words are gone and the rest moved with the video. After the reorder: "You changed the clips since these captions were made." and Regenerate; Regenerate places them again at once (no "Recognizing…": the saved transcript is used) and they match the speech |
+| CP6 | Export MP4, then GIF | The captions are in both exports, in step with the speech |
+| CP7 | Remove Captions; then ⌘Z. Then open a recording with no microphone or system sound → Captions… | "Removed N captions."; other text stays; ⌘Z brings the captions back. The silent recording says "This recording has no sound to caption." |
+| CP8 | Copy a project captioned on the iPhone or iPad to this Mac (DL4), open it → Captions…; cut a clip → Regenerate. Then on macOS 14 or 15 open any recording → Captions…; on Windows or Linux open the same phone project | The Mac shows the phone's captions ("N captions.", the phone's language) and regenerates them (recognizing again if no transcript came with the project). macOS 14/15: "Captions need macOS 26 or later." and no Generate. Windows/Linux: no Captions… button; the phone's captions still show, play and export as text |
+
+Captions for new recordings by themselves (ADR-098), on the same bundle and macOS 26 or later:
+
+| # | Step | Expected |
+|---|---|---|
+| AC1 | Panel → When Recording Stops → Caption new recordings: choose a language that is on this Mac. Record 30 s of speech with "Open Editor" | The editor opens at once with "Making captions…"; then "Made N captions." and the captions are on the timeline. One ⌘Z takes them all away |
+| AC2 | Choose a language marked "(download from Apple)" | The model downloads with a percentage and the menu is off meanwhile; it then stays on that language. With Wi-Fi off the line below says why it failed and the menu goes back |
+| AC3 | "Show Summary", record speech, rename the recording in the summary while it says "Making captions…" | "Made N captions."; opened from the Library under its new name, the recording has them |
+| AC4 | "Export", record speech; then record 10 s of silence | The first video has the captions in it. The silent recording gets none and says nothing about captions |
+| AC5 | Record with a phone as the microphone (DC6 in the Capture section); then set the menu to Off and record again | The first is captioned from the phone's sound after it arrives; the second gets no captions |
+
+Captions in vertical video (ADR-104), on any captioned recording:
+
+| # | Step | Expected |
+|---|---|---|
+| CV1 | Frame tab → 9:16 on a recording with captions nobody has changed | The captions become short lines a little above the lower third and slightly left of centre; ⌘Z brings the old frame and the old lines back in one step |
+| CV2 | Move one caption and reword another, then change the frame to 9:16 and back to Original | The moved one stays where you put it; the reworded one keeps its words and moves with the rest |
+| CV3 | Export with "TikTok, Reels & Shorts" from a 60 fps recording; look at the video as a draft in TikTok, Instagram and YouTube | The video is 60 fps; no caption is under a button or the description |
+
+## 10k. One look with the phone (ADR-087)
+
+The Mac follows the iPhone and iPad app's order and names (iOS ADR-072). Open a recording with
+screen, camera and mic in the editor; have a text field ready (a text item's content box in the
+Text tab).
+
+| # | Step | Expected |
+|---|---|---|
+| UX1 | Look at the inspector tabs | Clip, Text, Blur, Zoom, Camera, Frame, Audio (Blur added by ADR-092, Zoom by ADR-099) |
+| UX2 | Look at the timeline; add text (T) and a blur box (B) | Lanes top to bottom: Text, Zoom (once there is one), Blur, Screen, Camera; the chain button still sits between Screen and Camera; dragging and trimming text, blur and clips works in every lane |
+| UX3 | Look at the timeline toolbar | Text and Blur have line icons (an "Aa" and a grid), not a typed T or ▦; VoiceOver reads "Text" and "Blur" |
+| UX4 | Library: the Your Devices… button; open it | A laptop-and-phone icon on the button, the sheet's title and its empty state |
+| UX5 | Library with a damaged project (killtest) | Its badge is red "Damaged"; Recovered stays orange, Recording red, Can't Open grey |
+| UX6 | With the editor in front, open the Playback and Timeline menus | Playback: Play or Pause (Space), Play Backward (J), Stop (K), Play Forward (L), Back One Frame (←), Forward One Frame (→), Back One Second (⇧←), Forward One Second (⇧→), Previous Cut (↑), Next Cut (↓), Previous Marker (;), Next Marker ('), Go to Start (↖), Go to End (↘). Timeline: Split at Playhead (S), Hold Frame (H), Delete (⌫), Mark In (I), Mark Out (O), Clear Selection (⎋), Add Text (T), Add Blur Box (B), Add Zoom (Z), Draw on the Screen (D), Zoom In (⌘=), Zoom Out (⌘-), Snapping (N), Export… (⌘E) |
+| UX7 | Choose a few items from the menus (Play or Pause, Split at Playhead, Add Text, Zoom In, Export…) | Each does what its key does |
+| UX8 | Click into the text item's content box and type "Jokes, stop! ←" with Space, J, K, L, S, H, I, O, T, B, Z, N, ⌫ and the arrows | Every key types or moves the caret in the field; nothing plays, splits or adds; Escape leaves the field |
+| UX9 | Click the preview (no field focused) and press Space, S, T, ← | The editor plays, splits, adds text and steps a frame, as before |
+| UX10 | Bring the Library or the recorder panel to the front; open Playback | Its items are greyed out |
+
+## 10l. Import Video and blur boxes on the Mac (ADR-092)
+
+Have a few clips ready: a portrait iPhone video (Photos › Export Unmodified Original), an HDR
+(Dolby Vision) iPhone clip, a landscape MP4 with sound, a silent M4V, and a large 4K or 8K file.
+
+| # | Step | Expected |
+|---|---|---|
+| IV1 | Library › Import Video…, choose the portrait iPhone clip | A strip says "Preparing “name”… n%" with a bar and Cancel; the new project appears selected, titled with the file's name |
+| IV2 | Edit it and play | Upright (not sideways), the same length as the clip, picture and sound in step |
+| IV3 | File › Import Video… (⌘I) with the editor in front; choose the HDR clip | The Library comes forward and imports it; colours look normal, not washed out or blown out |
+| IV4 | Drag the MP4, the M4V and a `.sc` project from Finder onto the Library together | A dashed "Drop to add to the Library" frame while dragging; the project is added at once, the videos import one after the other ("1 more waiting"); the silent M4V has no sound track |
+| IV5 | Start importing the large file, then Cancel | The strip goes away; no new project, nothing left in the Library folder's `.sc-incoming` |
+| IV6 | Import a `.txt` renamed to `.mov` | "“name”: This video can't be read. …" and no project |
+| IV7 | The original files | Still where they were, unchanged |
+| BB1 | Editor › Blur tab, Add Box | A "Blur box" is selected at the playhead; the tab shows Look, Shows <start> – <end>, the Blur lane hint and Delete Box |
+| BB2 | Draw Box, then drag across the preview | A dashed rectangle follows the drag; on release a box covers exactly that area and Draw Box turns off |
+| BB3 | Draw Box, then Escape; Draw Box again and click without dragging | Escape cancels; a click adds nothing and drawing stays on |
+| BB4 | Look › Black | The preview's box turns black; the list row says "Black box" |
+| BB5 | ‹ All Boxes, then click a row | Boxes listed by start time with their time on the timeline; clicking one selects it, opens it in the tab and moves the playhead into it |
+| BB6 | Select a box on the preview or the Blur lane, or press B | The inspector switches to the Blur tab with that box |
+| BB7 | Delete Box; then check the tab in light and dark mode and with the keyboard alone | The box is gone; every control is reachable and readable |
+
+## 10m. Zooms and the frame around the screen (ADR-099)
+
+Record the whole screen for a minute: click a few buttons close together, wait five seconds, click in
+another corner, then stop.
+
+| # | Step | Expected |
+|---|---|---|
+| ZF1 | Editor › Zoom tab, Zoom to Clicks; play | Zooms appear on the Zoom lane around the clicks. The picture glides in just before the first click, stays while you click near it and glides out; the click that stopped the recording has none. One ⌘Z takes them all away |
+| ZF2 | Put the playhead where there is no zoom and press Z; drag the picture in the preview | A zoom is selected; the picture follows the pointer like a map and stops at its edges |
+| ZF3 | Change Size, and drag the frame on the small picture under Shows | The preview follows at once; each drag is one undo step |
+| ZF4 | Drag the zoom's end onto the next zoom; play across | They touch and never overlap; the view moves straight from one place to the other |
+| ZF5 | Add a blur box on something the zoom shows; play | The box stays on it while the picture moves, in the preview and in an export |
+| ZF6 | Change one of the made zooms, then Redo Zoom to Clicks | The changed zoom stays; the others are made again |
+| ZF7 | Frame tab: choose a gradient, then Space around, Round corners and Shadow; export at 1080p and at 720p | The screen sits in the gradient with round corners and a soft shadow; both exports look like the preview |
+| ZF8 | Recorder panel: Background… set the same three; When Recording Stops: turn on Zoom to the clicks; record with clicks | The Preview window shows the frame before recording; the new recording opens with the frame and the zooms |
+| ZF9 | On Linux: record and open the editor | Zoom to Clicks is greyed out and says no clicks were kept; Add Zoom works. The recorder has no "Zoom to the clicks" switch |
+
+## 10n. Arrows, boxes and highlights (ADR-100)
+
+| # | Step | Expected |
+|---|---|---|
+| DR1 | In the editor press D, then drag on the preview | The Draw tab opens and the pointer becomes a cross; an arrow appears from where the drag began to where it ended, and is selected |
+| DR2 | Choose Box, then Highlight, and draw one of each | The box has round corners; the highlight tints what is under it and it stays readable |
+| DR3 | Drag a drawing, then one of its handles; ⌘Z twice | It follows the pointer and stays on the picture; each drag is one undo step |
+| DR4 | Change the color and the thickness, then draw another of the same kind | The preview follows at once; the new one has the same color and thickness |
+| DR5 | Drag its ends on the Draw lane; cut a piece out before it; play | It shows for that time, fades in and out, and stays on what it marks |
+| DR6 | Add a zoom over it; play and export | It moves and grows with the picture and never covers the space around the screen |
+| DR7 | Select it and press Delete; press D, then Escape | It is gone; drawing is switched off and nothing is added |
+
+## 10o. iCloud (ADR-101)
+
+IC1 to IC6 use a plain folder in place of iCloud: quit simple-capture, then
+`mkdir -p /tmp/sc-cloud && SC_ICLOUD_DIR=/tmp/sc-cloud just run`. IC7 to IC9 need builds signed for
+iCloud (RELEASING.md, "Turning on iCloud") and a Mac and an iPhone on the same Apple Account.
+
+| # | Step | Expected |
+|---|---|---|
+| IC1 | Start the app without `SC_ICLOUD_DIR` in a build not signed for iCloud; open the Library | There is no iCloud… button and no Copy to iCloud |
+| IC2 | With the folder: Library › iCloud… | It says what is copied and where, and is off; nothing is in the folder yet |
+| IC3 | Turn On; close; select a recording; Copy to iCloud | The copy shows progress, then the recording is in the list with its size |
+| IC4 | Move the recording to the Trash; iCloud… › Copy Here | It is in the Library again and plays; the list and the folder's `Outbox` are empty |
+| IC5 | Copy one again, delete one file under `Outbox/…/files`, move the original to the Trash, Copy Here | It says what is wrong; the Library gets nothing |
+| IC6 | Turn Off, then on again | The list comes back; turning off deletes nothing |
+| IC7 | On the iPhone turn iCloud on and copy a recording; on the Mac open iCloud… on another network | It appears with the iPhone's name; Copy Here downloads it with progress, and it opens and plays |
+| IC8 | The other way: copy from the Mac, add on the iPhone | The same; the copy leaves iCloud on both |
+| IC9 | Do IC7 with the DMG build and with the App Store build; sign out of iCloud and open iCloud… | Both see the same copies; signed out, it says so and offers nothing else |
+
+## 10p. Hold a frame (ADR-105)
+
+| # | Do | Expect |
+|---|---|---|
+| HF1 | Put the playhead in a moving part and press H | A "Held" clip of 2 seconds appears, selected; the picture stays still and silent for 2 seconds, then the recording goes on from the same place |
+| HF2 | Drag its right edge; type another length in the Clip tab | It gets longer or shorter and everything after it moves along; text after it stays with its picture |
+| HF3 | Press H again on it | It lasts 2 seconds longer; there is still one held frame |
+| HF4 | Unlink the camera, then press H somewhere else | Screen and camera stand still together and stay in step after it |
+| HF5 | Add a blur box and a zoom across a held frame | Each shows as one bar across it and covers the still picture |
+| HF6 | Export and watch it | Same as the preview |
+
+## 10q. Voice-over (ADR-106)
+
+| # | Do | Expect |
+|---|---|---|
+| VO1 | Put the playhead a few seconds in, press Record Voice…, pick a microphone, Record, talk, Stop | A countdown, then the video plays silently; a "Voice-over" bar with your voice's shape appears where the playhead was |
+| VO2 | Play it | Your words match the moment you said them; the video's own sound is still there |
+| VO3 | Drag the bar, drag each end, split it with S, delete one half, undo everything | Each does what it says; an end stops where the recording does |
+| VO4 | Cut a piece of the screen in the middle of the voice-over, then hold a frame before it | The voice-over stays whole; it moves with the picture it starts on |
+| VO5 | Audio tab: change its volume, turn it off and on | Only the voice-over changes |
+| VO6 | Unplug the microphone while recording | The take ends with a notice, and what was said is on the timeline |
+| VO7 | Quit while recording a voice-over, open the project again | The editor offers to add it |
+| VO8 | Remove Silences on a part you talked over | That part stays |
+| VO9 | Export and listen | Same as the preview |
+
+## 10r. Even loudness and less noise (ADR-107)
+
+| # | Do | Expect |
+|---|---|---|
+| EL1 | Record yourself close to the microphone, then from across the room; turn on Even loudness | "Listening…" for a moment, then both parts are equally loud; pauses are not noisier than before |
+| EL2 | Record next to a fan or a loud laptop; turn on Less noise | The fan is much quieter; your voice sounds the same, without tinkling |
+| EL3 | Turn both off and on again; undo | At once this time; undo puts the switch back |
+| EL4 | Start playing in the middle, then from the beginning | The same place sounds the same |
+| EL5 | Export and listen | Same as the preview |
+
+## 10s. Speaker notes (ADR-108)
+
+| # | Do | Expect |
+|---|---|---|
+| SN1 | Recorder panel, Speaker notes, Show or Hide | The window opens at the top centre of the screen; you can type in it |
+| SN2 | Paste a page of text and record the whole screen for 20 seconds with "Start with the recording" on | The text scrolls from the top when the recording starts; pausing stops it; the window is not in the recording (Linux: it is, and the window says so) |
+| SN3 | Scroll by hand while it scrolls, change the speed and size | It goes on from where you left it |
+| SN4 | Hide and show it from the recording bar; quit and open the app | The notes are still there |
+
+## 10t. Keyboard shortcuts shown by hand
+
+| # | Do | Expect |
+|---|---|---|
+| KS1 | Editor, Text tab, Add Shortcut, then press a shortcut with two modifiers | It shows at the playhead as keys, in the order the system writes them; it moves, restyles and exports like text |
+| KS2 | Add Shortcut, then Cancel, or click elsewhere | Nothing is added |
+
+## 10u. Keyboard shortcuts recorded (ADR-109)
+
+| # | Do | Expect |
+|---|---|---|
+| KR1 | macOS: in the recorder, turn on Show keyboard shortcuts | macOS asks for Input Monitoring only now; until it is allowed, a line under the switch says so and Open Settings opens the right page |
+| KR2 | Record: press ⌘C, ⌘V twice, type a sentence, type in a password field, press ⌃→, then stop with the app's own shortcut | The editor has ⌘C, "⌘V ×2" and ⌃→ where they were pressed; nothing that was typed; not the app's own shortcut |
+| KR3 | Use a keyboard layout other than US, for example French, and record ⌘A | It says ⌘A, the letter on that layout |
+| KR4 | Turn the permission off in System Settings and record | The recording works, without shortcuts |
+| KR5 | Windows: record Ctrl+S, Alt+Tab, Win+E, and type € with AltGr | Three shortcuts, and nothing for € |
+
+## 10v. The screen above the camera (ADR-110)
+
+| # | Do | Expect |
+|---|---|---|
+| SA1 | Editor, a recording with a camera, Frame, 9:16, Screen above camera | The screen is in the upper half and the camera fills the lower half, unstretched; Screen height moves the border |
+| SA2 | Add a zoom, a blur box and an arrow; choose Fill | All stay on what they mark, inside the upper part |
+| SA3 | Camera tab | Zoom, Mirror and Keep change the lower part; there is no shape, size or position |
+| SA4 | Hide the camera with a keyframe halfway | From there the screen has the whole frame |
+| SA5 | Choose 16:9, then 9:16 again; export | The bubble in 16:9, the two halves in 9:16, and the export looks the same as the preview |
+
+## 10w. Markers and chapters (ADR-111)
+
+| # | Do | Expect |
+|---|---|---|
+| MC1 | Editor, press M at a few places and type a name each time | A flag at each; Return leaves the name field; undo takes the last change back |
+| MC2 | Cut out a part before a marker | The flag and its time in the panel move with the video |
+| MC3 | Copy Chapters, paste into a text editor | One line per named marker, the first at 0:00 |
+| MC4 | Reopen the project | The names are still there |
+
+## 10x. Export a part, save a frame (ADR-112)
+
+| # | Do | Expect |
+|---|---|---|
+| EP1 | Mark a part with I and O, ⌘E, choose the part, Export | The file starts and ends where you marked, with sound |
+| EP2 | Do it with a GIF | The same part |
+| EP3 | Press F | A bar names the PNG, with Show in Finder, Share, Copy and Open; the picture is what the preview shows, full size |
+| EP4 | App Store build, a folder outside Movies chosen in the export sheet, press F | The picture is saved there |
+
+## 10y. Find text to hide (ADR-113)
+
+| # | Do | Expect |
+|---|---|---|
+| FT1 | Record a page with an email address and a made-up card number (4111 1111 1111 1111), scroll it, then Blur › Find Text to Hide… | A bar moves; both are listed, with a time |
+| FT2 | Click a row | The preview goes there, with an orange frame on the text |
+| FT3 | Untick one, Hide | The other is blurred wherever it stands still; one undo takes all boxes away |
+| FT4 | Close the panel while it looks | It stops at once, and can be started again |
+| FT5 | The same on Windows | As above, or no button when Windows has no text recognition for your languages |
+
+## 10z. Which copy is newer (ADR-114)
+
+Needs a paired iPhone or iPad with the same version.
+
+| # | Do | Expect |
+|---|---|---|
+| NC1 | Copy a project from the phone, change it on the phone, open Your Devices on the Mac | "Changed later than the copy in your Library" under it |
+| NC2 | Change the Mac's copy too, and look again | "This and the copy in your Library were each changed" |
+| NC3 | With the project open in the phone's editor, continue it from the Mac's Dock | The Mac's copy opens; the status line says the phone's was changed later, with Copy It Here |
+| NC4 | Copy It Here | The phone's version is added and opens; the first copy is still in the Library |
+| NC5 | The same with a phone on 0.1 | No word about newer or older, and copying works as before |
+
+## 10aa. Duplicates and earlier versions (ADR-115)
+
+| # | Do | Expect |
+|---|---|---|
+| DV1 | Select a recording, Duplicate | "<title> copy" appears beside it at once, selected, with all its edits |
+| DV2 | Edit the copy | The original doesn't change |
+| DV3 | Cut a new recording, close the editor, open it again, click the clock | The recording as it was made is listed |
+| DV4 | Restore it, then undo | The cuts go, then come back |
+| DV5 | Restore it, close the editor, open it, click the clock | The version with the cuts is listed and can be restored |
+
+## 10ab. Change the pointer later (ADR-116)
+
+| # | Do | Expect |
+|---|---|---|
+| PT1 | Turn on Change the pointer later, record the screen: move over links and text, click, open the editor | The pointer looks and moves as it did, with its hand and text beam, and goes under the camera |
+| PT2 | Frame tab: Size 3×, Smooth movement, Hide while it rests, Clicks: Ring, then Press | Each shows at once, and the pointer is on its target at every click |
+| PT3 | Record a window, drag it across the screen while recording, then click in it | The pointer stays on what it pointed at |
+| PT4 | Export PT2 and look at it | The same as the preview |
+| PT5 | Turn it off, record | The pointer is in the picture and the Frame tab has no Pointer section |
+| PT6 | Windows: PT1, PT2 and an I-beam over text | As on the Mac |
+| PT7 | GNOME and KDE: turn it on, pick the screen again, record, open Zoom › Zoom to Pointer | The pointer shows, and zooms go to where it stopped |
+
+## 10ac. Another microphone or camera while recording (ADR-117)
+
+| # | Do | Expect |
+|---|---|---|
+| SD1 | Record with the built-in microphone and camera. Switch button: choose another microphone, then another camera, talking all the while | Each takes over within about a second; the preview shows the new camera |
+| SD2 | Stop, open the editor | One microphone and one camera lane, no noise or hole at the changes, lips and sound together before and after |
+| SD3 | Record with AirPods or a USB microphone, unplug it, choose the built-in one | The bar says it was disconnected; the sound is silent in between and then goes on |
+| SD4 | Record without a camera, open the Switch window | Only the microphone can be changed |
+| SD5 | Windows and Linux: SD1 and SD2 | As on the Mac |
+
+## 10ad. What the second review changed (ADR-119)
+
+| # | Do | Expect |
+|---|---|---|
+| SV1 | Play music, record a display with system audio, and after 10 s switch the output from the speakers to headphones (or back). Stop 10 s later | The music is in the whole recording, with at most a short gap at the switch. No notice. On Windows too |
+| SV2 | With an audio interface of three or more inputs, put the microphone on input 3 and record | Your voice is in the recording, in the middle, at a normal level |
+| SV3 | Start exporting a long recording and cancel it | It ends at once; no `ffmpeg` is left in Activity Monitor |
+| SV4 | In the editor open each panel and sheet with the keyboard, move through it with Tab and close it with Escape | It has the keyboard while it is open. Afterwards Space plays and the arrows step again |
+| SV5 | Record with the phone as camera, open the recording in the editor before the phone's video has arrived, wait for the Reload banner, then close the editor instead | The phone's video is merged after the window closes. Opening the recording again shows it |
+| SV6 | While a phone copies several GB to this Mac, open Your Devices, list another device and rename a recording | Everything answers at once, and the copy lands |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
@@ -923,12 +1384,12 @@ Copy this table into the M1 review notes (or STATUS) with one line per step run.
 | … | | | | |
 
 Steps: L1–L4, S1–S13, W1–W6, P1–P7, E1–E4, H1–H8, K1–K2, C1 (three clap offsets in ms), O1 (paste
-the soak summary), B0–B7, M1–M7, AS0–AS16 (store build).
+the soak summary), B0–B7, M1–M7, AS0–AS16 (store build), DL0–DL15 and PH0–PH4 (gate D6), CP0–CP8 (gate D7).
 
 ## 12. Prompt log
 
-Every Screen Recording, Camera, Microphone or system-audio prompt, reminder or alert seen, with the
-path that led to it.
+Every Screen Recording, Camera, Microphone, system-audio or Local Network prompt, reminder or alert
+seen, with the path that led to it.
 
 | Date | App (dev host / release bundle / TestFlight) | Path (what you clicked, step ID) | Prompt or alert (exact wording) | Your answer | Notes |
 |---|---|---|---|---|---|
@@ -942,7 +1403,8 @@ Under the dev host (§1–§9) this table should stay empty.
 
 Installers come from the `package` workflow's artifacts (Actions → package → the run →
 `simple-capture-windows-x86_64` or `simple-capture-linux-x86_64`). Nothing here has been tried
-on a real Windows or Linux desktop yet (ADR-048).
+on a real Windows desktop yet (ADR-048). Linux was tried on a real GNOME 50 desktop on 2026-11-27,
+before the branch was rebased onto v0.1.1; KDE Plasma only in a headless session.
 
 ### Windows (10 2004 or later; 11 removes the yellow capture border)
 | # | Step | Expected |
@@ -966,3 +1428,37 @@ on a real Windows or Linux desktop yet (ADR-048).
 | LX4 | Camera (a webcam that offers YUYV) | Records; an MJPEG-only camera says so |
 | LX5 | Self-test | Encoders list `libx264`; the real-capture step says it is skipped on Linux |
 | LX6 | Export MP4 and GIF; Move to Trash from the Library | Files play; the project is in the Trash |
+
+## 14. Release pass for 0.2.0 (owner)
+
+The shortest set of steps that decides whether 0.2.0 ships. The IDs point at the full rows above.
+Build once with `scripts/local-bundle.sh`, quit every other simple-capture, open the bundle it
+prints, and use an iPhone or iPad with the current iOS build on the same Wi-Fi. A failure in A or B
+holds the release; one in C or D can be fixed later or left out of the notes.
+
+**A. The Mac app itself**
+
+| # | Do | IDs |
+|---|---|---|
+| RP1 | Open the bundle over your 0.1.1 settings and Library. Your recordings are all listed, and one opens and plays | AS1 |
+| RP2 | Record a display for 20 s with camera, mic and system audio, pausing once and typing in TextEdit after each click on the bar | AS4, AS7 |
+| RP3 | In that recording: split, move text, draw a blur box, undo and redo, then export an MP4 and play it | BB2, AS8 |
+| RP4 | Import a portrait iPhone video and an HDR one: upright, normal colours, sound in step | IV1–IV3 |
+| RP5 | Record Camera… over a stretch of the video, then export it: lips match and only one voice plays | CT1–CT6, CT11 |
+| RP6 | Captions with Wi-Fi off, after downloading the language once | CP0–CP3, CP6 |
+
+**B. With the iPhone or iPad (gate D6, and the Capture gate)**
+
+| # | Do | IDs |
+|---|---|---|
+| RP7 | Allow Local Network, pair with a code, copy a project each way and play both | DL0, DL1, DL4, DL13 |
+| RP8 | Leave the phone's app halfway through a large copy, come back: it continues and lands | DL5, DL6 |
+| RP9 | Forget the phone while it is connected: it can no longer list or copy | DL10, LR16 |
+| RP10 | Use the phone as the remote: start, pause, add a marker, stop | RM6 and the remote rows after it |
+| RP11 | Record with the phone as camera and microphone, pausing once; clap at the start and after the pause: picture and sound meet the clap | DC1, DC3, DC4 |
+| RP12 | Handoff a project from the phone to the Mac | HO1 |
+| RP13 | Edit a Mac project on the phone and send it back: one project, the old one in the Trash | SB1, SB3 |
+
+**C. If you have a second Mac:** DL17, DL19 and DL20.
+
+**D. Linux, on the Ubuntu GNOME machine:** install the .deb from the latest `package` run, then LX1 to LX6.

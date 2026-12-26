@@ -1,11 +1,11 @@
 export type Format = 'mp4' | 'webm' | 'gif' | 'mov' | 'webp';
-export type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
-export type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
+type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
+type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
 export type Quality =
   | { tier: 'small' | 'balanced' | 'high' }
   | { tier: 'custom'; crf: number | null; kbps: number | null }
   | { tier: 'target_size'; mb: number };
-export type SizeChoice =
+type SizeChoice =
   | { kind: 'original' }
   | { kind: 'class' | 'width' | 'height' | 'long'; value: number };
 export type Loop = { kind: 'forever' | 'once' } | { kind: 'times'; times: number };
@@ -36,6 +36,7 @@ export interface ExportOptions {
   reference: { w: number; h: number };
   ratio: [number, number];
   default_dir: string | null;
+  newer?: string | null;
 }
 
 export interface ExportEstimate {
@@ -146,9 +147,9 @@ export const DESTINATIONS: Destination[] = [
   {
     id: 'vertical',
     label: 'TikTok, Reels & Shorts',
-    hint: 'Vertical 1080 × 1920 MP4, high quality',
+    hint: 'Vertical 1080 × 1920 MP4, high quality, your recording\'s frame rate up to 60',
     frame: '9:16',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'long', value: 1920 }, fps: 30, audio_kbps: 192 }),
+    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'long', value: 1920 }, fps: 60, audio_kbps: 192 }),
   },
   {
     id: 'gif',
@@ -166,4 +167,15 @@ export function destinationOf(st: ExportSettings): string | null {
     return t.format === st.format && same(t.quality, st.quality) && same(t.size, st.size) && t.video === st.video;
   });
   return d?.id ?? null;
+}
+
+/** The Size menu as [key, label]. A long side the menu would not list (the vertical
+ * destination's 1920 outside GIF) gets its own entry, so the menu never shows blank. */
+export function sizeOptions(isAnim: boolean, reference: { w: number; h: number } | null, current: SizeChoice): [string, string][] {
+  const list: [string, string][] = [['original', reference ? `Original (${reference.w} × ${reference.h})` : 'Original']];
+  if (isAnim) list.push(['long:960', 'Long side 960 (default)']);
+  for (const c of isAnim ? [1080, 720, 480, 360, 240] : [2160, 1440, 1080, 720, 480]) list.push([`class:${c}`, `${c}p`]);
+  if (current.kind === 'long' && !list.some(([k]) => k === `long:${current.value}`)) list.push([`long:${current.value}`, `Long side ${current.value}`]);
+  list.push(['custom', 'Custom…']);
+  return list;
 }

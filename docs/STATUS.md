@@ -1,5 +1,10 @@
 # Status
 
+**RELEASE HOLD: 0.2.0 waits for the owner's release pass.** Everything for 0.2.0 is on
+`release/0.2` (pull request #66) at version 0.2.0. Do not merge it or tag a release until the owner
+passes ★ Gate D6 (docs/IOS_PLAN.md D6) with the steps in docs/MANUAL_TEST.md §14, which also cover
+the Capture gate and D7.
+
 **M3–M7 built on branch `m3` (2026-11-21) under the owner's "Build the rest of it out"; no ★
 stops were taken, so every milestone from M2 on waits for the owner's hands-on review.** M1 is
 merged to `main` (35b7d3e); M2 is on `m2` and also contained in `m3`.
@@ -12,6 +17,301 @@ merged to `main` (35b7d3e); M2 is on `m2` and also contained in `m3`.
 > sandboxed app with the LGPL FFmpeg and no gifski, so on macOS H.264 and HEVC exports use
 > VideoToolbox and GIFs use palette mode. Mac numbers below for x264, x265 and gifski were
 > measured with the earlier GPL helpers; they now describe Windows and Linux.
+
+## Release review of 0.2.0 (2026-12-23)
+
+Two read-only reviews of `v0.1.1..release/0.2` found nothing that blocks the release. Projects go
+0.2.0 → 0.1.1 (edit and save) → 0.2.0 without losing markers, takes, captions or phone captures.
+
+Fixed on `release/0.2`: a sound track that never got a sample no longer makes the editor refuse the
+recording; reopening the open project saves it first; "Add a marker" leaves its default keys alone
+when another action has them; Import Video… no longer offers GIFs; a start that fails lets armed
+phones go; the inspector's tabs and the timeline bar fit; opening Your Devices no longer restarts
+the server under a running copy; stopping it no longer waits for a stalled device; a helper that
+dies is started again (five times at most); a pushed project can't name a capture folder outside
+itself or crash the helper with impossible times or sizes; a replaced link key reaches the running
+server; a recording in progress is listed without hashing it.
+
+The live e2e run found one more: quick export wrote 30 fps from a 60 fps recording (since the M5
+export, so in 0.1.1 too); it follows the recording again. Its step 3 predated ADR-039 and expected
+an app recording to be the whole display; it now checks the crop, and that a second window opened
+inside it is picked up.
+
+The four small things left open then are fixed since: see the second review, 2026-12-25, below.
+
+## After the release review: more for 0.2.0
+
+The owner asked on 2026-12-23 for more features in the same pull request, without a release yet.
+
+- [x] Send back from the phone, desktop half (ADR-096): `land_back` in `sc_core`, feature `send_back` in
+  the link, the Trash and "in use" rules in the app, and what Your Devices says. The iPhone half is in
+  the iOS repo. By hand: MANUAL_TEST SB1 to SB5.
+- [x] Smoother phone copying: copies started on the phone go on after it locks, and new recordings can go
+  to one chosen device by themselves (iOS repo ADR-090, ADR-091). Phone-side only; the Mac needs no change.
+  By hand, in the iOS repo's MANUAL_TEST: SC1 to SC9.
+- [x] Camera takes are never thrown away by an error, a closed window or a crash (ADR-097), and an autosave
+  can't drop one that arrives during its write. By hand: MANUAL_TEST CT14 to CT16.
+- [x] New recordings captioned by themselves in a chosen language (ADR-098, macOS 26). By hand: MANUAL_TEST
+  AC1 to AC5.
+- [x] Zooms, by hand or from the recording's clicks, and space, round corners and a shadow around the
+  screen (ADR-099). By hand: MANUAL_TEST ZF1 to ZF9.
+- [x] Arrows, boxes and highlights that stay on what they mark (ADR-100). By hand: MANUAL_TEST DR1 to DR7.
+- [x] iCloud transfer, both ways, Mac half (ADR-101; D9.1 as changed by the owner on 2026-12-23), built
+  and tested against a stand-in folder. By hand with the folder: MANUAL_TEST IC1 to IC6.
+- [ ] Turning iCloud on for the App Store and direct-download builds, after 0.1.1 has shipped:
+  RELEASING.md, "Turning on iCloud", then MANUAL_TEST IC7 to IC9 on real devices.
+- [x] Dependabot's open updates folded in, so 0.2.0 is one pull request (owner, 2026-12-24): wgpu 31.0.1
+  (#59) and the windows crate 0.101.0 (#62), both with code changes; Rust 1.100.1 (#5) was already here.
+  wgpu 31 tries out indirect command buffers on every new Metal device, which the iOS simulator aborts on,
+  so on iOS `sc_render` makes a strict adapter, which leaves that out. In the simulator the GPU tests match
+  the CPU ones; the owner's device pass covers wgpu 31 on a real iPhone or iPad.
+- [x] [ROADMAP.md](ROADMAP.md) for both apps. Flathub is on hold until Linux is no longer experimental, and
+  needs a manifest the owner writes by hand (`packaging/flatpak/README.md`).
+- [x] A project from a later version says what this one leaves out (ADR-103); captions in a 9:16 frame stay
+  clear of the social apps' buttons (ADR-104); the vertical export keeps 60 fps. Tests in `uses.rs`,
+  `captions/editor/tests.rs` and `crates/text/tests/captions.rs`. By hand: MANUAL_TEST X16, CV1 to CV3.
+- [x] Stopping a copy ends it within a second when the other device has stopped reading. `LinkClient.close`
+  waited for its goodbye to be sent, for more than 30 seconds in the test; the serving side already had the
+  limit, and both now use it. `ClientRawTests.testCloseEndsAPushToADeviceThatStoppedReading` fails without
+  the fix.
+
+## 0.2.0: "Explain it" and "Polish and safety"
+
+The owner asked on 2026-12-24 for these two groups of the roadmap in the same pull request, in that order.
+
+- [x] Hold a frame (ADR-105). Tests in `edit/tests.rs`, `timeline_audio.rs`, `export_hold.rs` and
+  `ui/tests/editor.test.ts`. By hand: MANUAL_TEST HF1 to HF6.
+- [x] Voice-over (ADR-106). Tests in `sounds/tests.rs`, `timeline_audio.rs`, `voice_over.rs` and
+  `ui/tests/takes.test.ts`; the editor's panel and lane checked against the mock in a headless browser.
+  Not run with a real microphone yet: MANUAL_TEST VO1 to VO9.
+- [x] Even loudness and less noise (ADR-107). Tests in `voice/tests.rs` and `timeline_audio.rs`, and on
+  synthesized speech. By ear: MANUAL_TEST EL1 to EL5.
+- [x] Speaker notes on the desktop (ADR-108). Tests in `app/src/notes.rs` and `ui/tests/notes.test.ts`;
+  the window, bar and panel row looked at in a headless browser. In the app: MANUAL_TEST SN1 to SN4.
+- [x] Add Shortcut in the Text tab: a pressed shortcut becomes a text item with the Keys style, so older
+  versions show it as it is. Tests in `ui/tests/shortcuts.test.ts`. In the app: MANUAL_TEST KS1, KS2.
+- [x] Recorded keyboard shortcuts, off by default (ADR-109). Tests in `keys/tests.rs`,
+  `session_synthetic.rs` and both watchers; the Windows one is only compiled here. With the owner's
+  Input Monitoring grant (2026-12-25), `just test-live simple-capture-capture-macos sck_ sck_shortcuts` passes:
+  one enabled tap that only listens to key presses, gone when the recording stops. The keys themselves:
+  MANUAL_TEST KR1 to KR5.
+- [x] The screen above the camera (ADR-110). Tests in `takes.rs`, `uses.rs` and `ui/tests/editor.test.ts`;
+  the panels looked at in a headless browser. In the app: MANUAL_TEST SA1 to SA5.
+- [x] Markers that can be added and named, and a chapter list (ADR-111). Tests in `markers.rs`,
+  `edit/tests.rs` and `app/src/editor.rs`; the panel looked at in a headless browser. In the app:
+  MANUAL_TEST MC1 to MC4.
+- [x] Export a part, and save a frame (ADR-112). Tests: `export_formats.rs` compares the part with the same
+  part of the whole, picture and sound, through the real FFmpeg; `export_poster.rs`. The sheet and the bar
+  looked at in a headless browser. In the app: MANUAL_TEST EP1 to EP4.
+- [x] Finding text to hide (ADR-113). Tests: `sensitive/tests.rs`, `decode/tests/sensitive.rs` with a
+  stand-in reader, and `av-apple/tests/text.rs` with Apple's real recognition on a drawn page. The panel
+  looked at in a headless browser. The Windows reader is only compiled. In the app: MANUAL_TEST FT1 to FT5.
+- [x] Which copy is newer (ADR-114). Tests: `edited/tests.rs`, `the_list_says_which_copy_was_changed_later`,
+  `the_time_of_the_last_change_travels_and_a_newer_copy_is_offered`, and old-peer listings both ways in
+  `MessageTests`. The iCloud sheet and the editor's line looked at in a headless browser. Not run between
+  two real devices: MANUAL_TEST NC1 to NC5.
+- [x] Duplicates and earlier versions (ADR-115). Tests: `versions.rs`, `a_duplicate_is_a_project_of_its_own`.
+  The Library and the panel looked at in a headless browser. Not run in the app: MANUAL_TEST DV1 to DV5.
+- [x] Change the pointer after recording (ADR-116). Tests: `core/pointer/tests.rs`, `player/tests/pointer.rs`, `a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks`, `the_log_follows_a_window_that_moves`. Not run on real Windows or Linux.
+- [x] Another microphone or camera while recording (ADR-117). Tests: `another_microphone_and_camera_carry_on_in_the_same_files`, `a_recording_moves_to_another_camera_and_the_preview_follows`, `another_microphones_format_carries_on_in_the_same_file`. Not run with real devices.
+### Review of the whole pull request (2026-12-24)
+
+- [x] Seven reviews by area (core, player and export, recording, device link, UI, packaging and docs, the phone
+  app). None found anything critical. Fixed here with tests where one can be
+  written: rules in ADR-118, the rest are fixes to what the ADRs already say.
+- [x] Unused code removed; crates, Vite and the Flatpak's source lists brought up to date.
+
+### Second review: every known issue, unused and duplicated code (2026-12-25)
+
+The owner asked on 2026-12-25 to fix every known issue, to clean up both repositories and to review the
+changes again. Six reviews by area looked for bugs, unused and duplicated code and slow paths; rules that
+changed are in ADR-119.
+
+- [x] Known issues: a camera take or voice-over is added as a whole or not at all, also on a full disk; a
+  Library recording opens from Finder; a large Library is listed at once and hashed in the background; a
+  large copy is put in place off the helper's thread; a paired device can't hide which key it used; the
+  AppImage has its own menu entry; nothing is built or published before the version check. Each has a test
+  that fails without the fix, except the last two, which only CI and a tag can show.
+- [x] Recording: silence is written in pieces, system audio follows the output device, any input of an audio
+  interface is heard, a camera that fails to open on Windows is let go, and the pointer, resampling and
+  Linux microphone watching cost less.
+- [x] Editor and Library: the preview comes back after the system took its decoder; undo steps end with the
+  drag or the wheel; panels and sheets take the keyboard and give it back; nothing of the last project stays
+  when another is opened. 88 checks in a headless browser against the mock, not in the app.
+- [x] Licenses: every package carries the notices of its native code and of gifski's crates, and the helper
+  source archive holds those crates.
+- [x] Unused code removed and duplicates merged in the engine, the app, SimpleCaptureKit, the interface, CI
+  and the packaging scripts.
+- [x] Two more reviews, by readers who had not seen the fixes, found nine things in them or next to them, all
+  fixed: a phone's copy went to the old folder when its recording was renamed while the phone slept, Reload
+  could save the project as it was over the merged one, a canceled copy waited for the next launch, a rename
+  could meet a merge, a crash in a merge left a second file, the export after recording could miss the
+  phone's sound, a pop on another input made the voice quieter for good, one failed question to the Linux
+  portal turned the separate pointer off, and a changed gifsicle notice could be missed by CI's cache.
+- [x] A preview that stayed empty on the iPhone simulator (iOS SR.26): when the first picture failed, the
+  engine kept asking the reader that had failed. `a_first_picture_that_fails_can_be_asked_for_again` fails on
+  the engine of that run (4b2627d). Saved frames and posters give the GPU back before they are encoded.
+- [x] A stop could overtake the news of a section that was just opening, so the project had no section for a
+  file that was on disk (0.1 has this too). Found through a CI failure of
+  `duration_is_exact_when_the_stop_comes_late` on Windows. `a_stop_while_the_first_encoder_starts_keeps_the_section`,
+  `a_stop_while_a_switched_source_opens_keeps_both_sections` and
+  `frames_that_arrive_while_the_first_encoder_starts_are_counted` fail without the fix.
+- One limit stays: while a device paired before pair keys (ADR-091) is still paired, a device that once held
+  this Mac's link key can connect with it, under any name except that of a device with a pair key. It ends
+  when the last such device is forgotten or paired again, which replaces the link key.
+
+## iPhone and iPad companion
+
+The plan is [IOS_PLAN.md](IOS_PLAN.md) (frozen). Part E tasks are worked here, one branch and one
+pull request each (`companion/<task-id>`). On 2026-12-01 the owner asked for the build to carry on
+autonomously without stopping at ★ gates; every gate below therefore stays open until the owner
+runs it, and work that depends on a gate is marked provisional.
+
+- [x] D0.1 Baseline and bookkeeping: `just ci-local-fast` on untouched `main` (44a1cca) passed after the xcode-select switch (12 min); CLAUDE.md section and this checklist added
+- [x] D1.1 Render crate on iOS: no macOS-only cfg left in crates/render; clippy -D warnings for aarch64-apple-ios and -sim; `cargo test -p simple-capture-render` passes
+- [x] D1.2 New crate `crates/av-apple`: five files show as renames; the grep check prints nothing; iOS clippy passes; `just test-live simple-capture-capture-macos av_live` 5 passed
+- [x] D1.3 CI keeps the iOS build honest: `scripts/ci/ios-check.sh` passes locally for both targets; macOS `fast` job step added; ADR-060
+- [x] D2.1 SPEC wording and ADRs (pull request #17, rebased and brought up to date with ADR-074 to ADR-089 on 2026-12-04; ADR-064 to ADR-067 hold the plan's four titles). Verified: #17 was merged on 2026-12-05 and is on `release/0.2`; the gate row below stays open until the owner says it passed
+- [x] D3.1 Helper spike (branch `spike/companion`, never merged): P1 `swift build -c release --arch arm64 --product sc-companion …` builds; P2 fixture to `probe-link --endpoint` prints `ok` (a wrong key fails the TLS-PSK handshake); P4 `scripts/mas-build.sh --adhoc` with the D6.1 edits ends `mas-check: … pass (ad hoc)` and prints the `.pkg`; P6 the helper exits 0.002 to 0.005 s after stdin closes; P5 reached the model check without any prompt but stopped at `model en-US supported` (no download without the owner); P3 is the owner's. Results and decision (go, provisional): ADR-071. Gate D3 stays open
+- [x] D4.1 Package and protocol codec: `swift build` and `swift test --package-path apple/SimpleCaptureKit` pass (golden bytes and round trips for all 18 G.5 messages, framing limits, `rev` golden from Python, path rules); `scripts/ci/netcheck.sh` ok and its section 5 fails on a planted `import Network`; ADR-061
+- [x] D4.2 Transport: `swift test --package-path apple/SimpleCaptureKit --filter SCLinkTests` passes (22 loopback tests: list/manifest/get, resume, `changed`, SHA mismatch, wrong key, `bye{background}` then resume, pairing (the Mac saves before `pair_done`; no `pair_done` when saving fails), busy, pings one interval after the last activity, raw-frame errors from either side, negotiated TLS 1.2 PSK AES-128-GCM, the built `sc-link-fixture`); `grep -rn NWBrowser apple/SimpleCaptureKit/Tests` prints nothing; SCLink and SCSpeech build for generic iOS with xcodebuild; netcheck ok
+- [x] D4.3 Helper and Rust wrapper: `sc-companion link` (G.6) in a new `SCCompanion` target; `swift test --package-path apple/SimpleCaptureKit` 79 passed (16 new: every command through a fake transport, QR rows read back by CoreImage, one real loopback pull); `cargo test --locked -p simple-capture-helpers` passes incl. `tests/companion_link.rs` (built helper + `sc-link-fixture` over `SC_LINK_ENDPOINT`/`SC_LINK_KEY`, byte-identical pull, exit within 1 s of stdin closing; prints "skipped: …" when the Swift build is absent); `jsonl.rs` tests; netcheck ok; ADR-072. Plan path note: Swift 6.4 puts the release build in `.build/out/Products/Release` (symlinked as `.build/release`), not `.build/arm64-apple-macosx/release`; `locate` checks both
+- [x] D5.1 Damaged or newer projects stay visible: `cargo test -p simple-capture-core missing_files` and `-p simple-capture-app library:: editor::tests` pass (newer schema, broken JSON and `.sc-incoming` decoy; "This recording is missing files: …"); `pnpm --dir ui test` 63 passed, `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-068
+- [x] D5.2 "Add from folder…": `cargo test -p simple-capture-app import::` 8 passed (same-volume rename keeps the inode, duplicate id at the same and a new rev, missing track, copy skips `.lock`/`thumbs`, sweep, G.5 rev); `pnpm --dir ui test` 64 passed incl. the footer button test; `pnpm --dir ui check` 0 errors; clippy -D warnings; ADR-069
+- [x] D5.3 A phone-made fixture: `just fixture` in the iOS repo (c3e42b8) → `crates/tracks/tests/fixtures/phone-v1.sc` (HEVC 320×180, 2 s, 72 KB); `cargo test -p simple-capture-core --test phone_fixture` (ProjectV1::load) passes on all three CI runners; `-p simple-capture-av-apple --test phone_fixture` passes on macOS; `-p simple-capture-tracks --test phone_fixture` failed on the camera track (frame at 1.0 s was 30, not 27), fixed with the fps filter for `.mov` tracks (ADR-070), now passes on macOS (bundled helper and FFmpeg 9.1) and on CI Ubuntu. Windows, 2026-12-24: on a hosted windows-2025 machine with the FFmpeg helper `package.yml` ships and `SC_REQUIRE_HELPERS=1`, `phone_fixture_decodes` and the three `roundtrip` tests pass with nothing skipped (temporary run 51632295105). The everyday `ci.yml` Windows job still has no FFmpeg and skips them
+- [x] D6.1 Bundle, sign, check (`companion/d6`): `scripts/stage-helpers.sh` builds `sc-companion` with `swift build -c release` and stages it as `app/binaries/sc-companion-$triple` (left out of the LGPL check by name); `externalBin` and the two Info.plist keys added; `mas-check.sh` applies the LGPL check to the FFmpeg helpers only, requires `sc-companion` with no `NSURLSession`/`CFNetwork` in `nm -u`, four signed executables and both keys. `SC_MAS_HELPERS=…/third_party/out/macos-arm64 scripts/mas-build.sh --adhoc` ended `mas-check: …/simple-capture.app and …/simple-capture_0.1.0_mas.pkg pass (ad hoc)` and printed the `.pkg` path (6 min 36 s); `Contents/MacOS/sc-companion` is signed `com.simplecapture.desktop.sc-companion`, hardened runtime, `app-sandbox` + `inherit`; `scripts/mas-check.sh --entitlements` passes unchanged; the `package` workflow runs on the pull request
+- [x] D6.2 App glue (`companion/d6`, ADR-075): `app/src/link.rs`, the plan's eight `link_*` actions plus `link_exports`, `link_pull_export`, `link_push` and `link_save_export` (ADR-074 both ways); the helper is spawned by `link_open` only; `link-changed`, `link-progress` and `library-changed` through `Core::emit`; a finished pull lands through `import::land`. `cargo test --locked -p simple-capture-app link:: import::` passes: argument checks, the stub (`{"available": false}` for every action, compiled and tested on every OS), and the D4.3 loopback run extended in `link.rs` (built helper and `sc-link-fixture`, pull landed into a temporary Library with `imported_from`, "Already on this Mac", export fetched and saved twice, a video and a project pushed byte for byte, no key in any event). Plan note: the land test lives in the app crate, since `crates/helpers` cannot depend on the app binary
+- [x] D6.3 Library UI (`companion/d6`, ADR-075): footer "Copy with iPhone or iPad…" (macOS only; the plan's "Copy from…" renamed because the sheet copies both ways) and "Send to iPhone or iPad…" for the selected recording; `ui/src/components/library/LinkSheet.svelte` (QR as an SVG path from the module matrix with a countdown, devices, Projects with posters and "Already on this Mac", Videos, Send a video…, progress, paused, denied, errors, Save… for a fetched video); `pnpm --dir ui test` (mock flow: pair, pull, export pull and save, push of a project and a video, cancel) and `pnpm --dir ui check` pass; no `set_focus` or System Settings calls
+- [x] D6.4 The words users read: store half done (`companion/store-fields`: `appstore/review.json`, `appstore/check.py`, `scripts/asc/test_asc.py`); the rest (README, PRIVACY, the About text "It has no networking code", LICENSES) was in its own pull request, #51, merged on 2026-12-05
+- [x] D6.5 Manual test script (`companion/d6`): `docs/MANUAL_TEST.md` §10i, DL0 to DL12 as the plan lists, DL13 to DL15 (send a project, send a video, fetch a phone video) and PH0 to PH4 (with a manual copy on Windows or Linux)
+- [x] D7.1 Captions core: `crates/core/src/captions.rs` (G.7); `cargo test --locked -p simple-capture-core captions` 13 passed (cuts, a split through a word changes nothing, 2x and 0.5x speed, duplicated and reordered clips, hidden and muted clips, unlinked mic, sentence/pause/32-char/4 s breaks, 300 ms minimum, no overlaps over 400 dense words, stable fingerprint, marker round trips); clippy -D warnings; ios-check ok; ADR-062
+- [ ] D7.2 Speech in the helper. Library half done: `SCSpeech.Transcriber` (SpeechAnalyzer, word time ranges, AssetInventory status and explicit download, `Recognizer` protocol, `locales()`); `swift test --filter SCSpeechTests` passes with a fake recognizer (8 tests); builds for macOS 14 and generic iOS; ADR-063. Helper half done (`companion/d7-2-helper`): `sc-companion transcribe` and `locales` through `SCCompanion.SpeechCommands`, `unsupported` before macOS 26; `swift test --package-path apple/SimpleCaptureKit` 85 passed (5 `SpeechCommandsTests` with a fake recognizer, 1 new SCSpeech test); `locales.installed` now follows the model status (ADR-073). Still open: the by-hand recognition run on a `say` WAV. On this Mac the en-US model is listed by `installedLocales` but not reserved for the helper (AssetInventory status `supported`), so the run prints `model_not_installed`; it needs the owner to approve the AssetInventory download (owner steps under the gate table). A hosted macOS 26.7 machine can't stand in: `sc-companion locales` returns an empty list there and `transcribe` answers `unsupported_locale` (2026-12-24)
+- [x] D7.3 Editor (`companion/d7-3`, ADR-079): `app/src/captions.rs` with `captions_status`, `captions_locales`, `captions_download`, `captions_generate` (`thumbs/speech-<track>.wav` 16 kHz mono 16-bit from mic, else device_audio, else system_audio; `sc-companion transcribe`; cache `thumbs/transcript-v1-<track>-<locale>.json`; WAV deleted; `captions-progress`/`captions-ready`), `captions_apply` (one undo step), `captions_remove`; `{"available": false}` off the Mac; helper `download --locale L` (ADR-079); `CaptionsPanel.svelte` beside Remove Silences… (Mac only). Verified: `cargo test --locked -p simple-capture-app captions::` 7 passed with `SC_CAPTIONS_FAKE` (generate, apply, undo restores the previous document in one step, edited caption keeps `caption`, remove, regenerate after a cut from the cache, WAV format, phone-made captions read as captioned); `swift test --package-path apple/SimpleCaptureKit --filter SpeechCommandsTests` 7 passed; `pnpm --dir ui test` (mock flow) and `pnpm --dir ui check` pass; `just ci-local-fast`. A real speech-model run is Gate D7
+- [x] D7.4 Docs (`companion/d7-3`): `docs/MANUAL_TEST.md` §10j Captions CP0 to CP8; README feature line and platform-table row; `docs/PRIVACY.md` Captions paragraph (macOS may download a speech model from Apple; audio is never sent). The D6.4 network wording is untouched
+- [x] D8.1 Release support: the `docs/PRIVACY.md` "iPhone and iPad" section is written (`companion/d6-4`, with D6.4's README, PRIVACY, About text and LICENSES wording; it mirrors the iOS repo's PRIVACY.md of 2026-12-04, release branch b27d0d3) and was merged with #51 on 2026-12-05; `docs/RELEASING.md` has an "iPhone and iPad" section; `python3 -I scripts/asc/test_asc.py` 74 passed, 3 of them new (`SharedRecord`: next-build, prepare and submit ignore iOS versions, builds and reviews). The new test found a bug, now fixed: an iOS upload raised the Mac's next build number
+- [ ] D9.1 iCloud outbox (optional)
+- [x] Owner request 2026-12-03, Copy to Mac both ways (`companion/link-push`, ADR-074, extends G.5/G.6): features `exports` and `push` in SCLink (`ExportProvider`, `LinkReceiver`, `StagingInbox`, `LinkClient.exports/pullExport/push`), `sc-companion` `exports`/`pull_export`/`push`, `sc-link-fixture --exports`; `swift test --package-path apple/SimpleCaptureKit` 105 passed (20 new, loopback only) and `cargo test --locked -p simple-capture-helpers --test companion_link` 2 passed against the built helpers
+- [x] Owner request 2026-12-03, every Apple device copies with every other (`companion/peers`, ADR-076, extends G.5/G.6, replaces trap 27 for `network.server`): mutual pairing (sealed X25519 exchange, `pair_key`), typed `SCPAIR2` codes only (no QR code anywhere, owner 2026-12-03), roles and ids in `hello`, the Mac serving its Library (`serve_start`/`serve_stop`, `received`/`received_done`) and entering codes (`pair_enter`), `link_serve`/`link_pair_enter` and the sheet's "Your devices", "Let other devices copy with this Mac", "Pair a Device…" and "Enter a Code…"; `network.server` in both app entitlement files (owner-approved). Verified: `swift test --package-path apple/SimpleCaptureKit`, `cargo test --locked -p simple-capture-app link::` (second helper copies from and sends to the serving Mac), `pnpm --dir ui test`, `scripts/mas-check.sh --entitlements`; manual cases DL16 to DL22. Gate D6 stays open
+- [x] Owner request 2026-12-03, AirDrop and the share sheet without pairing (`companion/airdrop`, ADR-077): `.sc` declared as the `com.simplecapture.project` document package (Editor, Owner) in `app/macos/Info.bundle.plist`; opening one lands it with the "Add from folder…" path; Share… (NSSharingServicePicker through `objc.rs`) in the Library footer and the export toast, macOS only. Verified: `cargo test --locked -p simple-capture-app document::`, `scripts/mas-check.sh --entitlements` (doc type checked, fails on a wrong rank), `pnpm --dir ui test`; manual cases DL23 to DL27
+- [x] Owner request 2026-12-03, general review, Mac side (`companion/review`, ADR-078): received and fetched videos land in the Library folder (dedupe by content, Show in Finder, Save…); one vocabulary with the phone ("Your Devices", "Show a Code…", "Copy Here", "Send to Device…", "Let Other Devices Copy with This Mac"); `.scpair` pairing files (`com.simplecapture.pairing`) open Your Devices and pair, Show a Code… offers Send Code with AirDrop…, Enter a Code… takes a paste; "Keep sharing while simple-capture is open" (on by default since ADR-081). Verified: `cargo test --locked -p simple-capture-app link:: document::`, `swift test --package-path apple/SimpleCaptureKit`, `pnpm --dir ui test`, `scripts/mas-check.sh --entitlements`; manual cases DL28 to DL33
+- [x] Owner decisions 2026-12-03, Handoff and kept sharing (`companion/handoff`, ADR-081, replaces trap 29 for kept sharing): "Keep sharing while simple-capture is open" on by default (serves from launch; one-time recorder note and a Permissions line explain the Local Network prompt; `link_status`); Handoff activity `com.simplecapture.project` (`NSUserActivityTypes`, advertised while the editor has a project, continued through the app delegate hook in `objc.rs`: open the Library's copy, else pull from a paired sender with progress in Your Devices, else "Pair <name> in Your Devices…"); `sc-companion identity`. Verified: `cargo test --locked -p simple-capture-app handoff:: link::`, `swift test --package-path apple/SimpleCaptureKit`, `pnpm --dir ui test`; manual cases HO1 to HO5 need the owner's signed bundle
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D5 (`companion/d5-clock-capture`, ADR-086): `sc_core::clocksync` (bursts, least-delayed ping, weighted fit, one robust refit, skew rules, inverse), `sc_core::remote_capture` (`CaptureManifest` with golden `crates/core/tests/fixtures/capture_v1.json`, `RemoteCapture` in `recording.remote_captures`, `merge_capture` with rollback). Verified: `cargo test -p simple-capture-core clocksync remote_capture`, `cargo test -p simple-capture-player --test remote_capture` (the spec's record-level test; under `crates/player/tests` because it plays the timeline and `sc_player` links Skia, which the fast CI job that tests `sc_record` does not build)
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D7 (`companion/d7-recorder-hooks`, ADR-086): `RecordRequest.{keys_without_camera, remote}`, `Session::pause`/`resume` return the host instant, `Session::start_host_ns()`, `RecorderSettings.{phone_camera, phone_mic}`; existing callers pass `false`/empty. Verified: `cargo test -p simple-capture-record --test session_synthetic` (pause instants, keys without a camera recorded and recovered), `cargo test -p simple-capture-player --test remote_capture` (now through the real hooks), `cargo test -p simple-capture-app settings`
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D6 (`companion/d6-capture-protocol`, #40, ADR-086): the capture protocol in SCLink (`cap_*` messages, timed `ping`/`pong`, `HostClock`, `CaptureProvider`, TXT `cap`, `sc-link-fixture --capture`). Verified: `swift test --package-path apple/SimpleCaptureKit` (golden bytes, `HostClock` against `CMClockGetHostTimeClock`, loopback `CaptureTests`, the fixture binary with `--capture`)
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D8 (`companion/d8-capture-orchestration`, ADR-086): the helper's capture link per phone (`CaptureLink`: queued commands, 2 s polls, 8-ping bursts at arm, every 15 s and before the stop, 3 s reconnects), the app's `Capture` per phone (refit → `cap_sync`, `.sync/<device>.jsonl`, replay on reconnect, copy into `.sync/cap-<session>.part` and `merge_capture`, Reload while the editor has the project), the recorder's start, pause, resume, stop and discard instants, the refusal of a start with a phone that is not ready, the 7-day launch scan. Verified: `cargo test -p simple-capture-app capture` (fake helper: `link::mac::capture_lines::*`, `capture::tests::*`; with the release helper built, `link::loopback::a_phone_records_for_a_recording_and_lands_in_it` against `sc-link-fixture --capture`), `swift test --package-path apple/SimpleCaptureKit` (`CaptureLinkTests`)
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D9 (`companion/d9-capture-ui`, ADR-086): phones in the Panel's Camera and Microphone menus with a status line, "Record without <iPhone>" on a refused start, the bar's phone chip, "Adding <iPhone>'s recording…" in the Saved window and the editor, the editor's Reload; MANUAL_TEST DC1 to DC11 for the device gate. Verified: `pnpm --dir ui test` (`tests/capture.test.ts`), `pnpm --dir ui check`. Left: the Preview window's placeholder box for a phone camera
+- [x] Owner request 2026-12-04, one look with the phone app (`companion/design-align`, ADR-087, iOS ADR-072): inspector tabs Clip, Text, Camera, Frame, Audio; Damaged badges red; `text`, `blur` and `devices` icons; Playback and Timeline menus with the phone's names and keys, shown but not taken (keys stay with the editor and its text-field guard), enabled while the editor is focused; timeline lanes Text, Blur, Screen, Camera; MANUAL_TEST §10k UX1 to UX10. Verified: `cargo test -p simple-capture-app appmenu objc`, `pnpm --dir ui test` (`tests/editorkeys.test.ts`), `pnpm --dir ui check`
+- [x] Owner request 2026-12-04, phone as a synced microphone and camera, part D10 (`companion/d10-phone-preview`, ADR-088): the phone camera's bubble in the Preview window like a Mac camera's, with a live low-rate picture (`cap_preview`/`cap_preview_ok`, feature `capture_preview`, `CaptureProvider.offersPreview`/`preview` with defaults; the helper's `CapturePreview` on its own connection, `cap_preview`/`cap_preview_none` events), the placeholder ("<iPhone> camera", "No picture" when lost), and the editor's stand-in between Stop and the merge. Verified: `swift test --package-path apple/SimpleCaptureKit`, `cargo test -p simple-capture-app` (`phone_cam`, `stage::phone_tests`, `capture_lines`, the loopback with the release helper), `cargo test -p simple-capture-player --test remote_capture`, `pnpm --dir ui test`; device checks MANUAL_TEST DC12 to DC15 (the iPhone side of `cap_preview` is an iOS task)
+- [x] Device-link review, part 1 (`companion/link-progress`, ADR-091): progress where items are served (`LinkServerEvent.transferProgress`/`transferEnded`, `ServedTransfer`, `TransferRate`; the helper's `serve_progress`/`serve_ended`; `sharing.transfers` and `link-serve-progress` in the app; rows with time left in Your Devices), hashing while copying (`LinkClient.get`/`pullExport`, `StagingInbox`), `push(kind:source:hashes:progress:)`. Verified: `swift test --package-path apple/SimpleCaptureKit` (`ServedProgressTests`, `ServeAndEnterTests`), `cargo test --locked -p simple-capture-app served`, `pnpm --dir ui test`; device checks LR11 to LR14. Stopped for the owner: link keys in the Keychain (see Questions)
+- [x] Device-link review, part 2 (`companion/link-pair-keys`, ADR-091 update): a key for each pair (feature `pair_keys`: `pair.features`, `pair_ok.key_id`, `pair_done.confirm`; identity `sc-link-2.<key id>`; `hello.key_id`/`key_proof` bound to the TLS exporter; resumption off), `LinkServer.setKeys`, `PeerStore.serverKeys`, `LinkCredential`; Forget revokes and closes; old-way devices keep the link key until the last goes, then it is retired and replaced. Owner rule 2026-12-04 (every version works with every other) added to CLAUDE.md and ADR-091; Your Devices marks devices paired the old way under Forget. Verified: `swift test --package-path apple/SimpleCaptureKit` (`PairKeyTests`, `CompatibilityTests`, `ServeAndEnterTests`, golden bytes), `pnpm --dir ui test`, `cargo test --locked -p simple-capture-app loopback` and `-p simple-capture-helpers --test companion_link` with the release helper; device checks LR15 to LR18
+- [x] Renamed devices (`companion/link-peer-names`, ADR-091 update): the Mac keeps a paired device's new `device_name` and model from `hello_ok` and `hello` (pair-key devices only from a proven connection) and lists it at once. Verified: `swift test --package-path apple/SimpleCaptureKit` (three new tests)
+- [x] Owner request 2026-12-04, two leftovers of ADR-088 (`companion/preview-tidy`, ADR-089): the editor's stand-in for a phone camera carries the Preview window's words ("<iPhone> camera", "No picture" when lost; shared `PhoneBubbleLabel.svelte`), and the Preview window shows the recording's own camera, so "Record without <iPhone>" shows no phone bubble while the choice stays for the next recording (`stage-take`). Verified: `cargo test -p simple-capture-app` (`preview::bubble_tests`, `capture::tests::a_recording_without_the_camera_phone_lists_no_phone_camera`, `editor_render::tests`), `cargo test -p simple-capture-player --test remote_capture`, `pnpm --dir ui test`, `pnpm --dir ui check`; device checks MANUAL_TEST DC16, DC17
+- [x] Release prep 2026-12-04, shared store fields and the Mac listing (`companion/store-fields`, ADR-093, replaces A.3's "Before M11" subtitle step and trap 33's rule): the subtitle "Screen Recorder & Editor" stays (the phone records the screen since iOS ADR-058); categories, age rating and privacy URL checked against both apps, unchanged; Mac description (phone as input, remote, markers, camera takes, captions, Your Devices, AirDrop, Handoff), keywords (+captions), App Review notes ("never connects to the internet", Local Network prompt, `network.server`, Your Devices, sharing, captions, `sc-companion`) and CHANGELOG `## 0.2.0 (unreleased)` as What's New; `appstore/check.py` bans "no network"/"no networking" and requires "never connects to the internet" in the notes (D6.4's store half). Verified: `python3 -I appstore/check.py`, `--version 0.2.0`, `python3 -I scripts/asc/asc.py check-metadata`, `python3 -I scripts/asc/test_asc.py` (3 new tests). Screenshots and previews still show the look before ADR-087
+- [x] Owner answer 2026-12-05 to the ADR-091 keys question, (d) (`companion/link-backup-exclude`, ADR-094): `<data>/link` is left out of backups (`LocalDevice.prepare(stateDir:)` sets `isExcludedFromBackup` when the helper starts, on `identity` and before each key write); with it, the Export sheet's Size menu lists "Long side 1920" for the vertical destination instead of showing blank (`sizeOptions` in `ui/src/lib/exporting.ts`, as iOS). Verified: `swift test --package-path apple/SimpleCaptureKit` (`testStateFolderIsLeftOutOfBackups`), `pnpm --dir ui test` (Size menu test), `just ci-local-fast`; device check DL34
+
+| ★ Gate | Needs | Result |
+|---|---|---|
+| D1 | `main` after D1.3; Mac app smoke test | open |
+| D2 | SPEC wording PR | open |
+| D3 | Spike P3 and P5 on this Mac | open |
+| D6 | iPhone with the M9 build | open |
+| D7 | macOS 26 captions run | open |
+| D9 | iCloud owner steps | open |
+| Capture (ADR-086) | MANUAL_TEST DC1 to DC11 with an iPhone build that has the phone side (iOS I3 to I5) | open |
+
+**Gate D3 owner steps** (spike branch `spike/companion`; ADR-071 has the agent-run results P1, P2,
+P4 and P6). Run in Terminal, in a separate worktree so `main` stays untouched:
+
+```
+cd ~/Documents/Development/simple-capture
+git fetch origin
+git worktree add .worktrees/spike-d3 origin/spike/companion
+cd .worktrees/spike-d3
+mkdir -p third_party && ln -s ../../../third_party/out third_party/out
+pnpm --dir ui install --frozen-lockfile
+```
+
+*P3, Local Network prompt from the sandboxed bundle.*
+
+1. `scripts/local-bundle.sh` (builds the helper, bundles it with the two D6.1 Info.plist keys
+   and signs with your usual identity). It prints the app path,
+   `target/skia/release/bundle/macos/simple-capture.app`.
+2. In a second Terminal window: `dns-sd -R Spike _simplecapture._tcp local 50000` and leave it
+   running.
+3. Quit simple-capture if it is running (menu bar icon > Quit).
+4. `open -n -g --env SC_SPIKE_PROBE_LINK=1 target/skia/release/bundle/macos/simple-capture.app`
+5. Pass if the Local Network prompt names simple-capture. Press Allow.
+6. `grep 'spike:' ~/Library/Containers/com.simplecapture.desktop/Data/Library/Application\ Support/com.simplecapture.desktop/logs/simple-capture-app.log | tail`
+   Pass if it shows `spike: probe-link: state ready` and `spike: probe-link: found Spike id=- pair=0 v=-`.
+   No `spike: started` line means the `--env` switch did not reach the app; tell the next session
+   (starting the binary from Terminal instead would make Terminal the program that asks).
+7. Quit simple-capture. Turn simple-capture off under System Settings > Privacy & Security >
+   Local Network. Repeat step 4, wait five seconds, repeat step 6. Pass if the newest lines show
+   `spike: probe-link: state denied` (`state failed …` or no `state` line at all is a fail: the
+   helper did not report the denial).
+8. Turn simple-capture back on under Local Network if you want the decision kept for D6. Stop
+   `dns-sd` with Ctrl-C.
+
+*P5, on-device speech without a permission prompt.* The en-US model files are on this Mac
+(`SpeechTranscriber.installedLocales` lists them) but not reserved for the helper, so the agent
+stopped before any download.
+
+1. `swift build -c release --arch arm64 --product sc-companion --package-path apple/SimpleCaptureKit`
+2. `say -o /tmp/p5.aiff "Hello from simple capture. This is a test of on device captions."`
+3. `afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/p5.aiff /tmp/p5.wav`
+4. `apple/SimpleCaptureKit/.build/release/sc-companion probe-speech --wav /tmp/p5.wav --download`
+   (reserves en-US with AssetInventory and installs the model from Apple; your audio is not sent).
+5. Pass if it prints `model en-US installed` (or download progress, then that line), then one line
+   per word with start and end seconds, and no permission prompt appears. A prompt is a fail: stop
+   (D3 says captions then need `NSSpeechRecognitionUsageDescription`).
+6. For D7.2's hand run, on branch `companion/d7-2-helper`:
+   `apple/SimpleCaptureKit/.build/release/sc-companion transcribe --wav /tmp/p5.wav --locale en-US --out /tmp/p5.json; cat /tmp/p5.json`
+   and paste both outputs into that pull request.
+
+Afterwards: `cd ../.. && git worktree remove --force .worktrees/spike-d3`.
+
+**Gate D7 owner steps** (after `companion/d7-3` merges, on macOS 26): `scripts/local-bundle.sh`,
+open the bundle, then run `docs/MANUAL_TEST.md` §10j CP0 to CP8. CP1 is the first time the app
+asks macOS for a speech model (Download from Apple); CP2 is the first real recognition run. If
+CP2 says the model is not on this Mac right after CP1 succeeded, the reservation made by
+`sc-companion download` did not carry over to `transcribe`: note it under Questions.
+
+Engine pins for the iOS repo (merge SHAs on `main`):
+
+| Pin | SHA |
+|---|---|
+| Engine pin for iOS M0 | — |
+| Engine pin for iOS M9 | — |
+
+Questions for the owner (companion):
+
+- D5.3: proved once on hosted Windows with the shipped helper (2026-12-24), without a new
+  dependency. Should `ci.yml` do it on every pull request? It would need an FFmpeg there.
+- ADR-078: should "Keep sharing while simple-capture is open" be on by default? Answered yes by
+  the owner (2026-12-03); done in ADR-081.
+- ADR-091: the Mac's link keys (its own and each paired device's) are 0600 files in the app's
+  data folder, which Time Machine backs up. Keychain items with this-device-only accessibility
+  need the data-protection keychain, which on macOS needs an application identifier or
+  `keychain-access-groups` entitlement in the process that holds the keys; that process is
+  `sc-companion`, an inheriting helper that may carry only `app-sandbox` + `inherit`. Options:
+  (a) give the helper its own entitlements (not inheriting: its own sandbox keys, application
+  identifier and keychain group, plus a provisioning profile for the direct build); (b) keep keys
+  in the app process with the identifier in `entitlements.plist` (breaks G.5's "keys never pass
+  through Rust"); (c) use the login keychain without those guarantees (it is backed up too and
+  asks for access whenever the helper's signature changes); (d) exclude `<data>/link` from
+  Time Machine with `NSURLIsExcludedFromBackupKey` (no entitlement; keys stay files). Which one? Answered
+  (d) by the owner (2026-12-05); done in ADR-094.
+
+## Camera takes (2026-12-03, ADR-080)
+
+- [x] More selfie recordings, recorded in the editor (branch `editor/camera-takes`): data model
+  (`Track.take`, `Clip.source`, an overlay per take), `add_camera_take` edit op and the shared
+  entry points in `crates/core/src/takes.rs`, player/export pictures and microphone gating,
+  silence and captions, waveforms and thumbnails, the Mac "Record Camera…" panel. Verified with
+  `cargo test -p simple-capture-core takes::`, `-p simple-capture-player --test takes`,
+  `-p simple-capture-record --test camera_take`, `-p simple-capture-app editor_take::
+  editor_media::`, `pnpm --dir ui test` (`takes.test.ts`) and `just ci-local-fast`. Live camera
+  capture, sync and the iPhone port are open: MANUAL_TEST CT1–CT14 (owner)
 
 ## After M7: the owner's requests (2026-11-21, ADR-050)
 
@@ -60,10 +360,22 @@ Capture_0.1.0_aarch64.dmg` (37 MB), `…_x64-setup.exe` (32 MB), `…_x64_en-US.
 **Editor open time on a 10-minute recording:** first frame 900 ms (definition of done: under
 2 s), driver flow 24 on a generated 3024×1964 HEVC recording (no capture involved).
 
-**Not verified:** any real Windows or Linux desktop; the Linux portal dialog end to end (the
-headless test compositor could not hand frames to the portal backend); the mic level meter and
-the countdown by eye (driver mode turns both off); installing and running the built installers;
-NVENC and VA-API on real GPUs.
+**Linux on a real machine (2026-11-27, branch `linux-testing`):** Ubuntu 26.04, GNOME 50 on
+Wayland, Asahi on an M1 MacBook Air (aarch64, 16 KB pages). The whole workspace suite passes
+(465 tests, GPU tests on Vulkan), the app starts with its tray, and in a headless sway session
+(`tools/linux-dev/e2e.sh`) it records through the portal, opens the editor, and exports MP4, GIF
+and WebM. Five Linux bugs were fixed on the way, among them a crash on every portal recording;
+the findings and what is still open are in docs/TESTING_ON_WINDOWS_LINUX.md §7. Then on the real
+GNOME desktop: the share dialog, restore without a dialog (Record to recording in about 200 ms),
+native 2560×1600, camera, system audio and Wayland global shortcuts through the portal. Plans:
+docs/KDE_TESTING.md and docs/LINUX_DISTRIBUTION.md.
+
+**Not verified:** any physical Windows computer (a hosted one passed on 2026-12-24, see
+docs/TESTING_ON_WINDOWS_LINUX.md §8); on Linux, KDE on a real desktop (only a headless
+KWin session so far), and the Snap and Flatpak on a real desktop (both passed in a headless session
+on 2026-12-24, §9 there); the mic level meter and the countdown by
+eye (driver mode turns both off); installing and running the built installers; NVENC and VA-API
+on real GPUs.
 
 **30-minute soak (2026-11-21, release build, driver flow 16):** the main display (3024×1964),
 camera, mic and system audio for 1800.1 s: 0 dropped frames or samples on every track, no writer
@@ -401,7 +713,9 @@ its file was exactly 1800.0 s; not growing with run length [M1:soak].
 14. **Carried from M0, unchanged:** gifski notice texts and the gifsicle-feature provenance; BtbN
     for Windows/Linux and the Windows 10 minimum (M6); FFmpeg GPG signature unverified; the helper's
     missing PNG and AV1 decoders; gifski x86_64 not built; Small and High quality tiers untested;
-    Linux WebKitGTK and Windows WebView2 preview cost (M6).
+    Linux WebKitGTK and Windows WebView2 preview cost (M6). Since closed: the gifski notice texts
+    and the gifsicle-feature provenance (2026-12-25, docs/LICENSES.md §3.2), BtbN (we build our own,
+    ADR-048), gifski x86_64 (built in CI) and the FFmpeg signature (ADR-013 update).
 
 Resolved in M1 (were M0 risks): SCK frame copy (not needed), own-UI exclusion across switches,
 region/application/app-audio/hot-plug/onboarding/Mic Mode untested (built and tested; see the

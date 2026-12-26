@@ -13,6 +13,13 @@ pub struct QuietRule {
     pub pad_ns: i64,
 }
 
+/// The shortest pause Remove Silences looks for when the caller names none: the "1 s" both the
+/// Mac and the phone panels start at.
+pub const DEFAULT_MIN_MS: i64 = 1000;
+
+/// Quiet kept on each side of a pause when the caller names none (neither panel sends one).
+pub const DEFAULT_PAD_MS: i64 = 150;
+
 /// Timeline ranges shorter than this are left alone.
 pub const MIN_CUT_NS: i64 = 40_000_000;
 
@@ -46,13 +53,17 @@ pub fn quiet_spans(levels_db: &[f32], window_ns: i64, rule: QuietRule) -> Vec<(i
 }
 
 /// Where recording-time `spans` fall on the timeline of `edl`: sorted, touching ranges merged,
-/// ranges under [`MIN_CUT_NS`] dropped.
+/// ranges under [`MIN_CUT_NS`] dropped. A camera take's clip is never quiet: its sound is not in
+/// the recording's loudness.
 pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     let st = starts(edl);
     let mut found = Vec::new();
     for (k, c) in edl.clips.iter().enumerate() {
         if c.hidden {
             found.push((st[k], st[k + 1]));
+            continue;
+        }
+        if c.source.is_some() || c.is_hold() {
             continue;
         }
         for &(a, b) in spans {
@@ -77,9 +88,21 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     out
 }
 
-/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are.
+fn without(ranges: &[(i64, i64)], a: i64, b: i64) -> Vec<(i64, i64)> {
+    ranges
+        .iter()
+        .flat_map(|&(s, e)| [(s, e.min(a)), (s.max(b), e)])
+        .filter(|(s, e)| e - s >= MIN_CUT_NS)
+        .collect()
+}
+
+/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are. Never
+/// under a voice-over.
 pub fn on_doc(doc: &crate::edit::Doc, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let screen = on_timeline(&doc.edl, spans);
+    let mut screen = on_timeline(&doc.edl, spans);
+    for s in &doc.sounds {
+        screen = without(&screen, s.start_tl_ns, s.end_tl_ns());
+    }
     let Some(cam) = &doc.camera_edl else {
         return screen;
     };
@@ -140,6 +163,7 @@ mod tests {
             speed,
             muted: false,
             hidden: false,
+            source: None,
             extra: Default::default(),
         }
     }

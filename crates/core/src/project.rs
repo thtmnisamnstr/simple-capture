@@ -8,7 +8,6 @@ use sc_geometry::{Aspect, PointF, Ratio, RectPt, RectPx, SizePx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::time::{HostTime, PauseSpan, RecClock};
 use crate::{ClockKind, Error, Result};
 
 pub type Extra = Map<String, Value>;
@@ -31,6 +30,23 @@ pub struct ProjectV1 {
     pub text: Vec<TextItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redactions: Vec<Redaction>,
+    /// In recording order, never overlapping (ADR-099).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
+    /// Arrows, boxes and highlights; later ones are drawn on top (ADR-100).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+    /// Files recorded or added for `sounds`, each on its own clock (ADR-106). Not in
+    /// `recording.tracks`, where 0.1.x would play them from the start of the recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sound_tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<crate::sounds::Sound>,
+    #[serde(default, skip_serializing_if = "SoundFix::is_off")]
+    pub sound_fix: SoundFix,
+    /// How a pointer recorded apart from the picture is drawn (ADR-116).
+    #[serde(default, skip_serializing_if = "PointerStyle::is_default")]
+    pub pointer: PointerStyle,
     pub output: Output,
     pub export_presets: ExportPresets,
     pub fonts: Vec<FontRef>,
@@ -78,6 +94,52 @@ pub enum RedactStyle {
     Black,
 }
 
+/// A mark over the screen picture, in recording time and fractions of the picture like a
+/// [`Redaction`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub start_rec_ns: i64,
+    pub end_rec_ns: i64,
+    pub kind: AnnotationKind,
+    /// An arrow's tail, or a corner.
+    pub from_norm: PointF,
+    /// An arrow's tip, or the opposite corner.
+    pub to_norm: PointF,
+    pub color: Rgba,
+    /// Line width in 1080ths of the output's short side, before any zoom.
+    pub width_1080: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    Arrow,
+    Box,
+    Highlight,
+    /// A later version's kind: kept, not drawn.
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// A stretch of recording time in which the screen picture is shown larger around one place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Zoom {
+    pub id: String,
+    pub start_rec_ns: i64,
+    pub end_rec_ns: i64,
+    pub scale: f64,
+    /// Fractions of the screen picture, like a blur box.
+    pub focus_norm: PointF,
+    /// Made from the recording's clicks and not changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
     pub clock: ClockKind,
@@ -89,6 +151,26 @@ pub struct Recording {
     pub system_audio: SystemAudioMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_host: Option<String>,
+    /// Moments flagged while recording (the Mark hotkey or a paired phone), in recording order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Phones recording sound or picture for this recording (ADR-086), written at its start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_captures: Vec<crate::remote_capture::RemoteCapture>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A moment flagged while recording. A marker placed while paused sits at the pause's start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: String,
+    pub t_rec_ns: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The paired device that placed it; `None` for the Mac itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_device_id: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -237,8 +319,64 @@ pub struct Canvas {
     pub ratio: Ratio,
     pub fit: Fit,
     pub background: Background,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<FrameStyle>,
+    /// In a frame taller than wide, the screen above the camera: the screen's share of the height
+    /// (ADR-110).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_above: Option<f64>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl Canvas {
+    pub const SCREEN_ABOVE: std::ops::RangeInclusive<f64> = 0.25..=0.75;
+
+    pub fn checked(&self) -> Canvas {
+        let (lo, hi) = Self::SCREEN_ABOVE.into_inner();
+        Canvas {
+            frame: self.frame.as_ref().and_then(FrameStyle::checked),
+            screen_above: self
+                .screen_above
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(lo, hi)),
+            ..self.clone()
+        }
+    }
+}
+
+/// The screen picture set into the background, in 1080ths of the output's short side (ADR-099).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameStyle {
+    pub padding_1080: f64,
+    pub radius_1080: f64,
+    /// 0 (none) to 1.
+    pub shadow: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl FrameStyle {
+    pub const MAX_PADDING: f64 = 270.0;
+    pub const MAX_RADIUS: f64 = 120.0;
+
+    /// Values a renderer can use; `None` when nothing would show.
+    pub fn checked(&self) -> Option<FrameStyle> {
+        let within = |v: f64, max: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            }
+        };
+        let f = FrameStyle {
+            padding_1080: within(self.padding_1080, Self::MAX_PADDING),
+            radius_1080: within(self.radius_1080, Self::MAX_RADIUS),
+            shadow: within(self.shadow, 1.0),
+            extra: self.extra.clone(),
+        };
+        (f.padding_1080 > 0.0 || f.radius_1080 > 0.0 || f.shadow > 0.0).then_some(f)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +443,11 @@ pub struct Track {
     pub device: Option<DeviceInfo>,
     pub health: TrackHealth,
     pub fragment_interval_s: f64,
+    /// Set on the tracks of a camera take recorded after the recording (ADR-079): the take's
+    /// camera track id, on that camera track and on the microphone recorded with it. Their
+    /// times are the take's own clock, not the recording's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -336,6 +479,27 @@ pub fn is_project_relative(rel: &str) -> bool {
         && Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The `container` and `codec` a track file recorded with extension `ext` has.
+pub fn container_codec(ext: &str, video: bool) -> (String, String) {
+    if ext == "sctrk" {
+        ("sctrk".into(), "sctrk".into())
+    } else if ext == "mp4" {
+        (
+            "mp4_fragmented".into(),
+            if video { "h264" } else { "aac" }.into(),
+        )
+    } else if ext == "mkv" {
+        (
+            "matroska".into(),
+            if video { "hevc_or_h264" } else { "aac" }.into(),
+        )
+    } else if video {
+        ("mov_fragmented".into(), "hevc".into())
+    } else {
+        ("mov_fragmented".into(), "aac".into())
+    }
 }
 
 /// `rel` inside the project folder `dir`; an error when it is not [`is_project_relative`].
@@ -509,6 +673,10 @@ pub struct Clip {
     /// A gap on its track: it keeps its length but shows and plays nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// On the camera lane, the camera take this clip plays (its camera track id), with
+    /// `src_*_rec_ns` in that take's clock; `None` plays the recording's own camera (ADR-079).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -525,6 +693,76 @@ pub struct AudioMixEntry {
     pub muted: bool,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointerStyle {
+    pub shown: bool,
+    /// Times its own size.
+    pub size: f64,
+    /// Evens out how it moves.
+    pub smooth: bool,
+    /// It fades out while it rests.
+    pub hide_still: bool,
+    /// [`PointerStyle::RING`], [`PointerStyle::PRESS`]; anything else shows nothing.
+    pub click: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Default for PointerStyle {
+    fn default() -> Self {
+        PointerStyle {
+            shown: true,
+            size: 1.0,
+            smooth: false,
+            hide_still: false,
+            click: "none".into(),
+            extra: Extra::new(),
+        }
+    }
+}
+
+impl PointerStyle {
+    pub const RING: &str = "ring";
+    /// The pointer itself shrinks for a moment.
+    pub const PRESS: &str = "press";
+    pub const MAX_SIZE: f64 = 4.0;
+
+    pub fn is_default(&self) -> bool {
+        *self == PointerStyle::default()
+    }
+
+    /// With a size that can be drawn.
+    pub fn checked(&self) -> PointerStyle {
+        let size = if self.size.is_finite() {
+            self.size
+        } else {
+            1.0
+        };
+        PointerStyle {
+            size: size.clamp(0.5, PointerStyle::MAX_SIZE),
+            ..self.clone()
+        }
+    }
+}
+
+/// What is done to the voices when they play (ADR-107). The recorded files stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundFix {
+    #[serde(default)]
+    pub even_loudness: bool,
+    #[serde(default)]
+    pub less_noise: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl SoundFix {
+    pub fn is_off(&self) -> bool {
+        *self == SoundFix::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -773,6 +1011,8 @@ impl ProjectV1 {
                 tracks: Vec::new(),
                 system_audio: SystemAudioMode::Off,
                 permission_host: None,
+                markers: Vec::new(),
+                remote_captures: Vec::new(),
                 extra: Extra::new(),
             },
             camera_layout: CameraLayout {
@@ -787,6 +1027,12 @@ impl ProjectV1 {
             audio_mix: BTreeMap::new(),
             text: Vec::new(),
             redactions: Vec::new(),
+            zooms: Vec::new(),
+            annotations: Vec::new(),
+            sound_tracks: Vec::new(),
+            sounds: Vec::new(),
+            sound_fix: SoundFix::default(),
+            pointer: PointerStyle::default(),
             output: Output {
                 canvas: Canvas {
                     aspect: Aspect::Original,
@@ -795,6 +1041,8 @@ impl ProjectV1 {
                     background: Background::Solid {
                         color: Rgba([0.07, 0.07, 0.08, 1.0]),
                     },
+                    frame: None,
+                    screen_above: None,
                     extra: Extra::new(),
                 },
                 segment_framing: None,
@@ -827,8 +1075,9 @@ impl ProjectV1 {
                 Self::SCHEMA_VERSION
             )));
         }
-        let project: ProjectV1 = serde_json::from_slice(&bytes)
+        let mut project: ProjectV1 = serde_json::from_slice(&bytes)
             .map_err(|e| Error::Json(format!("{}: {e}", path.display())))?;
+        project.extra.remove(crate::edited::KEY);
         if let Some(t) = project
             .recording
             .tracks
@@ -845,27 +1094,29 @@ impl ProjectV1 {
         Ok(project)
     }
 
-    /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder).
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
-        bytes.push(b'\n');
-        crate::fsio::atomic_write(&dir.join(Self::FILE_NAME), &bytes)
+    /// The `file` of every track whose path inside `dir` does not exist.
+    pub fn missing_files(&self, dir: &Path) -> Vec<String> {
+        self.recording
+            .tracks
+            .iter()
+            .chain(&self.sound_tracks)
+            .filter(|t| !t.path_in(dir).is_ok_and(|p| p.exists()))
+            .map(|t| t.file.clone())
+            .collect()
     }
 
-    /// The recording's clock (start and pauses) as a [`RecClock`].
-    pub fn rec_clock(&self) -> RecClock {
-        RecClock {
-            start: HostTime(self.recording.start_host_ns),
-            pauses: self
-                .recording
-                .pauses
-                .iter()
-                .map(|p| PauseSpan {
-                    start: HostTime(p.start_host_ns),
-                    end: Some(HostTime(p.end_host_ns)),
-                })
-                .collect(),
-        }
+    /// Writes `<dir>/project.json` atomically (temp, fsync, rename, fsync folder), with when it was
+    /// last changed ([`crate::edited`]).
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let mut p = self.clone();
+        crate::uses::refresh(&mut p);
+        match crate::edited::stamp(&p, dir) {
+            Some(v) => p.extra.insert(crate::edited::KEY.into(), v),
+            None => p.extra.remove(crate::edited::KEY),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&p)?;
+        bytes.push(b'\n');
+        crate::fsio::atomic_write(&dir.join(Self::FILE_NAME), &bytes)
     }
 
     /// Recording length in RecTime: `stop − start` once stopped, otherwise the latest closed
@@ -1059,6 +1310,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_files_names_each_absent_track() {
+        let dir = with_track_file("tracks/screen-001.mov");
+        let p = ProjectV1::load(&dir.0).expect("load");
+        assert_eq!(p.missing_files(&dir.0).len(), p.recording.tracks.len());
+        std::fs::create_dir_all(dir.0.join("tracks")).expect("tracks dir");
+        for t in &p.recording.tracks {
+            if t.id != "camera" && t.id != "mic" {
+                std::fs::write(dir.0.join(&t.file), b"x").expect("track file");
+            }
+        }
+        assert_eq!(
+            p.missing_files(&dir.0),
+            vec![
+                "tracks/camera.mov".to_string(),
+                "tracks/mic.mov".to_string()
+            ]
+        );
+        std::fs::write(dir.0.join("tracks/camera.mov"), b"x").expect("camera");
+        std::fs::write(dir.0.join("tracks/mic.mov"), b"x").expect("mic");
+        assert!(p.missing_files(&dir.0).is_empty());
+    }
+
+    #[test]
     fn load_keeps_tracks_inside_the_folder() {
         let dir = with_track_file("tracks/screen-001.mov");
         let p = ProjectV1::load(&dir.0).expect("load");
@@ -1067,5 +1341,83 @@ mod tests {
             t.path_in(&dir.0).expect("inside"),
             dir.0.join("tracks/screen-001.mov")
         );
+    }
+
+    #[test]
+    fn zooms_and_the_frame_are_left_out_when_unused_and_round_trip() {
+        let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
+        let v = serde_json::to_value(&p).expect("ser");
+        assert!(v.get("zooms").is_none() && v.get("annotations").is_none());
+        assert!(v["output"]["canvas"].get("frame").is_none());
+        let zoom = serde_json::json!({"id": "z1", "start_rec_ns": 1, "end_rec_ns": 2,
+            "scale": 2.0, "focus_norm": {"x": 0.5, "y": 0.25}, "auto": true, "later": 7});
+        let frame = serde_json::json!({"padding_1080": 60.0, "radius_1080": 24.0, "shadow": 0.5,
+            "later": "kept"});
+        p.zooms = vec![serde_json::from_value(zoom.clone()).expect("zoom")];
+        p.output.canvas.frame = Some(serde_json::from_value(frame.clone()).expect("frame"));
+        let v = serde_json::to_value(&p).expect("ser");
+        assert_eq!(v["zooms"], serde_json::json!([zoom]));
+        assert_eq!(v["output"]["canvas"]["frame"], frame);
+        assert_eq!(serde_json::from_value::<ProjectV1>(v).expect("de"), p);
+        p.annotations = [
+            serde_json::json!({"id": "a1", "start_rec_ns": 1, "end_rec_ns": 2, "kind": "arrow",
+                "from_norm": {"x": 0.1, "y": 0.2}, "to_norm": {"x": 0.3, "y": 0.4},
+                "color": [1.0, 0.0, 0.0, 1.0], "width_1080": 8.0}),
+            serde_json::json!({"id": "a2", "start_rec_ns": 1, "end_rec_ns": 2, "kind": "spiral",
+                "from_norm": {"x": 0.1, "y": 0.2}, "to_norm": {"x": 0.3, "y": 0.4},
+                "color": [1.0, 0.0, 0.0, 1.0], "width_1080": 8.0, "turns": 3}),
+        ]
+        .map(|v| {
+            let a: Annotation = serde_json::from_value(v.clone()).expect("annotation");
+            assert_eq!(serde_json::to_value(&a).expect("ser"), v);
+            a
+        })
+        .to_vec();
+        assert_eq!(
+            p.annotations[1].kind,
+            AnnotationKind::Other("spiral".into())
+        );
+        let none = FrameStyle {
+            padding_1080: -5.0,
+            radius_1080: f64::NAN,
+            shadow: 0.0,
+            extra: Extra::new(),
+        };
+        assert_eq!(none.checked(), None);
+    }
+
+    #[test]
+    fn markers_are_left_out_when_empty_and_round_trip() {
+        let mut p: ProjectV1 = serde_json::from_str(EXAMPLE).expect("example parses");
+        assert!(p.recording.markers.is_empty());
+        let v = serde_json::to_value(&p).expect("ser");
+        assert!(v["recording"].get("markers").is_none(), "no empty list");
+        p.recording.markers = vec![
+            Marker {
+                id: "m1".into(),
+                t_rec_ns: 1_500_000_000,
+                label: None,
+                source_device_id: None,
+                extra: Extra::new(),
+            },
+            Marker {
+                id: "m2".into(),
+                t_rec_ns: 2_000_000_000,
+                label: Some("Intro done".into()),
+                source_device_id: Some("phone-1".into()),
+                extra: Extra::new(),
+            },
+        ];
+        let v = serde_json::to_value(&p).expect("ser");
+        assert_eq!(
+            v["recording"]["markers"],
+            serde_json::json!([
+                {"id": "m1", "t_rec_ns": 1_500_000_000_i64},
+                {"id": "m2", "t_rec_ns": 2_000_000_000_i64, "label": "Intro done",
+                 "source_device_id": "phone-1"}
+            ])
+        );
+        let back: ProjectV1 = serde_json::from_value(v).expect("de");
+        assert_eq!(back.recording.markers, p.recording.markers);
     }
 }

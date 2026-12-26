@@ -73,13 +73,14 @@ pub(crate) fn rgb4_to_uv(sr: i32, sg: i32, sb: i32) -> (i32, i32) {
     (u.clamp(0, 255), v.clamp(0, 255))
 }
 
-/// Prefiltered texel pair and 8-bit weight for output pixel `rel` (relative to the dst origin)
-/// along one axis: `s` src length, `d` dst length, `k` box factor, `p` prefiltered length.
-/// Pixel centres map to `(rel + ½)·s/(d·k) − ½` prefiltered texels.
+/// Prefiltered texel pair and 8-bit weight along one axis for the output position `at`, in half
+/// steps from where the whole source would start: `s` src length, `d` its drawn length in steps,
+/// `k` box factor, `p` prefiltered length, `e` a shift in the same units as `den` below.
+/// Positions map to `at·s/(2·d·k) − ½` prefiltered texels.
 #[inline]
-pub(crate) fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> (i32, i32, i32) {
+pub(crate) fn axis(at: i32, s: i32, d: i32, k: i32, p: i32, e: i32) -> (i32, i32, i32) {
     let den = 2 * d * k;
-    let n = (2 * rel + 1) * s - d * k;
+    let n = at * s - d * k + e;
     let i0 = n.div_euclid(den);
     let rem = n - i0 * den;
     let w = (rem * 256 + d * k) / den;
@@ -104,6 +105,14 @@ pub(crate) struct ScreenPlan {
     pub clip: [i32; 4],
     pub k: [i32; 2],
     pub p: [i32; 2],
+    /// Steps per canvas pixel: more than one places a zoomed picture between pixels.
+    pub q: i32,
+    /// The drawn size of the whole source in steps, and how far into it `dst` starts.
+    pub full: [i32; 2],
+    pub off: [i32; 2],
+    /// A zoomed picture shrunk by less than two is the mean of four taps this far from the
+    /// centre, so it neither shimmers nor jumps in sharpness as the zoom passes a box factor.
+    pub tap: [i32; 2],
     pub frame: SizePx,
     pub full_range: bool,
 }
@@ -118,13 +127,69 @@ pub(crate) fn check_size(what: &str, s: SizePx) -> Result<()> {
     Ok(())
 }
 
-/// `None` when nothing of the layer is visible.
+impl ScreenPlan {
+    /// The [`axis`] position of canvas pixel `rel` from the left (0) or top (1) of `dst`.
+    #[inline]
+    pub(crate) fn at(&self, i: usize, rel: i32) -> i32 {
+        (2 * rel + 1) * self.q + 2 * self.off[i]
+    }
+
+    pub(crate) fn taps(&self, i: usize, rel: i32) -> [(i32, i32, i32); 2] {
+        let (at, s, d) = (self.at(i, rel), self.src[2 + i], self.full[i]);
+        [-self.tap[i], self.tap[i]].map(|e| axis(at, s, d, self.k[i], self.p[i], e))
+    }
+
+    /// The colour at one pair of taps per axis, from the prefiltered texels.
+    pub(crate) fn sample(
+        &self,
+        pre: &[[u8; 3]],
+        xs: &[(i32, i32, i32); 2],
+        ys: &[(i32, i32, i32); 2],
+    ) -> [i32; 3] {
+        let one = |(x0, x1, wx): (i32, i32, i32), (y0, y1, wy): (i32, i32, i32)| {
+            let at = |x: i32, y: i32| pre[(y * self.p[0] + x) as usize].map(i32::from);
+            let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+            [0, 1, 2].map(|c| bilerp(p00[c], p10[c], p01[c], p11[c], wx, wy))
+        };
+        if self.tap == [0, 0] {
+            return one(xs[0], ys[0]);
+        }
+        let mut s = [2i32; 3];
+        for y in ys {
+            for x in xs {
+                let v = one(*x, *y);
+                for c in 0..3 {
+                    s[c] += v[c];
+                }
+            }
+        }
+        s.map(|v| v >> 2)
+    }
+}
+
+/// The most steps the whole source may be drawn over for [`axis`] to stay inside `i32`.
+fn most_steps(s: i32, k: i32) -> f64 {
+    (f64::from((1 << 30) - 1) / f64::from(s)).min(f64::from(1 << 21) / f64::from(k)) - 1.0
+}
+
+/// The largest power of two up to 256 within [`most_steps`].
+fn steps(full: f64, s: i32, k: i32) -> i32 {
+    let mut q = 1;
+    while q < 256 && full * f64::from(q * 2) <= most_steps(s, k) {
+        q *= 2;
+    }
+    q
+}
+
+/// `None` when nothing of the layer is visible. `view` is the part of `src` drawn into `dst`, as
+/// fractions (x, y, w, h).
 pub(crate) fn plan_screen(
     canvas: SizePx,
     frame: SizePx,
     full_range: bool,
     src: RectPx,
     dst: RectPx,
+    view: Option<[f64; 4]>,
 ) -> Result<Option<ScreenPlan>> {
     check_size("frame", frame)?;
     let sx0 = src.x.max(0);
@@ -154,9 +219,37 @@ pub(crate) fn plan_screen(
     if clip[2] <= clip[0] || clip[3] <= clip[1] {
         return Ok(None);
     }
-    let kx = (sw / dw).clamp(1, MAX_BOX as i32);
-    let ky = (sh / dh).clamp(1, MAX_BOX as i32);
+    let (mut q, mut full, mut off, mut tap) = (1, [dw, dh], [0, 0], [0, 0]);
+    let mut k = [sw / dw, sh / dh].map(|k| k.clamp(1, MAX_BOX as i32));
+    if let Some([x, y, w, h]) = view {
+        let part = [(w, dw, sw), (h, dh, sh)].map(|(v, d, s)| {
+            let least = (f64::from(d) / most_steps(s, 1)).clamp(0.05, 1.0);
+            if v.is_finite() {
+                v.clamp(least, 1.0)
+            } else {
+                1.0
+            }
+        });
+        let at = [(x, part[0]), (y, part[1])].map(|(v, p)| v.clamp(0.0, 1.0 - p).max(0.0));
+        let drawn = [f64::from(dw) / part[0], f64::from(dh) / part[1]];
+        k = [0, 1].map(|i| {
+            let s = f64::from([sw, sh][i]);
+            ((s / drawn[i]).floor() as i32).clamp(1, MAX_BOX as i32)
+        });
+        q = steps(drawn[0], sw, k[0]).min(steps(drawn[1], sh, k[1]));
+        full = drawn.map(|d| (d * f64::from(q)).round() as i32);
+        off = [0, 1].map(|i| {
+            let room = full[i] - [dw, dh][i] * q;
+            ((at[i] * f64::from(full[i])).round() as i32).clamp(0, room.max(0))
+        });
+        tap = [0, 1].map(|i| ([sw, sh][i] * q - k[i] * full[i]).clamp(0, k[i] * full[i]));
+    }
+    let [kx, ky] = k;
     Ok(Some(ScreenPlan {
+        q,
+        full,
+        off,
+        tap,
         src: [sx0, sy0, sw, sh],
         dst: [dst.x, dst.y, dw, dh],
         clip,
@@ -167,8 +260,9 @@ pub(crate) fn plan_screen(
     }))
 }
 
-/// The camera layer as both renderers consume it: the screen-style sampling plan for the shape
-/// rectangle, plus the region actually drawn (the shape, grown by the shadow) and the mask.
+/// The camera, or the screen with rounded corners or a shadow, as both renderers consume it: the
+/// sampling plan for the shape rectangle, plus the region actually drawn (the shape, grown by the
+/// shadow) and the mask.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CameraPlan {
     pub sample: ScreenPlan,
@@ -189,12 +283,42 @@ pub(crate) fn plan_camera(
     full_range: bool,
     layer: &crate::CameraLayer<'_>,
 ) -> Result<Option<CameraPlan>> {
-    let Some(sample) = plan_screen(canvas, frame, full_range, layer.src, layer.dst)? else {
-        return Ok(None);
-    };
+    let sample = plan_screen(canvas, frame, full_range, layer.src, layer.dst, None)?;
+    Ok(sample.and_then(|s| {
+        plan_shape(
+            canvas,
+            s,
+            layer.radius_px,
+            layer.mirror,
+            layer.border,
+            layer.shadow,
+        )
+    }))
+}
+
+/// `None` for a plain rectangle.
+pub(crate) fn plan_framed(
+    canvas: SizePx,
+    sample: &ScreenPlan,
+    style: &crate::ScreenStyle,
+) -> Option<CameraPlan> {
+    if style.radius_px == 0 && style.shadow == 0 {
+        return None;
+    }
+    plan_shape(canvas, *sample, style.radius_px, false, None, style.shadow)
+}
+
+fn plan_shape(
+    canvas: SizePx,
+    sample: ScreenPlan,
+    radius_px: u32,
+    mirror: bool,
+    border: Option<(u32, [u8; 3])>,
+    shadow: u8,
+) -> Option<CameraPlan> {
     let [dx, dy, dw, dh] = sample.dst;
     let short = dw.min(dh) as f32;
-    let shadow = i32::from(layer.shadow);
+    let shadow = i32::from(shadow);
     let (shadow_dy, shadow_blur) = if shadow > 0 {
         ((short * 0.02).round() as i32, (short * 0.06).max(1.0))
     } else {
@@ -212,21 +336,19 @@ pub(crate) fn plan_camera(
         (dy + dh + grow).min(canvas.h as i32),
     ];
     if region[2] <= region[0] || region[3] <= region[1] {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(CameraPlan {
+    Some(CameraPlan {
         sample,
         region,
-        radius: (layer.radius_px as f32).min(short / 2.0),
-        mirror: layer.mirror,
-        border_px: layer.border.map_or(0.0, |b| b.0 as f32),
-        border_rgb: layer
-            .border
-            .map(|b| [i32::from(b.1[0]), i32::from(b.1[1]), i32::from(b.1[2])]),
+        radius: (radius_px as f32).min(short / 2.0),
+        mirror,
+        border_px: border.map_or(0.0, |b| b.0 as f32),
+        border_rgb: border.map(|b| b.1.map(i32::from)),
         shadow,
         shadow_dy,
         shadow_blur,
-    }))
+    })
 }
 
 /// Signed distance from a point to a rounded rectangle centred on the origin with half extents
@@ -299,8 +421,24 @@ pub(crate) fn plan_text(canvas: SizePx, layer: &crate::TextLayer<'_>) -> Option<
         x1 = x1.max(x);
         y1 = y1.max(y);
     }
-    let clamp_x = |v: f64| (v as i64).clamp(0, i64::from(canvas.w)) as i32;
-    let clamp_y = |v: f64| (v as i64).clamp(0, i64::from(canvas.h)) as i32;
+    let whole = RectPx {
+        x: 0,
+        y: 0,
+        w: canvas.w,
+        h: canvas.h,
+    };
+    let clip = layer.clip.unwrap_or(whole);
+    let within = |from: i32, len: u32, side: u32| {
+        let side = i64::from(side);
+        let lo = i64::from(from).clamp(0, side);
+        (lo, (i64::from(from) + i64::from(len)).clamp(lo, side))
+    };
+    let ((cx0, cx1), (cy0, cy1)) = (
+        within(clip.x, clip.w, canvas.w),
+        within(clip.y, clip.h, canvas.h),
+    );
+    let clamp_x = |v: f64| (v as i64).clamp(cx0, cx1) as i32;
+    let clamp_y = |v: f64| (v as i64).clamp(cy0, cy1) as i32;
     let region = [
         clamp_x(x0.floor() - 1.0),
         clamp_y(y0.floor() - 1.0),
@@ -366,20 +504,20 @@ mod tests {
     #[test]
     fn axis_identity_hits_texel_centres() {
         for rel in 0..10 {
-            let (i0, _, w) = axis(rel, 10, 10, 1, 10);
+            let (i0, _, w) = axis(2 * rel + 1, 10, 10, 1, 10, 0);
             assert_eq!((i0, w), (rel, 0));
         }
         for rel in 0..5 {
-            let (i0, _, w) = axis(rel, 20, 5, 4, 5);
+            let (i0, _, w) = axis(2 * rel + 1, 20, 5, 4, 5, 0);
             assert_eq!((i0, w), (rel, 0));
         }
     }
 
     #[test]
     fn axis_clamps_at_edges_when_upscaling() {
-        let (i0, i1, _) = axis(0, 2, 8, 1, 2);
+        let (i0, i1, _) = axis(1, 2, 8, 1, 2, 0);
         assert_eq!((i0, i1), (0, 0));
-        let (i0, i1, _) = axis(7, 2, 8, 1, 2);
+        let (i0, i1, _) = axis(15, 2, 8, 1, 2, 0);
         assert_eq!((i0, i1), (1, 1));
     }
 
@@ -401,12 +539,43 @@ mod tests {
                 w: 1080,
                 h: 304,
             },
+            None,
         )
         .expect("plan")
         .expect("visible");
         assert_eq!(p.k, [7, 7]);
         assert_eq!(p.p, [1098, 309]);
         assert_eq!(p.clip, [0, 808, 1080, 1112]);
+    }
+
+    #[test]
+    fn a_zoomed_plan_stays_inside_i32_at_every_size() {
+        let whole = |w, h| RectPx { x: 0, y: 0, w, h };
+        for (sw, sh) in [(16_384, 16_384), (7680, 4320), (1920, 1080), (2, 2)] {
+            for (dw, dh) in [(16_384, 16_384), (3840, 2160), (64, 36)] {
+                for part in [1.0, 0.61, 0.25, 0.05, 0.0, f64::NAN] {
+                    let p = plan_screen(
+                        SizePx { w: dw, h: dh },
+                        SizePx { w: sw, h: sh },
+                        false,
+                        whole(sw, sh),
+                        whole(dw, dh),
+                        Some([1.0, 1.0, part, part]),
+                    )
+                    .expect("plan")
+                    .expect("visible");
+                    for i in 0..2 {
+                        let last = [dw, dh][i] as i32 - 1;
+                        let wide = i64::from(p.at(i, last)) * i64::from(p.src[2 + i]);
+                        assert!(wide <= i64::from(i32::MAX), "{p:?}");
+                        assert!(512 * i64::from(p.full[i]) * i64::from(p.k[i]) < 1 << 31);
+                        for t in p.taps(i, last).into_iter().chain(p.taps(i, 0)) {
+                            assert!(t.0 >= 0 && t.1 < p.p[i] && (0..=256).contains(&t.2));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

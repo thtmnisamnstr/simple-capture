@@ -154,18 +154,3 @@ pub enum SizeClass {
     S360,
     S240,
 }
-
-/// Region-selection drag handles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub enum Handle {
-    N,
-    S,
-    E,
-    W,
-    NE,
-    NW,
-    SE,
-    SW,
-    Move,
-}

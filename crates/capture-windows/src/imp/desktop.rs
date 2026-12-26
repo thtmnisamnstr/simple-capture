@@ -85,7 +85,7 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
             return Ok(());
         }
         self.refused.store(true, Ordering::SeqCst);
-        Err(HRESULT::from_win32(ERROR_CANCELLED.0).into())
+        Err(ERROR_CANCELLED.to_hresult().into())
     }
     fn StartOperations(&self) -> windows::core::Result<()> {
         Ok(())
@@ -234,6 +234,23 @@ fn recycle(path: &Path) -> Result<()> {
 
 pub struct WinDesktop;
 
+/// Pixels in a point on the monitor the pointer is on.
+fn pointer_scale() -> f64 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    let (mut dx, mut dy) = (96u32, 96u32);
+    // SAFETY: plain queries with valid out-pointers.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    f64::from(dx.max(1)) / 96.0
+}
+
 impl Desktop for WinDesktop {
     fn pointer(&self) -> Result<Pointer> {
         use windows::Win32::Foundation::POINT;
@@ -257,10 +274,31 @@ impl Desktop for WinDesktop {
                     x: f64::from(p.x) / scale,
                     y: f64::from(p.y) / scale,
                 },
-                buttons: u8::from(down(i32::from(VK_LBUTTON.0)))
-                    | (u8::from(down(i32::from(VK_RBUTTON.0))) << 1),
+                buttons: Some(
+                    u8::from(down(i32::from(VK_LBUTTON.0)))
+                        | (u8::from(down(i32::from(VK_RBUTTON.0))) << 1),
+                ),
             })
         }
+    }
+
+    fn sees_pointer(&self) -> bool {
+        true
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<sc_platform::LookNow> {
+        super::cursor::look(last, pointer_scale())
+    }
+
+    fn can_watch_shortcuts(&self) -> bool {
+        true
+    }
+
+    fn watch_shortcuts(
+        &self,
+        on: Box<dyn Fn(sc_core::keys::Shortcut) + Send>,
+    ) -> Result<Box<dyn std::any::Any + Send>> {
+        super::keys::watch(on)
     }
 
     fn reveal(&self, path: &Path) -> Result<()> {

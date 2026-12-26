@@ -1,8 +1,10 @@
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{MS, SegSpec, TempDir, every, identify, project, write_segments};
+use common::{Losing, MS, SegSpec, TempDir, every, identify, project, write_segments};
 use sc_decode::{Error, SegmentFrameSource, cfr_frame_times};
 use sc_geometry::SizePx;
 use sc_platform::synthetic::SctrkDecoder;
@@ -298,6 +300,94 @@ fn errors_name_the_segment() {
     }
 }
 
+/// Counts how the camera's file is opened and how many frames are read from it.
+#[derive(Default)]
+struct Counting(
+    std::sync::Mutex<Vec<i64>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+struct Counted(
+    Box<dyn sc_platform::VideoReader>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+impl sc_platform::VideoReader for Counted {
+    fn size(&self) -> SizePx {
+        self.0.size()
+    }
+    fn next_frame(&mut self) -> sc_platform::Result<Option<sc_platform::DecodedFrame>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.next_frame()
+    }
+}
+
+impl Counting {
+    fn counted(&self, at: i64, r: Box<dyn sc_platform::VideoReader>) -> Box<Counted> {
+        self.0.lock().expect("lock").push(at);
+        Box::new(Counted(r, self.1.clone()))
+    }
+}
+
+impl sc_platform::Decoder for Counting {
+    fn open_video(
+        &self,
+        path: &std::path::Path,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        Ok(self.counted(0, SctrkDecoder.open_video(path)?))
+    }
+    fn open_video_at(
+        &self,
+        path: &std::path::Path,
+        from: i64,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        Ok(self.counted(from, SctrkDecoder.open_video_at(path, from)?))
+    }
+    fn open_audio(
+        &self,
+        path: &std::path::Path,
+        rate: u32,
+        channels: u16,
+    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &std::path::Path) -> sc_platform::Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
+}
+
+#[test]
+fn a_camera_first_shown_late_is_not_read_from_its_start() {
+    let dir = TempDir::new("late-camera");
+    let mut p = project();
+    let spec = SegSpec::new(0, 0, 60_000, every(100, 0, 60_000));
+    write_segments(dir.path(), &mut p, &[spec]);
+    let id = p.recording.tracks[0].id.clone();
+    let dec = Arc::new(Counting::default());
+    let open = || {
+        sc_decode::TrackFrameSource::open(&p, dir.path(), dec.clone(), &id)
+            .unwrap()
+            .unwrap()
+    };
+    let shown = |src: &mut sc_decode::TrackFrameSource, ms: i64| {
+        let f = src.frame_at(ms * MS).unwrap().expect("a frame");
+        identify(&f).1
+    };
+    let reads = || dec.1.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let mut src = open();
+    assert_eq!(shown(&mut src, 50_050), 50_000);
+    assert!(reads() < 30);
+    let opened = dec.0.lock().unwrap().len();
+    assert_eq!(shown(&mut src, 50_080), 50_000);
+    assert_eq!(shown(&mut src, 50_060), 50_000, "a step back in one frame");
+    assert_eq!(dec.0.lock().unwrap().len(), opened, "opens nothing");
+    assert_eq!(shown(&mut src, 49_950), 49_900);
+    reads();
+    let mut src = open();
+    assert_eq!(shown(&mut src, 75_000), 59_900, "the last one is held");
+    assert!(reads() < 500);
+}
+
 #[test]
 fn random_access_matches_the_frame_rule() {
     let dir = TempDir::new("random-access");
@@ -310,5 +400,161 @@ fn random_access_matches_the_frame_rule() {
         x ^= x << 17;
         let t = (x % 3_600) as i64 * MS;
         check(&mut src, &specs, t).unwrap();
+    }
+}
+
+#[test]
+fn a_picture_comes_back_after_the_system_took_the_decoder() {
+    let dir = TempDir::new("lost");
+    let mut p = project();
+    let spec = SegSpec::new(0, 0, 10_000, every(100, 0, 10_000));
+    write_segments(dir.path(), &mut p, &[spec]);
+    let id = p.recording.tracks[0].id.clone();
+    let dec = Arc::new(Losing::default());
+    let mut screen = SegmentFrameSource::open(&p, dir.path(), dec.clone()).unwrap();
+    let mut camera = sc_decode::TrackFrameSource::open(&p, dir.path(), dec.clone(), &id)
+        .unwrap()
+        .unwrap();
+    let mut at = |ms: i64| {
+        let s = screen.frame_at(ms * MS).expect("screen").expect("a frame");
+        let c = camera.frame_at(ms * MS).expect("camera").expect("a frame");
+        (identify(&s.frame).1, identify(&c).1)
+    };
+    assert_eq!(at(200), (200, 200));
+    dec.0.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(at(300), (300, 300), "near the start");
+    assert_eq!(at(5_000), (5_000, 5_000));
+    dec.0.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(at(5_100), (5_100, 5_100), "one step on");
+    dec.0.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(at(4_900), (4_900, 4_900), "one step back");
+}
+
+/// A busy system: the first time the file can't be opened, the second time not read.
+#[derive(Default)]
+struct Late(AtomicUsize);
+
+struct Broken(sc_geometry::SizePx);
+
+impl sc_platform::VideoReader for Broken {
+    fn size(&self) -> sc_geometry::SizePx {
+        self.0
+    }
+    fn next_frame(&mut self) -> sc_platform::Result<Option<sc_platform::DecodedFrame>> {
+        Err(sc_platform::Error::Other("cannot decode".into()))
+    }
+}
+
+impl sc_platform::Decoder for Late {
+    fn open_video(&self, path: &Path) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        self.open_video_at(path, 0)
+    }
+    fn open_video_at(
+        &self,
+        path: &Path,
+        from: i64,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        let r = SctrkDecoder.open_video_at(path, from)?;
+        match self.0.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(sc_platform::Error::Other("cannot open".into())),
+            1 => Ok(Box::new(Broken(r.size()))),
+            _ => Ok(r),
+        }
+    }
+    fn open_audio(
+        &self,
+        path: &Path,
+        rate: u32,
+        channels: u16,
+    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &Path) -> sc_platform::Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
+}
+
+#[test]
+fn a_first_picture_that_fails_can_be_asked_for_again() {
+    let dir = TempDir::new("late");
+    let mut p = project();
+    let spec = SegSpec::new(0, 0, 1_000, every(100, 0, 1_000));
+    write_segments(dir.path(), &mut p, &[spec]);
+    let id = p.recording.tracks[0].id.clone();
+    let mut screen =
+        SegmentFrameSource::open(&p, dir.path(), Arc::new(Late::default())).expect("open");
+    let mut camera =
+        sc_decode::TrackFrameSource::open(&p, dir.path(), Arc::new(Late::default()), &id)
+            .expect("open")
+            .expect("a camera");
+    for _ in 0..2 {
+        assert!(screen.frame_at(200 * MS).is_err());
+        assert!(camera.frame_at(200 * MS).is_err());
+    }
+    let s = screen.frame_at(200 * MS).expect("screen").expect("a frame");
+    let c = camera.frame_at(200 * MS).expect("camera").expect("a frame");
+    assert_eq!((identify(&s.frame).1, identify(&c).1), (200, 200));
+    std::fs::remove_file(p.recording.tracks[0].path_in(dir.path()).unwrap()).unwrap();
+    let gone = sc_decode::TrackFrameSource::open(&p, dir.path(), Arc::new(SctrkDecoder), &id);
+    assert!(gone.is_err(), "a missing file is told at once");
+}
+
+/// The FFmpeg helper: opened past the last frame, it has nothing.
+struct Strict;
+
+impl sc_platform::Decoder for Strict {
+    fn open_video(&self, path: &Path) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        self.open_video_at(path, 0)
+    }
+    fn open_video_at(
+        &self,
+        path: &Path,
+        from: i64,
+    ) -> sc_platform::Result<Box<dyn sc_platform::VideoReader>> {
+        let mut r = SctrkDecoder.open_video(path)?;
+        let mut left = Vec::new();
+        while let Some(f) = r.next_frame()? {
+            if f.file_ns > from - 100 * MS {
+                left.push(f);
+            }
+        }
+        Ok(Box::new(Listed(r.size(), left.into_iter())))
+    }
+    fn open_audio(
+        &self,
+        path: &Path,
+        rate: u32,
+        channels: u16,
+    ) -> sc_platform::Result<Box<dyn sc_platform::AudioReader>> {
+        SctrkDecoder.open_audio(path, rate, channels)
+    }
+    fn probe(&self, path: &Path) -> sc_platform::Result<sc_platform::TrackProbe> {
+        SctrkDecoder.probe(path)
+    }
+}
+
+struct Listed(SizePx, std::vec::IntoIter<sc_platform::DecodedFrame>);
+
+impl sc_platform::VideoReader for Listed {
+    fn size(&self) -> SizePx {
+        self.0
+    }
+    fn next_frame(&mut self) -> sc_platform::Result<Option<sc_platform::DecodedFrame>> {
+        Ok(self.1.next())
+    }
+}
+
+#[test]
+fn a_jump_past_a_sections_last_frame_shows_that_frame() {
+    let dir = TempDir::new("past-last");
+    let specs = [
+        SegSpec::new(0, 0, 1_000, every(100, 0, 1_000)),
+        SegSpec::new(1, 1_000, 5_000, every(100, 0, 1_600)),
+    ];
+    let mut p = project();
+    write_segments(dir.path(), &mut p, &specs);
+    let open = || SegmentFrameSource::open(&p, dir.path(), Arc::new(Strict)).expect("open");
+    for ms in [2_550, 3_100, 4_999] {
+        check(&mut open(), &specs, ms * MS).expect("a frame");
     }
 }

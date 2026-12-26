@@ -4,7 +4,9 @@
 //! finisher, one writer per continuous track, health (1 Hz). Capture callbacks only `try_send`
 //! into bounded queues.
 
+pub(crate) mod append;
 mod control;
+pub(crate) mod convert;
 pub mod gapfill;
 mod health;
 mod pointer;
@@ -36,6 +38,13 @@ pub struct RecordRequest {
     pub resolution: Resolution,
     pub show_cursor: bool,
     pub click_highlight: bool,
+    /// Keep where the pointer went and its clicks (`cursor.jsonl`), for zooms made from them.
+    pub log_pointer: bool,
+    /// Keep the pointer out of the picture, drawn from the log instead, so how it looks can be
+    /// changed later (ADR-116). Where the system can't, it stays in the picture.
+    pub pointer_apart: bool,
+    /// Keep the keyboard shortcuts pressed (`keys.jsonl`), never typing.
+    pub log_shortcuts: bool,
     pub camera: Option<String>,
     pub mic: Option<String>,
     pub system_audio: SystemAudioMode,
@@ -48,6 +57,11 @@ pub struct RecordRequest {
     pub duration_ns: Option<i64>,
     /// The camera placement at the start; later changes come through `Session::camera_key`.
     pub camera_key: Option<sc_core::project::CameraKey>,
+    /// Record camera placements (from `camera_key` on) although the recording has no camera,
+    /// for a phone's camera merged later (ADR-086).
+    pub keys_without_camera: bool,
+    /// Phones recording for this recording, written to `recording.remote_captures` at its start.
+    pub remote: Vec<sc_core::remote_capture::RemoteCapture>,
     pub tuning: Tuning,
 }
 
@@ -105,6 +119,10 @@ pub enum Notice {
     DeviceLost {
         kind: DeviceKind,
         name: String,
+    },
+    /// What the computer plays is not recorded now; it goes on when that works again.
+    SystemAudioLost {
+        error: String,
     },
     DiskLow {
         bytes_left: u64,
@@ -169,6 +187,7 @@ pub struct Session {
     sh: Arc<Shared>,
     ctl: Sender<Ctl>,
     thread: Option<JoinHandle<()>>,
+    marks: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for Session {
@@ -195,6 +214,7 @@ impl Session {
             ctl: started.sh.ctl.clone(),
             sh: started.sh,
             thread: Some(started.thread),
+            marks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -222,9 +242,25 @@ impl Session {
             .map_err(|_| Error::State(ENDED.into()))
     }
 
+    /// The microphone or camera from now on. The new one takes over once it sends something, and
+    /// its name arrives then; until then, and when it fails, the old one keeps recording.
+    pub fn switch_device(
+        &self,
+        kind: DeviceKind,
+        id: &str,
+    ) -> Result<mpsc::Receiver<Result<String>>> {
+        self.check_live()?;
+        let (tx, rx) = mpsc::channel();
+        self.ctl
+            .send(Ctl::Device(kind, id.to_string(), tx))
+            .map_err(|_| Error::State(ENDED.into()))?;
+        Ok(rx)
+    }
+
     /// Stops taking frames and sound until [`Session::resume`]; the paused time is cut out of
-    /// the finished recording's timeline. Pausing twice is a no-op.
-    pub fn pause(&self) -> Result<()> {
+    /// the finished recording's timeline. Returns the host time the pause started; pausing
+    /// twice is a no-op that returns the same time.
+    pub fn pause(&self) -> Result<i64> {
         self.check_live()?;
         let (tx, rx) = mpsc::channel();
         self.ctl
@@ -233,13 +269,47 @@ impl Session {
         rx.recv().map_err(|_| Error::State(ENDED.into()))?
     }
 
-    pub fn resume(&self) -> Result<()> {
+    /// Returns the host time the pause ended; resuming when not paused is a no-op that returns
+    /// the end of the last pause (the current host time when there was none).
+    pub fn resume(&self) -> Result<i64> {
         self.check_live()?;
         let (tx, rx) = mpsc::channel();
         self.ctl
             .send(Ctl::Resume(tx))
             .map_err(|_| Error::State(ENDED.into()))?;
         rx.recv().map_err(|_| Error::State(ENDED.into()))?
+    }
+
+    /// Flags this moment of the recording (the start of the pause while paused) with an
+    /// optional label and the paired device that asked for it. Returns the marker as placed.
+    pub fn mark(
+        &self,
+        label: Option<String>,
+        source: Option<String>,
+    ) -> Result<sc_core::project::Marker> {
+        self.check_live()?;
+        let (tx, rx) = mpsc::channel();
+        self.ctl
+            .send(Ctl::Mark {
+                label,
+                source,
+                sent: self.sh.now(),
+                reply: tx,
+            })
+            .map_err(|_| Error::State(ENDED.into()))?;
+        let m = rx.recv().map_err(|_| Error::State(ENDED.into()))??;
+        self.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(m)
+    }
+
+    /// How many markers this recording has so far.
+    pub fn markers(&self) -> usize {
+        self.marks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Host time of recording time 0; `None` before the recording started.
+    pub fn start_host_ns(&self) -> Option<i64> {
+        Some(self.sh.start_host()).filter(|s| *s != shared::NOT_STARTED)
     }
 
     pub fn paused(&self) -> bool {
@@ -305,24 +375,29 @@ impl Drop for Session {
     }
 }
 
-/// The camera overlay of `p`'s camera track, with `keys` sorted by time; no camera track, no
-/// overlay.
+/// The camera overlay of `p`'s camera track, with `keys` sorted by time. Without a camera
+/// track, the overlay of the phone camera merged later (track `camera`) when a remote capture
+/// is the camera; otherwise no overlay.
 pub(crate) fn set_camera_layout(
     p: &mut sc_core::project::ProjectV1,
     mut keys: Vec<sc_core::project::CameraKey>,
 ) {
-    let Some(track) = p
+    let track_id = match p
         .recording
         .tracks
         .iter()
         .find(|t| t.kind == sc_core::project::TrackKind::Camera)
-    else {
-        return;
+    {
+        Some(t) => t.id.clone(),
+        None if p.recording.remote_captures.iter().any(|r| r.camera) => {
+            sc_core::remote_capture::CAMERA_TRACK.to_string()
+        }
+        None => return,
     };
     keys.sort_by_key(|k| k.t_rec_ns);
     p.camera_layout.overlays = vec![sc_core::project::CameraOverlay {
         id: "cam0".into(),
-        track_id: track.id.clone(),
+        track_id,
         keyframes: keys,
         extra: Default::default(),
     }];

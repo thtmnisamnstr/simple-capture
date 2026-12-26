@@ -176,6 +176,7 @@ fn mic_track() -> Track {
             extra: Extra::new(),
         },
         fragment_interval_s: 1.0,
+        take: None,
         extra: Extra::new(),
     }
 }
@@ -687,9 +688,15 @@ fn second_run_is_byte_identical_and_output_is_deterministic() {
     assert_eq!(snapshot(&fx.dir), first);
 
     recover_project(&copy, &SctrkDecoder).expect("recover copy");
+    let but_for_the_time = |bytes: &[u8]| {
+        let mut v: serde_json::Value = serde_json::from_slice(bytes).expect("json");
+        assert!(v["edited"]["at"].is_i64());
+        v["edited"]["at"] = 0.into();
+        v
+    };
     assert_eq!(
-        fs::read(copy.join("project.json")).expect("read"),
-        first["project.json"]
+        but_for_the_time(&fs::read(copy.join("project.json")).expect("read")),
+        but_for_the_time(&first["project.json"])
     );
 }
 

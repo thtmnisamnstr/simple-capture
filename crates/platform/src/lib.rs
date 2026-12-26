@@ -28,7 +28,8 @@ pub use sources::{
     ScreenStreamConfig, SourceEvent, SourceList, SourceSpec, StreamTag, WindowId, WindowInfo,
 };
 pub use traits::{
-    AudioReader, AudioSource, CameraSource, Decoder, Desktop, DeviceStream, FrameSink,
-    OverlayWindows, Permissions, Platform, Pointer, ScreenSource, ScreenStream, SourcePicker,
-    SystemAudioSource, SystemAudioStream, TrackWriter, VideoReader, WriterFactory,
+    AudioReader, AudioSource, CameraSource, Decoder, Desktop, DeviceStream, FrameSink, LookNow,
+    OverlayWindows, Permissions, Platform, Pointer, PointerLook, ScreenSource, ScreenStream,
+    SourcePicker, SystemAudioSource, SystemAudioStream, TextReader, TrackWriter, VideoReader,
+    WriterFactory,
 };
