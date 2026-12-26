@@ -184,6 +184,10 @@ pull request and in the phone app. The roadmap no longer lists them.
 - [x] Two reviews of all of it, by readers who had not written it, found 25 things, all fixed: among them a
   joined recording whose sound was shorter than its picture stopped the sound, a camera take slid past the
   end of its screen moved what came after it, and clicks of one part counted for the other.
+- [x] A window that closed (or a camera that was unplugged) while a recording's first section was still
+  opening was never told, and the recording went on without a picture (0.1 has this too). Found through a CI
+  failure of `source_lost_then_switch` on Windows. `a_source_lost_while_the_first_encoder_starts_is_told` fails
+  without the fix.
 
 ## iPhone and iPad companion
 

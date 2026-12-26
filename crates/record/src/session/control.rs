@@ -123,6 +123,8 @@ struct Control {
     screen: Option<Live>,
     cur: Option<Cur>,
     active: Option<(StreamTag, String)>,
+    /// A source that was lost before its first section opened, and why.
+    lost_early: Option<(StreamTag, String)>,
     /// Frame size of the active section, to tell a real resize from a no-op.
     active_px: Option<SizePx>,
     /// When a resized source gets its new section, once its size has held still.
@@ -433,6 +435,7 @@ pub(crate) fn start(
         screen: None,
         cur: None,
         active: None,
+        lost_early: None,
         active_px: None,
         resized_at: None,
         switch: None,
@@ -1242,6 +1245,9 @@ impl Control {
                 restored: true,
             }));
         }
+        if let Some((_, reason)) = self.lost_early.take_if(|(tag, _)| *tag == o.tag) {
+            self.lose_active(&reason);
+        }
     }
 
     fn add_section(&mut self, mut seg: ScreenSegment, file: &str) {
@@ -1665,6 +1671,8 @@ impl Control {
             }
             if self.active.as_ref().is_some_and(|(t, _)| *t == stream) {
                 self.lose_active(&reason);
+            } else {
+                self.lost_early = Some((stream, reason));
             }
         }
     }

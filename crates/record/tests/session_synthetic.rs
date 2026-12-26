@@ -1781,6 +1781,40 @@ fn a_stop_while_the_first_encoder_starts_keeps_the_section() {
 }
 
 #[test]
+fn a_source_lost_while_the_first_encoder_starts_is_told() {
+    let dir = tmp("lost_before_section");
+    let (slow, p) = SlowVideo::platform(
+        Duration::from_millis(900),
+        Scenario::new().screen(
+            "lost",
+            ScreenScript {
+                lost_after_ns: Some(200 * MS),
+                size: size(320, 180),
+                ..Default::default()
+            },
+        ),
+    );
+    let obs = Arc::new(Obs::default());
+    let s = Session::start(
+        as_dyn(&p),
+        request(&dir, display_spec("lost", None)),
+        obs.clone(),
+    )
+    .expect("start");
+    let pdir = s.project_dir().to_path_buf();
+    slow.wait_asked(1);
+    assert!(wait_for(Duration::from_secs(5), || obs
+        .notices()
+        .iter()
+        .any(|n| matches!(n, Notice::SourceLost { .. }))));
+    s.stop(StopReason::User).expect("stop");
+    let proj = ProjectV1::load(&pdir).expect("load");
+    let segs = &proj.recording.screen.segments;
+    assert_eq!(segs.len(), 1);
+    assert_eq!(segs[0].end_reason, Some(EndReason::SourceLost));
+}
+
+#[test]
 fn a_stop_while_a_switched_source_opens_keeps_both_sections() {
     let dir = tmp("stop_before_second_section");
     let (slow, p) = SlowVideo::platform(
