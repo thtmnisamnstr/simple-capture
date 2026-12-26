@@ -135,6 +135,9 @@ pub struct ExportSettings {
     pub name: String,
     /// Overrides the quality tier's audio bitrate (lossy codecs).
     pub audio_kbps: Option<u32>,
+    /// A folder with the screen, the camera and each kind of sound as files of their own
+    /// (ADR-125) instead of one video.
+    pub separate: bool,
     /// Fields from another version, kept so saving these settings again does not drop them.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -181,6 +184,7 @@ impl ExportSettings {
             out_dir: None,
             name: "{title}".into(),
             audio_kbps: None,
+            separate: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -258,6 +262,7 @@ impl ExportSettings {
         if !self.fps_choices().contains(&self.fps) {
             self.fps = d.fps;
         }
+        self.separate &= !self.is_animation();
         self
     }
 }

@@ -48,25 +48,22 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-fn choose(folders: bool, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+/// `filter`: the files to offer; folders when there is none.
+fn choose(
+    title: &'static str,
+    filter: Option<FileFilter>,
+    done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+) {
     runtime().spawn(async move {
         let parent = super::parent::focused_async().await;
         let mut req = SelectedFiles::open_file()
             .identifier(parent)
-            .title(if folders {
-                "Choose a Folder"
-            } else {
-                "Choose an Image"
-            })
+            .title(title)
             .modal(true)
             .multiple(false)
-            .directory(folders);
-        if !folders {
-            req = req.filter(
-                FileFilter::new("Images")
-                    .mimetype("image/png")
-                    .mimetype("image/jpeg"),
-            );
+            .directory(filter.is_none());
+        if let Some(f) = filter {
+            req = req.filter(f);
         }
         let path = match req.send().await.and_then(|r| r.response()) {
             Ok(files) => files.uris().first().and_then(|u| file_path(u.as_str())),
@@ -184,11 +181,27 @@ impl Desktop for LinuxDesktop {
     }
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        choose(false, done);
+        let images = FileFilter::new("Images")
+            .mimetype("image/png")
+            .mimetype("image/jpeg");
+        choose("Choose an Image", Some(images), done);
+    }
+
+    fn choose_file(
+        &self,
+        what: &'static str,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        let files = types.iter().fold(FileFilter::new(what), |f, t| {
+            f.glob(&format!("*.{t}"))
+                .glob(&format!("*.{}", t.to_uppercase()))
+        });
+        choose("Choose a File", Some(files), done);
     }
 
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        choose(true, done);
+        choose("Choose a Folder", None, done);
     }
 
     fn trash(&self, path: &Path) -> Result<()> {

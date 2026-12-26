@@ -164,10 +164,15 @@ fn a_recorded_take_joins_a_project_without_a_camera() {
     let clip = lane
         .clips
         .iter()
-        .find(|c| !c.hidden)
+        .find(|c| c.source.as_deref() == Some("camera-2"))
         .expect("the take's clip");
-    assert_eq!(clip.source.as_deref(), Some("camera-2"));
+    assert!(!clip.hidden);
     assert_eq!(clip.src_in_rec_ns, 100 * MS);
+    let first = &lane.clips[0];
+    assert!(
+        !first.hidden && first.source.is_none(),
+        "what the recording's own microphone heard before the take still plays"
+    );
     assert_eq!(after.camera_layout.overlays.len(), 1);
     assert_eq!(after.camera_layout.overlays[0].track_id, "camera-2");
     assert_eq!(after.edl, before.edl, "the screen's clips are as they were");

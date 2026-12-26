@@ -7,7 +7,7 @@ use sc_core::image::RgbaImage;
 use sc_core::project::ProjectV1;
 use sc_geometry::{Ratio, RectPx, SizePx, even_round, preset_size};
 use sc_platform::{Decoder, Error, Result};
-use sc_player::video::TimelineVideo;
+use sc_player::video::{Show, TimelineVideo};
 use sc_render::{Backend, Compositor, OutputFormat, RenderedFrame};
 
 use crate::ExportSize;
@@ -20,7 +20,7 @@ pub const MIX_CHANNELS: u16 = 2;
 fn class_ratio(project: &ProjectV1, reference: SizePx) -> Ratio {
     match project.output.canvas.aspect.ratio() {
         Some(r) => r,
-        None if project.recording.screen.segments.len() > 1 => {
+        None if project.first_sections().count() > 1 => {
             let r = project.output.canvas.ratio;
             Ratio::new(r.num, r.den)
         }
@@ -123,6 +123,12 @@ impl FrameRenderer {
             canvas,
             format,
         })
+    }
+
+    /// Draws only this part of the video.
+    pub fn show(mut self, show: Show) -> FrameRenderer {
+        self.video.set_show(show);
+        self
     }
 
     pub fn compositor(&self) -> &Compositor {

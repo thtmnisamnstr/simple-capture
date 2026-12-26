@@ -18,6 +18,7 @@ pub struct ProjectSummary {
     pub edited_ns: i64,
     pub bytes: u64,
     pub has_camera: bool,
+    pub has_sound: bool,
     pub modified_s: u64,
     /// What the crash recovery dropped and noted, for recovered and damaged recordings.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +77,12 @@ fn summary_of(dir: &Path, p: &ProjectV1) -> ProjectSummary {
             .tracks
             .iter()
             .any(|t| t.kind == crate::project::TrackKind::Camera),
+        has_sound: p
+            .recording
+            .tracks
+            .iter()
+            .chain(&p.sound_tracks)
+            .any(|t| t.kind.is_audio()),
         modified_s: modified_s(&dir.join(ProjectV1::FILE_NAME)),
         recovery: p.recording.extra.get("recovery").cloned(),
         unreadable: None,
@@ -117,6 +124,7 @@ fn unreadable(dir: &Path, err: &crate::Error) -> ProjectSummary {
         edited_ns: 0,
         bytes: folder_bytes(dir),
         has_camera: false,
+        has_sound: false,
         modified_s: modified,
         recovery: None,
         unreadable: Some(unreadable_reason(dir, err)),

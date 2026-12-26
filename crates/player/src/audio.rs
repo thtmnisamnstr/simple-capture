@@ -43,6 +43,20 @@ pub fn has_audio(project: &ProjectV1) -> bool {
             .any(|t| doc.sounds.iter().any(|s| s.track_id == t.id))
 }
 
+/// The tracks `doc` plays, muted ones left out, and whether each is laid over the timeline.
+pub fn heard<'a>(project: &'a ProjectV1, doc: &Doc) -> Vec<(&'a Track, bool)> {
+    let muted = |t: &Track| doc.audio_mix.get(&t.id).is_some_and(|m| m.muted);
+    let on = |t: &Track| doc.sounds.iter().any(|s| s.track_id == t.id);
+    let recorded = project.recording.tracks.iter();
+    let recorded = recorded.filter(|t| t.kind.is_audio() && in_use(t, doc));
+    let laid_over = project.sound_tracks.iter().filter(|t| on(t));
+    recorded
+        .map(|t| (t, false))
+        .chain(laid_over.map(|t| (t, true)))
+        .filter(|(t, _)| !muted(t))
+        .collect()
+}
+
 /// Not a track of a camera take that is no longer on the timeline.
 pub(crate) fn in_use(t: &Track, doc: &Doc) -> bool {
     t.take.as_deref().is_none_or(|take| {

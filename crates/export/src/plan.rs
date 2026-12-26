@@ -8,6 +8,7 @@ use sc_core::project::ProjectV1;
 use sc_decode::cfr_frame_times;
 use sc_geometry::{Ratio, SizeClass, SizePx, preset_size};
 use sc_platform::{Error, Result};
+use sc_player::video::Show;
 
 use crate::settings::{
     AudioCodec, Encoder, ExportSettings, Format, GifMode, Quality, SizeChoice, VideoCodec,
@@ -37,14 +38,12 @@ pub struct Plan {
     pub frames: u64,
     pub out_path: PathBuf,
     pub audio: bool,
+    pub show: Show,
 }
 
 fn segments(project: &ProjectV1) -> Vec<SizePx> {
-    project
-        .recording
-        .screen
-        .segments
-        .iter()
+    let sections = project.first_sections();
+    sections
         .map(|s| SizePx {
             w: s.content_px.w,
             h: s.content_px.h,
@@ -55,10 +54,11 @@ fn segments(project: &ProjectV1) -> Vec<SizePx> {
 /// The reference size and the exact frame shape the size choices lock to.
 pub fn reference(project: &ProjectV1) -> (SizePx, Ratio) {
     let c = &project.output.canvas;
-    let reference = sc_geometry::reference_canvas_size(c.aspect, c.ratio, &segments(project));
+    let sections = segments(project);
+    let reference = sc_geometry::reference_canvas_size(c.aspect, c.ratio, &sections);
     let ratio = match c.aspect.ratio() {
         Some(r) => r,
-        None if project.recording.screen.segments.len() > 1 => Ratio::new(c.ratio.num, c.ratio.den),
+        None if sections.len() > 1 => Ratio::new(c.ratio.num, c.ratio.den),
         None => Ratio::of(reference),
     };
     (reference, ratio)
@@ -87,8 +87,13 @@ fn round_side(v: f64, gif: bool) -> u32 {
 
 /// Even on both sides for every format: frames reach the encoders, gifski included, as I420.
 pub fn output_size(project: &ProjectV1, st: &ExportSettings) -> SizePx {
-    let gif = st.format == Format::Gif;
     let (reference, ratio) = reference(project);
+    sized(st, reference, ratio)
+}
+
+/// What the settings make of a picture `reference` big and shaped like `ratio`.
+pub(crate) fn sized(st: &ExportSettings, reference: SizePx, ratio: Ratio) -> SizePx {
+    let gif = st.format == Format::Gif;
     let r = ratio.as_f64();
     let landscape = r >= 1.0;
     let from_w = |w: f64| SizePx {
@@ -171,6 +176,25 @@ pub fn free_path(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
         "sc_export: no free name for {stem}.{ext} in {}",
         dir.display()
     )))
+}
+
+/// A free folder `<dir>/<stem>`, numbered like [`free_path`].
+pub(crate) fn free_folder(dir: &Path, stem: &str) -> Result<PathBuf> {
+    let named = |n: u32| match n {
+        1 => dir.join(stem),
+        n => dir.join(format!("{stem} {n}")),
+    };
+    (1u32..10_000)
+        .map(named)
+        .find(|p| p.symlink_metadata().is_err())
+        .ok_or_else(|| Error::Other(format!("sc_export: no free name for {stem}")))
+}
+
+/// The folder the settings name, or the project's own.
+pub(crate) fn out_dir(req: &ExportRequest, st: &ExportSettings) -> Result<PathBuf> {
+    let own = || req.project_dir.parent().map(Path::to_path_buf);
+    let dir = st.out_dir.clone().or_else(own);
+    dir.ok_or_else(|| Error::Other("sc_export: the project has no folder".into()))
 }
 
 /// What a size limit becomes for one edit.
@@ -288,14 +312,7 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
     let out_path = match &req.out_path {
         Some(p) => p.clone(),
         None => {
-            let dir = match &st.out_dir {
-                Some(d) => d.clone(),
-                None => req
-                    .project_dir
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .ok_or_else(|| Error::Other("sc_export: the project has no folder".into()))?,
-            };
+            let dir = out_dir(req, &st)?;
             let title = sc_core::folder::titled_stem(&req.project_dir, &project.title);
             let stem = file_stem(&st.name, &title, now, canvas, fps, st.extension());
             free_path(&dir, &stem, st.extension())?
@@ -312,6 +329,7 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
         frames,
         out_path,
         audio,
+        show: Show::All,
     })
 }
 

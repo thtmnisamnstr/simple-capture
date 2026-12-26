@@ -111,8 +111,12 @@ fn join(a: &(Dir, ProjectV1), b: &Path, only: Option<Only>, at: i64) -> Result<J
 }
 
 fn files(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir.join("tracks"))
-        .expect("tracks")
+    names(&dir.join("tracks"))
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .expect("folder")
         .flatten()
         .map(|f| f.file_name().to_string_lossy().into_owned())
         .collect();
@@ -201,6 +205,29 @@ fn a_recording_joins_with_everything_it_has() {
     assert_eq!(p.first_sections().count(), 1);
     let v = serde_json::to_value(&p).expect("json");
     assert_eq!(v["uses"][0]["id"], "joined-recordings");
+}
+
+#[test]
+fn what_was_made_from_the_shorter_recording_is_made_again() {
+    let a = recording("A", 4 * S, false);
+    let (b, _) = recording("B", 2 * S, false);
+    let thumbs = a.0.0.join("thumbs");
+    std::fs::create_dir_all(&thumbs).expect("thumbs");
+    let made = [
+        "peaks-v1.bin",
+        "peaks-mic-v1.bin",
+        "peaks-take-camera-2-v1.bin",
+        "t1000-0.png",
+        "transcript-v1-mic-en-US.json",
+    ];
+    for f in made {
+        std::fs::write(thumbs.join(f), b"x").expect("write");
+    }
+    join(&a, &b.0, None, 0).expect("join");
+    assert_eq!(
+        names(&thumbs),
+        ["peaks-take-camera-2-v1.bin", "t1000-0.png"]
+    );
 }
 
 #[test]

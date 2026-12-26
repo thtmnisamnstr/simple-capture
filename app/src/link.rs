@@ -4839,7 +4839,8 @@ impl crate::core::Core {
                     Some(p) => p,
                     None => {
                         let (tx, rx) = std::sync::mpsc::channel();
-                        self.platform.desktop().choose_video(
+                        self.platform.desktop().choose_file(
+                            "Videos",
                             &["mp4", "mov", "m4v", "gif"],
                             Box::new(move |p| {
                                 let _ = tx.send(p);

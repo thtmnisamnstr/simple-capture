@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use sc_core::edit::Doc;
-use sc_core::project::{ProjectV1, SoundFix};
+use sc_core::project::ProjectV1;
 use sc_platform::Decoder;
 
 use crate::audio::{CHANNELS, TimelineAudio};

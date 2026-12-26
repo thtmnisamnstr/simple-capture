@@ -349,7 +349,8 @@ impl Core {
     /// `null` when the person cancels.
     pub fn import_video_choose(self: &Arc<Self>) -> Reply {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.platform.desktop().choose_video(
+        self.platform.desktop().choose_file(
+            "Videos",
             &EXTENSIONS,
             Box::new(move |p| {
                 let _ = tx.send(p);

@@ -14,6 +14,7 @@ mod document;
 mod driver;
 mod dto;
 mod editor;
+mod editor_add;
 mod editor_media;
 mod editor_render;
 mod editor_take;
@@ -337,6 +338,16 @@ fn on_run_event(app: &tauri::AppHandle, ev: RunEvent) {
                     }
                     core.import_videos(paths);
                 });
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }),
+            ..
+        } if label == "editor" => {
+            if let Some(core) = app.try_state::<Arc<Core>>() {
+                let core = core.inner().clone();
+                std::thread::spawn(move || core.editor_drop(&paths));
             }
         }
         #[cfg(target_os = "macos")]

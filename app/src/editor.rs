@@ -12,7 +12,7 @@ use sc_core::edit::{
     Clipboard, Doc, EditOp, History, Limits, copy_clips, copy_range, markers_on_timeline,
 };
 use sc_core::project::MAX_BACKGROUND_BYTES;
-use sc_core::project::{ProjectState, ProjectV1, TrackKind};
+use sc_core::project::{ProjectState, ProjectV1, Track, TrackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -133,17 +133,25 @@ fn track_json(p: &ProjectV1) -> Value {
         TrackKind::Mic => "mic",
         TrackKind::SystemAudio => "system_audio",
         TrackKind::DeviceAudio => "device_audio",
+        TrackKind::Music => "music",
+    };
+    let laid_over = |t: &Track| {
+        let kind = if t.kind == TrackKind::Music {
+            "music"
+        } else {
+            "voice_over"
+        };
+        json!({
+            "id": t.id, "kind": kind, "duration_ns": t.duration_ns,
+            "name": sc_core::sounds::name_of(t),
+        })
     };
     Value::Array(
         p.recording
             .tracks
             .iter()
             .map(|t| json!({ "id": t.id, "kind": kind(t.kind), "take": t.take }))
-            .chain(
-                p.sound_tracks.iter().map(
-                    |t| json!({ "id": t.id, "kind": "voice_over", "duration_ns": t.duration_ns }),
-                ),
-            )
+            .chain(p.sound_tracks.iter().map(laid_over))
             .collect(),
     )
 }
@@ -204,12 +212,16 @@ impl Core {
                     | "play"
                     | "silences"
                     | "restore_version"
+                    | "add_picture"
+                    | "add_music"
+                    | "add_recording"
             )
         {
             return Err("Stop recording first.".into());
         }
         match action {
             "pause" if self.take_active() => self.editor_take("take_stop", args),
+            a if a.starts_with("add_") => self.editor_add(a, args),
             a if a.starts_with("take_") => self.editor_take(a, args),
             "open" => self.editor_open(Path::new(&arg::<String>(args, "project_dir")?)),
             "state" => self.editor_state(),
@@ -304,6 +316,7 @@ impl Core {
         if sc_core::takes::kept_take(dir).is_none() {
             let _ = std::fs::remove_dir_all(crate::editor_take::takes_dir(dir));
         }
+        crate::editor_add::sweep(dir);
         let doc = sc_player::timeline_doc(&project);
         let limits = Limits::for_project(&project, &doc);
         let fps = project.recording.screen.fps_requested.clamp(1, 120);
@@ -436,6 +449,10 @@ impl Core {
                 "has_clicks": has_clicks,
                 "knows_clicks": knows_clicks,
                 "pointer_apart": sc_core::pointer::is_apart(&s.project),
+                "social": sc_core::social::list(),
+                "joined": s.project.recording.joined.iter().map(|p| json!({
+                    "start_rec_ns": p.start_rec_ns, "title": p.title,
+                })).collect::<Vec<_>>(),
                 "newer": sc_core::uses::newer_notice(&s.project),
                 "offer": lock(&self.editor.offer).as_ref().filter(|o| o.dir == s.dir).map(|o| o.text()),
                 "revision": s.history.revision(),

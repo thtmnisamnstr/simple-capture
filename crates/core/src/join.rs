@@ -390,7 +390,9 @@ impl Incoming {
             at_tl_ns,
             piece: Box::new(piece),
         };
-        save(p, doc, at_rec + self.len_ns, dir, op, files)
+        let joined = save(p, doc, at_rec + self.len_ns, dir, op, files)?;
+        forget_derived(dir);
+        Ok(joined)
     }
 
     /// Its sections in the joined recording, each with the id it had.
@@ -581,6 +583,19 @@ fn save(
         limits,
         op,
     })
+}
+
+/// The waveforms and transcripts in `thumbs/` cover the recording as it was before it got longer.
+fn forget_derived(dir: &Path) {
+    let files = std::fs::read_dir(dir.join("thumbs")).into_iter().flatten();
+    for f in files.flatten() {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        let whole = name.starts_with("peaks-") && !name.starts_with("peaks-take-");
+        if whole || name.starts_with("transcript-") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 /// The microphones that play with the camera `track`: its take's, or the recording's own.

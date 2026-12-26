@@ -431,7 +431,7 @@ impl Core {
         let mut take = from_camera_recording(&rec_dir).map_err(|e| e.to_string())?;
         let (t0, at) = take_start(rec_start, rolled, kept.note.at_tl_ns);
         take.t0_rec_ns = t0;
-        self.take_join(editor_id, dir, |s| {
+        self.join_kept(editor_id, dir, |s| {
             let at = place(at, s.playhead, s.duration())
                 .ok_or("Move the playhead earlier: the take starts at the playhead.")?;
             let len = s.limits.rec_len_ns;
@@ -461,7 +461,7 @@ impl Core {
             voice.duration_ns = probe.duration_ns;
         }
         let (t0, at) = take_start(voice.first_host_ns, rolled, at_tl);
-        self.take_join(editor_id, dir, |s| {
+        self.join_kept(editor_id, dir, |s| {
             let at = place(at, s.playhead, s.duration())
                 .ok_or("Move the playhead earlier: the voice-over starts at the playhead.")?;
             let len = s.limits.rec_len_ns;
@@ -471,14 +471,25 @@ impl Core {
         })
     }
 
-    /// Adds what `join` puts into the project on disk to the open session, as one undo step. No
-    /// autosave runs meanwhile: one that started earlier would write the project without it.
-    fn take_join(
+    fn join_kept(
         self: &Arc<Self>,
         editor_id: u64,
         dir: &Path,
         join: impl FnOnce(&crate::editor::Session) -> Result<(Joined, i64), String>,
     ) -> Reply {
+        self.join_open(editor_id, dir, join)?;
+        let _ = std::fs::remove_dir_all(takes_dir(dir));
+        self.editor_state()
+    }
+
+    /// Adds what `join` puts into the project on disk to the open session, as one undo step. No
+    /// autosave runs meanwhile: one that started earlier would write the project without it.
+    pub(crate) fn join_open(
+        self: &Arc<Self>,
+        editor_id: u64,
+        dir: &Path,
+        join: impl FnOnce(&crate::editor::Session) -> Result<(Joined, i64), String>,
+    ) -> Result<(), String> {
         let saving = lock(&self.editor.saving);
         let project = {
             let mut g = lock(&self.editor.session);
@@ -496,8 +507,7 @@ impl Core {
         drop(saving);
         crate::editor_media::spawn(self, editor_id, dir.to_path_buf(), project);
         self.editor_save_now();
-        let _ = std::fs::remove_dir_all(takes_dir(dir));
-        self.editor_state()
+        Ok(())
     }
 
     /// The open project now has another file: the player starts over with it.
@@ -511,6 +521,7 @@ impl Core {
         let project = Arc::new(joined.project);
         s.project = project.clone();
         s.limits = joined.limits;
+        s.loudness = None;
         s.unsaved = true;
         if let Some(old) = lock(&self.editor.playback).take() {
             old.pause();

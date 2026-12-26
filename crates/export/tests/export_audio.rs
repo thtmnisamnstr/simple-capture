@@ -51,7 +51,15 @@ fn sample_budget() {
 
 fn mix(p: &ProjectV1, dir: &Path, samples: u64, wav: &Path) -> sc_platform::Result<bool> {
     let decoder = Arc::new(SctrkDecoder);
-    mix_to_wav(p, dir, decoder, (0, samples), wav, &AtomicBool::new(false))
+    mix_to_wav(
+        p,
+        dir,
+        decoder,
+        (0, samples),
+        None,
+        wav,
+        &AtomicBool::new(false),
+    )
 }
 
 #[test]

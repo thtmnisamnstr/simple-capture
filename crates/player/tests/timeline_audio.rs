@@ -522,7 +522,7 @@ fn sound(track: &str, at_ms: i64, len_ms: i64) -> Sound {
 
 fn add_sound(dir: &TempDir, p: &mut ProjectV1, id: &str, kind: TrackKind, samples: &[f32]) {
     write_audio(dir.path(), p, id, RATE, 1, 0, samples);
-    let mut t = p.recording.tracks.pop().unwrap();
+    let mut t = p.recording.tracks.pop().expect("a track");
     t.kind = kind;
     p.sound_tracks.push(t);
 }

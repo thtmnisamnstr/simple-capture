@@ -92,7 +92,11 @@ fn coarse_to_fine(n: i64) -> Vec<i64> {
     order
 }
 
-fn current(core: &Weak<Core>, session: u64) -> Option<Arc<Core>> {
+/// The editor's session and how many recordings its project joined when the work began: with
+/// another one joined, everything by recording time is made again.
+type Work = (u64, usize);
+
+fn current(core: &Weak<Core>, work: Work) -> Option<Arc<Core>> {
     let c = core.upgrade()?;
     if c.exiting() {
         return None;
@@ -103,7 +107,7 @@ fn current(core: &Weak<Core>, session: u64) -> Option<Arc<Core>> {
         .lock()
         .ok()?
         .as_ref()
-        .is_some_and(|s| s.id == session);
+        .is_some_and(|s| (s.id, s.project.recording.joined.len()) == work);
     ok.then_some(c)
 }
 
@@ -116,22 +120,31 @@ pub fn spawn(core: &Arc<Core>, session: u64, dir: PathBuf, project: Arc<ProjectV
                 tracing::warn!("thumbs folder: {e}");
                 return;
             }
-            peaks(&weak, session, &dir, &project);
-            thumbs(&weak, session, &dir, &project);
+            let work = (session, project.recording.joined.len());
+            peaks(&weak, work, &dir, &project);
+            thumbs(&weak, work, &dir, &project);
         });
     if let Err(e) = r {
         tracing::warn!("editor media thread: {e}");
     }
 }
 
-fn peaks(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
+fn peaks(core: &Weak<Core>, work: Work, dir: &Path, project: &ProjectV1) {
     if !peaks_path(dir, "system").exists() {
-        let Some(c) = current(core, session) else {
+        let Some(c) = current(core, work) else {
             return;
         };
-        if let Err(e) = write_peaks(&c, dir, project) {
-            tracing::warn!("peaks: {e}");
+        let made = match read_peaks(&c, dir, project) {
+            Ok(made) => made,
+            Err(e) => return tracing::warn!("peaks: {e}"),
+        };
+        if current(core, work).is_none() {
             return;
+        }
+        for (kind, v) in made {
+            if let Err(e) = sc_core::fsio::atomic_write(&peaks_path(dir, kind), &peak_bytes(&v)) {
+                return tracing::warn!("peaks: {e}");
+            }
         }
     }
     for (cam, len) in takes(project) {
@@ -139,7 +152,7 @@ fn peaks(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
         if path.exists() {
             continue;
         }
-        let Some(c) = current(core, session) else {
+        let Some(c) = current(core, work) else {
             return;
         };
         let mics: Vec<String> = project
@@ -161,7 +174,7 @@ fn peaks(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
         if path.exists() {
             continue;
         }
-        let Some(c) = current(core, session) else {
+        let Some(c) = current(core, work) else {
             return;
         };
         let ids = std::slice::from_ref(&t.id);
@@ -172,17 +185,22 @@ fn peaks(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
             tracing::warn!("voice-over peaks {}: {e}", t.id);
         }
     }
-    if let Some(c) = current(core, session) {
+    if let Some(c) = current(core, work) {
         c.emit(
             "editor-media",
-            json!({ "session": session, "peaks": true, "peaks_per_s": PEAKS_PER_S }),
+            json!({ "session": work.0, "peaks": true, "peaks_per_s": PEAKS_PER_S }),
         );
     }
 }
 
 /// One byte per 10 ms of recording time: the loudest sample over the tracks, on a square-root
-/// scale so quiet speech still shows. Written for the microphone, the screen's sound (system and device audio) and both.
-fn write_peaks(core: &Core, dir: &Path, project: &ProjectV1) -> Result<(), String> {
+/// scale so quiet speech still shows, for the microphone, both and the screen's sound (system and
+/// device audio).
+fn read_peaks(
+    core: &Core,
+    dir: &Path,
+    project: &ProjectV1,
+) -> Result<[(&'static str, Vec<f32>); 3], String> {
     let of = |kinds: &[TrackKind]| -> Result<Vec<f32>, String> {
         let ids: Vec<String> = project
             .recording
@@ -198,11 +216,7 @@ fn write_peaks(core: &Core, dir: &Path, project: &ProjectV1) -> Result<(), Strin
         of(&[TrackKind::SystemAudio, TrackKind::DeviceAudio])?,
     );
     let all: Vec<f32> = mic.iter().zip(&system).map(|(a, b)| a.max(*b)).collect();
-    for (kind, v) in [("mic", &mic), ("v1", &all), ("system", &system)] {
-        sc_core::fsio::atomic_write(&peaks_path(dir, kind), &peak_bytes(v))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    Ok([("mic", mic), ("v1", all), ("system", system)])
 }
 
 fn peak_bytes(v: &[f32]) -> Vec<u8> {
@@ -275,7 +289,7 @@ fn ratio_size(ratio: Ratio) -> SizePx {
     }
 }
 
-fn thumbs(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
+fn thumbs(core: &Weak<Core>, work: Work, dir: &Path, project: &ProjectV1) {
     let len = project.duration_ns().unwrap_or(0).max(0);
     let ratio = project
         .recording
@@ -290,89 +304,83 @@ fn thumbs(core: &Weak<Core>, session: u64, dir: &Path, project: &ProjectV1) {
             })
         })
         .unwrap_or(Ratio::new(16, 9));
-    let Some(c) = current(core, session) else {
+    let Some(c) = current(core, work) else {
         return;
     };
     let decoder = c.platform.decoder();
     drop(c);
     let mut screen: Option<SegmentFrameSource> = None;
-    let opened = render_thumbs(
-        core,
-        session,
-        dir,
-        len,
-        Lane::Screen,
-        ratio_size(ratio),
-        |t| {
-            if screen.is_none() {
-                screen = Some(
-                    SegmentFrameSource::open(project, dir, decoder.clone())
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            let Some(src) = screen.as_mut() else {
-                return Ok(None);
-            };
-            Ok(src
-                .frame_at(t)
-                .map_err(|e| e.to_string())?
-                .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
-                .map(|f| (f.frame, f.content_px)))
-        },
-    );
+    let opened = render_thumbs(core, work, dir, len, Lane::Screen, ratio_size(ratio), |t| {
+        if screen.is_none() {
+            screen = Some(
+                SegmentFrameSource::open(project, dir, decoder.clone())
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let Some(src) = screen.as_mut() else {
+            return Ok(None);
+        };
+        Ok(src
+            .frame_at(t)
+            .map_err(|e| e.to_string())?
+            .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
+            .map(|f| (f.frame, f.content_px)))
+    });
     if !opened {
         return;
     }
-    let main = sc_player::video::main_camera_track(project, &sc_core::edit::Doc::of(project));
-    if let Some(track) = main
-        .as_ref()
-        .and_then(|id| project.recording.tracks.iter().find(|t| &t.id == id))
-        && !camera_thumbs(core, session, dir, project, track, len, Lane::Camera)
+    let layout = sc_core::edit::Doc::of(project).camera_layout;
+    let own = |t: i64| project.camera_track_at(&layout, t);
+    let mut parts =
+        std::iter::once(0).chain(project.recording.joined.iter().map(|p| p.start_rec_ns));
+    if let Some(first) = parts.find_map(own)
+        && !camera_thumbs(core, work, dir, project, (&first, &own), len, Lane::Camera)
     {
         return;
     }
     for (track, take_len) in takes(project) {
-        if !camera_thumbs(
-            core,
-            session,
-            dir,
-            project,
-            track,
-            take_len,
-            Lane::Take(&track.id),
-        ) {
+        let it = |_| Some(track.id.clone());
+        let lane = Lane::Take(&track.id);
+        if !camera_thumbs(core, work, dir, project, (&track.id, &it), take_len, lane) {
             return;
         }
     }
 }
 
-/// Thumbnails of one camera track over `len` of its time. False when the editor moved on.
+/// Thumbnails over `len` of the camera track `at` names for each moment, shaped like the track
+/// `first`. False when the editor moved on.
 fn camera_thumbs(
     core: &Weak<Core>,
-    session: u64,
+    work: Work,
     dir: &Path,
     project: &ProjectV1,
-    track: &sc_core::project::Track,
+    (first, at): (&str, &dyn Fn(i64) -> Option<String>),
     len: i64,
     lane: Lane<'_>,
 ) -> bool {
-    let Some(c) = current(core, session) else {
+    let Some(c) = current(core, work) else {
         return false;
     };
     let decoder = c.platform.decoder();
     drop(c);
-    let ratio = track
-        .video
-        .as_ref()
+    let tracks = &project.recording.tracks;
+    let ratio = tracks
+        .iter()
+        .find(|t| t.id == first)
+        .and_then(|t| t.video.as_ref())
         .filter(|v| v.size_px.w > 0 && v.size_px.h > 0)
         .map_or(Ratio::new(16, 9), |v| Ratio::of(v.size_px));
-    let mut camera: Option<TrackFrameSource> = None;
-    render_thumbs(core, session, dir, len, lane, ratio_size(ratio), |t| {
-        if camera.is_none() {
-            camera = TrackFrameSource::open(project, dir, decoder.clone(), &track.id)
+    let mut open: std::collections::HashMap<String, Option<TrackFrameSource>> = Default::default();
+    render_thumbs(core, work, dir, len, lane, ratio_size(ratio), |t| {
+        let Some(id) = at(t) else {
+            return Ok(None);
+        };
+        if !open.contains_key(&id) {
+            let src = TrackFrameSource::open(project, dir, decoder.clone(), &id)
                 .map_err(|e| e.to_string())?;
+            open.insert(id.clone(), src);
         }
-        let Some(src) = camera.as_mut() else {
+        let Some(src) = open.get_mut(&id).and_then(Option::as_mut) else {
             return Ok(None);
         };
         Ok(src.frame_at(t).map_err(|e| e.to_string())?.map(|f| {
@@ -418,7 +426,7 @@ impl Lane<'_> {
 /// lane's frame at a recording time and the part of it to show. False when the editor moved on.
 fn render_thumbs(
     core: &Weak<Core>,
-    session: u64,
+    work: Work,
     dir: &Path,
     len: i64,
     lane: Lane<'_>,
@@ -428,14 +436,14 @@ fn render_thumbs(
     let step_ms = thumb_step_ms(len);
     let count = ((len / 1_000_000 + step_ms - 1) / step_ms).max(1);
     let announce = |ready: &[i64]| {
-        if let Some(c) = current(core, session) {
+        if let Some(c) = current(core, work) {
             let mut set = json!({ "step_ms": step_ms, "count": count, "w": size.w, "h": size.h, "ready": ready });
             if let Lane::Take(id) = lane {
                 set["take"] = json!(id);
             }
             c.emit(
                 "editor-media",
-                json!({ "session": session, lane.event_key(): set }),
+                json!({ "session": work.0, lane.event_key(): set }),
             );
         }
     };
@@ -461,7 +469,7 @@ fn render_thumbs(
     };
     let mut batch = Vec::new();
     for i in todo {
-        if current(core, session).is_none() {
+        if current(core, work).is_none() {
             return false;
         }
         let t = (i * step_ms * 1_000_000).min((len - 1).max(0));

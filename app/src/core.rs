@@ -1577,6 +1577,7 @@ impl Core {
                 sc_core::project::TrackKind::Mic => "mic",
                 sc_core::project::TrackKind::SystemAudio => "system_audio",
                 sc_core::project::TrackKind::DeviceAudio => "device_audio",
+                sc_core::project::TrackKind::Music => "music",
             };
             if !kinds.contains(&k) {
                 kinds.push(k);
@@ -1607,7 +1608,7 @@ impl Core {
     }
 
     /// An iPhone's part of the recording in `dir` is not in it yet.
-    fn still_collecting(&self, dir: &Path) -> bool {
+    pub(crate) fn still_collecting(&self, dir: &Path) -> bool {
         #[cfg(target_os = "macos")]
         return !self.captures_waiting(dir).is_empty();
         #[cfg(not(target_os = "macos"))]
@@ -1789,7 +1790,8 @@ impl Core {
 
     /// The export sheet's last format and its remembered settings, without the sheet.
     pub fn export_with_last_settings(self: &Arc<Self>, project_dir: &Path) -> Reply {
-        let settings = crate::exports::load(&self.data_dir).last_settings();
+        let mut settings = crate::exports::load(&self.data_dir).last_settings();
+        settings.separate = false;
         #[cfg(target_os = "macos")]
         let stage = crate::sandbox::export_stage(&self.data_dir, &settings, project_dir)?;
         #[cfg(not(target_os = "macos"))]

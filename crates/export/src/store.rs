@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::encode::video_encoder;
-use crate::plan::{ExportRequest, estimate as estimate_plan, output_size, plan, reference};
-use crate::settings::{Encoder, ExportSettings, Format, VideoCodec, less_compatible};
+use crate::plan::{ExportRequest, Plan, estimate as estimate_plan, output_size, plan, reference};
+use crate::recipe::MIX_RATE;
+use crate::separate::separate;
+use crate::settings::{AudioCodec, Encoder, ExportSettings, Format, VideoCodec, less_compatible};
 
 /// `export.json` in the app's data folder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -190,11 +192,11 @@ pub fn estimate(
         canvas: None,
         range,
     };
+    if req.settings.clone().normalized().separate {
+        return estimate_separate(project, &req, now);
+    }
     let p = plan(project, &req, now).map_err(|e| e.to_string())?;
     let e = estimate_plan(&p);
-    let vt_limit = settings.encoder == Encoder::Fast
-        && settings.video == VideoCodec::H264
-        && p.canvas.w.max(p.canvas.h) > 4096;
     Ok(json!({
         "canvas": p.canvas,
         "fps": p.fps,
@@ -206,7 +208,42 @@ pub fn estimate(
         "seconds": e.seconds,
         "audio": p.audio,
         "less_compatible": less_compatible(settings.format, settings.video, settings.audio),
-        "too_large_for_fast": vt_limit,
+        "too_large_for_fast": too_large_for_fast(settings, &p),
         "size_preview": output_size(project, settings),
     }))
+}
+
+/// The same for a folder of separate files, all of them together, with their names in `files`.
+fn estimate_separate(
+    project: &ProjectV1,
+    req: &ExportRequest,
+    now: LocalDateTime,
+) -> Result<Value, String> {
+    let s = separate(project, req, now).map_err(|e| e.to_string())?;
+    let sound_bytes = s.samples * 8 * s.sounds.len() as u64;
+    let each: Vec<_> = s.videos.iter().map(estimate_plan).collect();
+    let paths = s.videos.iter().map(|v| &v.out_path);
+    let paths = paths.chain(s.sounds.iter().map(|w| &w.path));
+    let names: Vec<_> = paths.filter_map(|p| p.file_name()?.to_str()).collect();
+    let first = s.videos.first();
+    let set = &req.settings;
+    Ok(json!({
+        "canvas": first.map(|v| v.canvas),
+        "fps": first.map(|v| v.fps),
+        "frames": s.videos.iter().map(|v| v.frames).sum::<u64>(),
+        "duration_ns": s.samples as i64 * 1_000_000_000 / i64::from(MIX_RATE),
+        "file": s.folder,
+        "files": names,
+        "bytes_low": each.iter().map(|e| e.bytes_low).sum::<u64>() + sound_bytes,
+        "bytes_high": each.iter().map(|e| e.bytes_high).sum::<u64>() + sound_bytes,
+        "seconds": each.iter().map(|e| e.seconds).sum::<f64>(),
+        "audio": !s.sounds.is_empty(),
+        "less_compatible": less_compatible(set.format, set.video, AudioCodec::None),
+        "too_large_for_fast": s.videos.iter().any(|v| too_large_for_fast(set, v)),
+        "size_preview": output_size(project, set),
+    }))
+}
+
+fn too_large_for_fast(st: &ExportSettings, p: &Plan) -> bool {
+    st.encoder == Encoder::Fast && st.video == VideoCodec::H264 && p.canvas.w.max(p.canvas.h) > 4096
 }

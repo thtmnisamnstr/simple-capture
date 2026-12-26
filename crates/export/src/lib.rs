@@ -9,7 +9,9 @@ pub mod plan;
 pub mod poster;
 pub mod probe;
 pub mod recipe;
+pub mod separate;
 pub mod settings;
+pub mod sound;
 pub mod store;
 pub mod validate;
 

@@ -26,7 +26,12 @@ use windows::core::{BOOL, ComObject, HRESULT, PCWSTR, Ref, implement};
 
 use super::sys::wide;
 
-fn pick(folders: bool) -> Option<PathBuf> {
+/// What a file dialog offers: a name and the endings that belong to it, or folders.
+type Files = Option<(&'static str, &'static [&'static str])>;
+
+const IMAGES: Files = Some(("Images", &["png", "jpg", "jpeg"]));
+
+fn pick(files: Files) -> Option<PathBuf> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let r = (|| -> windows::core::Result<PathBuf> {
@@ -34,15 +39,16 @@ fn pick(folders: bool) -> Option<PathBuf> {
             let opts = d.GetOptions()?;
             d.SetOptions(
                 opts | FOS_FORCEFILESYSTEM
-                    | if folders {
+                    | if files.is_none() {
                         FOS_PICKFOLDERS
                     } else {
                         Default::default()
                     },
             )?;
-            if !folders {
-                let name = wide("Images");
-                let spec = wide("*.png;*.jpg;*.jpeg");
+            if let Some((name, types)) = files {
+                let name = wide(name);
+                let spec: Vec<String> = types.iter().map(|t| format!("*.{t}")).collect();
+                let spec = wide(&spec.join(";"));
                 d.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: PCWSTR(name.as_ptr()),
                     pszSpec: PCWSTR(spec.as_ptr()),
@@ -62,10 +68,10 @@ fn pick(folders: bool) -> Option<PathBuf> {
     }
 }
 
-fn on_sta(folders: bool, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+fn on_sta(files: Files, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
     let spawned = std::thread::Builder::new()
         .name("file-dialog".into())
-        .spawn(move || done(pick(folders)));
+        .spawn(move || done(pick(files)));
     if let Err(e) = spawned {
         tracing::warn!("file dialog thread: {e}");
     }
@@ -313,11 +319,20 @@ impl Desktop for WinDesktop {
     }
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        on_sta(false, done);
+        on_sta(IMAGES, done);
+    }
+
+    fn choose_file(
+        &self,
+        what: &'static str,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        on_sta(Some((what, types)), done);
     }
 
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        on_sta(true, done);
+        on_sta(None, done);
     }
 
     fn trash(&self, path: &Path) -> Result<()> {

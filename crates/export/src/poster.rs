@@ -21,7 +21,8 @@ pub fn poster<G>(dir: &Path, decoder: Arc<dyn Decoder>, gpu: G) -> Result<PathBu
     if file.is_file() {
         return Ok(file);
     }
-    let project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
+    let mut project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
+    project.fades = Default::default();
     let (_, ratio) = crate::plan::reference(&project);
     let w = 480u32;
     let h = ((f64::from(w) / ratio.as_f64()).round() as u32).max(2) & !1;

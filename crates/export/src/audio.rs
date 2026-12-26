@@ -24,23 +24,29 @@ pub fn mix_samples(fps: u32, frames: u64) -> u64 {
 }
 
 /// `samples` of the edited timeline's mix (track gains, clip mute and speed, cut fades) from
-/// timeline time `start_ns`, 48 kHz stereo f32. `false` = the project has no audio tracks and no
-/// WAV was written.
+/// timeline time `start_ns`, 48 kHz stereo f32; with `only`, just those tracks as they sound in
+/// it. `false` = the project has no audio tracks and no WAV was written.
 pub fn mix_to_wav(
     project: &ProjectV1,
     dir: &Path,
     decoder: Arc<dyn Decoder>,
     (start_ns, samples): (i64, u64),
+    only: Option<&[String]>,
     wav: &Path,
     cancel: &AtomicBool,
 ) -> Result<bool> {
     if !has_audio(project) {
         return Ok(false);
     }
-    let doc = sc_player::timeline_doc(project);
+    let mut doc = sc_player::timeline_doc(project);
+    if only.is_some() {
+        doc.fades = Default::default();
+    }
     let canceled = || cancel.load(Ordering::Relaxed);
     sc_player::voice::prepare_unless(project, dir, &decoder, &doc, &canceled)?;
-    let mut tl = TimelineAudio::new(Arc::new(project.clone()), dir, decoder, doc, MIX_RATE);
+    let project = Arc::new(project.clone());
+    let only = only.map(<[String]>::to_vec);
+    let mut tl = TimelineAudio::with_tracks(project, dir, decoder, doc, MIX_RATE, only);
     tl.seek(start_ns);
     let mut w = WavWriter::create(wav, MIX_RATE, MIX_CHANNELS, WavFormat::F32)
         .map_err(|e| Error::Other(format!("sc_export: mix wav: {e}")))?;
