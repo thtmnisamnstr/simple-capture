@@ -156,6 +156,7 @@ fn a_recording_joins_with_everything_it_has() {
         AudioMixEntry {
             gain_db: -3.0,
             muted: false,
+            effect: None,
             extra: Extra::new(),
         },
     );

@@ -99,6 +99,7 @@ fn gain_mute_and_clip_mute_apply() {
         AudioMixEntry {
             gain_db: -6.0,
             muted: false,
+            effect: None,
             extra: Extra::new(),
         },
     );
@@ -262,6 +263,7 @@ fn a_voice_over_plays_from_its_place_and_runs_on_across_a_cut() {
         .or_insert_with(|| AudioMixEntry {
             gain_db: 0.0,
             muted: false,
+            effect: None,
             extra: Extra::new(),
         });
     mix.muted = true;
@@ -450,6 +452,7 @@ fn system_audio_is_left_alone_next_to_a_voice() {
         AudioMixEntry {
             gain_db: 0.0,
             muted: true,
+            effect: None,
             extra: Extra::new(),
         },
     );
@@ -490,6 +493,7 @@ fn muting_the_voice_plays_on_while_the_other_track_is_measured() {
     let muted = AudioMixEntry {
         gain_db: 0.0,
         muted: true,
+        effect: None,
         extra: Extra::new(),
     };
     alone.audio_mix.insert("mic".into(), muted);
@@ -606,6 +610,7 @@ fn music_fades_and_gets_quieter_while_someone_speaks() {
         AudioMixEntry {
             gain_db: 0.0,
             muted: true,
+            effect: None,
             extra: Extra::new(),
         },
     );
@@ -790,4 +795,57 @@ fn a_film_brings_its_own_sound() {
     let at = |ms: i64| src_index(out[ms as usize * 48] - 0.3);
     assert_eq!((at(2000), at(2900)), (1500 * 48, 2400 * 48));
     assert_eq!(out[145_000], 0.0);
+}
+
+#[test]
+fn a_voice_effect_changes_only_its_own_track() {
+    let dir = TempDir::new("tl-effect");
+    let mut p = project();
+    let buzz = |hz: usize| -> Vec<f32> {
+        let period = 48_000 / hz;
+        (0..192_000)
+            .map(|i| if i % period < period / 2 { 0.2 } else { -0.2 })
+            .collect()
+    };
+    write_audio(dir.path(), &mut p, "mic", RATE, 1, 0, &buzz(200));
+    write_audio(dir.path(), &mut p, "sys", RATE, 1, 0, &buzz(1000));
+    p.recording.tracks[1].kind = TrackKind::SystemAudio;
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 4000)];
+    let plain = doc.clone();
+    let lim = sc_core::edit::Limits::of(&p, 4000 * MS);
+    let op = sc_core::edit::EditOp::SetVoiceEffect {
+        track_id: "mic".into(),
+        effect: Some(sc_core::voice_effect::VoiceEffect::Echo),
+    };
+    doc = sc_core::edit::apply(&doc, &op, &lim).expect("applies");
+    let alone = |only: &str, doc: &Doc| {
+        let mut a = TimelineAudio::with_tracks(
+            Arc::new(p.clone()),
+            dir.path(),
+            Arc::new(SctrkDecoder),
+            doc.clone(),
+            RATE,
+            Some(vec![only.into()]),
+        );
+        read(&mut a, RATE as usize)
+    };
+    assert_eq!(alone("sys", &doc), alone("sys", &plain));
+    let (with, without) = (alone("mic", &doc), alone("mic", &plain));
+    let off = |a: usize| (with[a] - 0.9 * without[a]).abs();
+    assert!((4800..13_000).all(|i| off(i) < 1e-3), "too early");
+    assert!((14_000..48_000).any(|i| off(i) > 0.05), "no echo");
+
+    doc.edl.clips[0].fx.reversed = true;
+    let back = alone("mic", &doc);
+    assert!(rms(&back[24_000..]) > 0.1);
+    let steepest = |v: &[f32]| {
+        v.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    assert!(
+        steepest(&back[5000..]) <= steepest(&with[5000..]) + 0.05,
+        "a click"
+    );
 }

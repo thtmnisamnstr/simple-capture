@@ -37,6 +37,7 @@ pub mod text;
 pub mod time;
 pub mod uses;
 pub mod versions;
+pub mod voice_effect;
 pub mod zoom;
 
 pub use error::{Error, Result};

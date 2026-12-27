@@ -182,6 +182,7 @@ pub fn new_project(info: &ClipInfo, title: &str, created_at: String) -> ProjectV
             AudioMixEntry {
                 gain_db: 0.0,
                 muted: false,
+                effect: None,
                 extra: Extra::new(),
             },
         );

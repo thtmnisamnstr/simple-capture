@@ -2,9 +2,11 @@
 
 pub mod audio;
 mod cutout;
+mod effect;
 mod laid;
 #[cfg(feature = "output")]
 pub mod output;
+mod spectrum;
 mod stretch;
 pub mod video;
 pub mod voice;

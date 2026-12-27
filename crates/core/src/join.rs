@@ -20,6 +20,7 @@ use crate::project::{
 };
 use crate::sounds::Sound;
 use crate::takes::{Joined, camera_device, ext_of, fresh_id, timeline_doc};
+use crate::voice_effect::VoiceEffect;
 use crate::{Error, Result};
 
 /// A recording that was joined onto this one. It lasts until the next one starts.
@@ -606,6 +607,13 @@ impl Incoming {
                     gain_db: m.gain_db,
                     muted: m.muted,
                 });
+                let known = |e: &VoiceEffect| !matches!(e, VoiceEffect::Other(_));
+                if m.effect.as_ref().is_some_and(known) {
+                    ops.push(EditOp::SetVoiceEffect {
+                        track_id: new.clone(),
+                        effect: m.effect.clone(),
+                    });
+                }
             }
         }
         Ok(EditOp::Several { ops })

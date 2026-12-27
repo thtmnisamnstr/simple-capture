@@ -99,6 +99,7 @@ fn project(t: &TempDir) -> Proj {
         AudioMixEntry {
             gain_db: -6.0,
             muted: false,
+            effect: None,
             extra: Default::default(),
         },
     );

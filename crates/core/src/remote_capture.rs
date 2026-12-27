@@ -435,6 +435,7 @@ pub fn merge_capture(
                 AudioMixEntry {
                     gain_db: 0.0,
                     muted: !entry.mic,
+                    effect: None,
                     extra: Extra::new(),
                 },
             );

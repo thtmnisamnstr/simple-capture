@@ -11,6 +11,8 @@ use sc_decode::TrackAudio;
 use sc_platform::{Decoder, Error, Result};
 
 use crate::audio::{CHANNELS, in_use};
+use crate::effect::Changer;
+use crate::spectrum::Spectrum;
 
 const CH: usize = CHANNELS as usize;
 const RATE: u32 = 48_000;
@@ -188,6 +190,26 @@ impl Tracks {
 
     /// `track` from its own time `from_ns` on, the way `doc` wants it heard.
     pub fn open(&self, doc: &Doc, track: &str, from_ns: i64) -> Result<Reader> {
+        let mix = doc.audio_mix.get(track);
+        let changed = mix.and_then(|m| Changer::warm_up(m.effect.as_ref()?, self.rate, from_ns));
+        let Some((effect, start, skip)) = changed else {
+            return Ok(Reader {
+                as_is: self.as_is(doc, track, from_ns)?,
+                effect: None,
+            });
+        };
+        let ns = i128::from(start) * 1_000_000_000;
+        let ns = -(-ns).div_euclid(i128::from(self.rate));
+        let mut as_is = self.as_is(doc, track, ns as i64)?;
+        let mut pull = |b: &mut [f32]| as_is.read(b);
+        let effect = Changer::new(effect, self.rate, start, skip, &mut pull)?;
+        Ok(Reader {
+            as_is,
+            effect: Some(effect),
+        })
+    }
+
+    fn as_is(&self, doc: &Doc, track: &str, from_ns: i64) -> Result<AsIs> {
         let open_at = |ns| {
             TrackAudio::open_at(
                 &self.project,
@@ -200,7 +222,7 @@ impl Tracks {
             )
         };
         if !fixed_tracks(&self.project, doc).iter().any(|t| t == track) {
-            return Ok(Reader {
+            return Ok(AsIs {
                 audio: open_at(from_ns)?,
                 clean: None,
                 level: None,
@@ -210,7 +232,7 @@ impl Tracks {
         let clean = (doc.sound_fix.less_noise && !voice.noise.is_empty())
             .then(|| Cleaner::new(&voice.noise, self.rate));
         let warm_up_ns = clean.as_ref().map_or(0, |_| Cleaner::WARM_UP_NS);
-        Ok(Reader {
+        Ok(AsIs {
             audio: open_at(from_ns - warm_up_ns)?,
             clean,
             level: doc.sound_fix.even_loudness.then(|| Level {
@@ -231,6 +253,7 @@ impl Tracks {
             track: track.to_string(),
             until: until as i64,
             ahead: Vec::new(),
+            seam: Vec::new(),
         }))
     }
 
@@ -257,20 +280,37 @@ pub(crate) struct Backwards {
     until: i64,
     /// Interleaved, the next frame last.
     ahead: Vec<f32>,
+    /// The first frames of the piece before, still to be blended into the next piece's last.
+    seam: Vec<f32>,
 }
 
 impl Backwards {
     const PIECE: i64 = 48_000;
+    /// An effect does not come out quite alike in two pieces, so each runs into the next.
+    const SEAM: i64 = 480;
 
     fn read(&mut self, out: &mut [f32], files: &Tracks, doc: &Doc) -> Result<()> {
         for frame in out.as_chunks_mut::<CH>().0 {
             if self.ahead.is_empty() {
                 let from = self.until - Self::PIECE;
-                let ns = (i128::from(from) * 1_000_000_000).div_euclid(i128::from(files.rate));
-                self.ahead.resize(Self::PIECE as usize * CH, 0.0);
+                let start = from - Self::SEAM;
+                let ns = (i128::from(start) * 1_000_000_000).div_euclid(i128::from(files.rate));
+                self.ahead
+                    .resize((Self::PIECE + Self::SEAM) as usize * CH, 0.0);
                 files
                     .open(doc, &self.track, ns as i64)?
                     .read(&mut self.ahead)?;
+                let last = self.ahead.len() - self.seam.len();
+                let frames = self.ahead[last..].as_chunks_mut::<CH>().0;
+                for (i, (f, s)) in frames
+                    .iter_mut()
+                    .zip(self.seam.as_chunks::<CH>().0)
+                    .enumerate()
+                {
+                    let k = (i as f32 + 0.5) / Self::SEAM as f32;
+                    *f = [f[0] + (s[0] - f[0]) * k, f[1] + (s[1] - f[1]) * k];
+                }
+                self.seam = self.ahead.drain(..Self::SEAM as usize * CH).collect();
                 self.until = from;
             }
             let left = self.ahead.len() - CH;
@@ -296,14 +336,29 @@ impl Playing {
     }
 }
 
+/// A track the way it is heard, its effect included.
 pub(crate) struct Reader {
+    as_is: AsIs,
+    effect: Option<Changer>,
+}
+
+impl Reader {
+    pub fn read(&mut self, out: &mut [f32]) -> Result<()> {
+        match &mut self.effect {
+            Some(e) => e.read(out, &mut |b| self.as_is.read(b)),
+            None => self.as_is.read(out),
+        }
+    }
+}
+
+struct AsIs {
     audio: TrackAudio,
     clean: Option<Cleaner>,
     level: Option<Level>,
 }
 
-impl Reader {
-    pub fn read(&mut self, out: &mut [f32]) -> Result<()> {
+impl AsIs {
+    fn read(&mut self, out: &mut [f32]) -> Result<()> {
         match &mut self.clean {
             Some(c) => c.read(&mut self.audio, out)?,
             None => {
@@ -662,106 +717,6 @@ fn from_bytes(v: &[u8], media: u64) -> Option<Measured> {
             .collect(),
         noise: noise.to_vec(),
     })
-}
-
-/// Both channels go through one transform, as the real and the imaginary part.
-struct Spectrum {
-    n: usize,
-    window: Vec<f32>,
-    twiddle: Vec<(f32, f32)>,
-    re: Vec<f32>,
-    im: Vec<f32>,
-}
-
-impl Spectrum {
-    fn new(n: usize) -> Spectrum {
-        use std::f64::consts::PI;
-        Spectrum {
-            n,
-            window: (0..n)
-                .map(|i| (PI * i as f64 / n as f64).sin() as f32)
-                .collect(),
-            twiddle: (0..n / 2)
-                .map(|k| {
-                    let (s, c) = (-2.0 * PI * k as f64 / n as f64).sin_cos();
-                    (c as f32, s as f32)
-                })
-                .collect(),
-            re: vec![0.0; n],
-            im: vec![0.0; n],
-        }
-    }
-
-    fn load(&mut self, frames: &[f32]) {
-        for (i, f) in frames.as_chunks::<CH>().0.iter().take(self.n).enumerate() {
-            self.re[i] = f[0] * self.window[i];
-            self.im[i] = f[1] * self.window[i];
-        }
-    }
-
-    fn transform(&mut self) {
-        let n = self.n;
-        let bits = n.trailing_zeros();
-        for i in 0..n {
-            let j = i.reverse_bits() >> (usize::BITS - bits);
-            if i < j {
-                self.re.swap(i, j);
-                self.im.swap(i, j);
-            }
-        }
-        let mut half = 1;
-        while half < n {
-            let step = n / (2 * half);
-            for start in (0..n).step_by(2 * half) {
-                for k in 0..half {
-                    let (wr, wi) = self.twiddle[k * step];
-                    let (a, b) = (start + k, start + k + half);
-                    let tr = self.re[b] * wr - self.im[b] * wi;
-                    let ti = self.re[b] * wi + self.im[b] * wr;
-                    self.re[b] = self.re[a] - tr;
-                    self.im[b] = self.im[a] - ti;
-                    self.re[a] += tr;
-                    self.im[a] += ti;
-                }
-            }
-            half *= 2;
-        }
-    }
-
-    /// Swapping the parts before and after turns the transform into its inverse.
-    fn inverse(&mut self) {
-        std::mem::swap(&mut self.re, &mut self.im);
-        self.transform();
-        std::mem::swap(&mut self.re, &mut self.im);
-        let k = 1.0 / self.n as f32;
-        for v in self.re.iter_mut().chain(&mut self.im) {
-            *v *= k;
-        }
-    }
-
-    /// The power of both channels together in bin `k`.
-    fn power(&self, k: usize) -> f32 {
-        let m = (self.n - k) % self.n;
-        let sq = |i: usize| self.re[i] * self.re[i] + self.im[i] * self.im[i];
-        (sq(k) + sq(m)) / 2.0
-    }
-
-    fn mean_power(&mut self, frames: &[f32]) -> Vec<f32> {
-        let mut sum = vec![0f32; self.n / 2 + 1];
-        let mut count = 0f32;
-        for f in frames.windows(self.n * CH).step_by(self.n / 2 * CH) {
-            self.load(f);
-            self.transform();
-            for (k, s) in sum.iter_mut().enumerate() {
-                *s += self.power(k);
-            }
-            count += 1.0;
-        }
-        for s in &mut sum {
-            *s /= count.max(1.0);
-        }
-        sum
-    }
 }
 
 /// Turns down each frequency while it holds no more than the noise (a Wiener filter whose

@@ -78,6 +78,7 @@ fn a_recordings_sound_comes_in_as_its_edit_plays_it() {
     let quieter = AudioMixEntry {
         gain_db: -6.0,
         muted: false,
+        effect: None,
         extra: Default::default(),
     };
     p.project.audio_mix.insert("mic".into(), quieter);

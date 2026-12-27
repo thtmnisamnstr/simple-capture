@@ -8,6 +8,7 @@ use sc_geometry::{Aspect, PointF, Ratio, RectPt, RectPx, SizePx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::voice_effect::VoiceEffect;
 use crate::{ClockKind, Error, Result};
 
 pub type Extra = Map<String, Value>;
@@ -791,6 +792,8 @@ pub struct Speed {
 pub struct AudioMixEntry {
     pub gain_db: f64,
     pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<VoiceEffect>,
     #[serde(flatten)]
     pub extra: Extra,
 }

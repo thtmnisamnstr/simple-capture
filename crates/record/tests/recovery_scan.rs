@@ -80,6 +80,7 @@ impl Fx {
             AudioMixEntry {
                 gain_db: 0.0,
                 muted: false,
+                effect: None,
                 extra: Extra::new(),
             },
         );

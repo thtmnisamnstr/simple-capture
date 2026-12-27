@@ -21,6 +21,7 @@ use crate::project::{
 };
 use crate::ramp::Ramp;
 use crate::sounds::{self, Sound};
+use crate::voice_effect::VoiceEffect;
 use crate::{Error, Result};
 
 /// Shortest clip an edit may leave behind.
@@ -446,6 +447,11 @@ pub enum EditOp {
         gain_db: f64,
         muted: bool,
     },
+    /// `None` plays the track as it was recorded.
+    SetVoiceEffect {
+        track_id: String,
+        effect: Option<VoiceEffect>,
+    },
     SetPointer {
         style: PointerStyle,
     },
@@ -839,8 +845,22 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                 .or_insert_with(|| AudioMixEntry {
                     gain_db,
                     muted: *muted,
+                    effect: None,
                     extra: Extra::new(),
                 });
+        }
+        EditOp::SetVoiceEffect { track_id, effect } => {
+            if let Some(VoiceEffect::Other(name)) = effect {
+                return Err(Error::Invalid(format!("no voice effect {name:?}")));
+            }
+            let mix = d.audio_mix.entry(track_id.clone());
+            mix.or_insert_with(|| AudioMixEntry {
+                gain_db: 0.0,
+                muted: false,
+                effect: None,
+                extra: Extra::new(),
+            })
+            .effect = effect.clone();
         }
         EditOp::SetPointer { style } => d.pointer = style.checked(),
         EditOp::SetSoundFix {
