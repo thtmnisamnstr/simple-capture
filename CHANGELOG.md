@@ -17,47 +17,48 @@ directly on your local network, encrypted, and only after you pair them.
 ### Record (Mac)
 - Your iPhone as a remote: start, pause, stop, switch the source and add markers.
 - Your iPhone or iPad as the camera or microphone, kept in sync, with a live picture in the preview.
-- Speaker notes: a window to read from that scrolls by itself and is not in the recording.
-- Show keyboard shortcuts, off by default: the shortcuts you press appear in the video as text you can
-  change. What you type is never noted.
+- Speaker notes: a window that scrolls by itself and is not in the recording.
+- Show the keyboard shortcuts you press as text you can change. What you type is never noted.
 - Change the microphone or camera while you record, also when one was unplugged.
+- "Change the pointer later", chosen before recording, lets you resize, smooth or hide the pointer
+  afterwards. Version 0.1 shows no pointer in these recordings.
 
 ### Edit
-- Captions on macOS 26 or later: speech recognized on your Mac becomes text that follows your cuts, by
-  itself for new recordings if you like.
+- Captions on macOS 26 or later, recognized on your Mac, by itself for new recordings if you like. Nine
+  looks; in most of them the word being said stands out.
+- Pictures and logos (P), videos with their sound (V), stickers and emoji (E) over the video. They and text
+  can move, grow, turn and fade.
+- Crop, turn and straighten clips. Filters, and sliders for brightness, contrast, colour and more.
+- Green screen: a blur, a colour or a picture behind you. A Mac finds people by itself; a wall of one
+  colour works everywhere.
+- Clips that play backwards, or whose speed rises and falls along a curve.
+- Transitions: dissolve, fade, slide or wipe. The whole video can fade in and out.
 - Join another recording from your Library, or only its screen, camera or sound.
-- Pictures and logos over the video (P), placed and timed like text.
-- Your own music, which fades out at the end and gets quieter while someone speaks.
-- Transitions between clips: dissolve, fade, slide or wipe. The whole video can fade in and out.
-- Export shortcuts for TikTok, Instagram Reels, YouTube Shorts and YouTube set the shape, size and quality
-  each asks for, without changing your project, and say when a video is too long for one.
-- Export the screen, the camera and each sound as separate files for another editor.
-- Voice-over: play the video and talk over it.
-- Even loudness and less noise: two switches in the Audio tab.
-- Hold a frame (H) while you explain it.
-- Zoom in on part of the screen (Z), or let Zoom to Clicks do it for you.
-- Arrows, boxes and highlights (D) that stay on what they mark through cuts and zooms.
-- More camera takes, each cut and placed like the first.
+- Your own music, quieter while someone speaks. Voice-over, ten voice effects and twenty sound effects (X).
+- Even loudness, and less noise.
+- Zooms (Z), by hand or with Zoom to Clicks. Arrows, boxes and highlights (D) that stay on what they mark.
+- Hold a frame (H). More camera takes, each cut and placed like the first. In a tall frame, the screen
+  above the camera.
 - Space, round corners and a shadow around the screen.
-- In a tall frame, put the screen above the camera (Frame tab).
-- Turn on "Change the pointer later" before recording to make the pointer larger or smoother afterwards, or
-  hide it while it rests. Version 0.1 shows no pointer in these recordings.
-- Markers show on the ruler. Press M to add one, name them under Markers…, and copy the named ones as
-  chapters for a video description.
-- Export only the part you marked with I and O, or save the frame you are on as a picture (F).
-- Blur boxes have their own tab. Find Text to Hide looks for email addresses, card numbers, keys and
-  passwords on the screen, and suggests boxes for you to check.
-- When a project is on two devices, the app says which copy was changed later.
-- Duplicate a project in the Library, and go back to an earlier version of it in the editor.
+- Find Text to Hide looks for email addresses, card numbers, keys and passwords on the screen, and
+  suggests boxes for you to check.
+- Markers show on the ruler (M). Name them and copy them as chapters for a video description.
+- Duplicate a project, or go back to an earlier version of it. When it is on two devices, the app says
+  which copy was changed later.
+
+### Export
+- Shortcuts for TikTok, Instagram Reels, YouTube Shorts and YouTube set the shape, size and quality each
+  asks for, without changing your project, and say when a video is too long for one.
+- Choose a cover picture, export only the part between I and O, or save one frame as a picture (F).
+- The screen, the camera and each sound as separate files for another editor.
 
 ### Library
 - Import Video… turns any video into a project. Or drag videos and `.sc` projects onto the Library.
 - Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
-- Double-click a recording in Finder to open it in the editor.
-- The editor says when a project has something from a later version that this one can't show.
+- Double-click a recording in Finder to open it. The editor says when a project has something from a later
+  version.
 
 ### Changed
-- Stop is offered only once a recording has started, and an early Stop keeps the last part.
 - Quick export and the vertical export keep the recording's frame rate.
 - System audio goes on when you change the output device, and any input of an audio interface is heard.
 - Canceling an export stops it at once, and a frozen editor preview recovers by itself.

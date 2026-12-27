@@ -5227,3 +5227,132 @@ they are not a substitute for an M1 run.
 - **Alternatives:** a project file for another editor (each has its own, and none is open); the files as
   recorded (they are in the project folder already, without the edit).
 - **Consequences:** it takes about as long as one export for each video.
+
+## ADR-126: Crop, turn, filters and colour
+
+- **Status:** Accepted (2026-12-26). The owner asked on that day for what TikTok, Reels and Shorts offer for
+  editing; ADR-126 to ADR-134 are that work.
+- **Context:** a browser bar to cut off, a phone recording that lies on its side, a dull webcam picture.
+- **Decision:**
+  - Both belong to a clip (`Clip.crop`, `Clip.look`), so one recording can have several. The camera has a turn
+    and a look of its own, and so has a video laid over the video.
+  - A crop is done in one order: quarter turns, mirrored, straightened by up to 45°, then cut. The part that
+    shows is at least 5% of each side, and gets smaller by itself when straightening would show an empty
+    corner. Blur boxes, drawings, zooms and the pointer stay on what they mark, because they are placed on the
+    recorded picture and turned with it.
+  - Fourteen filters, each a short set of numbers rather than a file, and nine adjustments on top of them. A
+    filter has a strength.
+  - All of it happens when a picture is drawn, on the GPU and alike in the CPU renderer. The recorded files
+    stay as they are.
+- **Alternatives:** lookup-table files (size, licences, and one more file a project can lose); a crop for the
+  whole project (a part that needs none would have it too).
+- **Consequences:** `ui/src/lib/effects.json` and `ui/tests/effects_math.json` are written by Rust tests and
+  hold the interface to the engine's lists and sums. Version 0.1 shows the project without them.
+
+## ADR-127: Clips that play backwards or change speed
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** speed was one number for a clip (ADR-022).
+- **Decision:**
+  - `Clip.reversed` plays its stretch from the end. Its sound plays backwards too, unless the clip is muted.
+  - `Clip.ramp` is a curve of 2 to 12 points over the clip's own time, each 0.1 to 10 times, and the speed
+    changes evenly between two of them. `Clip.speed` holds the mean, so the clip's length and everything after
+    it are found as before, and a version that knows no ramps plays it evenly in the same time.
+  - Seven ready-made curves. A new speed for the clip takes the ramp away; a split gives each half its part.
+  - Speech keeps its pitch through all of it.
+- **Alternatives:** many short clips of different speeds (the seams are heard, and no one can edit them);
+  writing a reversed copy of the file (slow, large, and no longer the recording).
+- **Consequences:** video is stored to be read forwards. Going backwards, the player reads a short stretch
+  ahead of the moment it needs and keeps the frames it will show, at most 128 MB of them for each file. A large
+  recording is therefore read in shorter stretches, which takes more work.
+
+## ADR-128: Green screen
+
+- **Status:** Accepted (2026-12-26).
+- **Context:** the owner asked for another background behind the person, on Mac, iPhone and iPad first.
+- **Decision:**
+  - A cut-out belongs to a clip, to the camera or to a video over the video. It takes out either everything but
+    people, or one colour. Behind them is nothing, a blur, a colour or a picture.
+  - People are found by Apple's Vision framework, on the device, one frame at a time, when a frame is drawn.
+    Nothing is stored. Playback uses its middle quality and an export its best one.
+  - A colour works everywhere, with a reach and a softness, and takes the wall's shine off what stays.
+  - Where people can't be found (Windows and Linux), a project that asks for it shows the whole picture and
+    says so in the editor.
+- **Evidence:** at 1080p on the owner's Mac Vision takes about 3.6 ms, 12 ms and 42 ms at its three qualities.
+- **Alternatives:** a model of our own for all systems (a new library and a model to ship; it needs the
+  owner's yes); a mask track made while recording (it can't be made better later).
+- **Consequences:** an export with a person cut out takes longer, by about 42 ms for each frame. No test has a
+  picture of a person in it, because both repositories are public: MANUAL_TEST §10am is where that is checked.
+
+## ADR-129: Videos over the video
+
+- **Status:** Accepted (2026-12-26). It takes back the "video pictures" alternative of ADR-121.
+- **Context:** a reaction, a second screen or a clip from a phone over the video.
+- **Decision:** a video is a picture that plays: an item in `pictures` whose `film` names a file in
+  `film_tracks`, where it starts, and its speed. `file` is a picture of its first frame, so the lists show it
+  and a version without films shows that instead. Its sound is an ordinary sound track with its own volume,
+  and follows the item when it is moved, trimmed, faded or respeeded. The file is written into the project the
+  way this system records, turned upright and with at most 60 frames a second, which every device can play.
+- **Alternatives:** a second main track (cuts would have to say which one they mean); the file as it is (the
+  reasons of ADR-122).
+- **Consequences:** adding one takes a while, with progress and Cancel. Each one that shows is one more file to
+  decode at that moment. Nothing limits how many, and how many a base M1 plays smoothly was not measured.
+
+## ADR-130: Text, pictures and videos that move
+
+- **Status:** Accepted (2026-12-26).
+- **Decision:** an item may have `motion`: up to 100 keys along its own time, each with a place, a size, a turn
+  and an opacity, and how it goes on to the next (smooth, even or a jump). Size and opacity multiply the item's
+  own and the turn adds to it, so those can still be changed for the whole item. The place is the place.
+  Dragging an item that moves makes or changes the key at the playhead. Ready-made moves write ordinary keys.
+  Trimming the start or splitting keeps what is left moving as it did.
+- **Alternatives:** separate keys for each property (four rows for each item on the timeline); only ready-made
+  moves (half of what was asked).
+- **Consequences:** the camera and the zooms keep their own ways of moving (ADR-018, ADR-099).
+
+## ADR-131: Voice effects and sound effects
+
+- **Status:** Accepted (2026-12-26).
+- **Decision:**
+  - Ten voice effects, one for each track with a voice, in `audio_mix`. The voice is changed when it is heard:
+    what plays at a moment depends only on the sound shortly before it, so the preview, an export and a jump
+    into the middle sound the same.
+  - Twenty sound effects, each made by a formula in `sc_core::sfx`: no files, no licences, no download. One is
+    written into the project as a WAV the first time it is used and is then an ordinary sound.
+  - Sounds have a speed (0.25 to 4 times) at the same pitch.
+- **Alternatives:** recorded effects (someone's rights in each, and megabytes in the installer).
+- **Consequences:** laughter, a crowd or a dog can't be made this way. Someone's own file can be added as
+  music (ADR-122).
+
+## ADR-132: Caption looks, and the word being said
+
+- **Status:** Accepted (2026-12-26).
+- **Decision:** nine looks for captions. In seven of them the word being said stands out: by its colour, a box, its
+  size, everything said before it, or by being the only one there. The words' times are the ones the captions were made from
+  (`caption.words`), so it follows cuts and speeds. A text written by hand spreads its words over its time. The
+  look is kept in the output's `captions` entry, so captions made again have it, and "Use for All Captions"
+  makes one of any caption someone styled.
+- **Alternatives:** an animation for each word (the text engine animates lines and letters; two systems at once
+  would fight).
+- **Consequences:** a correction that changes how many words a caption has spreads its words evenly.
+
+## ADR-133: A cover picture
+
+- **Status:** Accepted (2026-12-26).
+- **Decision:** `output.cover` is a moment of the video or a picture file. An exported MP4 carries it as its
+  artwork (`udta/meta/ilst/covr`), which Finder, Files and most players show, and with one switch it is also
+  saved as a JPEG beside the video, because TikTok, Instagram and YouTube ask for the cover separately. The
+  Library shows it too. It has no entry in `uses`: a version without covers shows and exports the same video.
+- **Alternatives:** the cover as the video's first frame (it would flash when the video plays).
+- **Consequences:** the MP4's index is written again after the export and the file is replaced only when that
+  worked. MOV, WebM and GIF have no artwork; the JPEG works for all of them.
+
+## ADR-134: Stickers and emoji
+
+- **Status:** Accepted (2026-12-26).
+- **Decision:** a sticker is a picture (ADR-121) made by the app: drawn from shapes of our own, or an emoji
+  from the bundled Noto Color Emoji, 1024 px large. The project keeps the PNG and the sticker's id, so it looks
+  the same on every device and in a version that doesn't have that sticker. Search finds them by several words.
+- **Alternatives:** the system's emoji (Apple's may not be handed on in files, and each system's look
+  different); animated stickers (motion, ADR-130, covers the usual need).
+- **Consequences:** a new emoji needs a newer font first.

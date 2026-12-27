@@ -183,9 +183,17 @@ pull request and in the phone app. The roadmap no longer lists them.
   In the app: MANUAL_TEST JR1 to JR6.
 - [x] Separate files (ADR-125). Tests in `export/tests/export_separate.rs` through the real FFmpeg. In another
   editor: MANUAL_TEST SF1 to SF3.
-- [x] Two reviews of all of it, by readers who had not written it, found 25 things, all fixed: among them a
-  joined recording whose sound was shorter than its picture stopped the sound, a camera take slid past the
-  end of its screen moved what came after it, and clicks of one part counted for the other.
+- [x] Crop, turn, filters and colour (ADR-126), backwards and speed curves (ADR-127), green screen (ADR-128),
+  videos over the video (ADR-129), movement (ADR-130), voice and sound effects (ADR-131), caption looks
+  (ADR-132), a cover (ADR-133), stickers and emoji (ADR-134): the owner's list of 2026-12-26, items 3 and 4,
+  approved "in their entirety". Tests: `render/tests/finish.rs` (GPU against CPU), `player/tests/dressed.rs`,
+  `timeline_audio.rs`, `export_film.rs`, `export_poster.rs`, `export_sound.rs`, `av-apple/tests/people.rs`,
+  `text/tests/captions.rs`, `core/tests/effects_math.rs` with `ui/tests/effects.test.ts` and
+  `overlays.test.ts`. The interface was looked at in screenshots of the browser mock only. By eye and ear:
+  MANUAL_TEST §10ak to §10as; green screen with a real person was not tried by anyone yet.
+- [x] Everything up to ADR-125 was reviewed twice, by readers who had not written it. They found 25 things, all
+  fixed: among them a joined recording whose sound was shorter than its picture stopped the sound, a camera
+  take slid past the end of its screen moved what came after it, and clicks of one part counted for the other.
 - [x] A window that closed (or a camera that was unplugged) while a recording's first section was still
   opening was never told, and the recording went on without a picture (0.1 has this too). Found through a CI
   failure of `source_lost_then_switch` on Windows. `a_source_lost_while_the_first_encoder_starts_is_told` fails

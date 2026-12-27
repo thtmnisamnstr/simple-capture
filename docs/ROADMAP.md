@@ -33,22 +33,11 @@ Sound and narration:
 - **Sound you can rely on.** Say so when the microphone delivers nothing, pick it up again when it
   comes back, and say why a recording ended if you did not stop it.
 
-Export:
-
-- **Know the limits before you export.** Say when a video is too long or too large for the place it
-  is made for.
-
-### After that
-
-- **Crop** a browser bar or a status bar out of a recording.
-
 ### Later
 
 - Save a look (background, spacing, camera and caption style) and use it again, or give it to
   someone as a file.
-- A few caption styles, with the spoken word highlighted.
 - The interface in more languages.
-- Remove the background behind the camera, if it can be done well on the device.
 
 ## Desktop
 
@@ -64,7 +53,7 @@ Export:
 
 ### Later
 
-- Captions made on Windows and Linux.
+- Captions made on Windows and Linux, and green screen there without a coloured wall.
 - Leave desktop icons out of a recording.
 - Choose your own editor shortcuts.
 - Keep the last few seconds after something happens.
@@ -106,10 +95,10 @@ Before Linux stops being experimental:
 
 - Share links, comments, posting to other apps for you, or anything else that needs an account or a
   server
-- AI voices, avatars or script writing
+- AI avatars or script writing
 - Meeting notes
 - Live streaming
-- A library of effects, templates, music or stock footage, or more transitions than the few there are
-- Professional editing tools: color grading, multicam, motion tracking, plug-ins
+- Templates, a library of music or stock footage, or more transitions than the few there are
+- Professional editing tools: colour grading with curves and scopes, multicam, motion tracking, plug-ins
 - Update checks inside the app (the stores and package managers do that)
 - Intel Macs

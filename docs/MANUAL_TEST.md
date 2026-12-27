@@ -1432,6 +1432,78 @@ Needs a paired iPhone or iPad with the same version.
 | SF2 | Put all of them at 0 in another editor | Picture and sound match, with your cuts |
 | SF3 | Cancel halfway | The folder is gone |
 
+## 10ak. Crop, turn, filters and colour (ADR-126)
+
+| # | Do | Expect |
+|---|---|---|
+| CL1 | Select a clip, Clip tab, Crop and Turn: cut off the browser bar, straighten, turn, mirror | The preview follows; blur boxes, arrows and zooms stay on what they mark |
+| CL2 | Filters and Colour: each filter, its strength, each slider; Use on All Clips; undo | It follows without stalling; one undo step for each drag |
+| CL3 | The Camera tab's own turn and filters | Only the camera changes |
+| CL4 | Export and compare a frame with the preview | The same colours |
+
+## 10al. Backwards and speed curves (ADR-127)
+
+| # | Do | Expect |
+|---|---|---|
+| RV1 | Play Backwards on a clip with movement and speech, on a 4K recording too | Picture and sound run backwards together; it plays without long stalls |
+| RV2 | Speed Curve: each ready-made one, then move, add and remove points | The clip keeps its place; speech keeps its pitch; lips stay in time |
+| RV3 | Split a clip with a curve; set an ordinary speed on one half | Both halves play as before the split; the other half loses its curve |
+
+## 10am. Green screen (ADR-128)
+
+| # | Do | Expect |
+|---|---|---|
+| GS1 | Mac: Camera tab, Green Screen, People, with yourself in the picture; each of the four backgrounds | You stay whole, hair included; hands and a chair may flicker at the edge, and the export's edge is finer |
+| GS2 | In front of a coloured wall, A Colour; Reach and Softness | The wall goes, and your edge has no coloured line |
+| GS3 | Play a minute of a 1080p camera with it, on the slowest Mac at hand | It plays without stalling |
+| GS4 | Open that project on Windows or Linux | The whole camera shows, and the editor says why |
+
+## 10an. Videos over the video (ADR-129)
+
+| # | Do | Expect |
+|---|---|---|
+| VO1 | Press V and choose an MP4 from a phone taken upright, with sound; Cancel once halfway | It is added upright at the playhead with its sound; after Cancel nothing is left |
+| VO2 | Trim its start, move it, split it with S, change its speed | Picture and sound stay together |
+| VO3 | Its volume in the Audio tab; crop, filters and green screen on it; export | The export is like the preview |
+
+## 10ao. Movement (ADR-130)
+
+| # | Do | Expect |
+|---|---|---|
+| MV1 | Select a text, Movement, each ready-made move | It moves as named; dots on its bar show the keyframes |
+| MV2 | A picture: add a keyframe, go on two seconds, drag it and turn it | It goes there by itself; Smooth, Even and Jump differ |
+| MV3 | Trim the start of a moving item | What is left moves as before |
+
+## 10ap. Voice effects and sound effects (ADR-131)
+
+| # | Do | Expect |
+|---|---|---|
+| VE1 | Audio tab, each of the ten voices on your own speech | Each sounds like its name and stays understandable (Underwater and Helium least); no clicks, and in time with your lips |
+| VE2 | Press X, listen to all twenty effects, add some | Each is what its name says and not much louder than speech |
+| VE3 | A sound at 0.5× and 2× | The same pitch; its bar has the new length |
+
+## 10aq. Caption looks (ADR-132)
+
+| # | Do | Expect |
+|---|---|---|
+| CP1 | Captions…, each of the nine looks, playing | The word you hear is the one that stands out, also after a cut and at 2× |
+| CP2 | Style one caption in the Text tab, Use for All Captions, Generate Again | All have it, also the new ones |
+
+## 10ar. Cover picture (ADR-133)
+
+| # | Do | Expect |
+|---|---|---|
+| CV1 | Export sheet, Frame at Playhead; export an MP4; look at it in Finder and QuickTime Player | Finder shows the cover; the video plays from its real first frame |
+| CV2 | A picture as the cover, "Also save the cover as a picture" | A JPEG lies beside the video |
+| CV3 | Upload the JPEG as the cover on TikTok, Instagram or YouTube | It is accepted |
+
+## 10as. Stickers and emoji (ADR-134)
+
+| # | Do | Expect |
+|---|---|---|
+| ST1 | Press E, search "fire", add it, then a sticker from each group | They appear at the playhead, sharp when made large |
+| ST2 | Send the project to an iPhone and back | The same stickers on both |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.

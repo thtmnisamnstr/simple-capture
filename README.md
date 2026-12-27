@@ -20,11 +20,15 @@ local network only when you copy it there.
   shuttle, snapping, undo/redo, camera placement keyframes, separate screen and camera tracks, and
   autosave. Zoom in by hand or with Zoom to Clicks, point with arrows, boxes and highlights, record
   more camera takes, and change how the pointer looks if you chose that before recording. Join other
-  recordings, or only their screen, camera or sound. Put pictures and logos on the video, use a
-  dissolve, a slide or a fade between clips, and see what TikTok, Reels and Shorts would cover.
+  recordings, or only their screen, camera or sound. Crop, turn and straighten clips, play them
+  backwards or let their speed rise and fall, and use a dissolve, a slide or a fade between them.
   Duplicate a project, or go back to an earlier version of it.
-- **Sound**: voice-over, your own music that gets quieter while someone speaks, volume per track, even
-  loudness, less noise, and silence removal.
+- **Look**: filters and colour sliders, and green screen: a blur, a colour or a picture behind you
+  (a Mac finds people by itself; a wall of one colour works on every system).
+- **On top**: pictures and logos, videos with their sound, stickers and emoji, which can move, grow
+  and fade like text.
+- **Sound**: voice-over, your own music that gets quieter while someone speaks, sound effects, voice
+  effects, volume per track, even loudness, less noise, and silence removal.
 - **Hide** parts of the screen with blur or black boxes. Find Text to Hide suggests boxes for email
   addresses, card numbers, access keys and passwords (macOS and Windows).
 - **Text overlays**: 13 bundled font families plus your system fonts, colour emoji, outlines,
@@ -33,10 +37,10 @@ local network only when you copy it there.
 - **Captions** (macOS 26 or later): turn the speech in a recording into captions, recognized on
   your Mac in the language you choose. They are ordinary text you can edit and restyle, follow
   your cuts, and come back with Regenerate after you rearrange clips. Captions made on the
-  iPhone or iPad app open the same way.
+  iPhone or iPad app open the same way. In several of their looks the word being said stands out.
 - **Export** MP4 (H.264, HEVC, AV1), MOV (ProRes 422, H.264, HEVC), WebM (VP9, AV1, VP8), GIF
-  and animated WebP, with quality presets, CRF/bitrate or a size limit, destinations (Email,
-  Slack, YouTube, Reels/Shorts, GIF), per-format frame rates, aspect-locked resizing, size and
+  and animated WebP, with quality presets, CRF/bitrate or a size limit, shortcuts (TikTok,
+  Instagram Reels, YouTube Shorts, YouTube, Email, Slack, GIF), a cover picture, per-format frame rates, aspect-locked resizing, size and
   time estimates, and named presets. Export all of it, only a marked part, one frame as a picture, or
   the screen, camera and each sound as separate files, and copy named markers as chapters for a
   video description.
