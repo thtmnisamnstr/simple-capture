@@ -1462,9 +1462,9 @@ Needs a paired iPhone or iPad with the same version.
 
 | # | Do | Expect |
 |---|---|---|
-| VO1 | Press V and choose an MP4 from a phone taken upright, with sound; Cancel once halfway | It is added upright at the playhead with its sound; after Cancel nothing is left |
-| VO2 | Trim its start, move it, split it with S, change its speed | Picture and sound stay together |
-| VO3 | Its volume in the Audio tab; crop, filters and green screen on it; export | The export is like the preview |
+| OV1 | Press V and choose an MP4 from a phone taken upright, with sound; Cancel once halfway | It is added upright at the playhead with its sound; after Cancel nothing is left |
+| OV2 | Trim its start, move it, split it with S, change its speed | Picture and sound stay together |
+| OV3 | Its volume in the Audio tab; crop, filters and green screen on it; export | The export is like the preview |
 
 ## 10ao. Movement (ADR-130)
 
@@ -1486,16 +1486,16 @@ Needs a paired iPhone or iPad with the same version.
 
 | # | Do | Expect |
 |---|---|---|
-| CP1 | Captions…, each of the nine looks, playing | The word you hear is the one that stands out, also after a cut and at 2× |
-| CP2 | Style one caption in the Text tab, Use for All Captions, Generate Again | All have it, also the new ones |
+| CS1 | Captions…, each of the nine looks, playing | The word you hear is the one that stands out, also after a cut and at 2× |
+| CS2 | Style one caption in the Text tab, Use for All Captions, Generate Again | All have it, also the new ones |
 
 ## 10ar. Cover picture (ADR-133)
 
 | # | Do | Expect |
 |---|---|---|
-| CV1 | Export sheet, Frame at Playhead; export an MP4; look at it in Finder and QuickTime Player | Finder shows the cover; the video plays from its real first frame |
-| CV2 | A picture as the cover, "Also save the cover as a picture" | A JPEG lies beside the video |
-| CV3 | Upload the JPEG as the cover on TikTok, Instagram or YouTube | It is accepted |
+| CO1 | Export sheet, Frame at Playhead; export an MP4; look at it in Finder and QuickTime Player | Finder shows the cover; the video plays from its real first frame |
+| CO2 | A picture as the cover, "Also save the cover as a picture" | A JPEG lies beside the video |
+| CO3 | Upload the JPEG as the cover on TikTok, Instagram or YouTube | It is accepted |
 
 ## 10as. Stickers and emoji (ADR-134)
 
@@ -1564,7 +1564,7 @@ before the branch was rebased onto v0.1.1; KDE Plasma only in a headless session
 The shortest set of steps that decides whether 0.2.0 ships. The IDs point at the full rows above.
 Build once with `scripts/local-bundle.sh`, quit every other simple-capture, open the bundle it
 prints, and use an iPhone or iPad with the current iOS build on the same Wi-Fi. A failure in A or B
-holds the release; one in C or D can be fixed later or left out of the notes.
+holds the release; one in C, D or E can be fixed later or left out of the notes.
 
 **A. The Mac app itself**
 
@@ -1589,6 +1589,14 @@ holds the release; one in C or D can be fixed later or left out of the notes.
 | RP12 | Handoff a project from the phone to the Mac | HO1 |
 | RP13 | Edit a Mac project on the phone and send it back: one project, the old one in the Trash | SB1, SB3 |
 
-**C. If you have a second Mac:** DL17, DL19 and DL20.
+**C. Making a video for the apps people post to**
 
-**D. Linux, on the Ubuntu GNOME machine:** install the .deb from the latest `package` run, then LX1 to LX6.
+| # | Do | IDs |
+|---|---|---|
+| RP14 | Take a recording with speech: 9:16, music under it, a transition, a sticker that moves, a filter, the Karaoke caption look; export with the TikTok shortcut and a cover | EP1, MU1, TR1, ST1, MV1, CL2, CS1, CO1 |
+| RP15 | On a Mac, replace what is behind you in the camera picture, then play and export it | GS1 |
+| RP16 | Put a second video over the first, crop it, and give the first a speed curve; picture and sound stay together | OV1, OV2, RV2 |
+
+**D. If you have a second Mac:** DL17, DL19 and DL20.
+
+**E. Linux, on the Ubuntu GNOME machine:** install the .deb from the latest `package` run, then LX1 to LX6.
