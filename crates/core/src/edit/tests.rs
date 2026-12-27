@@ -1560,3 +1560,37 @@ fn several_edits_are_one_step_or_none() {
     h.undo();
     assert_eq!(h.doc(), &d);
 }
+
+#[test]
+fn the_cover_stays_on_its_moment() {
+    let d = doc(vec![clip(0, 10 * S), clip(10 * S, 20 * S)]);
+    let cover = |at: i64| Cover {
+        at_tl_ns: Some(at),
+        ..Default::default()
+    };
+    let set = |at| EditOp::SetCover {
+        cover: Some(cover(at)),
+    };
+    let at = |d: &Doc| d.output.cover.as_ref().and_then(|c| c.at_tl_ns);
+    let d = apply(&d, &set(12 * S), &LIM).expect("set");
+    let cut = |a, b| EditOp::DeleteRange {
+        a_tl_ns: a,
+        b_tl_ns: b,
+    };
+    let after = |op: &EditOp| at(&apply(&d, op, &LIM).expect("edit"));
+    assert_eq!(after(&cut(2 * S, 5 * S)), Some(9 * S));
+    assert_eq!(after(&cut(11 * S, 13 * S)), Some(11 * S));
+    assert_eq!(after(&cut(15 * S, 18 * S)), Some(12 * S));
+    let twice = EditOp::SetSpeed {
+        ids: vec![d.edl.clips[0].id.clone()],
+        speed: Speed { num: 2, den: 1 },
+    };
+    assert_eq!(after(&twice), Some(7 * S));
+    assert_eq!(after(&set(99 * S)), Some(20 * S - 1));
+    assert_eq!(after(&EditOp::SetCover { cover: None }), None);
+    let file = Cover {
+        file: Some("../elsewhere.png".into()),
+        ..Default::default()
+    };
+    assert!(apply(&d, &EditOp::SetCover { cover: Some(file) }, &LIM).is_err());
+}

@@ -873,6 +873,20 @@ pub struct Output {
     pub canvas: Canvas,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment_framing: Option<BTreeMap<String, SegmentFraming>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Cover>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// The picture that stands for the video (ADR-133): `file`, or else the video at `at_tl_ns`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cover {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_tl_ns: Option<i64>,
+    /// In the project's `assets/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -1186,6 +1200,7 @@ impl ProjectV1 {
                     extra: Extra::new(),
                 },
                 segment_framing: None,
+                cover: None,
                 extra: Extra::new(),
             },
             export_presets: ExportPresets {

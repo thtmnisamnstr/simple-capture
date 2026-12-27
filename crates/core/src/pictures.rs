@@ -271,12 +271,17 @@ pub(crate) fn upsert(d: &mut Doc, item: &Picture, lim: &Limits) -> Result<()> {
 /// Whether the file of a picture put there by `op` is in the project: one copied in another
 /// project is not, and a project that misses a file no longer opens.
 pub fn check_file(op: &EditOp, project_dir: &Path) -> Result<()> {
-    match op {
-        EditOp::UpsertPicture { item } if !project_dir.join(&item.file).is_file() => Err(
-            Error::Invalid("That picture isn't in this recording. Add it again.".into()),
-        ),
-        _ => Ok(()),
+    let file = match op {
+        EditOp::UpsertPicture { item } => Some(&item.file),
+        EditOp::SetCover { cover: Some(c) } => c.file.as_ref(),
+        _ => None,
+    };
+    if file.is_some_and(|f| !project_dir.join(f).is_file()) {
+        return Err(Error::Invalid(
+            "That picture isn't in this recording. Add it again.".into(),
+        ));
     }
+    Ok(())
 }
 
 /// Copies a PNG or JPEG into the project's `assets/` and returns its name there. The same picture

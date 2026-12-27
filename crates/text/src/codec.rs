@@ -1,34 +1,49 @@
 use sc_core::image::{PNG_SIG, RgbaImage, push_png_chunk};
 use sc_core::{Error, Result};
-use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Pixmap, png_encoder};
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Pixmap, jpeg_encoder, png_encoder};
 
 use crate::raster::{check_layout, read_rgba};
 
 /// PNG with an sRGB chunk and no ICC profile.
 pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
+    // Untagged, so with_srgb_chunk adds the only colour chunk.
+    let png = encode(img, AlphaType::Premul, |pixels, out| {
+        png_encoder::encode(pixels, out, &png_encoder::Options::default())
+    })?;
+    with_srgb_chunk(&png)
+}
+
+/// `quality` goes from 0 to 100. What can be seen through is black.
+pub fn encode_jpeg(img: &RgbaImage, quality: u32) -> Result<Vec<u8>> {
+    let options = jpeg_encoder::Options {
+        quality: quality.min(100),
+        ..Default::default()
+    };
+    encode(img, AlphaType::Opaque, |pixels, out| {
+        jpeg_encoder::encode(pixels, out, &options)
+    })
+}
+
+fn encode(
+    img: &RgbaImage,
+    alpha: AlphaType,
+    with: impl FnOnce(&Pixmap, &mut Vec<u8>) -> bool,
+) -> Result<Vec<u8>> {
     check_layout(img)?;
-    // Untagged so Skia writes no colour chunk; with_srgb_chunk adds the only one.
-    let info = ImageInfo::new(
-        (img.size.w as i32, img.size.h as i32),
-        ColorType::RGBA8888,
-        AlphaType::Premul,
-        None,
-    );
+    let size = (img.size.w as i32, img.size.h as i32);
+    let info = ImageInfo::new(size, ColorType::RGBA8888, alpha, None);
     let mut pixels = img.data.clone();
     let pixmap = Pixmap::new(&info, &mut pixels, img.stride).ok_or_else(|| {
-        Error::Invalid(format!(
-            "encode_png: {}x{} pixel buffer rejected by Skia",
-            img.size.w, img.size.h
-        ))
+        Error::Invalid(format!("Skia takes no picture of {} x {}", size.0, size.1))
     })?;
-    let mut png = Vec::new();
-    if !png_encoder::encode(&pixmap, &mut png, &png_encoder::Options::default()) {
+    let mut out = Vec::new();
+    if !with(&pixmap, &mut out) {
         return Err(Error::Other(format!(
-            "encode_png: Skia PNG encoder failed for {}x{}",
-            img.size.w, img.size.h
+            "Skia could not encode a picture of {} x {}",
+            size.0, size.1
         )));
     }
-    with_srgb_chunk(&png)
+    Ok(out)
 }
 
 /// PNG/JPEG through Skia, to premultiplied RGBA8 sRGB.

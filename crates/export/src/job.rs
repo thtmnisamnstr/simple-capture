@@ -14,6 +14,7 @@ use sc_platform::{Error, Platform, Result};
 use sc_render::{Backend, OutputFormat};
 
 use crate::audio::{mix_samples, mix_to_wav};
+use crate::cover;
 use crate::encode;
 use crate::plan::{ExportRequest, Plan};
 use crate::recipe::{FrameRenderer, quick_canvas};
@@ -172,11 +173,12 @@ impl ExportJob {
     /// again when one of them fails.
     fn start_separate(
         platform: Arc<dyn Platform>,
-        project: ProjectV1,
+        mut project: ProjectV1,
         req: ExportRequest,
         stage: Option<PathBuf>,
         obs: Arc<dyn ExportObserver>,
     ) -> Result<ExportJob> {
+        project.output.cover = None;
         let files = separate(&project, &req, platform.local_now())?;
         let made = NewFolder::create(&files.folder)?;
         let run = Run::new(platform, req.project_dir, project, obs);
@@ -439,12 +441,41 @@ impl Worker<'_> {
         }
         self.check_cancel()?;
         drop(wav_part);
+        let final_path = dest.as_ref().unwrap_or(&part).final_path().to_path_buf();
+        if let Err(e) = self.add_cover(part.path(), &final_path) {
+            tracing::warn!("the cover: {e}");
+        }
         let Some(dest) = dest else {
             return Ok(part.commit()?);
         };
         move_over(part.path(), dest.path())?;
         drop(part);
         Ok(dest.commit()?)
+    }
+
+    /// A video without its cover is still what was asked for, so this may fail.
+    fn add_cover(&self, video: &Path, final_path: &Path) -> Result<()> {
+        let st = &self.plan.settings;
+        let inside = st.format == Format::Mp4;
+        if self.project.output.cover.is_none() || !(inside || st.cover_file) {
+            return Ok(());
+        }
+        let decoder = self.platform.decoder();
+        let picture = cover::picture(&self.project, &self.dir, decoder, self.plan.canvas)?;
+        let Some(picture) = picture else {
+            return Ok(());
+        };
+        let jpeg = cover::jpeg(&picture)?;
+        if st.cover_file {
+            let beside = PartFile::create(&cover::path_beside(final_path)?)?;
+            std::fs::write(beside.path(), &jpeg)
+                .map_err(|e| Error::Other(format!("{}: {e}", beside.path().display())))?;
+            beside.commit()?;
+        }
+        if inside {
+            cover::embed(video, &jpeg)?;
+        }
+        Ok(())
     }
 
     fn renderer(&self) -> Result<FrameRenderer> {

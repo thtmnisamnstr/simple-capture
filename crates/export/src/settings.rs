@@ -142,6 +142,9 @@ pub struct ExportSettings {
     /// A folder with the screen, the camera and each kind of sound as files of their own
     /// (ADR-125) instead of one video.
     pub separate: bool,
+    /// The project's cover as a picture beside the video.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cover_file: bool,
     /// The most the video may use, for a place with a limit; quality stays the goal below it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_kbps: Option<u32>,
@@ -198,6 +201,7 @@ impl ExportSettings {
             name: "{title}".into(),
             audio_kbps: None,
             separate: false,
+            cover_file: false,
             max_kbps: None,
             frame: None,
             made_for: None,

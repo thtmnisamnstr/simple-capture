@@ -3,6 +3,7 @@
 mod job;
 
 pub mod audio;
+pub mod cover;
 pub mod dto;
 pub mod encode;
 pub mod film;

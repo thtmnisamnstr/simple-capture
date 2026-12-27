@@ -14,21 +14,37 @@ pub fn poster_path(dir: &Path) -> PathBuf {
     dir.join("thumbs").join("poster-v1.png")
 }
 
-/// A 480 px wide PNG of the composed video (screen, camera and background) at one second or a
-/// third of the way in, whichever is earlier, cached at [`poster_path`].
+/// A 480 px wide PNG of the video's cover, or without one of the composed video (screen, camera and
+/// background) at one second or a third of the way in, whichever is earlier, cached at
+/// [`poster_path`] until the project changes.
 pub fn poster<G>(dir: &Path, decoder: Arc<dyn Decoder>, gpu: G) -> Result<PathBuf, String> {
     let file = poster_path(dir);
-    if file.is_file() {
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if let Some(drawn) = changed(&file)
+        && changed(&dir.join(ProjectV1::FILE_NAME)).is_none_or(|p| p <= drawn)
+    {
         return Ok(file);
     }
-    let mut project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
-    project.fades = Default::default();
+    let project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
     let (_, ratio) = crate::plan::reference(&project);
     let w = 480u32;
     let h = ((f64::from(w) / ratio.as_f64()).round() as u32).max(2) & !1;
-    let len = sc_player::timeline_doc(&project).duration();
-    let at = (len / 3).clamp(0, 1_000_000_000);
-    let png = frame_png(&project, dir, decoder, at, SizePx { w, h }, gpu)?;
+    let size = SizePx { w, h };
+    let own = crate::cover::picture(&project, dir, decoder.clone(), size).unwrap_or_else(|e| {
+        tracing::warn!("the cover of {}: {e}", dir.display());
+        None
+    });
+    let picture = match own {
+        Some(p) => p,
+        None => {
+            let len = sc_player::timeline_doc(&project).duration();
+            let at = (len / 3).clamp(0, 1_000_000_000);
+            crate::cover::frame_unfaded(&project, dir, decoder, at, size)
+                .map_err(|e| e.to_string())?
+        }
+    };
+    drop(gpu);
+    let png = sc_text::encode_png(&picture).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
     sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
     Ok(file)
@@ -46,14 +62,10 @@ pub fn save_frame<G>(
     let project = ProjectV1::load(dir).map_err(|e| e.to_string())?;
     let len = sc_player::timeline_doc(&project).duration();
     let at = at_ns.clamp(0, (len - 1).max(0));
-    let png = frame_png(
-        &project,
-        dir,
-        decoder,
-        at,
-        crate::plan::reference(&project).0,
-        gpu,
-    )?;
+    let size = crate::plan::reference(&project).0;
+    let frame = crate::cover::frame(&project, dir, decoder, at, size).map_err(|e| e.to_string())?;
+    drop(gpu);
+    let png = sc_text::encode_png(&frame).map_err(|e| e.to_string())?;
     let out = out_dir
         .or(dir.parent())
         .ok_or("the project has no folder")?;
@@ -64,32 +76,4 @@ pub fn save_frame<G>(
     let file = crate::plan::free_path(out, &stem, "png").map_err(|e| e.to_string())?;
     sc_core::fsio::atomic_write(&file, &png).map_err(|e| e.to_string())?;
     Ok(file)
-}
-
-fn frame_png<G>(
-    project: &ProjectV1,
-    dir: &Path,
-    decoder: Arc<dyn Decoder>,
-    at_ns: i64,
-    size: SizePx,
-    gpu: G,
-) -> Result<Vec<u8>, String> {
-    let mut r = crate::recipe::FrameRenderer::new(
-        project,
-        dir,
-        decoder,
-        size,
-        sc_render::Backend::Auto,
-        sc_render::OutputFormat::Rgba8,
-    )
-    .map_err(|e| e.to_string())?;
-    let frame = r.render(at_ns).map_err(|e| e.to_string())?.0;
-    drop(r);
-    drop(gpu);
-    sc_text::encode_png(&sc_core::image::RgbaImage {
-        size: frame.size,
-        stride: frame.size.w as usize * 4,
-        data: frame.data,
-    })
-    .map_err(|e| e.to_string())
 }

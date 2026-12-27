@@ -327,7 +327,7 @@
               <span class="cant"><Icon name="warning" size={22} /></span>
             {:else if i.state !== 'recording'}
               {#key `${i.state}-${i.duration_ns ?? 0}`}
-                <img src="{posterUrl(i.dir)}?v={i.state}-{i.duration_ns ?? 0}" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = 'hidden')} />
+                <img src="{posterUrl(i.dir)}?v={i.state}-{i.modified_s}" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = 'hidden')} />
               {/key}
             {/if}
             {#if !i.unreadable}<span class="len tnum">{formatElapsed(itemLength(i))}</span>{/if}

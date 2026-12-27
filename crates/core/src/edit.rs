@@ -17,8 +17,8 @@ use crate::motion;
 use crate::pictures::Picture;
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, CameraOverlay, Canvas,
-    Clip, Edl, Extra, Fades, Marker, Output, PointerStyle, ProjectV1, Redaction, SegmentFraming,
-    SoundFix, Speed, TextItem, TrackKind, Transition, Zoom,
+    Clip, Cover, Edl, Extra, Fades, Marker, Output, PointerStyle, ProjectV1, Redaction,
+    SegmentFraming, SoundFix, Speed, TextItem, TrackKind, Transition, Zoom, is_project_relative,
 };
 use crate::ramp::Ramp;
 use crate::sounds::{self, Sound};
@@ -499,6 +499,10 @@ pub enum EditOp {
     SetCanvas {
         canvas: Canvas,
     },
+    /// `None` lets the app choose a moment.
+    SetCover {
+        cover: Option<Cover>,
+    },
     UpsertText {
         item: TextItem,
     },
@@ -910,6 +914,17 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         }
         EditOp::SetCanvas { canvas } => {
             d.output.canvas = canvas.checked();
+        }
+        EditOp::SetCover { cover } => {
+            let file = cover.as_ref().and_then(|c| c.file.as_deref());
+            if file.is_some_and(|f| !is_project_relative(f)) {
+                return Err(Error::Invalid("that picture can't be shown".into()));
+            }
+            let last = (d.duration() - 1).max(0);
+            d.output.cover = cover.clone().map(|c| Cover {
+                at_tl_ns: c.at_tl_ns.map(|t| t.clamp(0, last)),
+                ..c
+            });
         }
         EditOp::UpsertText { item } => {
             if item.end_tl_ns - item.start_tl_ns < MIN_TEXT_NS {
@@ -1339,9 +1354,18 @@ fn ripple_remove_all(d: &mut Doc, a: i64, b: i64) {
     ripple_remove(&mut d.text, a, b);
     ripple_remove(&mut d.pictures, a, b);
     sounds::ripple_remove(&mut d.sounds, a, b);
+    move_cover(d, |t| if t < b { t.min(a) } else { t - (b - a).max(0) });
+}
+
+fn move_cover(d: &mut Doc, to: impl Fn(i64) -> i64) {
+    let cover = d.output.cover.as_mut();
+    if let Some(t) = cover.and_then(|c| c.at_tl_ns.as_mut()) {
+        *t = to(*t);
+    }
 }
 
 fn ripple_insert_all(d: &mut Doc, at: i64, len: i64) {
+    move_cover(d, |t| if t >= at { t + len.max(0) } else { t });
     ripple_insert(&mut d.text, at, len);
     ripple_insert(&mut d.pictures, at, len);
     sounds::ripple_insert(&mut d.sounds, at, len);
@@ -1420,6 +1444,7 @@ fn retime_all(d: &mut Doc, old: &Edl) {
     for s in &mut d.sounds {
         s.start_tl_ns = map(s.start_tl_ns);
     }
+    move_cover(d, map);
 }
 
 fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
