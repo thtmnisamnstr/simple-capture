@@ -561,6 +561,7 @@ impl Gpu {
             tracing::error!(error = %e, "sc_render: uncaptured wgpu error");
         }));
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let refused = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -646,7 +647,8 @@ impl Gpu {
         let mix_ubuf = ubuf("sc_render mix uniforms");
         let screen = Stage::new(&device, Read::Kept);
         let cam = Stage::new(&device, Read::InPlace);
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        let refused = pollster::block_on(refused.pop());
+        if let Some(e) = refused.or(pollster::block_on(scope.pop())) {
             return Err(other("pipeline setup", e));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]

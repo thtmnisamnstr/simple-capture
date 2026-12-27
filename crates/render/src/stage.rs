@@ -177,11 +177,11 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
     let c = chroma(v) - u.key.xy;
     let t = clamp((sqrt(f32(c.x * c.x + c.y * c.y)) - u.near.x) * u.near.y, 0.0, 1.0);
     keep = i32(floor(t * 256.0 + 0.5));
-    let ch = u.key.z;
-    let most = max(v[(ch + 1) % 3], v[(ch + 2) % 3]);
-    if (v[ch] > most) {
-      v[ch] = v[ch] - (((v[ch] - most) * u.key.w + 128) >> 8u);
-    }
+    let own = vec3<i32>(0, 1, 2) == vec3<i32>(u.key.z);
+    let others = select(v, vec3<i32>(0), own);
+    let most = vec3<i32>(max(max(others.r, others.g), others.b));
+    let over = select(vec3<i32>(0), max(v - most, vec3<i32>(0)), own);
+    v = v - ((over * u.key.w + vec3<i32>(128)) >> vec3<u32>(8u));
   }
   if (u.is.y == 2) {
     let t = there(u.m0, u.m1, x, y);

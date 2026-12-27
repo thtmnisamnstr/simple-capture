@@ -1172,7 +1172,9 @@ final class ProgressMeter: @unchecked Sendable {
                 "bps": .int(rate?.bytesPerSecond ?? 0),
             ]
         }
-        if let event { emit(event) }
+        guard let event else { return }
+        emit(event)
+        lock.withLock { last = .now }
     }
 }
 
