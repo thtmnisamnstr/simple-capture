@@ -5099,22 +5099,30 @@ they are not a substitute for an M1 run.
   pair key; that ends with the last such device. If a handshake can't be read at all, a `hello` without a key
   is still taken, so no older device is locked out.
 
-## ADR-120: A guide for what TikTok, Reels and Shorts cover
+## ADR-120: Export shortcuts for TikTok, Reels, Shorts and YouTube
 
-- **Status:** Accepted (2026-12-26).
-- **Context:** the three apps draw their buttons, the caption and the account name over a vertical video.
-  Captions already stay clear of them (ADR-104), but text, pictures and the camera are placed by hand.
-- **Evidence:** what is covered changes with the length of the caption. The numbers are the margins each app
-  asks advertisers to keep free in a 1080 × 1920 video, which leave room for the longest one shown.
-- **Decision:** `sc_core::social` holds, as fractions of the frame, what each app covers. In pixels of
-  1080 × 1920 (top, left, right, bottom): TikTok 240, 120, 120, 660 and 300 at the right below y 840; Reels
-  269, 65, 65, 672; Shorts 288, 48, 192, 672. The editor gets them with its state. The Frame tab has "Room for
-  the App": one app, all of them, or nothing. It is there only for a 9:16 frame, marks the areas on the
-  preview, also while the video plays, and is a setting of the editor on this device: it is not in the
-  project, in a saved frame or in an export.
-- **Alternatives:** moving things out of the way by itself (it would undo what someone placed on purpose); a
-  picture of each app's screen (their design, and out of date sooner).
-- **Consequences:** the numbers are one table in Rust, so both apps change together.
+- **Status:** Accepted (2026-12-26). It replaces a preview overlay of what those apps cover, which was built
+  the same day from a misread request, never released, and removed.
+- **Context:** one "TikTok, Reels & Shorts" entry stood for three apps with different limits, asked for the
+  project's frame to be changed first, and never made a small recording larger, so a 720p window went out
+  below 1080 × 1920. The list was written twice, once for each app.
+- **Evidence:** read on 2026-12-26. YouTube: Shorts are square or vertical and up to 3 minutes
+  (support.google.com/youtube/answer/15424877); more than 15 minutes needs a verified account (71673); H.264
+  High, 48 kHz AAC at 384 kbps for stereo, the recorded frame rate (1722171). TikTok: H.264, 23 to 60 fps, up
+  to 10 minutes and 4 GB (its Content Posting API). Instagram: H.264 or HEVC, 23 to 60 fps, at most 25 Mbps,
+  AAC at 128 kbps, 3 seconds to 15 minutes (its Graph API); reels over 3 minutes are not recommended to new
+  people (Buffer, 2026-11-12, quoting the app).
+- **Decision:** `sc_export::places` is the one table: an id, a name, a hint and complete settings. Both export
+  sheets get it with their options. Three fields are new in the export settings, all optional: `made_for`
+  (the id), `frame` (a shape for this export only, made with the editor's own edit so captions refit) and
+  `max_kbps` (a ceiling on top of the quality). The three vertical places always make 1080 × 1920. The
+  estimate carries `notes`: what the place's published limits say about this video. They inform and never stop
+  an export, because an app that never goes online can't know when a limit changes.
+- **Alternatives:** changing the project's frame (one project often goes to YouTube and to TikTok; the sheet
+  still offers it, to arrange things by hand); a bitrate for each place (static screens would waste it).
+- **Consequences:** an encoder may keep one second of `max_kbps` in hand, so Instagram's is 18 Mbps, which is
+  25 for a 3-second reel. Settings saved by an earlier version still load and match no shortcut.
+  `ui/src/lib/places.json` is the browser mock's copy; a Rust test compares it with the table.
 
 ## ADR-121: Pictures over the video
 

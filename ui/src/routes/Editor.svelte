@@ -69,7 +69,6 @@
   import Inspector from '../components/editor/Inspector.svelte';
   import ExportSheet from '../components/editor/ExportSheet.svelte';
   import JoinSheet from '../components/editor/JoinSheet.svelte';
-  import SocialGuide from '../components/editor/SocialGuide.svelte';
   import MarkersPanel from '../components/editor/MarkersPanel.svelte';
   import VersionsPanel from '../components/editor/VersionsPanel.svelte';
   import SensitivePanel from '../components/editor/SensitivePanel.svelte';
@@ -221,8 +220,6 @@
   const textQuad = $derived(frame?.text?.find((t) => t.id === selectedText) ?? null);
   const pictureQuad = $derived(frame?.pictures?.find((t) => t.id === selectedPicture) ?? null);
   const vertical = $derived(!!frame && Math.abs(frame.canvas_px.w / frame.canvas_px.h - 9 / 16) < 0.01);
-  let guide = $state(remembered('sc.editor.guide') ?? '');
-  const guided = $derived(vertical ? (st?.social ?? []).filter((a) => guide === 'all' || a.id === guide) : []);
   const exporting = $derived(!!exportJob && !!exportState && ['preparing', 'rendering', 'finalizing'].includes(exportState.state));
   const pct = $derived(exportProgress && exportProgress.frames_total > 0 ? Math.round((exportProgress.frames_done / exportProgress.frames_total) * 100) : 0);
 
@@ -490,11 +487,6 @@
   function toggleSnapping() {
     snapping = !snapping;
     remember('sc.editor.snapping', snapping ? '1' : '0');
-  }
-
-  function showGuide(id: string) {
-    guide = id;
-    remember('sc.editor.guide', id);
   }
 
   async function add(p: Promise<unknown>) {
@@ -1439,11 +1431,6 @@
             onpointerdown={panDown}
           ></div>
         {/if}
-        {#if frame && guided.length}
-          <div class="covered" style:left="{frame.rect.x - origin.left}px" style:top="{frame.rect.y - origin.top}px" style:width="{frame.rect.w}px" style:height="{frame.rect.h}px">
-            <SocialGuide apps={guided} />
-          </div>
-        {/if}
         {#if pictureQuad && pictureSel && placing && frame}
           {const bx = $derived(boxOf(pictureQuad.quad))}
           <div
@@ -1669,9 +1656,6 @@
           onduplicatepicture={duplicatePicture}
           ondeletepicture={deletePicture}
           joined={st.joined}
-          social={vertical ? st.social : []}
-          {guide}
-          onguide={showGuide}
           onfix={soundFix}
           {drawing}
           ondraw={armShape}
@@ -2112,10 +2096,6 @@
     outline: none;
     -webkit-user-select: text;
     user-select: text;
-  }
-  .covered {
-    position: absolute;
-    pointer-events: none;
   }
   .adder {
     min-width: 0;

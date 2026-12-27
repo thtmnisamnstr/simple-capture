@@ -4,21 +4,20 @@
   import { formatBytes } from '../../lib/format.ts';
   import {
     AUDIO_LABELS,
-    DESTINATIONS,
     FORMAT_ALLOWED,
     GIF_FPS,
     isAnimation,
     VIDEO_FPS,
     VIDEO_LABELS,
-    destinationOf,
     forFormat,
+    forPlace,
     sizeOptions,
-    type Destination,
     type FrameShape,
     type ExportEstimate,
     type ExportOptions,
     type ExportSettings,
     type Format,
+    type Place,
   } from '../../lib/exporting.ts';
   import Modal from '../Modal.svelte';
 
@@ -49,13 +48,22 @@
   let customW = $state(0);
   let customH = $state(0);
 
-  const ratio = $derived(opts ? opts.ratio[0] / opts.ratio[1] : 16 / 9);
-  const dest = $derived(destinationOf(st));
-  const wantsFrame = $derived(DESTINATIONS.find((d) => d.id === dest)?.frame);
+  const FRAMES: FrameShape[] = ['original', '16:9', '4:3', '1:1', '4:5', '9:16'];
+  const nameOf = (f: FrameShape) => (f === 'original' ? 'original shape' : f);
+  /** A shape this export has and the project hasn't. */
+  const ownFrame = $derived(st.frame && st.frame !== frame && !st.separate ? st.frame : null);
+  const ratio = $derived.by(() => {
+    if (ownFrame && ownFrame !== 'original') {
+      const [w, h] = ownFrame.split(':').map(Number);
+      return w / h;
+    }
+    return opts ? opts.ratio[0] / opts.ratio[1] : 16 / 9;
+  });
+  const place = $derived(opts?.places.find((p) => p.id === st.made_for));
   let reshaping = $state(false);
 
-  function useDestination(d: Destination) {
-    st = { ...d.settings(), out_dir: st.out_dir, name: st.name, separate: st.separate };
+  function usePlace(p: Place) {
+    st = forPlace(p, st);
   }
 
   async function switchFrame(shape: FrameShape) {
@@ -204,7 +212,7 @@
     return `${Math.round(s / 60)} min`;
   }
 
-  const sizes = $derived(sizeOptions(isAnim, opts?.reference ?? null, st.size));
+  const sizes = $derived(sizeOptions(isAnim, ownFrame ? null : (opts?.reference ?? null), st.size));
 </script>
 
 <Modal kind="hanging" label="Export" width={520} {onclose}>
@@ -220,22 +228,25 @@
 
   <div class="body">
     <div class="dests" role="radiogroup" aria-label="Made for">
-      {#each DESTINATIONS as d (d.id)}
-        <button role="radio" class="chip" aria-checked={dest === d.id} title={d.hint} onclick={() => useDestination(d)}>{d.label}</button>
+      {#each opts?.places ?? [] as p (p.id)}
+        <button role="radio" class="chip" aria-checked={place?.id === p.id} title={p.hint} onclick={() => usePlace(p)}>{p.name}</button>
       {/each}
     </div>
-    {#if dest}
-      <p class="caption hint">{DESTINATIONS.find((d) => d.id === dest)?.hint}</p>
+    {#if place}
+      <p class="caption hint">{place.hint}</p>
     {/if}
     {#if opts?.newer}
       <p class="frame-note" role="status"><span>{opts.newer}</span></p>
     {/if}
-    {#if wantsFrame && wantsFrame !== frame}
-      <p class="frame-note" role="status">
-        <span>This is made for a {wantsFrame} frame; yours is {frame === 'original' ? 'the original shape' : frame}.</span>
-        {#if onframe}<button class="plain" disabled={reshaping} onclick={() => switchFrame(wantsFrame)}>Switch Frame to {wantsFrame}</button>{/if}
+    {#if ownFrame}
+      <p class="frame-note plain-note" role="status">
+        <span>This export is {nameOf(ownFrame)}. Your project stays {nameOf(frame)}.</span>
+        {#if onframe}<button class="plain" disabled={reshaping} title="Change the project's frame, to arrange the screen, camera and text for it" onclick={() => switchFrame(ownFrame)}>Change the Project Too</button>{/if}
       </p>
     {/if}
+    {#each est?.notes ?? [] as n (n)}
+      <p class="frame-note" role="status"><span>{n}</span></p>
+    {/each}
 
     <div class="segmented formats" role="radiogroup" aria-label="Format">
       {#each [['mp4', 'MP4'], ['mov', 'MOV'], ['webm', 'WebM'], ['gif', 'GIF'], ['webp', 'WebP']] as [f, label] (f)}
@@ -398,6 +409,17 @@
           </select>
         </span>
       </div>
+      {#if !st.separate}
+        <div class="grow">
+          <span class="glabel">Frame</span>
+          <span class="gcontrol">
+            <select value={ownFrame ?? ''} onchange={(e) => (st.frame = (e.currentTarget.value || null) as FrameShape | null)} aria-label="Frame">
+              <option value="">As in the Project ({nameOf(frame)})</option>
+              {#each FRAMES.filter((f) => f !== frame) as f (f)}<option value={f}>{f === 'original' ? 'Original' : f}</option>{/each}
+            </select>
+          </span>
+        </div>
+      {/if}
       <div class="grow">
         <span class="glabel">Size</span>
         <span class="gcontrol">
@@ -588,6 +610,9 @@
     border-radius: 8px;
     font-size: 12px;
     background: color-mix(in srgb, var(--orange, #ff9f0a) 16%, transparent);
+  }
+  .plain-note {
+    background: color-mix(in srgb, var(--label-1, currentColor) 8%, transparent);
   }
   .frame-note span {
     flex: 1;

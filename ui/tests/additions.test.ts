@@ -100,9 +100,3 @@ test('separate files are off at first and listed when they are on', async () => 
   assert.ok(many.files!.includes('Microphone.wav'));
   assert.ok(!many.file.endsWith('.mp4'), 'a folder');
 });
-
-test('the guides leave the middle of the video free', async () => {
-  const apps = (await state()).social!;
-  assert.deepEqual(apps.map((a) => a.id), ['tiktok', 'reels', 'shorts']);
-  for (const a of apps) assert.ok(!a.covered.some((r) => r.x < 0.5 && 0.5 < r.x + r.w && r.y < 0.5 && 0.5 < r.y + r.h), a.name);
-});

@@ -158,6 +158,7 @@ pub fn options(
     let (refsize, ratio) = reference(project);
     let mut v = json!({
         "store": load(data),
+        "places": crate::places::list(),
         "available": available,
         "recording_fps": project.recording.screen.fps_requested,
         "reference": refsize,
@@ -195,6 +196,7 @@ pub fn estimate(
     if req.settings.clone().normalized().separate {
         return estimate_separate(project, &req, now);
     }
+    let project = &*settings.framed(project).map_err(|e| e.to_string())?;
     let p = plan(project, &req, now).map_err(|e| e.to_string())?;
     let e = estimate_plan(&p);
     Ok(json!({
@@ -210,6 +212,7 @@ pub fn estimate(
         "less_compatible": less_compatible(settings.format, settings.video, settings.audio),
         "too_large_for_fast": too_large_for_fast(settings, &p),
         "size_preview": output_size(project, settings),
+        "notes": crate::places::notes(settings, p.canvas, p.fps, p.duration_ns),
     }))
 }
 

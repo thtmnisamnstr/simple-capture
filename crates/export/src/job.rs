@@ -141,12 +141,7 @@ impl ExportJob {
         obs: Arc<dyn ExportObserver>,
     ) -> Result<ExportJob> {
         obs.on_state(&ExportState::Preparing);
-        let project = ProjectV1::load(&req.project_dir).map_err(|e| {
-            Error::Other(format!(
-                "sc_export: load {}: {e}",
-                req.project_dir.display()
-            ))
-        })?;
+        let project = req.project()?;
         if req.settings.clone().normalized().separate {
             return ExportJob::start_separate(platform, project, req, stage, obs);
         }

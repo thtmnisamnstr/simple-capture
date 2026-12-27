@@ -25,7 +25,6 @@ pub mod sensitive;
 pub mod sessionlog;
 pub mod sha;
 pub mod silence;
-pub mod social;
 pub mod sounds;
 pub mod takes;
 pub mod text;

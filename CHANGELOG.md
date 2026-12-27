@@ -29,7 +29,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Pictures and logos over the video (P), placed and timed like text.
 - Your own music, which fades out at the end and gets quieter while someone speaks.
 - Transitions between clips: dissolve, fade, slide or wipe. The whole video can fade in and out.
-- For vertical video, a guide in the Frame tab shows what TikTok, Reels and Shorts cover.
+- Export shortcuts for TikTok, Instagram Reels, YouTube Shorts and YouTube set the shape, size and quality
+  each asks for, without changing your project, and say when a video is too long for one.
 - Export the screen, the camera and each sound as separate files for another editor.
 - Voice-over: play the video and talk over it.
 - Even loudness and less noise: two switches in the Audio tab.

@@ -4,7 +4,8 @@
 // camera chosen). Exports offer what the macOS helpers encode; `?helpers=full` offers the Windows
 // and Linux set (x264, x265, gifski).
 
-import type { Clip, KeptTake, SocialApp, Sound, Zoom } from './editor.ts';
+import places from './places.json' with { type: 'json' };
+import type { Clip, KeptTake, Sound, Zoom } from './editor.ts';
 import { pictureSize, type Picture } from './pictures.ts';
 import type { Transition } from './transitions.ts';
 import type {
@@ -867,15 +868,6 @@ const mockMusic: { id: string; name: string }[] = [];
 const mockJoined: { start_rec_ns: number; title: string }[] = [];
 const MOCK_MUSIC_NS = 20 * S;
 
-/** The numbers of sc_core::social, as fractions. */
-const mockSocial: SocialApp[] = (
-  [
-    ['tiktok', 'TikTok', [[0, 0, 1080, 240], [0, 1260, 1080, 660], [0, 240, 120, 1020], [960, 240, 120, 600], [780, 840, 300, 420]]],
-    ['reels', 'Instagram Reels', [[0, 0, 1080, 269], [0, 1248, 1080, 672], [0, 269, 65, 979], [1015, 269, 65, 979]]],
-    ['shorts', 'YouTube Shorts', [[0, 0, 1080, 288], [0, 1248, 1080, 672], [0, 288, 48, 960], [888, 288, 192, 960]]],
-  ] as [string, string, number[][]][]
-).map(([id, name, px]) => ({ id, name, covered: px.map(([x, y, w, h]) => ({ x: x / 1080, y: y / 1920, w: w / 1080, h: h / 1920 })) }));
-
 type MockDoc = { edl: { clips: Clip[] }; sounds?: Sound[]; pictures?: Picture[]; fades?: { in_ns: number; out_ns: number } };
 const addedDoc = () => mockDoc as unknown as MockDoc;
 const mockTotal = () => addedDoc().edl.clips.reduce((n, c) => n + Math.floor(((c.src_out_rec_ns - c.src_in_rec_ns) * c.speed.den) / c.speed.num), 0);
@@ -1155,6 +1147,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       reference: { w: 3024, h: 1964 },
       ratio: [16, 9],
       default_dir: '/Users/me/Movies/simple-capture',
+      places,
       newer: MOCK_NEWER,
     };
   }
@@ -1166,8 +1159,10 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   if (action === 'export_frame') return `/Users/me/Movies/simple-capture/${editorTitle} at 0.12.0.png`;
   if (action === 'export_estimate') {
     const part = (a.range as [number, number] | null) ?? [0, 57 * S];
+    const asked = a.settings as { frame?: string; made_for?: string } | null;
     return {
-      canvas: { w: 3492, h: 1964 },
+      canvas: asked?.frame === '9:16' ? { w: 1080, h: 1920 } : { w: 3492, h: 1964 },
+      notes: asked?.made_for === 'shorts' && asked.frame !== '9:16' ? ['Shorts are vertical or square, so YouTube shows this as a regular video.'] : [],
       fps: 30,
       frames: 1710,
       duration_ns: part[1] - part[0],
@@ -1226,7 +1221,6 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       finds_text: true,
       offer: scenario().has('offer') ? 'This project was changed later on Ada’s iPhone.' : null,
       newer: MOCK_NEWER,
-      social: mockSocial,
       joined: mockJoined.map((j) => ({ ...j })),
       revision: mockRevision,
       can_undo: true,

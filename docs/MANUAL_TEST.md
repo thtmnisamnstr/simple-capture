@@ -1130,7 +1130,7 @@ Captions in vertical video (ADR-104), on any captioned recording:
 |---|---|---|
 | CV1 | Frame tab → 9:16 on a recording with captions nobody has changed | The captions become short lines a little above the lower third and slightly left of centre; ⌘Z brings the old frame and the old lines back in one step |
 | CV2 | Move one caption and reword another, then change the frame to 9:16 and back to Original | The moved one stays where you put it; the reworded one keeps its words and moves with the rest |
-| CV3 | Export with "TikTok, Reels & Shorts" from a 60 fps recording; look at the video as a draft in TikTok, Instagram and YouTube | The video is 60 fps; no caption is under a button or the description |
+| CV3 | Export with TikTok, Instagram Reels and YouTube Shorts from a 60 fps recording; look at the video as a draft in TikTok, Instagram and YouTube | The video is 60 fps; no caption is under a button or the description |
 
 ## 10k. One look with the phone (ADR-087)
 
@@ -1374,13 +1374,15 @@ Needs a paired iPhone or iPad with the same version.
 | SV5 | Record with the phone as camera, open the recording in the editor before the phone's video has arrived, wait for the Reload banner, then close the editor instead | The phone's video is merged after the window closes. Opening the recording again shows it |
 | SV6 | While a phone copies several GB to this Mac, open Your Devices, list another device and rename a recording | Everything answers at once, and the copy lands |
 
-## 10ae. What TikTok, Reels and Shorts cover (ADR-120)
+## 10ae. Export shortcuts (ADR-120)
 
 | # | Do | Expect |
 |---|---|---|
-| SO1 | Editor, Frame, 9:16, Room for the App: choose each app, then All of Them | Pink areas at the edges of the preview, also while it plays; the other frame shapes don't offer it |
-| SO2 | With it on, save a frame (F) and export | Neither has the pink areas |
-| SO3 | Post an export with text just outside the areas to one of the apps, as a draft | None of the text is under a button or the caption |
+| SO1 | A 16:9 project, Export: choose TikTok, Instagram Reels and YouTube Shorts in turn | Frame says 9:16, the estimate says 1080 × 1920, and a line says the project stays 16:9. The preview behind the sheet does not change |
+| SO2 | Choose YouTube after TikTok | Frame goes back to "As in the Project", and the size is the recording's own |
+| SO3 | TikTok, Export, and open the file | 1080 × 1920, captions where the vertical frame puts them, sharp text also from a small window |
+| SO4 | YouTube Shorts with a video over 3 minutes; Instagram Reels with the same one | Each says what that app does with it; Export still works |
+| SO5 | Post one export to each app as a draft | It is accepted, and is not cropped or given bars |
 
 ## 10af. Pictures (ADR-121)
 

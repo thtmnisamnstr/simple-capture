@@ -147,7 +147,23 @@ fn bitrate(k: u32) -> Vec<String> {
     ])
 }
 
+/// The quality arguments, held under [`ExportSettings::max_kbps`] where the encoder can.
 fn video_quality(st: &ExportSettings, pick: VideoPick) -> Vec<String> {
+    let mut a = goal_quality(st, pick);
+    let holds = matches!(
+        pick.encoder,
+        "libx264" | "libx265" | "h264_videotoolbox" | "hevc_videotoolbox"
+    );
+    if let Some(k) = st.max_kbps.filter(|_| holds)
+        && !a.iter().any(|x| x == "-maxrate")
+    {
+        let rate = format!("{k}k");
+        a.extend(s(&["-maxrate", &rate, "-bufsize", &rate]));
+    }
+    a
+}
+
+fn goal_quality(st: &ExportSettings, pick: VideoPick) -> Vec<String> {
     let enc = pick.encoder;
     if let Some(k) = pick.software_kbps {
         let mut a = s(&["-allow_sw", "1"]);

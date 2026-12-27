@@ -463,7 +463,6 @@ impl Core {
                 "has_clicks": has_clicks,
                 "knows_clicks": knows_clicks,
                 "pointer_apart": sc_core::pointer::is_apart(&s.project),
-                "social": sc_core::social::list(),
                 "joined": s.project.recording.joined.iter().map(|p| json!({
                     "start_rec_ns": p.start_rec_ns, "title": p.title,
                 })).collect::<Vec<_>>(),

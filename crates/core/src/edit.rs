@@ -628,6 +628,16 @@ impl Limits {
     }
 }
 
+/// `p` in another frame shape, by the edit the editor makes for it.
+pub fn set_aspect(p: &mut ProjectV1, aspect: sc_geometry::Aspect) -> Result<()> {
+    let doc = Doc::of(p);
+    let lim = Limits::for_project(p, &crate::takes::timeline_doc(p));
+    let mut canvas = doc.output.canvas.clone();
+    canvas.aspect = aspect;
+    apply(&doc, &EditOp::SetCanvas { canvas }, &lim)?.apply_to(p);
+    Ok(())
+}
+
 pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
     let mut d = doc.clone();
     match op {

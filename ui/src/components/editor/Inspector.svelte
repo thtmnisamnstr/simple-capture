@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, soundName, joinedAt, type SocialApp, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, soundName, joinedAt, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -90,9 +90,6 @@
     onduplicatepicture,
     ondeletepicture,
     joined = [],
-    social = [],
-    guide = '',
-    onguide,
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -169,11 +166,6 @@
     onduplicatepicture: () => void;
     ondeletepicture: () => void;
     joined?: { start_rec_ns: number; title: string }[];
-    /** The apps whose buttons can be shown over the preview; empty when the video isn't 9:16. */
-    social?: SocialApp[];
-    /** The id of the one shown, `all`, or nothing. */
-    guide?: string;
-    onguide?: (id: string) => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -655,22 +647,6 @@
           {/if}
         {/if}
       </div>
-      {#if social.length}
-        <h2>Room for the App</h2>
-        <div class="group">
-          <div class="grow">
-            <label class="glabel" for="social-guide">Show what covers it</label>
-            <span class="gcontrol">
-              <select id="social-guide" value={guide} onchange={(e) => onguide?.(e.currentTarget.value)}>
-                <option value="">Nothing</option>
-                {#each social as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-                <option value="all">All of Them</option>
-              </select>
-            </span>
-          </div>
-        </div>
-        <p class="caption note">Marks where the app puts its own buttons and captions. You see it here only; it is never in the video.</p>
-      {/if}
       {#if pointerApart}
         <h2>Pointer</h2>
         <PointerRows style={doc.pointer} {knowsClicks} {onedit} />

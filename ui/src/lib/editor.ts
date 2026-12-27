@@ -103,12 +103,6 @@ export interface Sound {
   /** How much quieter it gets while someone speaks. */
   duck_db?: number;
 }
-/** What an app puts over a vertical video, as fractions of it (ADR-120). */
-export interface SocialApp {
-  id: string;
-  name: string;
-  covered: { x: number; y: number; w: number; h: number }[];
-}
 /** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
 export interface TimelineMarker {
   id: string;
@@ -142,7 +136,6 @@ export interface EditorState {
   offer?: string | null;
   /** What this version can't show in the project (ADR-103). */
   newer?: string | null;
-  social?: SocialApp[];
   /** Where each recording joined to this one starts (ADR-124). */
   joined?: { start_rec_ns: number; title: string }[];
   revision: number;

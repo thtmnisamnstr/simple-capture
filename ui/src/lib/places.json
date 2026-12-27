@@ -1,0 +1,258 @@
+[
+  {
+    "hint": "Vertical 1080 × 1920 MP4, high quality, your recording's frame rate up to 60",
+    "id": "tiktok",
+    "name": "TikTok",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": 192,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 60,
+      "frame": "9:16",
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "tiktok",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "high"
+      },
+      "separate": false,
+      "size": {
+        "kind": "long",
+        "value": 1920
+      },
+      "upscale": true,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "Vertical 1080 × 1920 MP4 within Instagram's limits: 25 Mbps video, 128 kbps sound",
+    "id": "reels",
+    "name": "Instagram Reels",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": 128,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 60,
+      "frame": "9:16",
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "reels",
+      "max_kbps": 18000,
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "high"
+      },
+      "separate": false,
+      "size": {
+        "kind": "long",
+        "value": 1920
+      },
+      "upscale": true,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "Vertical 1080 × 1920 MP4, high quality, your recording's frame rate up to 60",
+    "id": "shorts",
+    "name": "YouTube Shorts",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": 384,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 60,
+      "frame": "9:16",
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "shorts",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "high"
+      },
+      "separate": false,
+      "size": {
+        "kind": "long",
+        "value": 1920
+      },
+      "upscale": true,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "MP4 at full size (up to 4K), high quality, your recording's frame rate up to 60",
+    "id": "youtube",
+    "name": "YouTube",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": 384,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 60,
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "youtube",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "high"
+      },
+      "separate": false,
+      "size": {
+        "kind": "original"
+      },
+      "upscale": false,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "MP4 under 18 MB, so it attaches in Gmail and Outlook (their 25 MB limit counts encoding overhead)",
+    "id": "email",
+    "name": "Email",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": null,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 30,
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "email",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "mb": 18.0,
+        "tier": "target_size"
+      },
+      "separate": false,
+      "size": {
+        "kind": "class",
+        "value": 1080
+      },
+      "upscale": false,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "MP4 at 1080p, compact, plays inline in chat",
+    "id": "slack",
+    "name": "Slack & Teams",
+    "settings": {
+      "audio": "aac",
+      "audio_kbps": null,
+      "encoder": "best",
+      "format": "mp4",
+      "fps": 30,
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "slack",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "small"
+      },
+      "separate": false,
+      "size": {
+        "kind": "class",
+        "value": 1080
+      },
+      "upscale": false,
+      "video": "h264"
+    }
+  },
+  {
+    "hint": "For docs and chat: 15 fps, 960 wide, loops forever",
+    "id": "gif",
+    "name": "GIF",
+    "settings": {
+      "audio": "none",
+      "audio_kbps": null,
+      "encoder": "best",
+      "format": "gif",
+      "fps": 15,
+      "gif": {
+        "colors": 256,
+        "dither": true,
+        "lossy": 100,
+        "mode": "gifski",
+        "motion_quality": 80,
+        "quality": 80,
+        "repeat": {
+          "kind": "forever"
+        }
+      },
+      "made_for": "gif",
+      "name": "{title}",
+      "out_dir": null,
+      "quality": {
+        "tier": "balanced"
+      },
+      "separate": false,
+      "size": {
+        "kind": "long",
+        "value": 960
+      },
+      "upscale": false,
+      "video": "gif"
+    }
+  }
+]

@@ -165,12 +165,14 @@ changed are in ADR-119.
 
 ## 0.2.0: more to put on a video (2026-12-26)
 
-The owner asked on 2026-12-26 for what TikTok, Reels and Shorts cover, pictures and logos, music, joining
+The owner asked on 2026-12-26 for what TikTok, Reels and Shorts offer, pictures and logos, music, joining
 recordings (also track by track), fades, a dissolve and other transitions, and separate files, in the same
 pull request and in the phone app. The roadmap no longer lists them.
 
-- [x] What the apps cover (ADR-120). Tests in `social.rs` and `ui/tests/additions.test.ts`. In the app:
-  MANUAL_TEST SO1 to SO3.
+- [x] Export shortcuts for TikTok, Reels, Shorts and YouTube (ADR-120), in place of an overlay that was a
+  misreading of the request. Tests in `places.rs`, `export/tests/export_places.rs` (a real 1080 × 1920 file from
+  a 640 × 360 recording; the bitrate ceiling on noise, with x264 and VideoToolbox) and
+  `ui/tests/exporting.test.ts`. In the app: MANUAL_TEST SO1 to SO5.
 - [x] Pictures (ADR-121). Tests in `pictures/tests.rs`, `player/tests/laid_over.rs` and `golden.rs`. In the
   app: MANUAL_TEST PC1 to PC6.
 - [x] Music (ADR-122). Tests in `sounds/tests.rs` and `timeline_audio.rs`. The Linux and Windows helpers read

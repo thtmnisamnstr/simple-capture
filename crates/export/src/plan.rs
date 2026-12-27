@@ -26,6 +26,22 @@ pub struct ExportRequest {
     pub range: Option<(i64, i64)>,
 }
 
+impl ExportRequest {
+    /// The project on disk, in the frame this export asks for.
+    pub fn project(&self) -> Result<ProjectV1> {
+        let load = || {
+            let p = ProjectV1::load(&self.project_dir)?;
+            Ok(self.settings.framed(&p)?.into_owned())
+        };
+        load().map_err(|e: sc_core::Error| {
+            Error::Other(format!(
+                "sc_export: load {}: {e}",
+                self.project_dir.display()
+            ))
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     /// Set when the settings asked for a size limit (they then carry its bitrate).
@@ -268,6 +284,8 @@ fn fit_to_bitrate(
 
 pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Result<Plan> {
     let st = req.settings.clone().normalized();
+    let framed = st.framed(project);
+    let project = &*framed.map_err(|e| Error::Other(format!("sc_export: {e}")))?;
     let whole = sc_player::timeline_doc(project).duration();
     let (start_ns, end_ns) = req
         .range
