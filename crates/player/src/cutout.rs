@@ -69,7 +69,7 @@ impl Found {
 pub(crate) struct Cutouts {
     people: Option<Arc<dyn PeopleFinder>>,
     masks: VecDeque<(FrameBuffer, Arc<Mask>)>,
-    blurred: VecDeque<(FrameBuffer, u64, Arc<RgbaImage>)>,
+    blurred: VecDeque<(FrameBuffer, (u64, bool), Arc<RgbaImage>)>,
     pictures: BackgroundCache,
     /// Better edges instead of keeping up with playback.
     pub finely: bool,
@@ -91,7 +91,7 @@ impl Cutouts {
             people: decoder.people(),
             masks: VecDeque::new(),
             blurred: VecDeque::new(),
-            pictures: BackgroundCache::new(2),
+            pictures: BackgroundCache::new(3),
             finely: false,
             told: false,
         }
@@ -167,7 +167,7 @@ impl Cutouts {
     }
 
     fn blur(&mut self, frame: &FrameBuffer, by: &By, amount: f64) -> Result<Arc<RgbaImage>> {
-        let key = amount.to_bits();
+        let key = (amount.to_bits(), matches!(by, By::Mask(_)));
         let known = self
             .blurred
             .iter()
@@ -311,5 +311,30 @@ mod tests {
         let kept = blurred(&frame, Some(&mask), 0.5).expect("blurs");
         assert!(at(&kept, 30).abs_diff(128) <= 2, "{}", at(&kept, 30));
         assert!(at(&kept, 2).abs_diff(128) <= 1);
+    }
+
+    #[test]
+    fn a_blur_made_for_a_coloured_wall_is_not_used_for_a_person() {
+        let (frame, mask) = half();
+        let mut c = Cutouts {
+            people: None,
+            masks: VecDeque::new(),
+            blurred: VecDeque::new(),
+            pictures: BackgroundCache::new(1),
+            finely: false,
+            told: false,
+        };
+        let color = By::Color {
+            rgb: [0, 255, 0],
+            near: 0.4,
+            soft: 0.1,
+        };
+        let wall = c.blur(&frame, &color, 0.5).expect("blurs");
+        let person = c
+            .blur(&frame, &By::Mask(Arc::new(mask)), 0.5)
+            .expect("blurs");
+        assert_ne!(wall.data, person.data);
+        let again = c.blur(&frame, &color, 0.5).expect("blurs");
+        assert!(Arc::ptr_eq(&wall, &again));
     }
 }

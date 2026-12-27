@@ -182,6 +182,7 @@ impl Dress {
         Finish {
             turn: self.turn,
             angle_deg: self.angle_deg,
+            part: None,
             grade: self.grade.clone(),
             cut: self.cut.as_ref().map(Found::cut),
             radius_px: 0.0,
@@ -1074,6 +1075,8 @@ pub struct Placed {
     pub style: ScreenStyle,
     turn: Turn,
     angle_deg: f64,
+    /// What the crop leaves of `src`, in fractions of it, when that is all of the picture.
+    part: Option<[f64; 4]>,
     /// How much a zoom enlarges the picture.
     zoom: f64,
 }
@@ -1121,6 +1124,7 @@ impl Placed {
             style: ScreenStyle::default(),
             turn: turn_of(crop),
             angle_deg: 0.0,
+            part: None,
             zoom: 1.0,
         }
         .straightened(crop.angle_deg)
@@ -1175,6 +1179,7 @@ impl Placed {
             },
             turn,
             angle_deg: 0.0,
+            part: None,
             zoom: 1.0 / view.map_or(1.0, |v| v[2]),
         }
         .straightened(crop.angle_deg)
@@ -1186,11 +1191,13 @@ impl Placed {
         if angle_deg == 0.0 {
             return self;
         }
-        let [x, y, w, h] = inside(self.src, self.content);
+        let part = inside(self.src, self.content);
+        let [x, y, w, h] = part;
         let v = self.style.view.unwrap_or([0.0, 0.0, 1.0, 1.0]);
         Placed {
             src: self.content,
             angle_deg,
+            part: Some(part),
             style: ScreenStyle {
                 view: Some([x + v[0] * w, y + v[1] * h, v[2] * w, v[3] * h]),
                 ..self.style
@@ -1395,7 +1402,10 @@ impl Scene {
                 dst: p.dst,
                 redact: &self.redact,
                 style: p.style,
-                finish: self.screen_dress.finish(),
+                finish: Finish {
+                    part: p.part,
+                    ..self.screen_dress.finish()
+                },
             });
         let pointer = self.pointer.as_ref().map(|p| TextLayer {
             pixels: Pixels::Image(&p.image),
@@ -1546,6 +1556,7 @@ mod tests {
             },
             turn: Turn::default(),
             angle_deg: 0.0,
+            part: None,
             zoom: 1.0,
         }
     }
@@ -1675,5 +1686,18 @@ mod tests {
             let on = |v: f64| (-0.002..=1.002).contains(&v);
             assert!(on(u) && on(v), "corner {x} {y} is at {u} {v}");
         }
+    }
+
+    #[test]
+    fn a_vignette_is_around_what_the_crop_leaves() {
+        let f = frame(1000, 1000, rect(0, 0, 1000, 1000));
+        let canvas = SizePx { w: 500, h: 500 };
+        let part = |angle_deg, rect: Crop| {
+            let c = Crop { angle_deg, ..rect };
+            Placed::plain(&f, Some(&c), canvas).part
+        };
+        let middle = || crop(0.25, 0.25, 0.5, 0.5);
+        assert_eq!(part(0.0, middle()), None, "that is all it is drawn from");
+        assert_eq!(part(1.0, middle()), Some([0.25, 0.25, 0.5, 0.5]));
     }
 }

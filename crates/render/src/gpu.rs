@@ -939,12 +939,15 @@ impl Gpu {
             p.set_bind_group(0, &bind, &[]);
             p.draw(0..3, 0..1);
         }
+        let film = |l: &&crate::TextLayer<'_>| matches!(l.pixels, Pixels::Film(_));
+        let mut films = job.text.iter().filter(film).count();
         if let Some(layer) = &mix.camera {
             self.queue.submit([enc.finish()]);
             enc = self.device.create_command_encoder(&Default::default());
             self.encode_camera(&mut enc, canvas, layer)?;
+            films = 0;
         }
-        self.encode_layers(&mut enc, canvas, mix.over, 0)?;
+        self.encode_layers(&mut enc, canvas, mix.over, films)?;
         Ok(enc)
     }
 

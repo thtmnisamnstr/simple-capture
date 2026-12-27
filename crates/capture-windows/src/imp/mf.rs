@@ -667,7 +667,8 @@ impl TrackWriter for MfAudioWriter {
 }
 
 /// Reads `.mp4` tracks with Media Foundation and everything else (helper-written `.mkv`) with
-/// `fallback`, which also takes over when Media Foundation cannot open a file.
+/// `fallback`, which also takes over when Media Foundation cannot open a file and for a phone's
+/// video that has to be turned.
 pub struct MfDecoder {
     fallback: Arc<dyn Decoder>,
 }
@@ -833,6 +834,9 @@ impl MfVideoReader {
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         unsafe {
             let native = reader.GetNativeMediaType(stream, 0).map_err(os)?;
+            if native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) != 0 {
+                return Err(Error::Other("its pictures lie on their side".into()));
+            }
             let (nw, nh) = visible_size(&native)?;
             let want = media_type(&MFMediaType_Video, &MFVideoFormat_NV12)?;
             want.SetUINT64(&MF_MT_FRAME_SIZE, pack(nw, nh))
@@ -1305,6 +1309,48 @@ mod tests {
             "a keyframe at or before 1.5 s, at most a second back: {}",
             first.file_ns
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Has a file say what an upright phone's does: turn the pictures a quarter to the right.
+    fn say_turned(path: &Path, size: SizePx) {
+        let mut b = std::fs::read(path).expect("read");
+        let at = b.windows(4).position(|w| w == b"tkhd").expect("a track");
+        let at = at + if b[at + 4] == 1 { 56 } else { 44 };
+        let one = 1 << 16;
+        let matrix = [0, one, 0, -one, 0, 0, size.h as i32 * one, 0, 1 << 30];
+        for (to, v) in b[at..].as_chunks_mut::<4>().0.iter_mut().zip(matrix) {
+            *to = i32::to_be_bytes(v);
+        }
+        std::fs::write(path, b).expect("write");
+    }
+
+    #[test]
+    fn a_video_from_a_phone_is_turned_upright() {
+        let Ok(ffmpeg) = sc_helpers::locate(sc_helpers::HelperKind::Ffmpeg) else {
+            eprintln!("SKIPPED: no ffmpeg helper");
+            return;
+        };
+        let dir = temp("turned");
+        let path = dir.join("phone.mp4");
+        let size = SizePx { w: 640, h: 360 };
+        let mut w = MfVideoWriter::start(&path, &spec(size)).expect("writer");
+        for i in 0..10i64 {
+            while !w.is_ready() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            w.append_video(&frame(size, 120), i * 1_000_000_000 / 30)
+                .expect("append");
+        }
+        Box::new(w).finish(None).expect("finish");
+        let d = MfDecoder::new(Arc::new(sc_tracks::HelperDecoder::new(ffmpeg)));
+        assert_eq!(d.open_video(&path).expect("reader").size(), size);
+        say_turned(&path, size);
+        let mut r = d.open_video(&path).expect("reader");
+        let upright = SizePx { w: 360, h: 640 };
+        assert_eq!(r.size(), upright);
+        let first = r.next_frame().expect("frame").expect("some");
+        assert_eq!(first.frame.0.size(), upright);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

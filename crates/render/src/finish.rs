@@ -121,6 +121,9 @@ pub struct Finish<'a> {
     /// Clockwise, about the middle of the layer's `src`, which has to reach far enough around
     /// what is shown.
     pub angle_deg: f64,
+    /// What a crop leaves of the layer's `src`, in fractions of it: a vignette and a picture
+    /// behind fill that. `None` for all of it.
+    pub part: Option<[f64; 4]>,
     pub grade: Option<Grade>,
     pub cut: Option<Cut<'a>>,
     /// Corners of the picture, in its own pixels.
@@ -169,7 +172,7 @@ pub enum Behind<'a> {
     /// Whatever the layer is drawn over.
     Nothing,
     Color([u8; 3]),
-    /// Fills the layer's `src`, cropped to it. Same key ⇒ same pixels.
+    /// Fills what shows of the layer's `src`, cropped to it. Same key ⇒ same pixels.
     Picture {
         image: &'a RgbaImage,
         key: u64,
@@ -337,6 +340,8 @@ pub(crate) struct FinishPlan<'a> {
     pub mask_map: [f32; 6],
     pub behind: Behind<'a>,
     pub behind_map: [f32; 6],
+    /// Twice the middle of what the vignette is around, and its size, in texels.
+    pub vignette_at: [f32; 4],
     /// Box factors, half the size and the corner radius, in the picture's pixels.
     pub round: Option<[f32; 5]>,
 }
@@ -367,6 +372,14 @@ impl<'a> FinishPlan<'a> {
         if turn.is_none() && grade.is_none() && finish.cut.is_none() && radius <= 0.0 {
             return None;
         }
+        let vignette_at = match finish.part {
+            None => [pw, ph, pw, ph].map(|v| v as f32),
+            Some([x, y, w, h]) => {
+                let (across, down) = (sw / kx, sh / ky);
+                let mid = [(2.0 * x + w) * across, (2.0 * y + h) * down];
+                [mid[0], mid[1], w * across, h * down].map(|v| v as f32)
+            }
+        };
         let (fw, fh) = (f64::from(frame.w), f64::from(frame.h));
         let back = finish.turn.back(fw, fh);
         let to_frame = |to: SizePx| -> [f32; 6] {
@@ -391,8 +404,10 @@ impl<'a> FinishPlan<'a> {
             match &cut.behind {
                 Behind::Picture { image, .. } => {
                     let (iw, ih) = (f64::from(image.size.w), f64::from(image.size.h));
-                    let k = (iw / sw).min(ih / sh);
-                    let off = [(iw - sw * k) / 2.0, (ih - sh * k) / 2.0];
+                    let [x, y, w, h] = finish.part.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                    let (x, y, w, h) = (x * sw, y * sh, w * sw, h * sh);
+                    let k = (iw / w).min(ih / h);
+                    let off = [(iw - w * k) / 2.0 - x * k, (ih - h * k) / 2.0 - y * k];
                     behind_map = [kx * k, 0.0, 0.0, ky * k, off[0], off[1]].map(|v| v as f32);
                 }
                 Behind::Frame(image) => behind_map = to_frame(image.size),
@@ -438,6 +453,7 @@ impl<'a> FinishPlan<'a> {
             mask_map,
             behind,
             behind_map,
+            vignette_at,
             round: (radius > 0.0).then(|| [kx, ky, sw / 2.0, sh / 2.0, radius].map(|v| v as f32)),
         })
     }
@@ -542,8 +558,9 @@ impl<'a> FinishPlan<'a> {
         if let Some(g) = &self.grade
             && g.vignette > 0
         {
-            let fx = (2 * x + 1 - w) as f32 / w as f32;
-            let fy = (2 * y + 1 - h) as f32 / h as f32;
+            let [mx, my, w, h] = self.vignette_at;
+            let fx = ((2 * x + 1) as f32 - mx) / w;
+            let fy = ((2 * y + 1) as f32 - my) / h;
             let t = ((fx * fx + fy * fy - 0.3) / 1.7).clamp(0.0, 1.0);
             let s = t * t * (3.0 - 2.0 * t);
             let k = 256 - (s * g.vignette as f32 * 0.9 + 0.5).floor() as i32;

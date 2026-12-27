@@ -1,7 +1,8 @@
-//! Reads helper-written tracks back through the FFmpeg helper: video as NV12 frames (frame `k`
-//! at `k / fps`, see `writer`), audio as interleaved f32 at any rate. Tracks recorded by
-//! AVFoundation (`.mov`, from a Mac or an iPhone) run through FFmpeg's `fps` filter instead
-//! (ADR-070): they have a variable frame rate and their first frame need not be at 0.
+//! Reads videos and sounds through the FFmpeg helper: video as NV12 frames (frame `k` at
+//! `k / fps`), audio as interleaved f32 at any rate. FFmpeg's `fps` filter (ADR-070) leaves the
+//! frames of helper-written tracks as they are (see `writer`) and puts those of any other file,
+//! which may come at uneven times, on that grid. The first frame of a track recorded by
+//! AVFoundation (`.mov`, from a Mac or an iPhone) need not be at 0.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -21,6 +22,7 @@ const NS: f64 = 1e9;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamInfo {
+    /// As the pictures come out: FFmpeg turns those that a file says to turn.
     pub size: Option<SizePx>,
     pub fps: Option<f64>,
     pub has_audio: bool,
@@ -60,6 +62,14 @@ fn parse_start(line: &str) -> Option<i64> {
     secs.is_finite().then(|| (secs * NS).round() as i64)
 }
 
+/// Whether a `Display Matrix: rotation of -90.00 degrees` line swaps width and height.
+fn is_quarter_turn(line: &str) -> bool {
+    let degrees = line
+        .split_once("rotation of ")
+        .and_then(|(_, r)| r.split(' ').next()?.parse::<f64>().ok());
+    degrees.is_some_and(|d| (d.abs().rem_euclid(180.0) - 90.0).abs() < 1.0)
+}
+
 pub fn parse_info(stderr: &str) -> StreamInfo {
     let mut info = StreamInfo {
         size: None,
@@ -67,6 +77,7 @@ pub fn parse_info(stderr: &str) -> StreamInfo {
         has_audio: false,
         start_ns: 0,
     };
+    let mut in_video = false;
     for line in stderr.lines() {
         let line = line.trim();
         if line.starts_with("Duration:") {
@@ -74,10 +85,23 @@ pub fn parse_info(stderr: &str) -> StreamInfo {
             continue;
         }
         if !line.starts_with("Stream #") {
+            if let Some(size) = info
+                .size
+                .as_mut()
+                .filter(|_| in_video && is_quarter_turn(line))
+            {
+                *size = SizePx {
+                    w: size.h,
+                    h: size.w,
+                };
+                in_video = false;
+            }
             continue;
         }
+        in_video = false;
         if let Some(rest) = line.split_once("Video:").map(|(_, r)| r) {
             if info.size.is_none() {
+                in_video = true;
                 info.size = parse_size(rest);
                 info.fps = parse_fps(rest);
             }
@@ -319,21 +343,22 @@ impl Decoder for HelperDecoder {
             .size
             .ok_or_else(|| Error::Other(format!("{}: no video stream", path.display())))?;
         let fps = info.fps.filter(|f| *f > 0.0).unwrap_or(30.0);
-        let resample = recorded_by_avfoundation(path);
-        let start_ns = if resample { info.start_ns } else { 0 };
+        let start_ns = if recorded_by_avfoundation(path) {
+            info.start_ns
+        } else {
+            0
+        };
         let k = ((from_file_ns - start_ns).max(0) as f64 * fps / NS + 1e-6).floor() as u64;
         let mut cmd = command(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-hwaccel", "auto"]);
         if k > 0 {
             cmd.args(["-ss", &format!("{:.6}", (k as f64 - 0.5) / fps)]);
         }
-        cmd.arg("-i").arg(path).args(["-map", "0:v:0"]);
-        if resample {
-            // After a seek FFmpeg puts the `-ss` point at 0, so frame `k` sits half a frame in.
-            let first = if k > 0 { 0.5 / fps } else { 0.0 };
-            cmd.args(["-vf", &format!("fps={fps}:start_time={first:.9}")]);
-        }
-        cmd.args([
+        // After a seek FFmpeg puts the `-ss` point at 0, so frame `k` sits half a frame in.
+        let first = if k > 0 { 0.5 / fps } else { 0.0 };
+        cmd.arg("-i").arg(path).args(["-map", "0:v:0"]).args([
+            "-vf",
+            &format!("fps={fps}:start_time={first:.9}"),
             "-fps_mode",
             "passthrough",
             "-f",
@@ -442,6 +467,32 @@ mod tests {
         assert_eq!(i.start_ns, 0);
         let mov = "  Duration: 00:00:01.90, start: 0.100000, bitrate: 130 kb/s\n  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 320x180, 118 kb/s, 30 fps, 30 tbr, 600 tbn, start 0.100000 (default)\n";
         assert_eq!(parse_info(mov).start_ns, 100_000_000);
+    }
+
+    #[test]
+    fn a_video_to_be_turned_has_the_size_it_is_shown_at() {
+        let size = |matrix: &str| {
+            let err = format!(
+                "  Stream #0:0: Audio: aac\n  Stream #0:1: Video: hevc, 1920x1080, 30 fps\n    Side data:\n      {matrix}\n  Stream #0:2: Video: mjpeg, 100x50, 90k tbn\n      Display Matrix: rotation of 90.00 degrees\n"
+            );
+            parse_info(&err).size.map(|s| (s.w, s.h))
+        };
+        assert_eq!(
+            size("Display Matrix: rotation of -90.00 degrees"),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            size("displaymatrix: rotation of 90.00 degrees"),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            size("Display Matrix: rotation of 180.00 degrees"),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            size("DOVI configuration record: version: 1.0"),
+            Some((1920, 1080))
+        );
     }
 
     #[test]

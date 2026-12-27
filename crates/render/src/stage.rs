@@ -96,6 +96,7 @@ struct Fin {
   m0: vec4<f32>, m1: vec4<f32>,
   b0: vec4<f32>, b1: vec4<f32>,
   round: vec4<f32>,
+  around: vec4<f32>,
   key: vec4<i32>,
   near: vec4<f32>,
   back: vec4<i32>,
@@ -209,8 +210,8 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
     }
   }
   if (u.p.z > 0) {
-    let fx = f32(2 * x + 1 - u.p.x) / f32(u.p.x);
-    let fy = f32(2 * y + 1 - u.p.y) / f32(u.p.y);
+    let fx = (f32(2 * x + 1) - u.around.x) / u.around.z;
+    let fy = (f32(2 * y + 1) - u.around.y) / u.around.w;
     let t = clamp((fx * fx + fy * fy - 0.3) / 1.7, 0.0, 1.0);
     let s = t * t * (3.0 - 2.0 * t);
     v = mix256(v, vec3<i32>(0), 256 - i32(floor(s * f32(u.p.z) * 0.9 + 0.5)));
@@ -226,6 +227,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
   return vec4<u32>(vec3<u32>(v), u32(a));
 }
 "#;
+
+/// The size of `Fin`.
+const FINISH_BYTES: usize = (16 + 64) * 16;
 
 const UINT4: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 const SAMPLED: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -350,7 +354,7 @@ impl Stage {
             back_key: None,
             pre_ubuf: ubuf(6 * 16),
             red_ubuf: ubuf(16 + 2 * 16 * crate::MAX_REDACTIONS as u64),
-            fin_ubuf: ubuf((15 + 64) * 16),
+            fin_ubuf: ubuf(FINISH_BYTES as u64),
         }
     }
 
@@ -651,6 +655,7 @@ fn finish_uniforms(f: &FinishPlan<'_>) -> Vec<u8> {
     u.extend(map(&f.mask_map));
     u.extend(map(&f.behind_map));
     u.extend(f32s(&[kx, ky, hw, hh]));
+    u.extend(f32s(&f.vignette_at));
     u.extend(i32s(&key));
     u.extend(f32s(&[near[0], near[1], r, 0.0]));
     u.extend(i32s(&[color[0], color[1], color[2], 0]));
@@ -659,7 +664,7 @@ fn finish_uniforms(f: &FinishPlan<'_>) -> Vec<u8> {
             g.matrix.iter().for_each(|row| u.extend(i32s(row)));
             u.extend(i32s(&g.curve));
         }
-        None => u.resize((15 + 64) * 16, 0),
+        None => u.resize(FINISH_BYTES, 0),
     }
     u
 }

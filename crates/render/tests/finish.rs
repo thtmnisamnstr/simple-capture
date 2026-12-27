@@ -232,6 +232,56 @@ fn some_degrees_turn_the_picture_clockwise_about_the_middle() {
 }
 
 #[test]
+fn what_a_crop_leaves_of_a_straightened_picture_has_its_own_vignette_and_background() {
+    let f = frame(SizePx { w: 640, h: 360 }, |_, _| [30, 190, 60]);
+    let bg = black();
+    let photo = image(SizePx { w: 64, h: 36 }, |x, _| [x as u8 * 4, 90, 200, 255]);
+    let look = Look {
+        adjust: Adjust {
+            vignette: 1.0,
+            ..Adjust::default()
+        },
+        ..Look::default()
+    };
+    let shown = |name: &str, angle_deg: f64, part: Option<[f64; 4]>| {
+        let finish = Finish {
+            angle_deg,
+            part,
+            grade: Grade::of(&look),
+            cut: Some(Cut {
+                by: CutBy::Color {
+                    rgb: [30, 190, 60],
+                    near: 0.15,
+                    soft: 0.1,
+                    spill: 0.0,
+                },
+                behind: Behind::Picture {
+                    image: &photo,
+                    key: 9,
+                },
+            }),
+            ..Default::default()
+        };
+        let src = if part.is_some() {
+            rect(0, 0, 640, 360)
+        } else {
+            rect(400, 45, 160, 90)
+        };
+        let mut layer = screen(&f, src, finish);
+        layer.style.view = part;
+        drawn(name, &job(&bg, Some(layer)))
+    };
+    let level = shown("level", 0.0, None);
+    let tilted = shown("tilted", 3.0, Some([0.625, 0.125, 0.25, 0.25]));
+    assert!(at(&level, 160, 90)[2] > at(&level, 4, 4)[2] + 40);
+    for (x, y) in [(4, 4), (160, 90), (315, 90), (4, 175), (240, 40)] {
+        let (a, b) = (at(&level, x, y), at(&tilted, x, y));
+        let off = (0..3).map(|i| a[i].abs_diff(b[i])).max();
+        assert!(off <= Some(6), "at {x},{y}: {a:?} and {b:?}");
+    }
+}
+
+#[test]
 fn every_filter_and_adjustment_draws_the_same_on_both() {
     let f = textured(SizePx { w: 640, h: 360 });
     let bg = black();

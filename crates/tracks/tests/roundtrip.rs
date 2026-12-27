@@ -7,8 +7,8 @@ use std::sync::Arc;
 use sc_geometry::SizePx;
 use sc_platform::synthetic::{FrameCode, coded_frame, read_code};
 use sc_platform::{
-    AudioBuffer, AudioData, AudioWriterSpec, Decoder, FrameBuffer, HostTime, StreamTag, VideoCodec,
-    VideoFrame, VideoWriterSpec, WriterFactory,
+    AudioBuffer, AudioData, AudioWriterSpec, CpuNv12Frame, Decoder, FrameBuffer, HostTime,
+    StreamTag, VideoCodec, VideoFrame, VideoWriterSpec, WriterFactory,
 };
 use sc_tracks::{HelperDecoder, HelperWriters};
 
@@ -141,6 +141,71 @@ fn irregular_frames_land_in_constant_rate_slots_and_seek() {
         let slot = (at_ms as f64 * 30.0 / 1000.0).floor() as u64;
         assert!(f.file_ns <= at_ms * MS, "{at_ms}: {}", f.file_ns);
         assert_eq!(code(&f), Some(expected_index(slot)), "seek {at_ms} ms");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The number of a frame that was turned to the left.
+fn code_of_turned(f: &sc_platform::DecodedFrame) -> Option<u32> {
+    let mut back = CpuNv12Frame::black(SIZE, false);
+    let (w, h) = (SIZE.w as usize, SIZE.h as usize);
+    f.frame
+        .0
+        .with_nv12(&mut |v| {
+            for (y, row) in back.y.chunks_exact_mut(w).take(h).enumerate() {
+                for (x, p) in row.iter_mut().enumerate() {
+                    *p = v.y[(w - 1 - x) * v.y_stride + y];
+                }
+            }
+        })
+        .expect("nv12");
+    code(&sc_platform::DecodedFrame {
+        file_ns: f.file_ns,
+        frame: FrameBuffer(Arc::new(back)),
+    })
+}
+
+/// A video from elsewhere: on its side with a note to turn it, and frames at uneven times.
+#[test]
+fn a_video_from_a_phone_is_upright_and_in_time() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = tmp("phone");
+    let own = write_video(&dir, &HelperWriters::new(ff.clone()));
+    let d = HelperDecoder::new(ff.clone());
+    let turned = SizePx {
+        w: SIZE.h,
+        h: SIZE.w,
+    };
+    for name in ["phone.mp4", "recorder.mkv"] {
+        let path = dir.join(name);
+        let out = std::process::Command::new(&ff)
+            .args(["-v", "error", "-display_rotation", "90", "-i"])
+            .arg(&own)
+            // The second half comes a second later.
+            .args(["-c", "copy", "-bsf:v", "setts=ts='TS+gte(N,30)/TB'"])
+            .arg(&path)
+            .output()
+            .expect("runs");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!(d.probe(&path).expect("probe").size, Some(turned), "{name}");
+        let mut r = d.open_video(&path).expect("open");
+        assert_eq!(r.size(), turned);
+        let mut seen = 0;
+        while let Some(f) = r.next_frame().expect("frame") {
+            assert_eq!(f.frame.0.size(), turned);
+            let at_ms = f.file_ns / MS;
+            let slot = match at_ms {
+                100..900 => at_ms * 30 / 1000,
+                2_100..2_900 => at_ms * 30 / 1000 - 30,
+                _ => continue,
+            };
+            let near = [slot - 1, slot, slot + 1].map(|s| Some(expected_index(s as u64)));
+            let got = code_of_turned(&f);
+            assert!(near.contains(&got), "{name} {at_ms} ms: {got:?}");
+            seen += 1;
+        }
+        assert!(seen > 20, "{name}: {seen}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

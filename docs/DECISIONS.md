@@ -2389,6 +2389,12 @@ they are not a substitute for an M1 run.
     is where frame `k` sits after the existing `-ss (k − 0.5) / fps`. A seek target counts from
     `start`.
   - `.mkv` tracks (the helper's own) keep passthrough and are unchanged.
+  - *Changed 2026-12-27:* every file takes the filter, since videos laid over the video (ADR-129) come from
+    everywhere, `.mkv` from Linux screen recorders included. The helper's own tracks come out as they are; only
+    `.mov` counts from its `start:` time. A picture that the file says to turn a quarter is
+    turned by FFmpeg, so its width and height are swapped; Media Foundation doesn't turn, so on Windows such a file
+    is read by the helper. Before this a phone's upright video was garbled on Linux and on its side on Windows
+    (`a_video_from_a_phone_is_upright_and_in_time`, `a_video_from_a_phone_is_turned_upright`).
   - Audio is unchanged: the audio reader ignores the in-file start by design (G.1).
 - **Alternatives:** passthrough with only the start time added (still wrong for variable frame
   rate footage, which every real phone recording is); `-copyts` with `start_time=0` (pads the
@@ -5241,7 +5247,8 @@ they are not a substitute for an M1 run.
     corner. Blur boxes, drawings, zooms and the pointer stay on what they mark, because they are placed on the
     recorded picture and turned with it.
   - Fourteen filters, each a short set of numbers rather than a file, and nine adjustments on top of them. A
-    filter has a strength.
+    filter has a strength. A vignette, and a picture behind a cut-out background (ADR-128), fill what the crop
+    leaves, straightened or not.
   - All of it happens when a picture is drawn, on the GPU and alike in the CPU renderer. The recorded files
     stay as they are.
 - **Alternatives:** lookup-table files (size, licences, and one more file a project can lose); a crop for the

@@ -101,4 +101,23 @@ mod tests {
     fn rejects_non_png() {
         assert!(with_srgb_chunk(b"not a png").is_err());
     }
+
+    #[test]
+    fn a_photo_taken_upright_is_decoded_upright() {
+        let size = sc_geometry::SizePx { w: 32, h: 16 };
+        let row = |v: u8| [v, v, v, 255].repeat(32);
+        let lying = RgbaImage {
+            size,
+            stride: 32 * 4,
+            data: [row(255).repeat(8), row(0).repeat(8)].concat(),
+        };
+        let mut jpeg = encode_jpeg(&lying, 95).expect("jpeg");
+        // An iPhone held upright: the picture lies on its side, with "turn it right" (6) beside it.
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let up = decode_image(&jpeg).expect("decodes");
+        assert_eq!((up.size.w, up.size.h), (16, 32));
+        let at = |x: usize| up.data[16 * up.stride + x * 4];
+        assert!(at(1) < 40 && at(14) > 215, "{} {}", at(1), at(14));
+    }
 }
