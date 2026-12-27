@@ -198,6 +198,7 @@ fn gpu_matches_cpu_every_aspect_and_scale() {
                 canvas,
                 background: &bg,
                 screen: Some(ScreenLayer {
+                    finish: Default::default(),
                     frame: &frame,
                     src,
                     dst,
@@ -258,6 +259,7 @@ fn worked_examples_7680x2160() {
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -296,6 +298,7 @@ fn full_range_input_matches() {
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -367,6 +370,7 @@ fn round_trip(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
         canvas: size,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -486,6 +490,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -507,6 +512,7 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
             canvas: sz(2, 2),
             background: &background(sz(2, 2)),
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -570,6 +576,7 @@ fn cpu_only_backend_renders_the_reference() {
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -651,6 +658,7 @@ fn bench_render_readback() {
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -705,6 +713,7 @@ fn integer_box_matches_float_average() {
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -790,6 +799,7 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         },
     ];
     let layer = |redact| ScreenLayer {
+        finish: Default::default(),
         frame: &frame,
         src: RectPx {
             x: 0,
@@ -853,6 +863,7 @@ fn zoomed(style: sc_render::ScreenStyle, src: SizePx, canvas: SizePx, dst: RectP
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: rect(0, 0, src.w, src.h),
             dst,
@@ -918,6 +929,7 @@ fn a_view_shows_that_part_of_the_picture_and_nothing_outside_dst() {
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: rect(0, 0, 400, 200),
                 dst: rect(100, 50, 200, 100),
@@ -981,6 +993,7 @@ fn a_slow_zoom_moves_between_pixels() {
             canvas: size,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: rect(0, 0, 640, 360),
                 dst: rect(0, 0, 640, 360),

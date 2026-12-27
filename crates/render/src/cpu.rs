@@ -5,8 +5,9 @@ use sc_core::image::RgbaImage;
 use sc_geometry::SizePx;
 use sc_platform::{Error, Nv12View, Result};
 
+use crate::finish::{Finish, FinishPlan};
 use crate::maths::{self, CameraPlan, ScreenPlan};
-use crate::{CameraLayer, FrameJob, OutputFormat, RenderedFrame};
+use crate::{CameraLayer, Film, FrameJob, OutputFormat, Pixels, RenderedFrame};
 
 pub fn render_cpu(job: &FrameJob, out: OutputFormat) -> Result<RenderedFrame> {
     let canvas = job.canvas;
@@ -23,7 +24,7 @@ pub fn render_cpu(job: &FrameJob, out: OutputFormat) -> Result<RenderedFrame> {
         if let Some(layer) = &mix.camera {
             draw_camera_layer(&mut rgba, canvas, layer)?;
         }
-        draw_layers(&mut rgba, canvas, mix.over);
+        draw_layers(&mut rgba, canvas, mix.over)?;
     }
     let data = match out {
         OutputFormat::Rgba8 => rgba,
@@ -46,11 +47,11 @@ fn draw_job(job: &FrameJob) -> Result<Vec<u8>> {
         })?;
         result?;
     }
-    draw_layers(&mut rgba, canvas, job.pointer.as_slice());
+    draw_layers(&mut rgba, canvas, job.pointer.as_slice())?;
     if let Some(layer) = &job.camera {
         draw_camera_layer(&mut rgba, canvas, layer)?;
     }
-    draw_layers(&mut rgba, canvas, job.text);
+    draw_layers(&mut rgba, canvas, job.text)?;
     Ok(rgba)
 }
 
@@ -62,11 +63,64 @@ fn draw_camera_layer(rgba: &mut [u8], canvas: SizePx, layer: &CameraLayer<'_>) -
     result
 }
 
-fn draw_layers(rgba: &mut [u8], canvas: SizePx, layers: &[crate::TextLayer<'_>]) {
+fn draw_layers(rgba: &mut [u8], canvas: SizePx, layers: &[crate::TextLayer<'_>]) -> Result<()> {
     for layer in layers {
-        if let Some(plan) = maths::plan_text(canvas, layer) {
-            draw_text(rgba, canvas, layer.image, &plan);
+        match &layer.pixels {
+            Pixels::Image(image) => {
+                if let Some(plan) = maths::plan_text(canvas, layer, image.size, layer.to_canvas) {
+                    draw_text(rgba, canvas, image, &plan);
+                }
+            }
+            Pixels::Film(film) => {
+                let mut result = Ok(());
+                film.frame.0.with_nv12(&mut |view| {
+                    result = draw_film(rgba, canvas, layer, film, &view);
+                })?;
+                result?;
+            }
         }
+    }
+    Ok(())
+}
+
+fn draw_film(
+    rgba: &mut [u8],
+    canvas: SizePx,
+    layer: &crate::TextLayer<'_>,
+    film: &Film<'_>,
+    view: &Nv12View<'_>,
+) -> Result<()> {
+    check_view(view)?;
+    let film_plan = maths::plan_film(film, layer.to_canvas, view.size, view.full_range)?;
+    let Some((plan, to_canvas)) = film_plan else {
+        return Ok(());
+    };
+    let size = SizePx {
+        w: plan.p[0] as u32,
+        h: plan.p[1] as u32,
+    };
+    let Some(text) = maths::plan_text(canvas, layer, size, to_canvas) else {
+        return Ok(());
+    };
+    let pre = finished(&plan, prefilter(&plan, view), &film.finish, view.size);
+    let image = RgbaImage {
+        size,
+        stride: size.w as usize * 4,
+        data: pre.into_flattened(),
+    };
+    draw_text(rgba, canvas, &image, &text);
+    Ok(())
+}
+
+fn finished(
+    plan: &ScreenPlan,
+    pre: Vec<[u8; 4]>,
+    finish: &Finish<'_>,
+    frame: SizePx,
+) -> Vec<[u8; 4]> {
+    match FinishPlan::new(finish, plan, frame) {
+        Some(f) => f.run(&pre),
+        None => pre,
     }
 }
 
@@ -172,6 +226,7 @@ fn draw_screen(
     let Some(plan) = maths::plan_screen(
         canvas,
         view.size,
+        layer.finish.turn,
         view.full_range,
         layer.src,
         layer.dst,
@@ -182,14 +237,15 @@ fn draw_screen(
     };
     let pre = prefilter(&plan, view);
     let pre = redact(&plan, pre, &maths::redact_rects(plan.p, layer.redact));
-    match maths::plan_framed(canvas, &plan, &layer.style) {
+    let pre = finished(&plan, pre, &layer.finish, view.size);
+    match maths::plan_framed(canvas, &plan, layer) {
         Some(framed) => composite_camera(rgba, canvas, &framed, &pre),
         None => composite(rgba, canvas, &plan, &pre),
     }
     Ok(())
 }
 
-fn redact(plan: &ScreenPlan, pre: Vec<[u8; 3]>, rects: &[maths::RedactRect]) -> Vec<[u8; 3]> {
+fn redact(plan: &ScreenPlan, pre: Vec<[u8; 4]>, rects: &[maths::RedactRect]) -> Vec<[u8; 4]> {
     if rects.is_empty() {
         return pre;
     }
@@ -208,12 +264,13 @@ fn redact(plan: &ScreenPlan, pre: Vec<[u8; 3]>, rects: &[maths::RedactRect]) -> 
     out
 }
 
-/// k×k box average of the converted source, one RGB triple per prefiltered texel.
-fn prefilter(plan: &ScreenPlan, view: &Nv12View<'_>) -> Vec<[u8; 3]> {
+/// k×k box average of the converted source, one opaque colour per prefiltered texel.
+fn prefilter(plan: &ScreenPlan, view: &Nv12View<'_>) -> Vec<[u8; 4]> {
     let c = maths::coeffs(plan.full_range);
     let [sx, sy, sw, sh] = plan.src;
     let [kx, ky] = plan.k;
     let [pw, ph] = plan.p;
+    let [ax, bx, ox, ay, by, oy] = plan.turn;
     let mut row_rgb = vec![[0i32; 3]; sw as usize];
     let mut sums = vec![[0i32; 3]; pw as usize];
     let mut out = Vec::with_capacity((pw * ph) as usize);
@@ -222,17 +279,17 @@ fn prefilter(plan: &ScreenPlan, view: &Nv12View<'_>) -> Vec<[u8; 3]> {
         let y1 = (y0 + ky).min(sh);
         sums.iter_mut().for_each(|s| *s = [0; 3]);
         for yy in y0..y1 {
-            let fy = (sy + yy) as usize;
-            let yrow = &view.y[fy * view.y_stride..];
-            let uvrow = &view.uv[(fy >> 1) * view.uv_stride..];
+            let ty = sy + yy;
             for (x, px) in row_rgb.iter_mut().enumerate() {
-                let fx = sx as usize + x;
-                let ci = (fx >> 1) * 2;
+                let tx = sx + x as i32;
+                let fx = (ax * tx + bx * ty + ox) as usize;
+                let fy = (ay * tx + by * ty + oy) as usize;
+                let ci = (fy >> 1) * view.uv_stride + (fx >> 1) * 2;
                 *px = maths::yuv_to_rgb(
                     &c,
-                    i32::from(yrow[fx]),
-                    i32::from(uvrow[ci]),
-                    i32::from(uvrow[ci + 1]),
+                    i32::from(view.y[fy * view.y_stride + fx]),
+                    i32::from(view.uv[ci]),
+                    i32::from(view.uv[ci + 1]),
                 );
             }
             for (i, s) in sums.iter_mut().enumerate() {
@@ -252,13 +309,14 @@ fn prefilter(plan: &ScreenPlan, view: &Nv12View<'_>) -> Vec<[u8; 3]> {
                 ((s[0] + n / 2) / n) as u8,
                 ((s[1] + n / 2) / n) as u8,
                 ((s[2] + n / 2) / n) as u8,
+                255,
             ]);
         }
     }
     out
 }
 
-fn composite(rgba: &mut [u8], canvas: SizePx, plan: &ScreenPlan, pre: &[[u8; 3]]) {
+fn composite(rgba: &mut [u8], canvas: SizePx, plan: &ScreenPlan, pre: &[[u8; 4]]) {
     let [dx, dy, _, _] = plan.dst;
     let [cx0, cy0, cx1, cy1] = plan.clip;
     let xs: Vec<_> = (cx0..cx1).map(|x| plan.taps(0, x - dx)).collect();
@@ -284,15 +342,17 @@ fn draw_camera(
 ) -> Result<()> {
     maths::check_size("camera frame", view.size)?;
     check_view(view)?;
-    let Some(plan) = maths::plan_camera(canvas, view.size, view.full_range, layer)? else {
+    let planned = maths::plan_camera(canvas, view.size, view.full_range, layer.src, layer)?;
+    let Some(plan) = planned else {
         return Ok(());
     };
     let pre = prefilter(&plan.sample, view);
+    let pre = finished(&plan.sample, pre, &layer.finish, view.size);
     composite_camera(rgba, canvas, &plan, &pre);
     Ok(())
 }
 
-fn composite_camera(rgba: &mut [u8], canvas: SizePx, plan: &CameraPlan, pre: &[[u8; 3]]) {
+fn composite_camera(rgba: &mut [u8], canvas: SizePx, plan: &CameraPlan, pre: &[[u8; 4]]) {
     let s = &plan.sample;
     let [dx, dy, dw, dh] = s.dst;
     let [x0, y0, x1, y1] = plan.region;
@@ -326,15 +386,16 @@ fn composite_camera(rgba: &mut [u8], canvas: SizePx, plan: &CameraPlan, pre: &[[
                     x - dx
                 };
                 let shown = s.sample(pre, &s.taps(0, rx), &s.taps(1, y - dy));
+                let shown = maths::over(shown, c);
                 let inner = plan.border_rgb.map(|_| maths::coverage(d + plan.border_px));
                 for ch in 0..3 {
-                    let mut v = shown[ch];
+                    let mut v = shown[ch].min(255);
                     if let (Some(b), Some(ci)) = (plan.border_rgb, inner) {
                         v = maths::mix256(v, b[ch], ci);
                     }
                     c[ch] = maths::mix256(v, c[ch], cov);
                 }
-                c[3] = maths::mix256(255, c[3], cov);
+                c[3] = maths::mix256(shown[3].min(255), c[3], cov);
             }
             for ch in 0..4 {
                 rgba[o + ch] = c[ch] as u8;

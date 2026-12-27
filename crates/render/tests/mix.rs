@@ -161,7 +161,7 @@ fn gpu_and_cpu_mix_whole_pictures_the_same() {
     );
     let label = solid(SizePx { w: 40, h: 12 }, [120, 60, 0, 128]);
     let layer = |key, x| TextLayer {
-        image: &label,
+        pixels: sc_render::Pixels::Image(&label),
         key,
         to_canvas: [1.5, 0.2, -0.2, 1.5, x, 20.0],
         opacity: 0.8,
@@ -169,6 +169,7 @@ fn gpu_and_cpu_mix_whole_pictures_the_same() {
     };
     let (under, over) = ([layer(1, 30.0)], [layer(1, 200.0), layer(2, 90.0)]);
     let camera = |x| CameraLayer {
+        finish: Default::default(),
         frame: &face,
         src: RectPx {
             x: 20,
@@ -188,6 +189,7 @@ fn gpu_and_cpu_mix_whole_pictures_the_same() {
         shadow: 120,
     };
     let screen = |frame, w| ScreenLayer {
+        finish: Default::default(),
         frame,
         src: whole,
         dst: RectPx {

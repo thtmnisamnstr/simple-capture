@@ -254,6 +254,7 @@ pub fn render_loop(core: Weak<Core>) {
                     },
                 );
                 ScreenLayer {
+finish: Default::default(),
                     frame: f,
                     src,
                     dst,

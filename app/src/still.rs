@@ -127,6 +127,7 @@ pub fn compose_png(
             },
         );
         ScreenLayer {
+finish: Default::default(),
             frame: f,
             src,
             dst,

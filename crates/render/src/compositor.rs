@@ -3,6 +3,7 @@ use sc_geometry::{RectPx, SizePx};
 use sc_platform::{Error, FrameBuffer, Result};
 
 use crate::cpu;
+use crate::finish::Finish;
 use crate::gpu::{self, Gpu};
 use crate::surface::NativeSurface;
 
@@ -166,12 +167,12 @@ pub enum MixKind {
     Wipe,
 }
 
-/// A premultiplied RGBA image (a text item) placed by an affine map, image pixel to canvas
-/// pixel: `x' = m0·x + m2·y + m4`, `y' = m1·x + m3·y + m5`, at `opacity` (0..=1).
+/// A picture placed by an affine map, picture pixel to canvas pixel: `x' = m0·x + m2·y + m4`,
+/// `y' = m1·x + m3·y + m5`, at `opacity` (0..=1).
 #[derive(Debug, Clone)]
 pub struct TextLayer<'a> {
-    pub image: &'a RgbaImage,
-    /// Same key as an earlier layer's ⇒ same pixels: the GPU reuses its upload.
+    pub pixels: Pixels<'a>,
+    /// Same key as an earlier layer's image ⇒ same pixels: the GPU reuses its upload.
     pub key: u64,
     pub to_canvas: [f32; 6],
     pub opacity: f32,
@@ -179,15 +180,33 @@ pub struct TextLayer<'a> {
     pub clip: Option<RectPx>,
 }
 
+#[derive(Debug, Clone)]
+pub enum Pixels<'a> {
+    /// Premultiplied.
+    Image(&'a RgbaImage),
+    Film(Film<'a>),
+}
+
+/// One frame of a video laid over the picture; the pixels its layer places are those of `src`.
+#[derive(Debug, Clone)]
+pub struct Film<'a> {
+    pub frame: &'a FrameBuffer,
+    /// In the frame as `finish` turns it.
+    pub src: RectPx,
+    pub finish: Finish<'a>,
+}
+
 /// BT.709 limited input.
 #[derive(Debug, Clone)]
 pub struct ScreenLayer<'a> {
     pub frame: &'a FrameBuffer,
+    /// In the frame as `finish` turns it, like `src` of every layer.
     pub src: RectPx,
     pub dst: RectPx,
     /// Drawn as a mosaic or black, in order; at most [`MAX_REDACTIONS`].
     pub redact: &'a [Redact],
     pub style: ScreenStyle,
+    pub finish: Finish<'a>,
 }
 
 /// How the screen fills its `dst`: zoomed in, with rounded corners and a soft shadow (0..=255).
@@ -222,6 +241,7 @@ pub struct CameraLayer<'a> {
     pub mirror: bool,
     pub border: Option<(u32, [u8; 3])>,
     pub shadow: u8,
+    pub finish: Finish<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,11 +265,12 @@ pub fn camera_layer<'a>(
     placement: &sc_core::camera::CameraPlacement,
     frame: &'a FrameBuffer,
     dst: sc_geometry::RectF,
+    finish: Finish<'a>,
 ) -> CameraLayer<'a> {
     let aspect = placement.shape.aspect();
     let src = sc_geometry::camera_rects(
         SizePx { w: 1, h: 1 },
-        frame.0.size(),
+        finish.turn.size(frame.0.size()),
         aspect,
         &placement.pose,
     )
@@ -278,6 +299,7 @@ pub fn camera_layer<'a>(
             )
         }),
         shadow: placement.shadow.as_ref().map_or(0, |s| byte(s.strength)),
+        finish,
     }
 }
 
@@ -286,10 +308,12 @@ pub fn camera_panel<'a>(
     placement: &sc_core::camera::CameraPlacement,
     frame: &'a FrameBuffer,
     dst: RectPx,
+    finish: Finish<'a>,
 ) -> CameraLayer<'a> {
     let size = SizePx { w: dst.w, h: dst.h };
     let aspect = sc_geometry::Ratio::of(size);
-    let src = sc_geometry::camera_rects(size, frame.0.size(), aspect, &placement.pose).src;
+    let shown = finish.turn.size(frame.0.size());
+    let src = sc_geometry::camera_rects(size, shown, aspect, &placement.pose).src;
     CameraLayer {
         frame,
         src: RectPx {
@@ -303,5 +327,6 @@ pub fn camera_panel<'a>(
         mirror: placement.mirror,
         border: None,
         shadow: 0,
+        finish,
     }
 }

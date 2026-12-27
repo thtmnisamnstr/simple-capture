@@ -5,6 +5,11 @@
 use sc_geometry::{RectPx, SizePx};
 use sc_platform::{Error, Result};
 
+use crate::finish::Turn;
+
+/// The smallest share of a side a view may show.
+const LEAST_VIEW: f64 = 0.02;
+
 /// Keeps every intermediate below `i32::MAX`.
 pub(crate) const MAX_SIDE: u32 = 16_384;
 
@@ -113,7 +118,8 @@ pub(crate) struct ScreenPlan {
     /// A zoomed picture shrunk by less than two is the mean of four taps this far from the
     /// centre, so it neither shimmers nor jumps in sharpness as the zoom passes a box factor.
     pub tap: [i32; 2],
-    pub frame: SizePx,
+    /// Where a pixel of the turned frame is in the frame as recorded (`Turn::back_px`).
+    pub turn: [i32; 6],
     pub full_range: bool,
 }
 
@@ -142,23 +148,23 @@ impl ScreenPlan {
     /// The colour at one pair of taps per axis, from the prefiltered texels.
     pub(crate) fn sample(
         &self,
-        pre: &[[u8; 3]],
+        pre: &[[u8; 4]],
         xs: &[(i32, i32, i32); 2],
         ys: &[(i32, i32, i32); 2],
-    ) -> [i32; 3] {
+    ) -> [i32; 4] {
         let one = |(x0, x1, wx): (i32, i32, i32), (y0, y1, wy): (i32, i32, i32)| {
             let at = |x: i32, y: i32| pre[(y * self.p[0] + x) as usize].map(i32::from);
             let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-            [0, 1, 2].map(|c| bilerp(p00[c], p10[c], p01[c], p11[c], wx, wy))
+            [0, 1, 2, 3].map(|c| bilerp(p00[c], p10[c], p01[c], p11[c], wx, wy))
         };
         if self.tap == [0, 0] {
             return one(xs[0], ys[0]);
         }
-        let mut s = [2i32; 3];
+        let mut s = [2i32; 4];
         for y in ys {
             for x in xs {
                 let v = one(*x, *y);
-                for c in 0..3 {
+                for c in 0..4 {
                     s[c] += v[c];
                 }
             }
@@ -181,17 +187,19 @@ fn steps(full: f64, s: i32, k: i32) -> i32 {
     q
 }
 
-/// `None` when nothing of the layer is visible. `view` is the part of `src` drawn into `dst`, as
-/// fractions (x, y, w, h).
+/// `None` when nothing of the layer is visible. `src` is in the frame as `turn` turns it and
+/// `view` is the part of it drawn into `dst`, as fractions (x, y, w, h).
 pub(crate) fn plan_screen(
     canvas: SizePx,
-    frame: SizePx,
+    recorded: SizePx,
+    turn: Turn,
     full_range: bool,
     src: RectPx,
     dst: RectPx,
     view: Option<[f64; 4]>,
 ) -> Result<Option<ScreenPlan>> {
-    check_size("frame", frame)?;
+    check_size("frame", recorded)?;
+    let frame = turn.size(recorded);
     let sx0 = src.x.max(0);
     let sy0 = src.y.max(0);
     let sx1 = (i64::from(src.x) + i64::from(src.w)).min(i64::from(frame.w)) as i32;
@@ -223,7 +231,7 @@ pub(crate) fn plan_screen(
     let mut k = [sw / dw, sh / dh].map(|k| k.clamp(1, MAX_BOX as i32));
     if let Some([x, y, w, h]) = view {
         let part = [(w, dw, sw), (h, dh, sh)].map(|(v, d, s)| {
-            let least = (f64::from(d) / most_steps(s, 1)).clamp(0.05, 1.0);
+            let least = (f64::from(d) / most_steps(s, 1)).clamp(LEAST_VIEW, 1.0);
             if v.is_finite() {
                 v.clamp(least, 1.0)
             } else {
@@ -255,9 +263,54 @@ pub(crate) fn plan_screen(
         clip,
         k: [kx, ky],
         p: [(sw + kx - 1) / kx, (sh + ky - 1) / ky],
-        frame,
+        turn: turn.back_px(recorded),
         full_range,
     }))
+}
+
+/// A moving picture as a [`crate::TextLayer`] draws it: its texels, and the map from them to the
+/// canvas.
+pub(crate) fn plan_film(
+    film: &crate::Film<'_>,
+    to_canvas: [f32; 6],
+    frame: SizePx,
+    full_range: bool,
+) -> Result<Option<(ScreenPlan, [f32; 6])>> {
+    let scale = [(0, 1), (2, 3)].map(|(a, b)| f64::from(to_canvas[a].hypot(to_canvas[b])));
+    let mut src = film.src;
+    let shown = |n: u32, k: f64| {
+        let d = (f64::from(n) * k).round();
+        if d.is_finite() {
+            d.clamp(1.0, f64::from(MAX_SIDE)) as u32
+        } else {
+            1
+        }
+    };
+    let size = SizePx {
+        w: shown(src.w, scale[0]),
+        h: shown(src.h, scale[1]),
+    };
+    let dst = RectPx {
+        x: 0,
+        y: 0,
+        w: size.w,
+        h: size.h,
+    };
+    let turn = film.finish.turn;
+    let Some(first) = plan_screen(size, frame, turn, full_range, src, dst, None)? else {
+        return Ok(None);
+    };
+    let [kx, ky] = first.k;
+    src = RectPx {
+        x: first.src[0],
+        y: first.src[1],
+        w: (first.src[2] / kx * kx) as u32,
+        h: (first.src[3] / ky * ky) as u32,
+    };
+    let plan = plan_screen(size, frame, turn, full_range, src, dst, None)?;
+    let [a, b, c, d, e, f] = to_canvas;
+    let (kx, ky) = (kx as f32, ky as f32);
+    Ok(plan.map(|p| (p, [a * kx, b * kx, c * ky, d * ky, e, f])))
 }
 
 /// The camera, or the screen with rounded corners or a shadow, as both renderers consume it: the
@@ -281,17 +334,20 @@ pub(crate) fn plan_camera(
     canvas: SizePx,
     frame: SizePx,
     full_range: bool,
+    src: RectPx,
     layer: &crate::CameraLayer<'_>,
 ) -> Result<Option<CameraPlan>> {
-    let sample = plan_screen(canvas, frame, full_range, layer.src, layer.dst, None)?;
+    let turn = layer.finish.turn;
+    let sample = plan_screen(canvas, frame, turn, full_range, src, layer.dst, None)?;
+    let whole = !layer.finish.see_through();
     Ok(sample.and_then(|s| {
         plan_shape(
             canvas,
             s,
             layer.radius_px,
             layer.mirror,
-            layer.border,
-            layer.shadow,
+            layer.border.filter(|_| whole),
+            if whole { layer.shadow } else { 0 },
         )
     }))
 }
@@ -300,12 +356,14 @@ pub(crate) fn plan_camera(
 pub(crate) fn plan_framed(
     canvas: SizePx,
     sample: &ScreenPlan,
-    style: &crate::ScreenStyle,
+    layer: &crate::ScreenLayer<'_>,
 ) -> Option<CameraPlan> {
-    if style.radius_px == 0 && style.shadow == 0 {
+    let through = layer.finish.see_through();
+    let shadow = if through { 0 } else { layer.style.shadow };
+    if layer.style.radius_px == 0 && shadow == 0 && !through {
         return None;
     }
-    plan_shape(canvas, *sample, style.radius_px, false, None, style.shadow)
+    plan_shape(canvas, *sample, layer.style.radius_px, false, None, shadow)
 }
 
 fn plan_shape(
@@ -392,10 +450,15 @@ pub(crate) struct TextPlan {
     pub region: [i32; 4],
 }
 
-pub(crate) fn plan_text(canvas: SizePx, layer: &crate::TextLayer<'_>) -> Option<TextPlan> {
-    let [a, b, c, d, e, f] = layer.to_canvas.map(f64::from);
+pub(crate) fn plan_text(
+    canvas: SizePx,
+    layer: &crate::TextLayer<'_>,
+    size: SizePx,
+    to_canvas: [f32; 6],
+) -> Option<TextPlan> {
+    let [a, b, c, d, e, f] = to_canvas.map(f64::from);
     let det = a * d - b * c;
-    let (w, h) = (layer.image.size.w, layer.image.size.h);
+    let (w, h) = (size.w, size.h);
     if det.abs() < 1e-9 || w == 0 || h == 0 || layer.opacity <= 0.0 {
         return None;
     }
@@ -543,6 +606,7 @@ mod tests {
         let p = plan_screen(
             SizePx { w: 1080, h: 1920 },
             SizePx { w: 7680, h: 2160 },
+            Turn::default(),
             false,
             RectPx {
                 x: 0,
@@ -574,6 +638,7 @@ mod tests {
                     let p = plan_screen(
                         SizePx { w: dw, h: dh },
                         SizePx { w: sw, h: sh },
+                        Turn::default(),
                         false,
                         whole(sw, sh),
                         whole(dw, dh),
@@ -636,12 +701,12 @@ pub(crate) fn redact_rects(p: [i32; 2], boxes: &[crate::Redact]) -> Vec<RedactRe
 /// unredacted texels `pre` (`pw` wide); `None` outside every box. A mosaic cell is the mean of a
 /// 4×4 grid of taps spread over it.
 pub(crate) fn redact_texel(
-    pre: &[[u8; 3]],
+    pre: &[[u8; 4]],
     pw: i32,
     x: i32,
     y: i32,
     rects: &[RedactRect],
-) -> Option<[u8; 3]> {
+) -> Option<[u8; 4]> {
     let mut out = None;
     for rr in rects {
         let [x0, y0, x1, y1] = rr.r;
@@ -650,7 +715,7 @@ pub(crate) fn redact_texel(
         }
         let c = rr.cell;
         if c == 0 {
-            out = Some([0, 0, 0]);
+            out = Some([0, 0, 0, 255]);
             continue;
         }
         let cx0 = x0 + (x - x0) / c * c;
@@ -667,7 +732,8 @@ pub(crate) fn redact_texel(
                 }
             }
         }
-        out = Some(s.map(|v| ((v + 8) / 16) as u8));
+        let [r, g, b] = s.map(|v| ((v + 8) / 16) as u8);
+        out = Some([r, g, b, 255]);
     }
     out
 }

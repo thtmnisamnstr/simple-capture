@@ -89,6 +89,7 @@ fn px(f: &sc_render::RenderedFrame, x: u32, y: u32) -> [u8; 4] {
 
 fn layer(frame: &FrameBuffer, dst: RectPx, radius: u32) -> CameraLayer<'_> {
     CameraLayer {
+        finish: Default::default(),
         frame,
         src: rect(0, 0, frame.0.size().w, frame.0.size().h),
         dst,
@@ -165,6 +166,7 @@ fn gpu_matches_cpu_for_every_camera_option() {
                 canvas,
                 background: bg,
                 screen: with_screen.then(|| sc_render::ScreenLayer {
+                    finish: Default::default(),
                     frame: &screen,
                     src: rect(0, 0, 1920, 1080),
                     dst: rect(0, 0, 1280, 720),
@@ -319,6 +321,7 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
     let cam = noise(sz(640, 480), 3);
     let (shown, off_canvas) = (rect(0, 0, 640, 360), rect(700, 0, 640, 360));
     let screen = |f, dst| sc_render::ScreenLayer {
+        finish: Default::default(),
         frame: f,
         src: rect(0, 0, 800, 450),
         dst,

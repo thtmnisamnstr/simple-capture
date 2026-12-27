@@ -16,6 +16,7 @@ pub mod journal;
 pub mod keys;
 pub mod landing;
 pub mod library;
+pub mod look;
 pub mod markers;
 pub mod pictures;
 pub mod pointer;

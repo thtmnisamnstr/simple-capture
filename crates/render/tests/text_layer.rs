@@ -59,7 +59,7 @@ fn placed(
     let (a, b) = (scale * c, scale * s);
     let (ax, ay) = (img.size.w as f32 / 2.0, img.size.h as f32 / 2.0);
     TextLayer {
-        image: img,
+        pixels: sc_render::Pixels::Image(img),
         key,
         to_canvas: [a, b, -b, a, cx - a * ax + b * ay, cy - b * ax - a * ay],
         opacity,
@@ -73,7 +73,7 @@ fn cpu_draws_an_unrotated_image_exactly() {
     let bg = solid(canvas, [10, 20, 30, 255]);
     let img = solid(SizePx { w: 8, h: 6 }, [200, 100, 50, 255]);
     let layers = [TextLayer {
-        image: &img,
+        pixels: sc_render::Pixels::Image(&img),
         key: 1,
         to_canvas: [1.0, 0.0, 0.0, 1.0, 10.0, 12.0],
         opacity: 1.0,
@@ -122,6 +122,7 @@ fn the_pointer_goes_under_the_camera_the_same_way_on_both() {
     let frame = sc_platform::FrameBuffer(std::sync::Arc::new(camera));
     let part = |x, y, w, h| sc_geometry::RectPx { x, y, w, h };
     let layer = sc_render::CameraLayer {
+        finish: Default::default(),
         frame: &frame,
         src: part(0, 0, 160, 90),
         dst: part(160, 90, 160, 90),
