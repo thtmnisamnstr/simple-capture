@@ -29,6 +29,7 @@ pub mod ramp;
 pub mod remote_capture;
 pub mod sensitive;
 pub mod sessionlog;
+pub mod sfx;
 pub mod sha;
 pub mod silence;
 pub mod sounds;
