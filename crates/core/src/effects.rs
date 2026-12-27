@@ -3,6 +3,7 @@
 
 use sc_geometry::SizePx;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::cutout::Cutout;
 use crate::edit::{Edge, MIN_CLIP_NS, src_of, tl_of};
@@ -34,6 +35,22 @@ impl Effects {
             ..self.clone()
         }
     }
+}
+
+/// What both interfaces offer in their lists.
+pub fn offered() -> serde_json::Value {
+    let named = |id: serde_json::Value, name: &str| json!({ "id": id, "name": name });
+    let voices = crate::voice_effect::VoiceEffect::ALL;
+    let voices = voices.iter().map(|e| named(json!(e), e.name()));
+    let sounds = crate::sfx::ALL
+        .iter()
+        .map(|(id, name)| named(json!(id), name));
+    json!({
+        "filters": crate::look::filters(),
+        "ramps": crate::ramp::presets(),
+        "voices": voices.collect::<Vec<_>>(),
+        "sounds": sounds.collect::<Vec<_>>(),
+    })
 }
 
 /// Which part of the recorded picture shows, and which way up. The picture is turned by quarters,

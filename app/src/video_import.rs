@@ -68,6 +68,16 @@ pub fn shortfall(estimate: u64, free: Option<u64>) -> Option<u64> {
     free.filter(|f| *f < need).map(|f| need - f)
 }
 
+pub fn room_for(info: &ClipInfo, free: Option<u64>) -> Result<(), String> {
+    match shortfall(info.estimated_bytes(), free) {
+        Some(more) => Err(format!(
+            "There isn't enough free space to import this clip. Free up {} and try again.",
+            bytes_text(more)
+        )),
+        None => Ok(()),
+    }
+}
+
 fn bytes_text(n: u64) -> String {
     let mb = n as f64 / 1e6;
     if mb >= 1000.0 {
@@ -276,12 +286,7 @@ pub fn import_video(
     progress: &mut dyn FnMut(f64),
 ) -> Result<PathBuf, String> {
     let info = clip::probe_clip(src).map_err(|e| e.to_string())?;
-    if let Some(more) = shortfall(info.estimated_bytes(), free) {
-        return Err(format!(
-            "There isn't enough free space to import this clip. Free up {} and try again.",
-            bytes_text(more)
-        ));
-    }
+    room_for(&info, free)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(ImportError::Cancelled.to_string());
     }

@@ -264,6 +264,7 @@ pub fn render_loop(core: Weak<Core>) {
                     },
                     "camera": cam,
                     "screen": screen,
+                    "screen_map": composed.placed.map(|p| p.to_canvas().map(|v| v * s)),
                     "rec_ns": composed.rec_ns,
                     "camera_rec_ns": composed.camera_rec_ns,
                     "camera_overlay": composed.camera_overlay,

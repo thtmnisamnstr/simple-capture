@@ -110,7 +110,7 @@ pub fn finish(
     let first = first.ok_or_else(unreadable)?.frame;
     let size = first.0.size();
     let poster = out.join("first.png");
-    std::fs::write(&poster, sc_text::encode_png(&still(&first)?)?)
+    std::fs::write(&poster, sc_text::encode_png(&still(&first, None)?)?)
         .map_err(|e| Error::Other(format!("write {}: {e}", poster.display())))?;
     let sound = match crate::sound::from_file(decoder, writers, src, out, cancel) {
         Ok(v) => v.path_in(out).map(|p| (v, p)),
@@ -141,19 +141,21 @@ pub fn finish(
     Ok((film, poster, size))
 }
 
-fn still(frame: &FrameBuffer) -> Result<RgbaImage> {
-    let size = frame.0.size();
-    let k = (f64::from(POSTER_PX) / f64::from(size.w.max(size.h).max(1))).min(1.0);
-    let side = |v: u32| even_round(f64::from(v) * k).max(2);
-    let canvas = SizePx {
-        w: side(size.w),
-        h: side(size.h),
-    };
+/// The part `part` of a frame, or all of it, no larger than [`POSTER_PX`].
+pub(crate) fn still(frame: &FrameBuffer, part: Option<RectPx>) -> Result<RgbaImage> {
     let whole = |s: SizePx| RectPx {
         x: 0,
         y: 0,
         w: s.w,
         h: s.h,
+    };
+    let src = part.unwrap_or(whole(frame.0.size()));
+    let size = SizePx { w: src.w, h: src.h };
+    let k = (f64::from(POSTER_PX) / f64::from(size.w.max(size.h).max(1))).min(1.0);
+    let side = |v: u32| even_round(f64::from(v) * k).max(2);
+    let canvas = SizePx {
+        w: side(size.w),
+        h: side(size.h),
     };
     let background = RgbaImage {
         size: canvas,
@@ -166,7 +168,7 @@ fn still(frame: &FrameBuffer) -> Result<RgbaImage> {
         background_key: None,
         screen: Some(ScreenLayer {
             frame,
-            src: whole(size),
+            src,
             dst: whole(canvas),
             redact: &[],
             style: Default::default(),

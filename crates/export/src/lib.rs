@@ -7,6 +7,7 @@ pub mod cover;
 pub mod dto;
 pub mod encode;
 pub mod film;
+pub mod looks;
 pub mod places;
 pub mod plan;
 pub mod poster;

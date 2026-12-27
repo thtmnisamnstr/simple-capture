@@ -52,6 +52,25 @@ pub fn from_file(
     write(writers, out, cancel, |buf| r.read(buf).map_err(unreadable))
 }
 
+/// Writes a sound effect into the folder `out`.
+pub fn from_effect(writers: &dyn WriterFactory, id: &str, out: &Path) -> Result<VoiceFile> {
+    const _: () = assert!(sc_core::sfx::RATE == MIX_RATE);
+    let mut v = sc_core::sfx::make(id)
+        .ok_or_else(|| Error::Other(format!("There is no sound effect {id:?}.")))?;
+    let least = (MIN_SOUND_NS * i64::from(MIX_RATE) / 1_000_000_000) as usize;
+    v.resize(v.len().max(least), 0.0);
+    let ch = usize::from(MIX_CHANNELS);
+    let mut left = v.as_slice();
+    write(writers, out, &AtomicBool::new(false), |buf| {
+        let (now, rest) = left.split_at(left.len().min(buf.len() / ch));
+        for (to, v) in buf.chunks_exact_mut(ch).zip(now) {
+            to.fill(*v);
+        }
+        left = rest;
+        Ok(now.len() * ch)
+    })
+}
+
 /// Writes the sound of the recording in `dir`, as its edit plays it, into the folder `out`.
 pub fn from_recording(
     decoder: Arc<dyn Decoder>,

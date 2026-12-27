@@ -12,7 +12,7 @@ use crate::fsio::{Placed, same_content};
 use crate::project::{
     Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
-use crate::sounds::{VoiceFile, import_sound, placed, placed_music};
+use crate::sounds::{Sound, VoiceFile, import_sound, placed, placed_music};
 use crate::{Error, Result};
 
 /// A take as recorded, before it is part of a project. Times are the take's own clock: its
@@ -206,6 +206,43 @@ pub fn join_sound(
         _ => placed(&p, &track, at_tl_ns, 0),
     };
     let item = item.ok_or_else(|| Error::Invalid("there is no sound in it".into()))?;
+    join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
+}
+
+/// Marks the track of a sound effect (ADR-131) with the effect's id.
+pub const EFFECT_KEY: &str = "effect";
+
+/// The project's own copy of the sound effect `id`.
+pub fn effect_track<'a>(p: &'a ProjectV1, dir: &Path, id: &str) -> Option<&'a str> {
+    let its = |t: &&Track| t.extra.get(EFFECT_KEY).and_then(|v| v.as_str()) == Some(id);
+    let there = |t: &&Track| dir.join(&t.file).is_file();
+    let mut tracks = p.sound_tracks.iter().filter(its).filter(there);
+    tracks.next().map(|t| t.id.as_str())
+}
+
+/// The sound of `track` once more, at `at_tl_ns`.
+pub fn effect_again(p: &ProjectV1, track: &str, at_tl_ns: i64) -> Option<Sound> {
+    placed(p, track, at_tl_ns, 0)
+}
+
+/// Adds the sound effect `id`, written to `from`, at `at_tl_ns`.
+pub fn join_effect(
+    p: &ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    (sound, from): (&VoiceFile, &Path),
+    id: &str,
+    at_tl_ns: i64,
+) -> Result<Joined> {
+    let mut p = p.clone();
+    let name = crate::sfx::name(id);
+    let (track, files) = import_sound(&mut p, dir, sound, from, TrackKind::Music, name)?;
+    if let Some(t) = p.sound_tracks.iter_mut().find(|t| t.id == track) {
+        t.extra.insert(EFFECT_KEY.into(), id.into());
+    }
+    let item = effect_again(&p, &track, at_tl_ns)
+        .ok_or_else(|| Error::Invalid("there is no sound in it".into()))?;
     join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
 }
 

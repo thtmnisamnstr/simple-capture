@@ -33,4 +33,20 @@ impl VoiceEffect {
         VoiceEffect::Hall,
         VoiceEffect::Underwater,
     ];
+
+    pub fn name(&self) -> &str {
+        match self {
+            VoiceEffect::Deep => "Deep",
+            VoiceEffect::High => "High",
+            VoiceEffect::Helium => "Helium",
+            VoiceEffect::Giant => "Giant",
+            VoiceEffect::Robot => "Robot",
+            VoiceEffect::Telephone => "Telephone",
+            VoiceEffect::Megaphone => "Megaphone",
+            VoiceEffect::Echo => "Echo",
+            VoiceEffect::Hall => "Hall",
+            VoiceEffect::Underwater => "Underwater",
+            VoiceEffect::Other(id) => id,
+        }
+    }
 }

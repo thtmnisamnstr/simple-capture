@@ -34,6 +34,27 @@ pub fn name(id: &str) -> Option<&'static str> {
     ALL.iter().find(|(i, _)| *i == id).map(|(_, name)| *name)
 }
 
+/// [`make`] as a WAV file.
+pub fn wav(id: &str) -> Option<Vec<u8>> {
+    let v = make(id)?;
+    let bytes = 2 * v.len() as u32;
+    let mut out = Vec::with_capacity(44 + bytes as usize);
+    out.extend(b"RIFF");
+    out.extend((36 + bytes).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    let (pcm, channels) = (1u16.to_le_bytes(), 1u16.to_le_bytes());
+    out.extend(pcm.into_iter().chain(channels));
+    out.extend(RATE.to_le_bytes());
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(bytes.to_le_bytes());
+    out.extend(v.iter().flat_map(|v| ((v * 32_767.0) as i16).to_le_bytes()));
+    Some(out)
+}
+
 /// The effect's sound, one channel at [`RATE`].
 pub fn make(id: &str) -> Option<Vec<f32>> {
     let mut s = Synth::new(id);
@@ -418,6 +439,15 @@ mod tests {
             assert_eq!(make(id), Some(v), "{id} is the same every time");
         }
         assert!(make("unknown").is_none());
+    }
+
+    #[test]
+    fn a_file_of_it_says_how_long_it_is() {
+        let (file, v) = (wav("pop").expect("a file"), make("pop").expect("a pop"));
+        assert_eq!(file.len(), 44 + 2 * v.len());
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("four"));
+        assert_eq!((number(4), number(24)), (36 + 2 * v.len() as u32, RATE));
+        assert_eq!(number(40), 2 * v.len() as u32);
     }
 
     #[test]

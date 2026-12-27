@@ -52,10 +52,11 @@ pub struct Session {
     /// `project` has something the file on disk does not: a take or a title.
     pub unsaved: bool,
     pub loudness: Option<Arc<Loudness>>,
-    pub gone: Gone,
+    /// Stops what is being added now.
+    pub adding: Gone,
 }
 
-/// Set once the session it belongs to has ended, so work for it stops.
+/// Set once it is dropped, with its session or for another, so the work it was given to stops.
 #[derive(Default)]
 pub struct Gone(pub Arc<AtomicBool>);
 
@@ -157,6 +158,7 @@ fn track_json(p: &ProjectV1) -> Value {
         json!({
             "id": t.id, "kind": kind, "duration_ns": t.duration_ns,
             "name": sc_core::sounds::name_of(t),
+            "effect": t.extra.get(sc_core::takes::EFFECT_KEY),
         })
     };
     Value::Array(
@@ -213,22 +215,20 @@ impl Core {
 
     pub fn editor(self: &Arc<Self>, action: &str, args: &Value) -> Reply {
         if self.take_active()
-            && matches!(
-                action,
-                "edit"
-                    | "sound_fix"
-                    | "undo"
-                    | "redo"
-                    | "cut"
-                    | "paste"
-                    | "seek"
-                    | "play"
-                    | "silences"
-                    | "restore_version"
-                    | "add_picture"
-                    | "add_music"
-                    | "add_recording"
-            )
+            && (action.starts_with("add_")
+                || matches!(
+                    action,
+                    "edit"
+                        | "sound_fix"
+                        | "undo"
+                        | "redo"
+                        | "cut"
+                        | "paste"
+                        | "seek"
+                        | "play"
+                        | "silences"
+                        | "restore_version"
+                ))
         {
             return Err("Stop recording first.".into());
         }
@@ -277,6 +277,7 @@ impl Core {
             }
             "background_image" => self.editor_background_image(&arg::<String>(args, "path")?),
             "fonts" => Ok(editor_fonts()),
+            "stickers" => Ok(sc_text::stickers::list()),
             a if a.starts_with("captions_") => self.editor_captions(a, args),
             "sensitive_find" => self.sensitive_find(),
             "sensitive_stop" => self.sensitive_stop(),
@@ -371,7 +372,7 @@ impl Core {
             retitled,
             unsaved: false,
             loudness: None,
-            gone: Gone::default(),
+            adding: Gone::default(),
         });
         drop(opening);
         #[cfg(target_os = "macos")]
@@ -427,6 +428,16 @@ impl Core {
         Some(s)
     }
 
+    /// The open project's poster, which is its cover once it has one.
+    pub fn editor_cover(&self) -> Result<Vec<u8>, String> {
+        let dir = self
+            .editor_dir()
+            .ok_or("no project is open in the editor")?;
+        self.editor_save_now();
+        let file = crate::library::poster(&dir, self.platform.decoder(), ())?;
+        std::fs::read(&file).map_err(|e| format!("read {}: {e}", file.display()))
+    }
+
     fn show_editor_window(&self) {
         if let Err(e) = self.show_window("editor", true) {
             tracing::warn!("editor window: {e}");
@@ -439,6 +450,7 @@ impl Core {
         let kept = sc_core::takes::kept_take(&dir).filter(|_| !recording);
         let has_clicks = sc_core::pointer::has_log(&project, &dir);
         let knows_clicks = sc_core::pointer::knows_clicks(&dir);
+        let finds_people = self.platform.decoder().people().is_some();
         let state = self.with_session(|s| {
             if s.dir != dir {
                 return Ok(None);
@@ -460,6 +472,7 @@ impl Core {
                     "voice": k.voice.is_some(),
                 })),
                 "finds_text": self.platform.text_reader().is_some(),
+                "finds_people": finds_people,
                 "has_clicks": has_clicks,
                 "knows_clicks": knows_clicks,
                 "pointer_apart": sc_core::pointer::is_apart(&s.project),

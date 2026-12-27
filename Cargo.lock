@@ -4216,6 +4216,7 @@ dependencies = [
  "simple-capture-player",
  "simple-capture-render",
  "simple-capture-text",
+ "simple-capture-tracks",
  "tracing",
 ]
 

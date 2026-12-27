@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use common::*;
-use sc_core::project::{AudioMixEntry, Clip, Speed, TrackKind};
+use sc_core::edit::Doc;
+use sc_core::project::{AudioMixEntry, Clip, ProjectV1, Speed, TrackKind};
 use sc_core::sounds::VoiceFile;
-use sc_export::sound::{from_file, from_recording};
+use sc_core::takes::{effect_again, effect_track, join_effect};
+use sc_export::sound::{from_effect, from_file, from_recording};
 use sc_platform::Decoder;
 use sc_platform::synthetic::{SctrkDecoder, SctrkWriterFactory};
 
@@ -99,4 +101,51 @@ fn a_recordings_sound_comes_in_as_its_edit_plays_it() {
     let err = from_recording(Arc::new(SctrkDecoder), &SctrkWriterFactory, &dir, &out, &no)
         .expect_err("silent");
     assert_eq!(err.to_string(), "That recording has no sound.");
+}
+
+#[test]
+fn a_sound_effect_is_written_once_and_used_again() {
+    let t = TempDir::new("sound-effect");
+    let mut p = new_project(t.path(), "Talk", 4_000);
+    p.segment(Seg::new(0, 4_000, 320, 180));
+    p.project.edl = sc_core::edit::edl_between_pauses(4_000 * MS, &[]);
+    let dir = p.save();
+    let out = t.path().join("adding");
+    let v = from_effect(&SctrkWriterFactory, "click", &out).expect("written");
+    let made = sc_core::sfx::make("click").expect("a click");
+    let s = samples(&out, &v);
+    assert!(s.len() >= 9_600, "a tenth of a second at least");
+    for (i, v) in made.iter().enumerate() {
+        assert_eq!((s[2 * i], s[2 * i + 1]), (*v, *v), "{i}");
+    }
+    assert!(s[2 * made.len()..].iter().all(|v| *v == 0.0));
+
+    let project = ProjectV1::load(&dir).expect("loads");
+    assert_eq!(effect_track(&project, &dir, "click"), None);
+    let doc = Doc::of(&project);
+    let from = v.path_in(&out).expect("inside");
+    let joined = join_effect(
+        &project,
+        &doc,
+        4_000 * MS,
+        &dir,
+        (&v, &from),
+        "click",
+        500 * MS,
+    )
+    .expect("in");
+    let project = ProjectV1::load(&dir).expect("loads");
+    assert_eq!(project, joined.project);
+    let track = effect_track(&project, &dir, "click").expect("its track");
+    assert_eq!(project.sound_tracks[0].id, track);
+    let item = effect_again(&project, track, 900 * MS).expect("a sound");
+    assert_eq!((item.start_tl_ns, item.duck_db), (900 * MS, 0.0));
+    assert_eq!(project.sounds[0].start_tl_ns, 500 * MS);
+    std::fs::remove_file(dir.join(&project.sound_tracks[0].file)).expect("removed");
+    assert_eq!(
+        effect_track(&project, &dir, "click"),
+        None,
+        "its file is gone"
+    );
+    assert!(from_effect(&SctrkWriterFactory, "nothing", &out).is_err());
 }

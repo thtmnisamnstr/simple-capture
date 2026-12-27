@@ -25,7 +25,10 @@ export const EDITOR_COMMANDS = [
   'draw',
   'add_marker',
   'add_picture',
+  'add_video',
+  'add_sticker',
   'add_music',
+  'add_effect',
   'join_recording',
   'zoom_in',
   'zoom_out',
@@ -63,6 +66,9 @@ const PLAIN: Record<string, EditorCommand> = {
   d: 'draw',
   m: 'add_marker',
   p: 'add_picture',
+  v: 'add_video',
+  e: 'add_sticker',
+  x: 'add_effect',
   n: 'snapping',
 };
 
