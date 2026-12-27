@@ -275,7 +275,7 @@ pub fn descriptor(c: &Cast) -> SourceDescriptor {
 /// `None` when the portal didn't say.
 async fn offers_metadata(proxy: &Screencast) -> Option<bool> {
     let modes = proxy.available_cursor_modes().await.ok()?;
-    Some(modes.contains(CursorMode::Metadata))
+    Some(modes.contains(CursorMode::METADATA))
 }
 
 /// The portal can send the pointer beside the picture. Asked until it answers, now and then: one
@@ -319,11 +319,11 @@ async fn pick(
             &session,
             SelectSourcesOptions::default()
                 .set_cursor_mode(if apart {
-                    CursorMode::Metadata
+                    CursorMode::METADATA
                 } else {
-                    CursorMode::Embedded
+                    CursorMode::EMBEDDED
                 })
-                .set_sources(SourceType::Monitor | SourceType::Window)
+                .set_sources(SourceType::MONITOR | SourceType::WINDOW)
                 .set_multiple(false)
                 .set_persist_mode(PersistMode::ExplicitlyRevoked)
                 .set_restore_token(restore.as_deref()),
@@ -354,7 +354,7 @@ async fn pick(
     };
     let window = stream
         .source_type()
-        .is_some_and(|t| t == SourceType::Window);
+        .is_some_and(|t| t == SourceType::WINDOW);
     match response.restore_token() {
         Some(token) => write_token(token),
         None => forget_last(),
