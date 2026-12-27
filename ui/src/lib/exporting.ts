@@ -25,6 +25,8 @@ export interface ExportSettings {
   audio_kbps?: number | null;
   /** A folder with the screen, the camera and each sound as files of their own (ADR-125). */
   separate?: boolean;
+  /** The chosen cover as a JPEG beside the video. */
+  cover_file?: boolean;
   max_kbps?: number | null;
   /** A frame shape for this export only; the project keeps its own. */
   frame?: FrameShape | null;

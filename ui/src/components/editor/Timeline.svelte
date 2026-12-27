@@ -11,11 +11,12 @@
     snapTo,
     stackRows,
     speedLabel,
+    trimmedTo,
     starts as clipStarts,
     tickStep,
     type Clip,
     onTimeline,
-      type TextItem,
+    type TextItem,
     type TimelineMarker,
   } from '../../lib/editor.ts';
   import { scUrl } from '../../lib/format.ts';
@@ -29,7 +30,7 @@
     name: string;
     items: (
       | { id: string; label: string; start_rec_ns: number; end_rec_ns: number }
-      | { id: string; label: string; start_tl_ns: number; end_tl_ns: number; peaks?: Uint8Array | null; src_in_ns?: number }
+      | { id: string; label: string; start_tl_ns: number; end_tl_ns: number; peaks?: Uint8Array | null; src_in_ns?: number; rate?: number; keys?: number[] }
     )[];
   }
 
@@ -121,7 +122,6 @@
   const TEXT_H = 26;
   const ITEM_H = 20;
   const PAD = 16;
-  const MIN_CLIP_NS = 10_000_000;
 
   let scroller: HTMLDivElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -150,22 +150,23 @@
   let textGhost = $state<{ id: string; start: number; end: number } | null>(null);
   const MIN_TEXT_NS = 100_000_000;
 
-  type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number; wave?: string };
+  type LaneItem = { id: string; item: string; label: string; start_tl_ns: number; end_tl_ns: number; wave?: string; keys?: number[] };
   const waves = new WeakMap<Uint8Array, Map<string, string>>();
   /** The sound of a voice-over as bars, in a box 100 high and one unit wide for each 10 ms. */
-  function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns?: number; peaks?: Uint8Array | null }): string {
+  function wavePath(b: { start_tl_ns: number; end_tl_ns: number; src_in_ns?: number; rate?: number; peaks?: Uint8Array | null }): string {
     if (!b.peaks) return '';
     const from = Math.floor((b.src_in_ns ?? 0) / 1e7);
+    const rate = b.rate ?? 1;
     const n = Math.ceil((b.end_tl_ns - b.start_tl_ns) / 1e7);
     const step = Math.max(1, Math.round(200 / pxPerSec));
     const known = waves.get(b.peaks) ?? new Map<string, string>();
-    const key = `${from} ${n} ${step}`;
+    const key = `${from} ${n} ${step} ${rate}`;
     const had = known.get(key);
     if (had !== undefined) return had;
     let d = '';
     for (let i = 0; i < n; i += step) {
       let m = 0;
-      for (let k = i; k < i + step && k < n; k++) m = Math.max(m, b.peaks[from + k] ?? 0);
+      for (let k = i; k < i + step && k < n; k++) m = Math.max(m, b.peaks[from + Math.floor(k * rate)] ?? 0);
       const h = Math.max(4, (m / 255) * 100);
       d += `M${i} ${100 - h}V100`;
     }
@@ -179,7 +180,7 @@
       .map((l) => {
         const items: LaneItem[] = l.items.flatMap((b) =>
           'start_tl_ns' in b
-            ? [{ id: `${b.id}#0`, item: b.id, label: b.label, start_tl_ns: b.start_tl_ns, end_tl_ns: b.end_tl_ns, wave: wavePath(b) }]
+            ? [{ id: `${b.id}#0`, item: b.id, label: b.label, start_tl_ns: b.start_tl_ns, end_tl_ns: b.end_tl_ns, wave: wavePath(b), keys: b.keys }]
             : onTimeline(clips, b).map(([s, e], k) => ({ id: `${b.id}#${k}`, item: b.id, label: b.label, start_tl_ns: s, end_tl_ns: e })),
         );
         const stack = stackRows(items);
@@ -326,20 +327,9 @@
     ghost = { lane, index, start: lst[index], end: lst[index + 1] };
   }
 
-  function trimRec(c: Clip, index: number, edge: 'start' | 'end', dxPx: number, lane: Lane): number {
-    const st = laneSt(lane);
-    const dTl = (dxPx / pxPerSec) * NS;
-    const dRec = (dTl * c.speed.num) / c.speed.den;
-    if (edge === 'start') {
-      let rec = c.src_in_rec_ns + dRec;
-      const tl = snapped(st[index] + dTl);
-      if (tl !== st[index] + dTl) rec = c.src_in_rec_ns + ((tl - st[index]) * c.speed.num) / c.speed.den;
-      return Math.round(Math.min(Math.max(rec, 0), c.src_out_rec_ns - MIN_CLIP_NS));
-    }
-    let rec = c.src_out_rec_ns + dRec;
-    const tl = snapped(st[index + 1] + dTl);
-    if (tl !== st[index + 1] + dTl) rec = c.src_out_rec_ns + ((tl - st[index + 1]) * c.speed.num) / c.speed.den;
-    return Math.round(Math.max(rec, c.src_in_rec_ns + MIN_CLIP_NS));
+  function trimmed(c: Clip, index: number, edge: 'start' | 'end', dxPx: number, lane: Lane) {
+    const at = laneSt(lane)[edge === 'start' ? index : index + 1];
+    return trimmedTo(c, edge, snapped(at + (dxPx / pxPerSec) * NS) - at);
   }
 
   function heldLen(index: number, dxPx: number, lane: Lane): number {
@@ -362,14 +352,11 @@
         ghost = { lane, index, start: lst[index], end: lst[index] + heldLen(index, e.clientX - drag.startX, lane) };
         return;
       }
-      const rec = trimRec(c, index, drag.edge, e.clientX - drag.startX, lane);
-      const len = (r0: number, r1: number) => ((r1 - r0) * c.speed.den) / c.speed.num;
+      const len = trimmed(c, index, drag.edge, e.clientX - drag.startX, lane).tl_len;
       ghost =
-        drag.edge === 'end'
-          ? { lane, index, start: lst[index], end: lst[index] + len(c.src_in_rec_ns, rec) }
-          : linked
-            ? { lane, index, start: lst[index], end: lst[index] + len(rec, c.src_out_rec_ns) }
-            : { lane, index, start: lst[index] + len(c.src_in_rec_ns, rec), end: lst[index + 1] };
+        drag.edge === 'end' || linked
+          ? { lane, index, start: lst[index], end: lst[index] + len }
+          : { lane, index, start: lst[index + 1] - len, end: lst[index + 1] };
     } else if (drag.kind === 'text') {
       if (!drag.moved && Math.abs(e.clientX - drag.startX) < 3) return;
       drag.moved = true;
@@ -425,7 +412,7 @@
       const dx = e.clientX - d.startX;
       ghost = null;
       if (Math.abs(dx) >= 1 && isHold(c)) onholdlength(c.id, heldLen(d.index, dx, d.lane));
-      else if (Math.abs(dx) >= 1) ontrim(c.id, d.edge, trimRec(c, d.index, d.edge, dx, d.lane));
+      else if (Math.abs(dx) >= 1) ontrim(c.id, d.edge, trimmed(c, d.index, d.edge, dx, d.lane).rec_ns);
     } else if (d.kind === 'move') {
       const target = dropAt;
       const slid = slide;
@@ -601,7 +588,8 @@
           {#if isHold(c)}
             <span class="badge chip">Held</span>
           {:else}
-            {#if c.speed.num !== c.speed.den}<span class="badge chip">{speedLabel(c.speed)}</span>{/if}
+            {#if c.ramp}<span class="badge chip">Ramp</span>{:else if c.speed.num !== c.speed.den}<span class="badge chip">{speedLabel(c.speed)}</span>{/if}
+            {#if c.reversed}<span class="badge chip">Reversed</span>{/if}
             {#if c.muted}<span class="badge chip">Muted</span>{/if}
             <span class="edge l" role="presentation" onpointerdown={(e) => onEdgeDown(e, c, i, 'start', lane)}></span>
           {/if}
@@ -650,6 +638,9 @@
   onscroll={() => (scrollX = scroller!.scrollLeft)}
   {onwheel}
 >
+  {#snippet moveMarks(at: number[] | undefined)}
+    {#each at ?? [] as k, i (i)}<span class="keymark" style:left="{(k / NS) * pxPerSec}px"></span>{/each}
+  {/snippet}
   <div class="content" style:width="{Math.max(contentW, viewW)}px">
     <div class="ruler" style:height="{RULER_H}px" role="slider" aria-label="Playhead" aria-valuenow={playhead} tabindex="-1" onpointerdown={onRulerDown}>
       {#each ticks as tk (tk.t)}
@@ -674,6 +665,7 @@
           onpointerdown={(e) => onTextDown(e, it, 'body')}
         >
           <span class="tlabel2">{it.content.split('\n')[0]}</span>
+          {@render moveMarks((it as { motion?: { at_ns: number }[] }).motion?.map((k) => k.at_ns))}
           <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start')}></span>
           <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end')}></span>
         </div>
@@ -698,6 +690,7 @@
               <svg class="wave" viewBox="0 0 {Math.max(1, (it.end_tl_ns - it.start_tl_ns) / 1e7)} 100" preserveAspectRatio="none" aria-hidden="true"><path d={it.wave} /></svg>
             {/if}
             <span class="tlabel2">{it.label}</span>
+            {@render moveMarks(it.keys)}
             <span class="tedge l" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'start', l.kind)}></span>
             <span class="tedge r" role="presentation" onpointerdown={(e) => onTextDown(e, it, 'end', l.kind)}></span>
           </div>
@@ -1001,6 +994,9 @@
   .titem.music {
     background: #2d63b8;
   }
+  .titem.effect {
+    background: #8f6a1c;
+  }
   .titem.picture {
     background: #a13d6e;
   }
@@ -1014,6 +1010,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    pointer-events: none;
+  }
+  .keymark {
+    position: absolute;
+    bottom: 1px;
+    width: 5px;
+    height: 5px;
+    margin-left: -2.5px;
+    transform: rotate(45deg);
+    background: #fff;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.5);
     pointer-events: none;
   }
   .tedge {

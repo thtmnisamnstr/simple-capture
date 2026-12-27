@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, soundName, joinedAt, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, filmSound, soundName, joinedAt, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -18,9 +18,16 @@
   import PointerRows from './PointerRows.svelte';
   import FrameStyleRows from '../FrameStyleRows.svelte';
   import type { FontInfo, TextItemFull } from '../../lib/text.ts';
+  import { isCaption } from '../../lib/looks.ts';
   import type { Rgba } from '../../lib/types.ts';
   import type { Picture } from '../../lib/pictures.ts';
   import { cuts, FADE_MAX_NS } from '../../lib/transitions.ts';
+  import { VOICES, cropChanges, cutoutName, lookName, nameIn, RAMPS, sameRamp, type Cutout } from '../../lib/effects.ts';
+  import CropRows from './CropRows.svelte';
+  import CutoutRows from './CutoutRows.svelte';
+  import LookRows from './LookRows.svelte';
+  import RampRows from './RampRows.svelte';
+  import Section from './Section.svelte';
 
   let {
     doc,
@@ -90,6 +97,16 @@
     onduplicatepicture,
     ondeletepicture,
     joined = [],
+    playhead,
+    people = false,
+    stills,
+    clipAt = null,
+    onaddvideo,
+    onaddsticker,
+    onaddeffect,
+    onasset,
+    onseek,
+    onlook,
   }: {
     doc: Doc;
     tracks: EditorTrack[];
@@ -166,6 +183,22 @@
     onduplicatepicture: () => void;
     ondeletepicture: () => void;
     joined?: { start_rec_ns: number; title: string }[];
+    playhead: number;
+    /** Whether people can be cut out of their background here. */
+    people?: boolean;
+    /** Pictures of this moment for the controls: the whole screen before any crop, the camera, and
+     *  both with every filter side by side. */
+    stills: { whole: string | null; camera: string | null; screenLooks: string | null; cameraLooks: string | null };
+    /** Where the playhead is in the clip it is on, 0 to 1. */
+    clipAt?: { id: string; at: number } | null;
+    onaddvideo: () => void;
+    onaddsticker: () => void;
+    onaddeffect: () => void;
+    /** Asks for a picture and copies it into the project. */
+    onasset: () => Promise<string | null>;
+    onseek: (tl: number) => void;
+    /** The crop editor or the colour picker shows, which need `stills.whole`. */
+    onlook: (open: boolean) => void;
   } = $props();
 
   let error = $state<string | null>(null);
@@ -184,13 +217,26 @@
   const fades = $derived(doc.fades ?? { in_ns: 0, out_ns: 0 });
   const held = $derived(chosen.length === 1 && isHold(chosen[0]) ? chosen[0] : null);
   const playable = $derived(chosen.filter((c) => !isHold(c)));
+  /** Those with a picture of their own to crop, colour and cut out. */
+  const seen = $derived(chosen.filter((c) => !onCamera(c.id)));
+  const others = $derived(doc.edl.clips.filter((c) => !c.hidden && !selected.includes(c.id)).length);
+  const seenIds = $derived(seen.map((c) => c.id));
+  const allIds = $derived(doc.edl.clips.filter((c) => !c.hidden).map((c) => c.id));
+  const captionCount = $derived(doc.text.filter(isCaption).length);
+  const openStills = new Set<string>();
+
+  function needs(what: string, open: boolean) {
+    if (open) openStills.add(what);
+    else openStills.delete(what);
+    onlook(openStills.size > 0);
+  }
   const overlay = $derived(cameraOverlay === undefined ? (doc.camera_layout.overlays[0] ?? null) : cameraOverlay);
   const overlayTake = $derived(overlay && tracks.some((t) => t.id === overlay.track_id && t.take === t.id) ? takeLabel(tracks, overlay.track_id) : null);
   const key = $derived(overlay ? keyAt(overlay.keyframes, recNs) : null);
   const keyHere = $derived(!!overlay && overlay.keyframes.some((k) => Math.abs(k.t_rec_ns - recNs) < 1_000_000));
   const audio = $derived([
     ...tracks.filter((t) => t.kind === 'mic' || t.kind === 'system_audio' || t.kind === 'device_audio'),
-    ...soundTracks(tracks, doc.sounds ?? []),
+    ...soundTracks(tracks, doc),
   ]);
   const canvas = $derived(doc.output.canvas);
   const stacked = $derived(isStacked(canvas));
@@ -247,6 +293,7 @@
 
   const ASPECTS: ProjectCanvas['aspect'][] = ['original', '16:9', '4:3', '1:1', '4:5', '9:16'];
   const mix = (id: string) => doc.audio_mix[id] ?? { gain_db: 0, muted: false };
+  const hasVoice = (t: EditorTrack) => !t.effect && t.kind !== 'system_audio' && t.kind !== 'device_audio' && (t.kind !== 'music' || filmSound(doc, t.id));
 </script>
 
 <div class="inspector" onchange={() => onseal?.()}>
@@ -313,6 +360,18 @@
               <span class="caption">Pitch stays the same at every speed.</span>
             </div>
             <div class="grow">
+              <span class="glabel">Play backwards</span>
+              <span class="gcontrol"
+                ><input
+                  type="checkbox"
+                  class="switch"
+                  aria-label="Play backwards"
+                  checked={playable.every((c) => c.reversed)}
+                  onchange={(e) => onedit({ op: 'set_reversed', ids: playable.map((c) => c.id), reversed: e.currentTarget.checked })}
+                /></span
+              >
+            </div>
+            <div class="grow">
               <span class="glabel">Mute clip</span>
               <span class="gcontrol"
                 ><input
@@ -343,6 +402,51 @@
           <button class="destructive" onclick={ondelete}>Delete</button>
         </div>
       {/if}
+      {#if playable.length}
+        {const first = $derived(playable[0])}
+        <Section id="clip-ramp" title="Speed Curve" summary={first.ramp ? (RAMPS.find((r) => sameRamp(r, first.ramp))?.name ?? 'Your Own') : ''}>
+          <RampRows
+            ramp={first.ramp ?? null}
+            speed={first.speed.num / first.speed.den}
+            at={clipAt && clipAt.id === first.id ? clipAt.at : null}
+            onchange={(ramp, c) => onedit({ op: 'set_ramp', ids: playable.map((x) => x.id), ramp }, c && stepKey(c, first.id))}
+            onseal={() => onseal?.()}
+          />
+        </Section>
+      {/if}
+      {#if seen.length}
+        {const first = $derived(seen[0])}
+        <Section id="clip-crop" title="Crop and Turn" summary={cropChanges(first.crop) ? 'Changed' : ''} onopen={(o) => needs('crop', o)}>
+          <CropRows
+            crop={first.crop ?? null}
+            picture={stills.whole}
+            onchange={(crop, c) => onedit({ op: 'set_crop', ids: seenIds, crop }, c && stepKey(c, first.id))}
+            onseal={() => onseal?.()}
+            onall={others ? () => onedit({ op: 'set_crop', ids: allIds, crop: $state.snapshot(first.crop) ?? null }) : undefined}
+          />
+        </Section>
+        <Section id="clip-look" title="Filters and Colour" summary={lookName(first.look)}>
+          <LookRows
+            look={first.look ?? null}
+            strip={stills.screenLooks}
+            onchange={(look, c) => onedit({ op: 'set_look', ids: seenIds, look }, c && stepKey(c, first.id))}
+            onall={others ? () => onedit({ op: 'set_look', ids: allIds, look: $state.snapshot(first.look) ?? null }) : undefined}
+          />
+        </Section>
+        <Section id="clip-cutout" title="Green Screen" summary={cutoutName(first.cutout)} onopen={(o) => needs('cutout', o)}>
+          <CutoutRows
+            cutout={first.cutout ?? null}
+            {people}
+            picture={stills.whole}
+            under="The frame’s background"
+            onchange={(cutout, c) => onedit({ op: 'set_cutout', ids: seenIds, cutout }, c && stepKey(c, first.id))}
+            onfile={onasset}
+            onall={others ? () => onedit({ op: 'set_cutout', ids: allIds, cutout: ($state.snapshot(first.cutout) as Cutout) ?? null }) : undefined}
+          />
+        </Section>
+      {:else if chosen.length && !gaps}
+        <p class="empty">The camera’s colours, turn and background are under Camera.</p>
+      {/if}
       {#if cutsHere.length}
         <TransitionRows clips={cutsHere} all={allCuts} {onedit} />
       {/if}
@@ -363,6 +467,13 @@
         items={doc.pictures ?? []}
         selected={picture}
         canvas={canvasPx}
+        {playhead}
+        {people}
+        {onaddvideo}
+        {onaddsticker}
+        {onseek}
+        {onasset}
+        onseal={() => onseal?.()}
         onadd={onaddpicture}
         onselect={onselectpicture}
         onchange={onpicture}
@@ -373,7 +484,7 @@
       />
     {:else if tab === 'text'}
       {#if text}
-        <TextInspector item={text} {fonts} {system} {unresolved} onchange={ontext} onduplicate={ontextduplicate} onorder={ontextorder} ondelete={ontextdelete} {onpick} />
+        <TextInspector item={text} {fonts} {system} {unresolved} onchange={ontext} onduplicate={ontextduplicate} onorder={ontextorder} ondelete={ontextdelete} {onpick} {playhead} {onseek} captions={captionCount} onlike={() => text && onedit({ op: 'set_caption_look', like: text.id })} />
       {:else}
         <button class="primary add" onclick={onaddtext}>Add Text at Playhead</button>
         <AddKeys onadd={onaddkeys} />
@@ -489,6 +600,16 @@
             <span class="glabel">Mirror</span>
             <span class="gcontrol"><input type="checkbox" class="switch" checked={key.mirror} onchange={(e) => setKey({ mirror: e.currentTarget.checked })} /></span>
           </div>
+          <div class="grow">
+            <span class="glabel">Turned</span>
+            <span class="gcontrol">
+              <span class="segmented" role="radiogroup" aria-label="Turned">
+                {#each [0, 1, 2, 3] as q (q)}
+                  <button role="radio" aria-checked={(overlay.quarter_turns ?? 0) === q} onclick={() => onedit({ op: 'set_camera_turn', overlay_id: overlay.id, quarter_turns: q })}>{q * 90}°</button>
+                {/each}
+              </span>
+            </span>
+          </div>
           {#if stacked}
             {#each [['x', 'Left', 'Right'], ['y', 'Top', 'Bottom']] as const as [axis, from, to] (axis)}
               <div class="grow">
@@ -531,6 +652,19 @@
           {/if}
         </div>
         {#if stacked}<p class="caption note">The camera fills the space below the screen. Turn that off under Frame to use a bubble.</p>{/if}
+        <Section id="camera-look" title="Filters and Colour" summary={lookName(overlay.look)}>
+          <LookRows look={overlay.look ?? null} strip={stills.cameraLooks} onchange={(look, c) => onedit({ op: 'set_camera_look', overlay_id: overlay.id, look }, c && stepKey(c, overlay.id))} />
+        </Section>
+        <Section id="camera-cutout" title="Green Screen" summary={cutoutName(overlay.cutout)}>
+          <CutoutRows
+            cutout={overlay.cutout ?? null}
+            {people}
+            picture={stills.camera}
+            under="The screen"
+            onchange={(cutout, c) => onedit({ op: 'set_camera_cutout', overlay_id: overlay.id, cutout }, c && stepKey(c, overlay.id))}
+            onfile={onasset}
+          />
+        </Section>
         <h2>Keyframes</h2>
         <div class="group">
           <div class="grow">
@@ -553,8 +687,9 @@
       {:else}
         <div class="actions">
           <button onclick={onaddmusic} title="Adds a sound file at the playhead">Add Music…</button>
+          <button onclick={onaddeffect} title="A whoosh, a ding and more, at the playhead">Add Sound Effect…</button>
         </div>
-        <ItemList rows={voiceRows} name="Music and voice-overs" one="sound" onselect={onselectvoice} />
+        <ItemList rows={voiceRows} name="Music, voice-overs and sound effects" one="sound" onselect={onselectvoice} />
       {/if}
       {#if audio.length === 0}
         <p class="empty">This recording has no audio.</p>
@@ -585,6 +720,16 @@
                 oninput={(e) => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: Number(e.currentTarget.value), muted: false }, `gain-${tr.id}`)}
                 ondblclick={() => onedit({ op: 'set_track_mix', track_id: tr.id, gain_db: 0, muted: false })}
               />
+              {#if hasVoice(tr)}
+                <span class="row">
+                  <span class="glabel caption">Voice</span>
+                  <select aria-label="Voice effect on {trackLabel(tr, tracks)}" value={m.effect ?? ''} onchange={(e) => onedit({ op: 'set_voice_effect', track_id: tr.id, effect: e.currentTarget.value || null })}>
+                    <option value="">As Recorded</option>
+                    {#each VOICES as v (v.id)}<option value={v.id}>{v.name}</option>{/each}
+                    {#if m.effect && !nameIn(VOICES, m.effect)}<option value={m.effect} disabled>From a Newer Version</option>{/if}
+                  </select>
+                </span>
+              {/if}
             </div>
           {/each}
         </div>

@@ -39,7 +39,7 @@ test('sounds are called by their file, and voice-overs are counted without them'
   const sound = { id: 's', track_id: 'music-1', start_tl_ns: 0, src_in_ns: 0, src_out_ns: NS };
   assert.ok(isMusic(tracks, sound));
   assert.ok(!isMusic(tracks, { ...sound, track_id: 'voice-1' }));
-  assert.deepEqual(soundTracks(tracks, [sound]).map((t) => t.id), ['music-1']);
+  assert.deepEqual(soundTracks(tracks, { sounds: [sound] }).map((t) => t.id), ['music-1']);
 });
 
 test('a clip knows which joined recording it plays', () => {

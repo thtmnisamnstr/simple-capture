@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorText } from '../../lib/api.ts';
-  import { editor, formatTime } from '../../lib/editor.ts';
-  import { formatBytes } from '../../lib/format.ts';
+  import { editor, formatTime, type Cover } from '../../lib/editor.ts';
+  import { formatBytes, scUrl } from '../../lib/format.ts';
   import {
     AUDIO_LABELS,
     FORMAT_ALLOWED,
@@ -27,6 +27,11 @@
     frame = 'original',
     onframe,
     range = null,
+    cover = null,
+    oncover,
+    onasset,
+    revision = 0,
+    playhead = 0,
   }: {
     onclose: () => void;
     /** `separate`: it makes a folder of files. */
@@ -35,7 +40,21 @@
     onframe?: (shape: FrameShape) => Promise<void>;
     /** The part of the timeline selected with I and O. */
     range?: [number, number] | null;
+    /** The picture that stands for the video; without one the app chooses. */
+    cover?: Cover | null;
+    oncover: (cover: Cover | null) => Promise<void>;
+    /** Asks for a picture and copies it into the project. */
+    onasset: () => Promise<string | null>;
+    revision?: number;
+    playhead?: number;
   } = $props();
+
+  const coverName = $derived(cover?.file ? 'A picture you chose' : cover?.at_tl_ns != null ? `The frame at ${formatTime(cover.at_tl_ns)}` : 'Chosen by the app');
+
+  async function coverPicture() {
+    const file = await onasset();
+    if (file) await oncover({ file });
+  }
 
   let opts = $state<ExportOptions | null>(null);
   let st = $state<ExportSettings>(forFormat('mp4'));
@@ -444,6 +463,29 @@
       {/if}
     </div>
 
+    {#if !isAnim && !st.separate}
+      <div class="group">
+        <div class="grow">
+          <img class="cover" src="{scUrl('cover')}/{revision}.png" alt="Cover" />
+          <span class="glabel">
+            Cover
+            <span class="caption muted">{coverName}</span>
+          </span>
+          <span class="gcontrol">
+            <button onclick={() => void oncover({ at_tl_ns: Math.round(playhead) })} title="Uses the frame at {formatTime(playhead)}">Frame at Playhead</button>
+            <button onclick={() => void coverPicture()}>Picture…</button>
+            {#if cover}<button class="plain" onclick={() => void oncover(null)}>Reset</button>{/if}
+          </span>
+        </div>
+        {#if cover}
+          <div class="grow">
+            <label class="glabel" for="cover-file">Also save the cover as a picture</label>
+            <span class="gcontrol"><input id="cover-file" type="checkbox" class="switch" checked={!!st.cover_file} onchange={(e) => (st.cover_file = e.currentTarget.checked)} /></span>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     <div class="group">
       <div class="grow">
         <span class="glabel">Export</span>
@@ -515,6 +557,14 @@
 </Modal>
 
 <style>
+  .cover {
+    flex: none;
+    max-width: 72px;
+    height: 48px;
+    object-fit: contain;
+    border-radius: 4px;
+    background: var(--fill);
+  }
   header {
     display: flex;
     align-items: center;

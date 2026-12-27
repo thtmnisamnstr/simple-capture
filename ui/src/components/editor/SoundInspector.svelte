@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatTime, isMusic, soundLen, soundName, type EditorTrack, type Sound } from '../../lib/editor.ts';
+  import { SPEEDS, formatTime, sameSpeed, soundKind, soundLen, soundName, type EditorTrack, type Sound } from '../../lib/editor.ts';
 
   const FADE_MAX_NS = 10_000_000_000;
   const DUCK_DB = 12;
@@ -23,7 +23,7 @@
     ondelete: () => void;
   } = $props();
 
-  const music = $derived(isMusic(tracks, sound));
+  const music = $derived(soundKind(tracks, sound) === 'music');
   const end = $derived(sound.start_tl_ns + soundLen(sound));
 </script>
 
@@ -32,6 +32,14 @@
   <div class="grow">
     <span class="glabel">Length</span>
     <span class="gcontrol muted tnum">{formatTime(soundLen(sound))}</span>
+  </div>
+  <div class="grow stack">
+    <span class="glabel">Speed</span>
+    <div class="segmented" role="radiogroup" aria-label="Speed">
+      {#each SPEEDS as s (s.label)}
+        <button role="radio" aria-checked={sameSpeed(sound.speed ?? SPEEDS[1].speed, s.speed)} onclick={() => onchange({ ...sound, speed: s.speed })}>{s.label}</button>
+      {/each}
+    </div>
   </div>
   {#each [['fade_in_ns', 'Fade in'], ['fade_out_ns', 'Fade out']] as const as [k, label] (k)}
     {const v = $derived(sound[k] ?? 0)}

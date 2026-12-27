@@ -5,8 +5,10 @@
 // and Linux set (x264, x265, gifski).
 
 import places from './places.json' with { type: 'json' };
-import type { Clip, KeptTake, Sound, Zoom } from './editor.ts';
-import { pictureSize, type Picture } from './pictures.ts';
+import { locate, starts, type Clip, type Doc, type EditOp, type KeptTake, type Sound, type Zoom } from './editor.ts';
+import { MOCK_STICKERS, mockEffect, mockMap } from './mockeffects.ts';
+import { pictureSize, pictureSpot, type Picture } from './pictures.ts';
+import { SOUND_EFFECTS } from './effects.ts';
 import type { Transition } from './transitions.ts';
 import type {
   Background,
@@ -864,7 +866,7 @@ function setPlaying(on: boolean) {
   }, 33);
 }
 let mockRevision = 3;
-const mockMusic: { id: string; name: string }[] = [];
+const mockMusic: { id: string; name: string; effect?: string }[] = [];
 const mockJoined: { start_rec_ns: number; title: string }[] = [];
 const MOCK_MUSIC_NS = 20 * S;
 
@@ -883,11 +885,16 @@ function emitMockFrame() {
   const pictures = (addedDoc().pictures ?? [])
     .filter((p) => p.start_tl_ns <= playheadNs && playheadNs < p.end_tl_ns)
     .map((p) => {
-      const { w, h } = pictureSize(p, canvas);
-      const a = (p.rotation_deg * Math.PI) / 180;
-      const at = (x: number, y: number) => [(p.center_norm.x * canvas.w + x * Math.cos(a) - y * Math.sin(a)) * k, (p.center_norm.y * canvas.h + x * Math.sin(a) + y * Math.cos(a)) * k];
+      const spot = pictureSpot(p, playheadNs);
+      const { w, h } = pictureSize({ ...p, size_norm: spot.size }, canvas);
+      const a = (spot.rotation_deg * Math.PI) / 180;
+      const at = (x: number, y: number) => [(spot.center_norm.x * canvas.w + x * Math.cos(a) - y * Math.sin(a)) * k, (spot.center_norm.y * canvas.h + x * Math.sin(a) + y * Math.cos(a)) * k];
       return { id: p.id, quad: [at(-w / 2, -h / 2), at(w / 2, -h / 2), at(w / 2, h / 2), at(-w / 2, h / 2)] };
     });
+  const { clips } = addedDoc().edl;
+  const at = locate(clips, starts(clips), playheadNs);
+  const clip = at && clips[at.index];
+  const { map, screen } = mockMap(clip?.crop, { w: 1920, h: 1080 }, { x: f0.w * 0.05, y: f0.h * 0.05, w: f0.w * 0.9, h: f0.h * 0.9 });
   busEmit('editor-frame', {
     text: [],
     pictures,
@@ -895,8 +902,9 @@ function emitMockFrame() {
     canvas_px: canvas,
     rect: { x: r.x + f0.x, y: r.y + f0.y, w: f0.w, h: f0.h },
     camera: null,
-    screen: { x: f0.w * 0.05, y: f0.h * 0.05, w: f0.w * 0.9, h: f0.h * 0.9 },
-    rec_ns: 12 * S,
+    screen,
+    screen_map: map,
+    rec_ns: at ? at.rec_ns : 0,
   });
 }
 
@@ -910,10 +918,17 @@ function mockAdd(action: string, a: Record<string, unknown>): unknown {
     return { state: 'added', item };
   };
   const total = mockTotal();
-  if (action === 'add_picture') {
+  if (action === 'add_cancel') return null;
+  if (action === 'add_asset') return { file: 'assets/picture-2.png' };
+  if (action === 'add_picture' || action === 'add_video' || action === 'add_sticker') {
     const id = `picture-${(doc.pictures ?? []).length + 1}`;
     const start = Math.min(playheadNs, total - S);
     const p: Picture = { id, file: 'assets/picture-1.png', px: { w: 800, h: 400 }, start_tl_ns: start, end_tl_ns: Math.min(start + 5 * S, total), layer: 0, center_norm: { x: 0.5, y: 0.5 }, size_norm: 0.5, rotation_deg: 0, opacity: 1, corner_radius: 0, fade_ns: 300_000_000 };
+    if (action === 'add_sticker') Object.assign(p, { px: { w: 1024, h: 1024 }, size_norm: 0.3, sticker: String(a.id) });
+    if (action === 'add_video') {
+      busEmit('editor-add', { state: 'adding', name: 'Beach.mp4', fraction: 0.4 });
+      Object.assign(p, { px: { w: 1920, h: 1080 }, fade_ns: 0, film: { track_id: 'film-1', src_in_ns: 0, speed: { num: 1, den: 1 } } });
+    }
     doc.pictures = [...(doc.pictures ?? []), p];
     return added({ picture: id });
   }
@@ -927,6 +942,13 @@ function mockAdd(action: string, a: Record<string, unknown>): unknown {
     mockMusic.push({ id: track, name: 'Morning Walk' });
     busEmit('editor-add', { state: 'adding', name: 'Morning Walk' });
     return sound(track, playheadNs, { fade_out_ns: 2 * S, duck_db: 12 });
+  }
+  if (action === 'add_effect') {
+    const effect = SOUND_EFFECTS.find((s) => s.id === a.id);
+    if (!effect) throw new Error('no such sound effect');
+    const track = `effect-${effect.id}`;
+    if (!mockMusic.some((m) => m.id === track)) mockMusic.push({ id: track, name: effect.name, effect: effect.id });
+    return sound(track, playheadNs, { src_out_ns: S });
   }
   const from = library.find((i) => i.dir === a.project_dir);
   if (!from) throw new Error('no such recording in the library');
@@ -1219,6 +1241,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
       knows_clicks: q.get('os') !== 'linux',
       pointer_apart: true,
       finds_text: true,
+      finds_people: q.get('os') !== 'windows' && q.get('os') !== 'linux',
       offer: scenario().has('offer') ? 'This project was changed later on Ada’s iPhone.' : null,
       newer: MOCK_NEWER,
       joined: mockJoined.map((j) => ({ ...j })),
@@ -1283,12 +1306,14 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   if (action === 'seek') {
     playheadNs = Math.max(0, Math.min(57 * S, Number(a.tl_ns) || 0));
     if (playTimer !== undefined) setPlaying(true);
+    emitMockFrame();
     return null;
   }
   if (action === 'export_start') {
     const folder = (a.settings as { separate?: boolean } | null)?.separate;
     return quickExport('reference', `/Users/me/Movies/simple-capture/${editorTitle}${folder ? '' : '.mp4'}`);
   }
+  if (action === 'stickers') return MOCK_STICKERS;
   if (action.startsWith('add_')) return mockAdd(action, a);
   if (action === 'rect' && a.rect && typeof a.rect === 'object') {
     mockRect = a.rect as { x: number; y: number; w: number; h: number };
@@ -1309,6 +1334,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   }
   if (action === 'edit' && a.op && typeof a.op === 'object') {
     const op = JSON.parse(JSON.stringify(a.op)) as { op: string; item?: { id: string }; ids?: string[] };
+    mockEffect(mockDoc as unknown as Doc, op as unknown as EditOp);
     const list = (mockDoc as { redactions?: { id: string }[] }).redactions ?? [];
     if (op.op === 'upsert_redaction' && op.item) {
       const i = list.findIndex((r) => r.id === op.item!.id);

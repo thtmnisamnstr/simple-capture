@@ -11,6 +11,8 @@ const clip = (a: number, b: number, num = 1, den = 1): Clip => ({
   muted: false,
 });
 
+const upTo = (s: number) => ({ src_in_rec_ns: 0, src_out_rec_ns: s * NS });
+
 test('timeline maths match the Rust edit model', () => {
   const clips = [clip(0, 4), clip(10, 14, 2, 1), clip(20, 21, 1, 2)];
   assert.deepEqual(clips.map(tlLen), [4 * NS, 2 * NS, 2 * NS]);
@@ -125,10 +127,10 @@ test('; and \' jump to the marker before and after the playhead', () => {
 });
 
 test('blur boxes: added, drawn and listed as on the phone', () => {
-  const b = newRedaction('a', 2 * NS, 10 * NS);
+  const b = newRedaction('a', 2 * NS, upTo(10));
   assert.deepEqual(b.rect_norm, BLUR_DEFAULT_RECT);
   assert.deepEqual([b.start_rec_ns, b.end_rec_ns, b.style], [2 * NS, 5 * NS, 'pixelate']);
-  const drawnBox = newRedaction('d', 9.95 * NS, 10 * NS, { x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
+  const drawnBox = newRedaction('d', 9.95 * NS, upTo(10), { x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
   assert.deepEqual(drawnBox.rect_norm, { x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
   assert.deepEqual([drawnBox.start_rec_ns, drawnBox.end_rec_ns], [9.9 * NS, 10 * NS]);
   b.rect_norm.x = 0.9;
@@ -145,11 +147,11 @@ test('blur boxes: added, drawn and listed as on the phone', () => {
   assert.equal(blurLabel('black'), 'Black box');
 
   const clips = [clip(0, 4), clip(10, 14, 2, 1)];
-  const late = { ...newRedaction('late', 11 * NS, 14 * NS), style: 'black' as const };
-  const gone = newRedaction('gone', 6 * NS, 8 * NS);
+  const late = { ...newRedaction('late', 11 * NS, upTo(14)), style: 'black' as const };
+  const gone = newRedaction('gone', 6 * NS, upTo(8));
   assert.deepEqual(firstSpan(clips, late), [4.5 * NS, 6 * NS]);
   assert.equal(firstSpan(clips, gone), null);
-  const rows = itemRows(clips, [late, gone, newRedaction('first', NS, 4 * NS)], (b) => blurLabel(b.style));
+  const rows = itemRows(clips, [late, gone, newRedaction('first', NS, upTo(4))], (b) => blurLabel(b.style));
   assert.deepEqual(
     rows.map((r) => [r.id, r.label, r.at]),
     [

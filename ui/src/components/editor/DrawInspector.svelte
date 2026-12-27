@@ -49,12 +49,12 @@
     <h2>{drawLabel(selected.kind)}</h2>
     <div class="group">
       <div class="grow stack">
-        <span class="glabel">Color</span>
-        <div class="swatches" role="radiogroup" aria-label="Color">
+        <span class="glabel">Colour</span>
+        <div class="swatches" role="radiogroup" aria-label="Colour">
           {#each DRAW_COLORS as c (c.hex)}
             <button class="swatch" role="radio" aria-checked={hex === c.hex} aria-label={c.name} title={c.name} style:background={c.hex} onclick={() => selected && onchange({ ...selected, color: hexToRgba(c.hex) })}></button>
           {/each}
-          <input type="color" aria-label="Other color" value={hex} oninput={(e) => selected && onchange({ ...selected, color: hexToRgba(e.currentTarget.value) }, 'draw-color')} />
+          <input type="color" aria-label="Other colour" value={hex} oninput={(e) => selected && onchange({ ...selected, color: hexToRgba(e.currentTarget.value) }, 'draw-color')} />
         </div>
       </div>
       {#if selected.kind !== 'highlight'}

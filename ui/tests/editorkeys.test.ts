@@ -72,7 +72,7 @@ test('the editor keys it already had still work', () => {
   assert.equal(k('e', { ctrlKey: true }), 'export');
   assert.equal(k('n', { metaKey: true }), null);
   assert.equal(k('z', { metaKey: true }), null);
-  assert.equal(k('x'), null);
+  assert.equal(k('q'), null);
 });
 
 test('a menu event naming no editor command does nothing', () => {

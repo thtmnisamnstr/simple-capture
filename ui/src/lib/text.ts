@@ -1,8 +1,18 @@
 // Text items (mirrors sc_core::project::TextItem), their defaults, style presets and the
 // animation lists the text engine knows (crates/text/src/anim.rs).
 
+import { keysFrom, spotAt, spotted, type MotionKey, type Spot } from './motion.ts';
 import type { PointF, Rgba } from './types.ts';
 
+export type SpokenKind = 'color' | 'said' | 'box' | 'grow' | 'alone';
+/** How the word being said stands out. */
+export interface SpokenWord {
+  kind: SpokenKind;
+  /** Of the word, or of the box behind it. */
+  color: Rgba;
+  /** Of the word on its box; the text's own when missing. */
+  ink?: Rgba | null;
+}
 type TextFill = { solid: Rgba } | { linear: { stops: [Rgba, Rgba]; angle_deg: number } };
 export interface TextStyle {
   font_family: string;
@@ -19,6 +29,7 @@ export interface TextStyle {
   shadow?: { blur_1080: number; offset_1080: PointF; color: Rgba } | null;
   glow?: { radius_1080: number; color: Rgba } | null;
   background?: { kind: 'per_line' | 'merged' | 'inverted'; color: Rgba; radius_1080: number; padding_1080: PointF } | null;
+  spoken?: SpokenWord | null;
 }
 interface Anim { kind: string; duration_s: number; easing: string }
 
@@ -43,6 +54,23 @@ export interface TextItemFull {
   style: TextStyle;
   transform: { center_norm: PointF; scale: number; rotation_deg: number };
   anim: TextAnim;
+  motion?: MotionKey[];
+}
+
+const ownSpot = (t: TextItemFull): Spot => ({ center_norm: t.transform.center_norm, size: t.transform.scale, rotation_deg: t.transform.rotation_deg, opacity: t.style.opacity });
+
+/** Where a text is at `tl` on the timeline. */
+export const textSpot = (t: TextItemFull, tl: number): Spot => spotAt(ownSpot(t), t.motion, tl - t.start_tl_ns);
+
+/** `t` moved or trimmed to `s..e` on the timeline; what a trimmed start leaves moves on as it did. */
+export function dragText(t: TextItemFull, s: number, e: number): TextItemFull {
+  const motion = s !== t.start_tl_ns && e === t.end_tl_ns ? keysFrom(t.motion ?? [], s - t.start_tl_ns) : t.motion;
+  return { ...t, start_tl_ns: s, end_tl_ns: e, motion };
+}
+
+export function textAt(t: TextItemFull, tl: number, patch: Partial<Spot>): TextItemFull {
+  const { own, motion } = spotted(ownSpot(t), t.motion, tl - t.start_tl_ns, { ...textSpot(t, tl), ...patch });
+  return { ...t, style: { ...t.style, opacity: own.opacity }, transform: { center_norm: own.center_norm, scale: own.size, rotation_deg: own.rotation_deg }, motion };
 }
 export interface FontInfo {
   name: string;

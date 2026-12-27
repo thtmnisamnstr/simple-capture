@@ -8,6 +8,9 @@
     drawing,
     w,
     h,
+    at,
+    across,
+    upright = 0,
     onselect,
     onchange,
     onseal,
@@ -19,21 +22,21 @@
     /** The whole screen picture's size here; fractions of it place the shapes. */
     w: number;
     h: number;
+    /** Where the pointer is on the picture, in fractions of it. */
+    at: (e: PointerEvent) => PointF;
+    /** What a move of the pointer is on the picture. */
+    across: (dx: number, dy: number) => PointF;
+    /** What turns a box in here upright on the preview, in degrees: the engine draws them so. */
+    upright?: number;
     onselect: (id: string) => void;
     onchange: (item: Annotation, coalesce: string) => void;
     onseal: () => void;
     ondrawn: (kind: DrawKind, from: PointF, to: PointF) => void;
   } = $props();
 
-  let svg: SVGSVGElement | undefined = $state();
   let drag: { x: number; y: number; part: DrawPart; start: Annotation } | null = null;
   const frames = perFrame<Annotation>((item) => onchange(item, 'draw-drag'));
   let stroke = $state<{ from: PointF; to: PointF } | null>(null);
-
-  const at = (e: PointerEvent): PointF => {
-    const r = svg!.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / w, y: (e.clientY - r.top) / h };
-  };
 
   function grab(e: PointerEvent, item: Annotation, part: DrawPart) {
     if (e.button !== 0 || drawing) return;
@@ -49,7 +52,8 @@
       return;
     }
     if (!drag || w <= 0 || h <= 0) return;
-    frames.push(reshape(drag.start, (e.clientX - drag.x) / w, (e.clientY - drag.y) / h, drag.part));
+    const by = across(e.clientX - drag.x, e.clientY - drag.y);
+    frames.push(reshape(drag.start, by.x, by.y, drag.part));
   }
 
   function onup(e: PointerEvent) {
@@ -70,6 +74,8 @@
     onseal();
   }
 
+  const stand = (a: Annotation) =>
+    upright && a.kind !== 'arrow' ? `rotate(${upright} ${((a.from_norm.x + a.to_norm.x) / 2) * w} ${((a.from_norm.y + a.to_norm.y) / 2) * h})` : undefined;
   const box = (a: PointF, b: PointF) => ({ x: Math.min(a.x, b.x) * w, y: Math.min(a.y, b.y) * h, width: Math.abs(a.x - b.x) * w, height: Math.abs(a.y - b.y) * h });
   const handles = (a: Annotation): { part: DrawPart; x: number; y: number }[] => {
     const [f, t] = [a.from_norm, a.to_norm];
@@ -84,7 +90,6 @@
 <svelte:window onpointermove={onmove} onpointerup={onup} onpointercancel={letGo} />
 
 <svg
-  bind:this={svg}
   width={w}
   height={h}
   role="presentation"
@@ -98,6 +103,7 @@
 >
   {#if drawing}<rect class="area" width={w} height={h} />{/if}
   {#each items as a (a.id)}
+    <g transform={stand(a)}>
     {#if a.kind === 'arrow'}
       <line class="hit" x1={a.from_norm.x * w} y1={a.from_norm.y * h} x2={a.to_norm.x * w} y2={a.to_norm.y * h} role="presentation" onpointerdown={(e) => grab(e, a, 'all')} />
     {:else}
@@ -109,6 +115,7 @@
         <circle class="knob" cx={p.x * w} cy={p.y * h} r="6" role="presentation" onpointerdown={(e) => grab(e, a, p.part)} />
       {/each}
     {/if}
+    </g>
   {/each}
   {#if stroke}
     {#if drawing === 'arrow'}

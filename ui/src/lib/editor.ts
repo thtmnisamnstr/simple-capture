@@ -6,6 +6,8 @@ import type { Background, CameraKey, FrameStyle, PointF, Rgba } from './types.ts
 import type { StagePhone } from './capture.ts';
 import type { Picture } from './pictures.ts';
 import type { Transition } from './transitions.ts';
+import { rampDone, rampTime, type Crop, type Cutout, type Look, type Ramp } from './effects.ts';
+import { mapOf, usable, type PictureMap } from './placed.ts';
 
 export const NS = 1_000_000_000;
 
@@ -21,9 +23,25 @@ export interface Clip {
    *  recording's own camera (ADR-080). */
   source?: string | null;
   transition?: Transition | null;
+  reversed?: boolean;
+  /** How its speed changes around `speed`, which stays its average. */
+  ramp?: Ramp | null;
+  crop?: Crop | null;
+  look?: Look | null;
+  cutout?: Cutout | null;
 }
-export interface CameraOverlay { id: string; track_id: string; keyframes: CameraKey[] }
-interface AudioMixEntry { gain_db: number; muted: boolean }
+export interface CameraOverlay {
+  id: string;
+  track_id: string;
+  keyframes: CameraKey[];
+  quarter_turns?: number;
+  look?: Look | null;
+  cutout?: Cutout | null;
+}
+interface AudioMixEntry { gain_db: number; muted: boolean; effect?: string | null }
+/** The picture that stands for the video: a moment of it or a file in the project; without one
+ *  the app chooses. */
+export interface Cover { at_tl_ns?: number | null; file?: string | null }
 export interface ProjectCanvas {
   aspect: 'original' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
   ratio: { num: number; den: number };
@@ -82,7 +100,7 @@ export interface Doc {
   fades?: { in_ns: number; out_ns: number };
   sound_fix?: { even_loudness: boolean; less_noise: boolean };
   pointer?: PointerStyle;
-  output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null };
+  output: { canvas: ProjectCanvas; segment_framing?: Record<string, SegmentFraming> | null; cover?: Cover | null };
 }
 export interface EditorTrack {
   id: string;
@@ -90,6 +108,7 @@ export interface EditorTrack {
   name?: string | null;
   /** The camera take this track belongs to (its camera track id). */
   take?: string | null;
+  effect?: string | null;
   duration_ns?: number | null;
 }
 export interface Sound {
@@ -102,6 +121,8 @@ export interface Sound {
   fade_out_ns?: number;
   /** How much quieter it gets while someone speaks. */
   duck_db?: number;
+  /** How fast it plays, at the same pitch. */
+  speed?: Speed;
 }
 /** A recording marker where it shows on the edited timeline (Rust `edit::TimelineMarker`). */
 export interface TimelineMarker {
@@ -133,6 +154,8 @@ export interface EditorState {
   knows_clicks?: boolean;
   pointer_apart?: boolean;
   finds_text?: boolean;
+  /** Whether people can be cut out of their background here. */
+  finds_people?: boolean;
   offer?: string | null;
   /** What this version can't show in the project (ADR-103). */
   newer?: string | null;
@@ -173,11 +196,18 @@ export interface EditorFrame {
   rect: { x: number; y: number; w: number; h: number };
   camera: { x: number; y: number; w: number; h: number } | null;
   screen?: { x: number; y: number; w: number; h: number } | null;
+  /** Where the recorded picture lies, turned and cropped; `screen` is the box around it. */
+  screen_map?: PictureMap | null;
   rec_ns: number;
   camera_rec_ns?: number | null;
   camera_overlay?: string | null;
   segment?: string | null;
   phone?: StagePhone | null;
+}
+
+export function pictureMap(f: EditorFrame | null): PictureMap | null {
+  const m = f?.screen_map ?? (f?.screen ? mapOf(f.screen) : null);
+  return m && usable(m) ? m : null;
 }
 
 interface SegmentFraming { fit: 'contain' | 'cover'; focus_norm: PointF }
@@ -197,6 +227,19 @@ export type EditOp =
   | { op: 'move_clip'; id: string; to_index: number }
   | { op: 'set_speed'; ids: string[]; speed: Speed }
   | { op: 'set_muted'; ids: string[]; muted: boolean }
+  | { op: 'set_reversed'; ids: string[]; reversed: boolean }
+  | { op: 'set_ramp'; ids: string[]; ramp: Ramp | null }
+  | { op: 'set_crop'; ids: string[]; crop: Crop | null }
+  | { op: 'set_look'; ids: string[]; look: Look | null }
+  | { op: 'set_cutout'; ids: string[]; cutout: Cutout | null }
+  | { op: 'set_camera_look'; overlay_id: string; look: Look | null }
+  | { op: 'set_camera_cutout'; overlay_id: string; cutout: Cutout | null }
+  | { op: 'set_camera_turn'; overlay_id: string; quarter_turns: number }
+  | { op: 'set_caption_look'; id?: string; like?: string }
+  | { op: 'set_voice_effect'; track_id: string; effect: string | null }
+  | { op: 'set_cover'; cover: Cover | null }
+  | { op: 'split_picture'; id: string; at_tl_ns: number }
+  | { op: 'several'; ops: EditOp[] }
   | { op: 'hold'; at_tl_ns: number; len_ns: number }
   | { op: 'set_hold_length'; id: string; len_ns: number }
   | { op: 'set_camera_key'; overlay_id: string; key: CameraKey }
@@ -255,12 +298,16 @@ const ZOOM_MIN_NS = 300_000_000;
 
 /** A new zoom at `rec`, three seconds long or to the next zoom or the end of the clip; `null`
  *  where one is already or there is no room. */
-export function newZoom(id: string, rec: number, clip: Pick<Clip, 'src_in_rec_ns' | 'src_out_rec_ns'>, zooms: Zoom[]): Zoom | null {
+export function newZoom(id: string, rec: number, clip: Stretch, zooms: Zoom[]): Zoom | null {
   if (zoomAt(zooms, rec)) return null;
   const before = Math.max(clip.src_in_rec_ns, ...zooms.filter((z) => z.end_rec_ns <= rec).map((z) => z.end_rec_ns));
   const after = Math.min(clip.src_out_rec_ns, ...zooms.filter((z) => z.start_rec_ns > rec).map((z) => z.start_rec_ns));
-  const start = Math.round(Math.max(before, Math.min(rec, after - ZOOM_MIN_NS)));
-  const end = Math.round(Math.min(after, start + 3 * NS));
+  let start = Math.round(Math.max(before, Math.min(rec, after - ZOOM_MIN_NS)));
+  let end = Math.round(Math.min(after, start + 3 * NS));
+  if (clip.reversed) {
+    end = Math.round(Math.min(after, Math.max(rec + 1, before + ZOOM_MIN_NS)));
+    start = Math.round(Math.max(before, end - 3 * NS));
+  }
   if (end - start < ZOOM_MIN_NS) return null;
   return { id, start_rec_ns: start, end_rec_ns: end, scale: ZOOM_DEFAULT, focus_norm: { x: 0.5, y: 0.5 } };
 }
@@ -356,17 +403,23 @@ export const BLUR_DEFAULT_RECT: Redaction['rect_norm'] = { x: 0.35, y: 0.4, w: 0
 
 const BLUR_MIN_SIDE = 0.02;
 
-export function newSpan(rec: number, clipEnd: number): { start_rec_ns: number; end_rec_ns: number } {
-  const start = Math.round(Math.max(0, Math.min(rec, clipEnd - 100_000_000)));
-  return { start_rec_ns: start, end_rec_ns: Math.round(Math.min(clipEnd, start + 3 * NS)) };
+type Stretch = Pick<Clip, 'src_in_rec_ns' | 'src_out_rec_ns' | 'reversed'>;
+
+/** Three seconds from `rec` on, as `clip` plays them, or to where it ends. */
+export function newSpan(rec: number, clip: Stretch): { start_rec_ns: number; end_rec_ns: number } {
+  if (clip.reversed) {
+    const end = Math.round(Math.max(rec + 1, clip.src_in_rec_ns + 100_000_000));
+    return { start_rec_ns: Math.round(Math.max(clip.src_in_rec_ns, end - 3 * NS)), end_rec_ns: end };
+  }
+  const start = Math.round(Math.max(0, Math.min(rec, clip.src_out_rec_ns - 100_000_000)));
+  return { start_rec_ns: start, end_rec_ns: Math.round(Math.min(clip.src_out_rec_ns, start + 3 * NS)) };
 }
 
-/** A new blur box over the recording at `rec`, three seconds long or to the end of the clip
- *  `clipEnd`, covering `rect` (the middle of the picture by default). */
-export function newRedaction(id: string, rec: number, clipEnd: number, rect: Redaction['rect_norm'] = BLUR_DEFAULT_RECT): Redaction {
+/** A new blur box from `rec` on, covering `rect` (the middle of the picture by default). */
+export function newRedaction(id: string, rec: number, clip: Stretch, rect: Redaction['rect_norm'] = BLUR_DEFAULT_RECT): Redaction {
   return {
     id,
-    ...newSpan(rec, clipEnd),
+    ...newSpan(rec, clip),
     rect_norm: { ...rect },
     style: 'pixelate',
   };
@@ -425,11 +478,11 @@ export function onTimeline(clips: Clip[], b: Pick<Redaction, 'start_rec_ns' | 'e
     const lo = Math.max(b.start_rec_ns, c.src_in_rec_ns);
     const hi = Math.min(b.end_rec_ns, c.src_out_rec_ns);
     if (hi <= lo) return;
-    const tl = (r: number) => st[i] + Math.floor(((r - c.src_in_rec_ns) * c.speed.den) / c.speed.num);
+    const [from, to] = [clipTl(c, lo), clipTl(c, hi)].sort((x, y) => x - y);
     const last = out[out.length - 1];
     const joins = i > 0 && (isHold(c) || isHold(clips[i - 1]));
-    if (last && joins && last[1] === st[i] && lo === c.src_in_rec_ns) last[1] = tl(hi);
-    else out.push([tl(lo), tl(hi)]);
+    if (last && joins && last[1] === st[i] && from === 0) last[1] = st[i] + to;
+    else out.push([st[i] + from, st[i] + to]);
   });
   return out;
 }
@@ -442,19 +495,18 @@ export function recSpan(clips: Clip[], s: number, e: number): [number, number] |
   if (!at) return null;
   const start = at.rec_ns;
   let i = at.index;
-  let rec = start;
-  let from = s;
   while (i + 1 < clips.length && e > st[i + 1]) {
     const next = clips[i + 1];
     const joined = isHold(clips[i]) || isHold(next);
     if (!joined || next.hidden || Math.abs(next.src_in_rec_ns - clips[i].src_out_rec_ns) > HOLD_SRC_NS) break;
     i += 1;
-    rec = next.src_in_rec_ns;
-    from = st[i];
   }
   const c = clips[i];
-  const len = Math.round(((e - from) * c.speed.num) / c.speed.den);
-  const end = isHold(c) ? c.src_out_rec_ns : Math.min(c.src_out_rec_ns, rec + len);
+  if (c.reversed) {
+    const [a, b] = [clipEdge(c, Math.min(e - st[i], tlLen(c))), i === at.index ? clipEdge(c, s - st[i]) : c.src_out_rec_ns];
+    return [Math.min(a, Math.max(b - 100_000_000, c.src_in_rec_ns)), b];
+  }
+  const end = isHold(c) ? c.src_out_rec_ns : clipEdge(c, Math.min(e - st[i], tlLen(c)));
   return [start, Math.max(end, Math.min(start + 100_000_000, spanClip(clips, at.index, start).src_out_rec_ns))];
 }
 
@@ -586,9 +638,27 @@ export const editor = {
   takeDelete: () => call<EditorState>('take_delete'),
   /** These three resolve to `null` when the person cancels; what was added comes as `editor-add`. */
   addPicture: () => call<unknown>('add_picture'),
+  addVideo: () => call<unknown>('add_video'),
   addMusic: () => call<unknown>('add_music'),
+  addSticker: (id: string) => call<unknown>('add_sticker', { id }),
+  addEffect: (id: string) => call<unknown>('add_effect', { id }),
+  addCancel: () => call<void>('add_cancel'),
+  stickers: () => call<StickerGroup[]>('stickers'),
+  /** A picture the person chooses, copied into the project for an edit to name. */
+  addAsset: () => call<{ file: string } | null>('add_asset'),
   addRecording: (dir: string, part: JoinPart, at_tl_ns: number) => call<unknown>('add_recording', { project_dir: dir, part, at_tl_ns: Math.round(at_tl_ns) }),
 };
+
+export interface Sticker { id: string; name: string; words: string }
+export interface StickerGroup { group: string; items: Sticker[] }
+
+/** Those with every word of `text` in their name or the words to find them by. */
+export function findStickers(groups: StickerGroup[], text: string): StickerGroup[] {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return groups;
+  const hits = (s: Sticker) => words.every((w) => `${s.name} ${s.words}`.toLowerCase().includes(w));
+  return groups.map((g) => ({ ...g, items: g.items.filter(hits) })).filter((g) => g.items.length > 0);
+}
 
 export type JoinPart = 'all' | 'screen' | 'camera' | 'sound';
 
@@ -596,6 +666,8 @@ export interface Adding {
   /** `stopped`: it failed or was canceled, and whoever asked has been told. */
   state: 'adding' | 'added' | 'failed' | 'stopped';
   name?: string;
+  /** How much of a video has been read, 0 to 1. */
+  fraction?: number;
   error?: string;
   item?: { picture?: string; sound?: string; recording?: string };
 }
@@ -605,25 +677,38 @@ export function keptTakeText(t: KeptTake): string {
   return `A ${t.voice ? 'voice-over' : 'camera take'} recorded at ${formatTime(t.at_tl_ns)}${long} is not on the timeline yet.`;
 }
 
-export const soundLen = (s: Sound): number => s.src_out_ns - s.src_in_ns;
+export const soundRate = (s: Sound): number => (s.speed ? s.speed.num / s.speed.den : 1);
+export const soundLen = (s: Sound): number => {
+  const len = s.src_out_ns - s.src_in_ns;
+  return s.speed ? Math.floor((len * s.speed.den) / s.speed.num) : len;
+};
 
 export function dragSound(it: Sound, fileLen: number, s: number, e: number): Sound {
   const end = it.start_tl_ns + soundLen(it);
+  const rate = soundRate(it);
   if (s !== it.start_tl_ns && e === end) {
-    const by = Math.max(s - it.start_tl_ns, -it.src_in_ns, -it.start_tl_ns);
-    return { ...it, start_tl_ns: it.start_tl_ns + by, src_in_ns: it.src_in_ns + by };
+    const by = Math.max(s - it.start_tl_ns, -it.src_in_ns / rate, -it.start_tl_ns);
+    return { ...it, start_tl_ns: Math.round(it.start_tl_ns + by), src_in_ns: Math.max(0, Math.round(it.src_in_ns + by * rate)) };
   }
-  if (s === it.start_tl_ns) return { ...it, src_out_ns: Math.min(it.src_out_ns + e - end, fileLen) };
+  if (s === it.start_tl_ns) return { ...it, src_out_ns: Math.min(Math.round(it.src_out_ns + (e - end) * rate), fileLen) };
   return { ...it, start_tl_ns: Math.max(0, s) };
 }
 
 const laidOver = (t: EditorTrack): boolean => t.kind === 'voice_over' || t.kind === 'music';
 
-export function soundTracks(tracks: EditorTrack[], sounds: Sound[]): EditorTrack[] {
-  return tracks.filter((t) => laidOver(t) && sounds.some((s) => s.track_id === t.id));
+/** Whether it is the sound of a video laid over this one. */
+export const filmSound = (doc: Pick<Doc, 'pictures'>, id: string): boolean => (doc.pictures ?? []).some((p) => p.film?.sound_id === id);
+
+export function soundTracks(tracks: EditorTrack[], doc: Pick<Doc, 'sounds' | 'pictures'>): EditorTrack[] {
+  return tracks.filter((t) => laidOver(t) && ((doc.sounds ?? []).some((s) => s.track_id === t.id) || filmSound(doc, t.id)));
 }
 
 export const isMusic = (tracks: EditorTrack[], s: Sound): boolean => tracks.some((t) => t.id === s.track_id && t.kind === 'music');
+
+export function soundKind(tracks: EditorTrack[], s: Sound): 'voice' | 'music' | 'effect' {
+  const t = tracks.find((x) => x.id === s.track_id);
+  return t?.effect ? 'effect' : t?.kind === 'music' ? 'music' : 'voice';
+}
 
 export function soundName(tracks: EditorTrack[], id: string): string {
   const t = tracks.find((x) => x.id === id);
@@ -706,7 +791,7 @@ export const HOLD_MAX_NS = 600 * NS;
 export const isHold = (c: Clip): boolean =>
   !c.hidden && c.src_out_rec_ns - c.src_in_rec_ns === HOLD_SRC_NS && c.speed.num === 1 && c.speed.den > 1;
 
-export function spanClip(clips: Clip[], index: number, rec: number): Pick<Clip, 'src_in_rec_ns' | 'src_out_rec_ns'> {
+export function spanClip(clips: Clip[], index: number, rec: number): Stretch {
   const c = clips[index];
   if (!isHold(c)) return c;
   const around = [...clips.slice(index + 1), ...clips.slice(0, index).reverse()];
@@ -720,6 +805,38 @@ export function spanClip(clips: Clip[], index: number, rec: number): Pick<Clip, 
 
 export function tlLen(c: Clip): number {
   return Math.floor(((c.src_out_rec_ns - c.src_in_rec_ns) * c.speed.den) / c.speed.num);
+}
+
+/** How much of its source `c` has played `off` into it (Rust `Clip::played`). */
+function played(c: Clip, off: number): number {
+  const len = c.src_out_rec_ns - c.src_in_rec_ns;
+  const done = c.ramp ? Math.trunc(len * rampDone(c.ramp, off / Math.max(tlLen(c), 1))) : Math.floor((off * c.speed.num) / c.speed.den);
+  return Math.min(done, len);
+}
+
+/** Where the source on the other side of a cut `off` into the clip begins. */
+const clipEdge = (c: Clip, off: number): number => (c.reversed ? Math.max(c.src_out_rec_ns - played(c, off), c.src_in_rec_ns) : c.src_in_rec_ns + played(c, off));
+
+/** The recording time shown `off` into the clip. */
+export const clipRec = (c: Clip, off: number): number => (c.reversed ? Math.max(clipEdge(c, off) - 1, c.src_in_rec_ns) : clipEdge(c, off));
+
+/** How far into the clip the recording time `rec` plays. */
+export function clipTl(c: Clip, rec: number): number {
+  const len = c.src_out_rec_ns - c.src_in_rec_ns;
+  const done = Math.min(Math.max(c.reversed ? c.src_out_rec_ns - rec : rec - c.src_in_rec_ns, 0), len);
+  return c.ramp ? Math.trunc(tlLen(c) * rampTime(c.ramp, done / Math.max(len, 1))) : Math.floor((done * c.speed.den) / c.speed.num);
+}
+
+/** What the source times at a clip's edge become when it is dragged by `by` on the timeline. */
+export function trimmedTo(c: Clip, edge: 'start' | 'end', by: number): { rec_ns: number; tl_len: number } {
+  const step = (by * c.speed.num) / c.speed.den;
+  const least = 10_000_000;
+  const rec =
+    (edge === 'start') === !c.reversed
+      ? Math.min(Math.max(c.src_in_rec_ns + (c.reversed ? -step : step), 0), c.src_out_rec_ns - least)
+      : Math.max(c.src_out_rec_ns + (c.reversed ? -step : step), c.src_in_rec_ns + least);
+  const len = (edge === 'start') === !c.reversed ? c.src_out_rec_ns - rec : rec - c.src_in_rec_ns;
+  return { rec_ns: Math.round(rec), tl_len: (len * c.speed.den) / c.speed.num };
 }
 
 export function starts(clips: Clip[]): number[] {
@@ -745,8 +862,7 @@ export function locate(clips: Clip[], st: number[], tl: number): Located | null 
     else hi = mid - 1;
   }
   const c = clips[lo];
-  const rec = Math.min(c.src_in_rec_ns + Math.floor(((tl - st[lo]) * c.speed.num) / c.speed.den), c.src_out_rec_ns);
-  return { index: lo, start: st[lo], end: st[lo + 1], rec_ns: rec };
+  return { index: lo, start: st[lo], end: st[lo + 1], rec_ns: clipRec(c, tl - st[lo]) };
 }
 
 /** Timeline positions where a recording time is shown (one per clip that contains it). */
@@ -755,7 +871,7 @@ export function recToTl(clips: Clip[], st: number[], rec: number): number[] {
   clips.forEach((c, i) => {
     const held = i > 0 && isHold(clips[i - 1]) && clips[i - 1].src_in_rec_ns === rec && c.src_in_rec_ns === rec;
     if (!held && rec >= c.src_in_rec_ns && rec < c.src_out_rec_ns) {
-      out.push(st[i] + Math.floor(((rec - c.src_in_rec_ns) * c.speed.den) / c.speed.num));
+      out.push(st[i] + clipTl(c, rec));
     }
   });
   return out;

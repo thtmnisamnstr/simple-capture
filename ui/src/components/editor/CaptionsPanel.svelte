@@ -30,15 +30,21 @@
     type CaptionsProgress,
     type CaptionsStatus,
   } from '../../lib/captions.ts';
+  import { CAPTION_LOOKS, lookCss } from '../../lib/looks.ts';
   import EditorPanel from './EditorPanel.svelte';
 
   let {
     revision,
+    look,
+    onlook,
     onupdate,
     onfailed,
     onclose,
   }: {
     revision: number;
+    /** The look the captions have, `own` for one taken from a caption. */
+    look: string;
+    onlook: (id: string) => Promise<void>;
     onupdate: (u: DocUpdate) => void;
     /** What went wrong with work this panel started and did not stay open for. */
     onfailed: (text: string) => void;
@@ -235,6 +241,18 @@
       {summaryText(count, last)}
     {/if}
   </p>
+  {#if count > 0}
+    <div class="looks" role="radiogroup" aria-label="Look of the captions">
+      {#each CAPTION_LOOKS as l (l.id)}
+        {const css = $derived(lookCss(l.style, 13))}
+        <button role="radio" class="look" aria-checked={look === l.id} disabled={busy} title={l.name} onclick={() => void onlook(l.id)}>
+          <span class="sample" style={css.text}>{#if l.style.spoken?.kind === 'alone'}word{:else}Say <span style={css.word}>it</span>{/if}</span>
+          <span class="name">{l.name}</span>
+        </button>
+      {/each}
+    </div>
+    <p class="caption muted">{look === 'own' ? 'Every caption has the style of one you changed.' : 'To make your own, select a caption, change it under Text and use it for all captions.'}</p>
+  {/if}
   {#if available && hasSound}
     <div class="actions">
       {#if count > 0}<button onclick={remove} disabled={busy}>{REMOVE}</button>{/if}
@@ -264,5 +282,40 @@
   }
   .spacer {
     flex: 1;
+  }
+  .looks {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .look {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    padding: 0;
+    min-width: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .sample {
+    display: grid;
+    grid-auto-flow: column;
+    justify-content: center;
+    align-items: center;
+    column-gap: 4px;
+    height: 34px;
+    border-radius: 6px;
+    background-color: #3a4250;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .look[aria-checked='true'] .sample {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .name {
+    font-size: 10px;
+    text-align: center;
   }
 </style>

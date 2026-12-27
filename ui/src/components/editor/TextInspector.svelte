@@ -16,11 +16,17 @@
     recentStyles,
     rememberStyle,
     rgbaCss,
+    textAt,
+    textSpot,
     type FontInfo,
     type TextItemFull,
     type TextStyle,
   } from '../../lib/text.ts';
+  import { SPOKEN, isCaption } from '../../lib/looks.ts';
+  import type { Spot } from '../../lib/motion.ts';
   import type { Rgba } from '../../lib/types.ts';
+  import MotionRows from './MotionRows.svelte';
+  import Section from './Section.svelte';
 
   let {
     item,
@@ -32,8 +38,18 @@
     ondelete,
     onpick,
     unresolved = 0,
+    playhead = 0,
+    captions = 0,
+    onseek = () => {},
+    onlike = () => {},
   }: {
     item: TextItemFull;
+    playhead?: number;
+    /** How many captions the video has. */
+    captions?: number;
+    onseek?: (tl: number) => void;
+    /** Gives every caption the style of this one. */
+    onlike?: () => void;
     fonts: FontInfo[];
     system: string[];
     onchange: (next: TextItemFull, coalesce?: string) => void;
@@ -112,8 +128,13 @@
     onchange({ ...item, anim: { ...item.anim, [which]: { ...cur, ...patch } } }, coalesce);
   }
 
-  function setPos(x: number, y: number) {
-    onchange({ ...item, transform: { ...item.transform, center_norm: { x, y } } });
+  const spot = $derived(textSpot(item, playhead));
+  const setSpot = (patch: Partial<Spot>, coalesce?: string) => onchange(textAt(item, playhead, patch), coalesce);
+  const setPos = (x: number, y: number) => setSpot({ center_norm: { x, y } });
+
+  function setSpoken(kind: string) {
+    if (!kind) setStyle({ spoken: null });
+    else setStyle({ spoken: { color: kind === 'said' ? [1, 1, 1, 1] : [1, 0.84, 0.04, 1], ...s.spoken, kind: kind as 'color' } });
   }
 </script>
 
@@ -198,7 +219,7 @@
     </div>
     <div class="grow">
       <span class="glabel">Opacity</span>
-      <span class="gcontrol"><input type="range" min="0.05" max="1" step="0.01" value={s.opacity} oninput={(e) => setStyle({ opacity: Number(e.currentTarget.value) }, key('op'))} /><span class="num tnum">{Math.round(s.opacity * 100)}%</span></span>
+      <span class="gcontrol"><input type="range" min="0.05" max="1" step="0.01" value={spot.opacity} oninput={(e) => setSpot({ opacity: Number(e.currentTarget.value) }, key('op'))} /><span class="num tnum">{Math.round(spot.opacity * 100)}%</span></span>
     </div>
   </div>
 
@@ -265,6 +286,32 @@
     </div>
   </div>
 
+  <h2>Word Being Said</h2>
+  <div class="group">
+    <div class="grow">
+      <span class="glabel">How it stands out</span>
+      <span class="gcontrol">
+        <select aria-label="How the word being said stands out" value={s.spoken?.kind ?? ''} onchange={(e) => setSpoken(e.currentTarget.value)}>
+          <option value="">Not at All</option>
+          {#each SPOKEN as [k, label] (k)}<option value={k}>{label}</option>{/each}
+        </select>
+      </span>
+    </div>
+    {#if s.spoken && s.spoken.kind !== 'alone'}
+      {const w = $derived(s.spoken)}
+      <div class="grow">
+        <span class="glabel">{w.kind === 'box' ? 'Colour of the box' : 'Colour of the word'}</span>
+        <span class="gcontrol">
+          <input type="color" aria-label={w.kind === 'box' ? 'Colour of the box' : 'Colour of the word'} value={hex(w.color)} oninput={(e) => setStyle({ spoken: { ...w, color: hexToRgba(e.currentTarget.value) } }, key('spoken'))} />
+          {#if w.kind === 'box'}
+            <input type="color" aria-label="Colour of the word in the box" title="The word in the box" value={hex(w.ink ?? fillColor(s.fill))} oninput={(e) => setStyle({ spoken: { ...w, ink: hexToRgba(e.currentTarget.value) } }, key('spoken-ink'))} />
+          {/if}
+        </span>
+      </div>
+    {/if}
+  </div>
+  {#if !isCaption(item) && s.spoken}<p class="caption muted share">Captions follow the voice. In other text the words take turns.</p>{/if}
+
   <h2>Background</h2>
   <div class="group">
     <div class="grow">
@@ -322,11 +369,11 @@
     </div>
     <div class="grow">
       <span class="glabel">Scale</span>
-      <span class="gcontrol"><input type="range" min="0.2" max="4" step="0.01" value={item.transform.scale} oninput={(e) => onchange({ ...item, transform: { ...item.transform, scale: Number(e.currentTarget.value) } }, key('scale'))} /><span class="num tnum">{item.transform.scale.toFixed(2)}×</span></span>
+      <span class="gcontrol"><input type="range" min="0.2" max="4" step="0.01" value={spot.size} oninput={(e) => setSpot({ size: Number(e.currentTarget.value) }, key('scale'))} /><span class="num tnum">{spot.size.toFixed(2)}×</span></span>
     </div>
     <div class="grow">
       <span class="glabel">Rotation</span>
-      <span class="gcontrol"><input type="range" min="-180" max="180" step="1" value={item.transform.rotation_deg} oninput={(e) => onchange({ ...item, transform: { ...item.transform, rotation_deg: Number(e.currentTarget.value) } }, key('rot'))} /><span class="num tnum">{Math.round(item.transform.rotation_deg)}°</span></span>
+      <span class="gcontrol"><input type="range" min="-180" max="180" step="1" value={spot.rotation_deg} oninput={(e) => setSpot({ rotation_deg: Number(e.currentTarget.value) }, key('rot'))} /><span class="num tnum">{Math.round(spot.rotation_deg)}°</span></span>
     </div>
   </div>
 
@@ -383,6 +430,17 @@
     </div>
   </div>
 
+  <Section id="text-motion" title="Movement" summary={item.motion?.length ? `${item.motion.length} keyframes` : 'Stays still'}>
+    <MotionRows
+      keys={item.motion ?? []}
+      home={item.transform.center_norm}
+      len={item.end_tl_ns - item.start_tl_ns}
+      at={playhead - item.start_tl_ns}
+      onchange={(motion) => onchange({ ...item, motion })}
+      onseek={(at) => onseek(item.start_tl_ns + at)}
+    />
+  </Section>
+
   <div class="group">
     <div class="grow">
       <span class="glabel">Shows</span>
@@ -390,6 +448,7 @@
     </div>
   </div>
   <div class="actions">
+    {#if captions > 1 && isCaption(item)}<button onclick={onlike} title="Every caption gets this font, colour, size and place">Use for All Captions</button>{/if}
     <button onclick={onduplicate}>Duplicate</button>
     {#if onorder}
       <button onclick={() => onorder(1)} title="Draw this text above the other text">Bring to Front</button>
@@ -503,6 +562,7 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
   }
   .gcontrol .segmented button {

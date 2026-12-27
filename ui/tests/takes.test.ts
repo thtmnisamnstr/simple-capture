@@ -100,8 +100,8 @@ test('a voice-over is recorded onto its own lane', async () => {
   await mockInvoke('editor', { action: 'pause' });
   const sound = s.doc.sounds![0];
   assert.equal(sound.start_tl_ns, at);
-  assert.deepEqual(soundTracks(s.tracks, s.doc.sounds!).map((t) => trackLabel(t, s.tracks)), ['Voice-over']);
-  assert.deepEqual(soundTracks(s.tracks, []), []);
+  assert.deepEqual(soundTracks(s.tracks, s.doc).map((t) => trackLabel(t, s.tracks)), ['Voice-over']);
+  assert.deepEqual(soundTracks(s.tracks, {}), []);
   assert.match(keptTakeText({ at_tl_ns: 0, duration_ns: null, voice: true }), /A voice-over recorded/);
 });
 
