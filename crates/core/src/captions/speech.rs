@@ -74,13 +74,33 @@ pub fn caption_speech(
     lim: &EditLimits,
     p: &ProjectV1,
 ) -> Result<(usize, bool), String> {
-    let doc = h.doc().clone();
-    let words = words_on(p, &doc);
+    let words = words_on(p, h.doc());
     if words.is_empty() {
         return Err("There is no speech in this video.".into());
     }
+    let (count, next) = captioned(h.doc(), lim, &words)?;
+    Ok((count, commit(h, next)))
+}
+
+/// Captions for speech that was just added, in its undo step: when they are `wanted`, or when
+/// there are captions from speech already. Returns whether the document changed.
+pub fn caption_added_speech(
+    h: &mut History,
+    lim: &EditLimits,
+    p: &ProjectV1,
+    wanted: bool,
+) -> Result<bool, String> {
+    let words = words_on(p, h.doc());
+    if words.is_empty() || !(wanted || h.doc().text.iter().any(is_from_speech)) {
+        return Ok(false);
+    }
+    let (_, next) = captioned(h.doc(), lim, &words)?;
+    Ok(h.amend(next))
+}
+
+fn captioned(doc: &Doc, lim: &EditLimits, words: &[Word]) -> Result<(usize, Doc), String> {
     let look = CaptionLook::read(&doc.output);
-    let mut items = items_for(&words, TrackKind::Mic, LOCALE, lim.shape(&doc), &look);
+    let mut items = items_for(words, TrackKind::Mic, LOCALE, lim.shape(doc), &look);
     items.iter_mut().for_each(mark_from_speech);
     let old = doc
         .text
@@ -98,9 +118,9 @@ pub fn caption_speech(
         next = apply(&next, op, lim).map_err(|e| e.to_string())?;
     }
     if OutputCaptions::read(&next.output).is_none() {
-        let mut marker = OutputCaptions::new(TrackKind::Mic, LOCALE, &doc);
+        let mut marker = OutputCaptions::new(TrackKind::Mic, LOCALE, doc);
         look.write(&mut marker);
         marker.write(&mut next.output);
     }
-    Ok((count, commit(h, next)))
+    Ok((count, next))
 }

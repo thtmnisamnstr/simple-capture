@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sc_core::captions::{caption_speech, speech_status, uncaption_speech};
+use sc_core::captions::{caption_added_speech, caption_speech, speech_status, uncaption_speech};
 use sc_core::edit::markers_on_timeline;
 use sc_core::speech::Speech;
 use sc_core::takes::{SpeechPlace, join_speech};
@@ -184,14 +184,12 @@ impl Core {
                 join_speech(&s.project, doc, len, dir, sound, &speech, place)
             },
         )?;
-        let captioned = self.with_session(|s| {
-            let state = speech_status(&s.project, s.history.doc());
-            Ok(state["count"] != json!(0))
-        })?;
-        if captions || captioned {
-            self.speech_captions(|s| caption_speech(&mut s.history, &s.limits, &s.project))?;
-        }
-        Ok(added)
+        self.with_session(|s| {
+            if caption_added_speech(&mut s.history, &s.limits, &s.project, captions)? {
+                self.doc_update(s, true);
+            }
+            Ok(added)
+        })
     }
 
     fn speech_captions(

@@ -1621,6 +1621,18 @@ impl History {
         true
     }
 
+    /// Makes `next` current as part of the last undo step. Returns false when nothing changed.
+    pub fn amend(&mut self, next: Doc) -> bool {
+        if self.undo.is_empty() || next == self.doc {
+            return self.commit(next, None);
+        }
+        self.doc = next;
+        self.redo.clear();
+        self.coalesce = None;
+        self.revision += 1;
+        true
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop() else {
             return false;

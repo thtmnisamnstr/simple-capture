@@ -2,8 +2,8 @@ use serde_json::json;
 
 use super::*;
 use crate::captions::{
-    Transcript, apply_transcript, caption_ids, caption_speech, is_from_speech, remove_all, status,
-    uncaption_speech,
+    Transcript, apply_transcript, caption_added_speech, caption_ids, caption_speech,
+    is_from_speech, remove_all, status, uncaption_speech,
 };
 use crate::edit::{EditOp, History, Limits, apply};
 use crate::project::{Clip, ProjectState, TrackKind};
@@ -367,6 +367,41 @@ fn speech_is_captioned_from_its_text() {
     assert_eq!(caption_ids(o.history.doc()).len(), left);
     remove_all(&mut o.history, &o.limits).unwrap();
     assert!(caption_ids(o.history.doc()).is_empty());
+}
+
+#[test]
+fn speech_and_its_captions_are_added_in_one_undo_step() {
+    let mut o = Open::new();
+    let caption = |o: &mut Open, wanted: bool| {
+        caption_added_speech(&mut o.history, &o.limits, &o.project, wanted).unwrap()
+    };
+    let shown = |o: &Open| caption_ids(o.history.doc()).len();
+    let before = o.history.doc().clone();
+    o.add(&speech(&["One two."]), 2 * S);
+    assert!(!caption(&mut o, false));
+    assert_eq!(shown(&o), 0);
+    assert!(caption(&mut o, true));
+    let first = shown(&o);
+    assert!(first > 0);
+    o.add(&speech(&["Three four."]), 20 * S);
+    assert!(
+        caption(&mut o, false),
+        "there are captions from speech already"
+    );
+    assert!(shown(&o) > first);
+    o.history.undo();
+    assert_eq!((shown(&o), o.sounds().len()), (first, 1));
+    o.history.undo();
+    assert_eq!(o.history.doc(), &before);
+    o.history.redo();
+    assert_eq!((shown(&o), o.sounds().len()), (first, 1));
+
+    let mut late = Open::new();
+    late.add(&speech(&["One two.", "Three four.", "Five six."]), 59 * S);
+    let ids = late.sounds()[..2].iter().map(|s| s.id.clone()).collect();
+    late.op(EditOp::DeleteSounds { ids }).unwrap();
+    assert!(late.sounds()[0].start_tl_ns > 60 * S);
+    assert!(!caption(&mut late, true), "nobody hears it");
 }
 
 #[test]
