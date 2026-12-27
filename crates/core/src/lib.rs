@@ -33,6 +33,7 @@ pub mod sfx;
 pub mod sha;
 pub mod silence;
 pub mod sounds;
+pub mod speech;
 pub mod takes;
 pub mod text;
 pub mod time;

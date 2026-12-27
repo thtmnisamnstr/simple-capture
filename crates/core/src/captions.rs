@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 mod editor;
 mod looks;
+mod speech;
 pub mod spoken;
 
 pub use editor::{
@@ -19,6 +20,7 @@ pub use editor::{
 };
 pub(crate) use editor::{refit_captions, set_look};
 pub use looks::{CaptionLook, looks};
+pub use speech::{caption_speech, is_from_speech, speech_status, uncaption_speech};
 
 use crate::edit::{Doc, starts, tl_of};
 use crate::project::{Clip, Edl, Extra, Output, Speed, TextItem, TrackKind};

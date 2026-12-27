@@ -59,9 +59,19 @@ pub fn from_effect(writers: &dyn WriterFactory, id: &str, out: &Path) -> Result<
         .ok_or_else(|| Error::Other(format!("There is no sound effect {id:?}.")))?;
     let least = (MIN_SOUND_NS * i64::from(MIX_RATE) / 1_000_000_000) as usize;
     v.resize(v.len().max(least), 0.0);
+    from_samples(writers, &v, out, &AtomicBool::new(false))
+}
+
+/// Writes one channel of sound at [`MIX_RATE`] into the folder `out`.
+pub fn from_samples(
+    writers: &dyn WriterFactory,
+    samples: &[f32],
+    out: &Path,
+    cancel: &AtomicBool,
+) -> Result<VoiceFile> {
     let ch = usize::from(MIX_CHANNELS);
-    let mut left = v.as_slice();
-    write(writers, out, &AtomicBool::new(false), |buf| {
+    let mut left = samples;
+    write(writers, out, cancel, |buf| {
         let (now, rest) = left.split_at(left.len().min(buf.len() / ch));
         for (to, v) in buf.chunks_exact_mut(ch).zip(now) {
             to.fill(*v);

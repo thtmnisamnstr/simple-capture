@@ -36,7 +36,11 @@ pub fn name(id: &str) -> Option<&'static str> {
 
 /// [`make`] as a WAV file.
 pub fn wav(id: &str) -> Option<Vec<u8>> {
-    let v = make(id)?;
+    Some(wav_of(&make(id)?, RATE))
+}
+
+/// One channel of sound as a 16-bit WAV file.
+pub fn wav_of(v: &[f32], rate: u32) -> Vec<u8> {
     let bytes = 2 * v.len() as u32;
     let mut out = Vec::with_capacity(44 + bytes as usize);
     out.extend(b"RIFF");
@@ -45,14 +49,14 @@ pub fn wav(id: &str) -> Option<Vec<u8>> {
     out.extend(16u32.to_le_bytes());
     let (pcm, channels) = (1u16.to_le_bytes(), 1u16.to_le_bytes());
     out.extend(pcm.into_iter().chain(channels));
-    out.extend(RATE.to_le_bytes());
-    out.extend((RATE * 2).to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
     out.extend(2u16.to_le_bytes());
     out.extend(16u16.to_le_bytes());
     out.extend(b"data");
     out.extend(bytes.to_le_bytes());
     out.extend(v.iter().flat_map(|v| ((v * 32_767.0) as i16).to_le_bytes()));
-    Some(out)
+    out
 }
 
 /// The effect's sound, one channel at [`RATE`].

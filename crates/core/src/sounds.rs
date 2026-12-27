@@ -68,6 +68,8 @@ pub fn name_of(t: &Track) -> Option<&str> {
 impl Sound {
     pub const MAX_FADE_NS: i64 = 10_000_000_000;
     pub const SPEED: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+    /// How slow and how fast [`fit`] makes one.
+    pub const FITS: (f64, f64) = (0.5, 2.0);
     /// What music added to a project starts with.
     pub const MUSIC_DUCK_DB: f64 = 12.0;
     pub const MUSIC_FADE_OUT_NS: i64 = 2_000_000_000;
@@ -120,6 +122,20 @@ impl Sound {
 }
 
 pub(crate) fn upsert(d: &mut Doc, item: &Sound, lim: &Limits) -> Result<()> {
+    let mut s = checked(item, lim)?;
+    s.start_tl_ns = s.start_tl_ns.clamp(0, (d.duration() - MIN_SOUND_NS).max(0));
+    put(d, s);
+    Ok(())
+}
+
+fn put(d: &mut Doc, s: Sound) {
+    match d.sounds.iter().position(|x| x.id == s.id) {
+        Some(i) => d.sounds[i] = s,
+        None => d.sounds.push(s),
+    }
+}
+
+fn checked(item: &Sound, lim: &Limits) -> Result<Sound> {
     let Some(&len) = lim.sounds.get(&item.track_id) else {
         return Err(Error::Invalid(format!("no sound {}", item.track_id)));
     };
@@ -132,7 +148,6 @@ pub(crate) fn upsert(d: &mut Doc, item: &Sound, lim: &Limits) -> Result<()> {
     if s.len() < MIN_SOUND_NS {
         return Err(Error::Invalid("a sound must last at least 0.1 s".into()));
     }
-    s.start_tl_ns = s.start_tl_ns.clamp(0, (d.duration() - MIN_SOUND_NS).max(0));
     s.fade_in_ns = s.fade_in_ns.clamp(0, Sound::MAX_FADE_NS);
     s.fade_out_ns = s.fade_out_ns.clamp(0, Sound::MAX_FADE_NS);
     s.duck_db = if s.duck_db.is_finite() {
@@ -140,10 +155,152 @@ pub(crate) fn upsert(d: &mut Doc, item: &Sound, lim: &Limits) -> Result<()> {
     } else {
         0.0
     };
-    match d.sounds.iter().position(|x| x.id == s.id) {
-        Some(i) => d.sounds[i] = s,
-        None => d.sounds.push(s),
+    Ok(s)
+}
+
+/// The latest a sound can be put, past the end of the video or not.
+const LATEST_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
+
+pub(crate) fn place(
+    d: &mut Doc,
+    items: &[Sound],
+    delete: &[String],
+    level_of: Option<&str>,
+    lim: &Limits,
+) -> Result<()> {
+    d.sounds.retain(|s| !delete.contains(&s.id));
+    let level = level_of.and_then(|t| d.audio_mix.get(t)).cloned();
+    for item in items {
+        let mut s = checked(item, lim)?;
+        if let Some(l) = &level {
+            d.audio_mix.insert(s.track_id.clone(), l.clone());
+        }
+        s.start_tl_ns = s.start_tl_ns.clamp(0, LATEST_NS);
+        put(d, s);
     }
+    Ok(())
+}
+
+/// Speech faster than this is hard to follow, so [`sync`] makes room another way.
+const HURRIED: f64 = 1.5;
+/// Between a sound that moved and the next one of its file, which it pushes on.
+const APART_NS: i64 = 100_000_000;
+
+fn speed_of(factor: f64) -> Speed {
+    Speed {
+        num: (factor * 1000.0).round() as u32,
+        den: 1000,
+    }
+}
+
+fn position(d: &Doc, id: &str) -> Result<usize> {
+    let at = d.sounds.iter().position(|s| s.id == id);
+    at.ok_or_else(|| Error::Invalid(format!("no sound {id}")))
+}
+
+/// Where the last sound of the same file before `s` ends.
+fn free_from(d: &Doc, s: &Sound) -> i64 {
+    let before = d
+        .sounds
+        .iter()
+        .filter(|x| x.track_id == s.track_id && x.id != s.id && x.start_tl_ns < s.start_tl_ns);
+    before.map(Sound::end_tl_ns).max().unwrap_or(0)
+}
+
+/// Moves on the sounds of the same file that started after `was`, as far as `s` runs into them.
+fn push_on(d: &mut Doc, s: &Sound, was: i64) {
+    let mut later: Vec<usize> = (0..d.sounds.len())
+        .filter(|i| {
+            let x = &d.sounds[*i];
+            x.track_id == s.track_id && x.id != s.id && x.start_tl_ns > was
+        })
+        .collect();
+    later.sort_by_key(|i| d.sounds[*i].start_tl_ns);
+    let mut end = s.end_tl_ns();
+    for i in later {
+        let x = &mut d.sounds[i];
+        if x.start_tl_ns >= end {
+            break;
+        }
+        x.start_tl_ns = end + APART_NS;
+        end = x.end_tl_ns();
+    }
+}
+
+pub(crate) fn sync(d: &mut Doc, id: &str, src: i64, at_tl: i64) -> Result<()> {
+    let i = position(d, id)?;
+    let s = d.sounds[i].clone();
+    let at_tl = at_tl.clamp(0, (d.duration() - MIN_SOUND_NS).max(0));
+    let free = free_from(d, &s);
+    let no_room = || {
+        Error::Invalid("There is no room there for what is said before it. Put it later.".into())
+    };
+    let into = tl_of(src - s.src_in_ns, s.speed);
+    if into < MIN_SOUND_NS {
+        if at_tl < free && at_tl < s.start_tl_ns {
+            return Err(no_room());
+        }
+        d.sounds[i].start_tl_ns = at_tl;
+        let moved = d.sounds[i].clone();
+        push_on(d, &moved, s.start_tl_ns);
+        return Ok(());
+    }
+    if tl_of(s.src_out_ns - src, s.speed) < MIN_SOUND_NS {
+        return Err(Error::Invalid(
+            "There is nothing of the sound left after that.".into(),
+        ));
+    }
+    let (mut start, mut speed) = (s.start_tl_ns, s.speed);
+    let room = at_tl - start;
+    if room < into {
+        let hurried = HURRIED.max(s.speed.factor());
+        let needed = s.speed.factor() * into as f64 / room.max(1) as f64;
+        if needed <= hurried {
+            speed = speed_of((needed * 1000.0).ceil() / 1000.0);
+        } else {
+            speed = speed_of(hurried);
+            start = at_tl - tl_of(src - s.src_in_ns, speed);
+            if start < free {
+                return Err(no_room());
+            }
+        }
+    }
+    let first = &mut d.sounds[i];
+    first.start_tl_ns = start;
+    first.src_out_ns = src;
+    first.speed = speed;
+    first.fade_out_ns = 0;
+    first.fade_in_ns = first.fade_in_ns.min(first.len());
+    let second = Sound {
+        id: crate::ids::new_id(),
+        start_tl_ns: at_tl,
+        src_in_ns: src,
+        fade_in_ns: 0,
+        ..s.clone()
+    };
+    d.sounds.insert(i + 1, second.clone());
+    push_on(d, &second, s.start_tl_ns);
+    Ok(())
+}
+
+pub(crate) fn fit(d: &mut Doc, id: &str, end_tl: i64) -> Result<()> {
+    let i = position(d, id)?;
+    let s = d.sounds[i].clone();
+    let room = end_tl - s.start_tl_ns;
+    let factor = (s.src_out_ns - s.src_in_ns) as f64 / room.max(1) as f64;
+    if room < MIN_SOUND_NS || factor > Sound::FITS.1 {
+        return Err(Error::Invalid(
+            "It would be too fast to understand. Put the playhead further right.".into(),
+        ));
+    }
+    if factor < Sound::FITS.0 {
+        return Err(Error::Invalid(
+            "It would be too slow to understand. Put the playhead further left.".into(),
+        ));
+    }
+    d.sounds[i].speed = speed_of(factor);
+    let fitted = d.sounds[i].clone();
+    push_on(d, &fitted, s.start_tl_ns);
     Ok(())
 }
 

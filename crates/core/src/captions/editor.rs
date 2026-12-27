@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use sc_geometry::{Aspect, PointF, Ratio};
 use serde_json::{Value, json};
 
+use super::speech::{is_from_speech, mark_from_speech, speech_status};
 use super::{
     CaptionLook, CaptionMarker, Limits, MARKER_VERSION, MIN_CAPTION_NS, OUTPUT_KEY, OutputCaptions,
     Transcript, Word, caption_ids, fingerprint, group, is_caption, join, to_timeline,
@@ -206,7 +207,7 @@ pub fn caption_items(
     items_for(&words, track, locale, lim.shape(doc), &look)
 }
 
-fn items_for(
+pub(super) fn items_for(
     words: &[Word],
     track: TrackKind,
     locale: &str,
@@ -293,18 +294,29 @@ fn again(
     (to, look): (Option<Ratio>, &CaptionLook),
 ) -> bool {
     let old = caption_place(from);
-    let caps: Vec<&TextItem> = d.text.iter().filter(|t| is_caption(t)).collect();
-    let words: Option<Vec<Vec<Word>>> = caps
-        .iter()
-        .map(|t| untouched_words(t, was).filter(|_| t.transform == old && t.motion.is_empty()))
-        .collect();
-    let source = caps.first().and_then(|t| CaptionMarker::read(&t.extra));
-    let (Some(words), Some(m)) = (words, source) else {
+    let caps = d.text.iter().filter(|t| is_caption(t));
+    let (spoken, heard): (Vec<_>, Vec<_>) = caps.partition(|t| is_from_speech(t));
+    if spoken.is_empty() && heard.is_empty() {
         return false;
-    };
-    let items = items_for(&words.concat(), m.track, &m.locale, to, look);
+    }
+    let mut made = Vec::new();
+    for (caps, from_speech) in [(heard, false), (spoken, true)] {
+        let words: Option<Vec<Vec<Word>>> = caps
+            .iter()
+            .map(|t| untouched_words(t, was).filter(|_| t.transform == old && t.motion.is_empty()))
+            .collect();
+        let Some(first) = caps.first() else { continue };
+        let (Some(words), Some(m)) = (words, CaptionMarker::read(&first.extra)) else {
+            return false;
+        };
+        let mut items = items_for(&words.concat(), m.track, &m.locale, to, look);
+        if from_speech {
+            items.iter_mut().for_each(mark_from_speech);
+        }
+        made.extend(items);
+    }
     d.text.retain(|t| !is_caption(t));
-    d.text.extend(items);
+    d.text.extend(made);
     true
 }
 
@@ -329,7 +341,8 @@ pub(crate) fn set_look(d: &mut Doc, look: &CaptionLook, shape: Option<Ratio>) {
 }
 
 /// `doc` with its caption items swapped for `items` and the output's marker set, by sequential
-/// [`crate::edit::apply`] calls (G.7: there is no caption `EditOp`).
+/// [`crate::edit::apply`] calls (G.7: there is no caption `EditOp`). Captions made from speech
+/// stay, unless all of them go because there is no marker.
 pub fn with_captions(
     doc: &Doc,
     items: &[TextItem],
@@ -337,7 +350,10 @@ pub fn with_captions(
     lim: &EditLimits,
 ) -> Result<Doc, String> {
     let mut next = doc.clone();
-    let old = caption_ids(doc);
+    let mut old = caption_ids(doc);
+    if marker.is_some() {
+        old.retain(|id| !doc.text.iter().any(|t| &t.id == id && is_from_speech(t)));
+    }
     if !old.is_empty() {
         next = crate::edit::apply(&next, &EditOp::DeleteText { ids: old }, lim)
             .map_err(|e| e.to_string())?;
@@ -354,7 +370,7 @@ pub fn with_captions(
 }
 
 /// Sealed on both sides so it is its own undo step.
-fn commit(h: &mut History, next: Doc) -> bool {
+pub(super) fn commit(h: &mut History, next: Doc) -> bool {
     h.seal();
     let changed = h.commit(next, None);
     h.seal();
@@ -445,6 +461,8 @@ pub fn status(dir: &Path, project: &ProjectV1, doc: &Doc) -> Value {
     let stored = OutputCaptions::read(&doc.output);
     let current = fingerprint(doc);
     let count = caption_ids(doc).len();
+    let speech = speech_status(project, doc);
+    let heard = count - doc.text.iter().filter(|t| is_from_speech(t)).count();
     json!({
         "available": true,
         "track": track.map(track_name),
@@ -453,7 +471,8 @@ pub fn status(dir: &Path, project: &ProjectV1, doc: &Doc) -> Value {
         "captions": doc.output.extra.get(OUTPUT_KEY),
         "look": CaptionLook::read(&doc.output).id,
         "fingerprint": current,
-        "regenerate": count > 0 && stored.is_some_and(|c| c.fingerprint != current),
+        "regenerate": heard > 0 && stored.is_some_and(|c| c.fingerprint != current),
+        "speech": speech,
     })
 }
 

@@ -523,6 +523,28 @@ pub enum EditOp {
     RepeatSound {
         id: String,
     },
+    /// Several at once, in place of the ones in `delete` (ADR-135). Unlike a sound that is moved,
+    /// they may start after the end of the video.
+    PlaceSounds {
+        items: Vec<Sound>,
+        #[serde(default)]
+        delete: Vec<String>,
+        /// The sound track whose level theirs get.
+        #[serde(default)]
+        level_of: Option<String>,
+    },
+    /// What the sound plays at `src_ns` of its file is heard at the time. What comes before it in
+    /// the sound stays before it, faster if it has to.
+    SyncSound {
+        id: String,
+        src_ns: i64,
+        at_tl_ns: i64,
+    },
+    /// Plays the sound faster or slower, so that it ends at the time.
+    FitSound {
+        id: String,
+        end_tl_ns: i64,
+    },
     UpsertRedaction {
         item: Redaction,
     },
@@ -946,6 +968,17 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::DeleteSounds { ids } => d.sounds.retain(|s| !ids.contains(&s.id)),
         EditOp::SplitSound { id, at_tl_ns } => sounds::split(&mut d, id, *at_tl_ns)?,
         EditOp::RepeatSound { id } => sounds::repeat(&mut d, id)?,
+        EditOp::PlaceSounds {
+            items,
+            delete,
+            level_of,
+        } => sounds::place(&mut d, items, delete, level_of.as_deref(), lim)?,
+        EditOp::SyncSound {
+            id,
+            src_ns,
+            at_tl_ns,
+        } => sounds::sync(&mut d, id, *src_ns, *at_tl_ns)?,
+        EditOp::FitSound { id, end_tl_ns } => sounds::fit(&mut d, id, *end_tl_ns)?,
         EditOp::UpsertRedaction { item } => upsert_redaction(&mut d, item, lim)?,
         EditOp::AddRedactions { items } => crate::sensitive::add_all(&mut d, items, lim)?,
         EditOp::DeleteRedactions { ids } => d.redactions.retain(|t| !ids.contains(&t.id)),

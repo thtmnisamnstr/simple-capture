@@ -13,6 +13,7 @@ use crate::project::{
     Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
 };
 use crate::sounds::{Sound, VoiceFile, import_sound, placed, placed_music};
+use crate::speech::{SPEECH_NAME, Speech, changed, laid_out};
 use crate::{Error, Result};
 
 /// A take as recorded, before it is part of a project. Times are the take's own clock: its
@@ -244,6 +245,52 @@ pub fn join_effect(
     let item = effect_again(&p, &track, at_tl_ns)
         .ok_or_else(|| Error::Invalid("there is no sound in it".into()))?;
     join(p, doc, rec_len_ns, dir, EditOp::UpsertSound { item }, files)
+}
+
+/// Where the sentences of new speech go.
+#[derive(Debug, Clone, Copy)]
+pub enum SpeechPlace<'a> {
+    /// One after another from the time, the first ones at `starts`.
+    At { at_tl_ns: i64, starts: &'a [i64] },
+    /// Where those of this speech track are (see [`crate::speech::changed`]).
+    Instead(&'a str),
+}
+
+/// Adds speech (ADR-135), written to `from`.
+pub fn join_speech(
+    p: &ProjectV1,
+    doc: &Doc,
+    rec_len_ns: i64,
+    dir: &Path,
+    (sound, from): (&VoiceFile, &Path),
+    speech: &Speech,
+    place: SpeechPlace<'_>,
+) -> Result<Joined> {
+    let mut p = p.clone();
+    let kind = TrackKind::Mic;
+    let (track, files) = import_sound(&mut p, dir, sound, from, kind, Some(SPEECH_NAME))?;
+    let op = match place {
+        SpeechPlace::At { at_tl_ns, starts } => EditOp::PlaceSounds {
+            items: laid_out(&track, speech, at_tl_ns, starts),
+            delete: Vec::new(),
+            level_of: None,
+        },
+        SpeechPlace::Instead(old) => {
+            let was = p.sound_tracks.iter().find(|t| t.id == old);
+            let was = was.and_then(Speech::read);
+            let was = was.ok_or_else(|| Error::Invalid(format!("no speech {old}")))?;
+            let (items, delete) = changed(doc, (old, &was), (&track, speech));
+            EditOp::PlaceSounds {
+                items,
+                delete,
+                level_of: Some(old.to_string()),
+            }
+        }
+    };
+    if let Some(t) = p.sound_tracks.iter_mut().find(|t| t.id == track) {
+        speech.write(t);
+    }
+    join(p, doc, rec_len_ns, dir, op, files)
 }
 
 /// Where a take is recorded, inside its project, until it is part of it.
