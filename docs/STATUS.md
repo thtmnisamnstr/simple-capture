@@ -194,6 +194,13 @@ pull request and in the phone app. The roadmap no longer lists them.
 - [x] Everything up to ADR-125 was reviewed twice, by readers who had not written it. They found 25 things, all
   fixed: among them a joined recording whose sound was shorter than its picture stopped the sound, a camera
   take slid past the end of its screen moved what came after it, and clicks of one part counted for the other.
+- [x] ADR-126 to ADR-134 were read through once more on 2026-12-27 by their author, not by a separate reviewer.
+  Fixed, each with a test: a phone's upright video over the video came out sideways on Windows and garbled on
+  Linux, and drifted from its sound (`a_video_from_a_phone_is_upright_and_in_time`, and on Windows
+  `a_video_from_a_phone_is_turned_upright`, passed in CI); a vignette or a new background jumped when a cropped
+  clip was straightened; a paused frame kept the blur of the other kind of green screen; a cover took an export
+  past its size limit; the editor asked for thumbnails by an address that two projects shared; a change to a
+  moving item with the playhead past its end made a keyframe nobody sees.
 - [x] A window that closed (or a camera that was unplugged) while a recording's first section was still
   opening was never told, and the recording went on without a picture (0.1 has this too). Found through a CI
   failure of `source_lost_then_switch` on Windows. `a_source_lost_while_the_first_encoder_starts_is_told` fails
