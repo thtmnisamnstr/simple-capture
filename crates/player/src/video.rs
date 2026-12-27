@@ -282,6 +282,12 @@ impl TimelineVideo {
         })
     }
 
+    /// For pictures that are kept: cut-outs take longer and have better edges.
+    pub fn finely(mut self) -> TimelineVideo {
+        self.cutouts.finely = true;
+        self
+    }
+
     pub fn set_show(&mut self, show: Show) {
         self.show = show;
     }

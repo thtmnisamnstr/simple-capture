@@ -71,6 +71,8 @@ pub(crate) struct Cutouts {
     masks: VecDeque<(FrameBuffer, Arc<Mask>)>,
     blurred: VecDeque<(FrameBuffer, u64, Arc<RgbaImage>)>,
     pictures: BackgroundCache,
+    /// Better edges instead of keeping up with playback.
+    pub finely: bool,
     told: bool,
 }
 
@@ -90,6 +92,7 @@ impl Cutouts {
             masks: VecDeque::new(),
             blurred: VecDeque::new(),
             pictures: BackgroundCache::new(2),
+            finely: false,
             told: false,
         }
     }
@@ -154,7 +157,8 @@ impl Cutouts {
         if let Some((_, m)) = self.masks.iter().find(|(f, _)| same(f, frame)) {
             return Some(Ok(m.clone()));
         }
-        Some(self.people.as_ref()?.mask(frame).map(|m| {
+        let found = self.people.as_ref()?.mask(frame, self.finely);
+        Some(found.map(|m| {
             let m = Arc::new(m);
             self.masks.push_front((frame.clone(), m.clone()));
             self.masks.truncate(KEEP);

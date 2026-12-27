@@ -208,7 +208,8 @@ pub trait Decoder: Send + Sync {
 
 /// Finds the people in a picture, on this device.
 pub trait PeopleFinder: Send + Sync {
-    fn mask(&self, frame: &crate::FrameBuffer) -> Result<crate::Mask>;
+    /// `finely` takes a few times as long and follows hair and fingers.
+    fn mask(&self, frame: &crate::FrameBuffer, finely: bool) -> Result<crate::Mask>;
 }
 
 /// Reads the text in a picture, on this device.

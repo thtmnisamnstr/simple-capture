@@ -118,7 +118,8 @@ impl FrameRenderer {
                 project_dir,
                 decoder,
                 sc_player::timeline_doc(project),
-            )?,
+            )?
+            .finely(),
             compositor: Compositor::new(backend)?,
             canvas,
             format,

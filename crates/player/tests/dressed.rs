@@ -120,7 +120,7 @@ fn painted(name: &str) -> (TempDir, ProjectV1, Doc) {
 struct OnTheLeft(Arc<AtomicUsize>);
 
 impl PeopleFinder for OnTheLeft {
-    fn mask(&self, _: &FrameBuffer) -> Result<Mask> {
+    fn mask(&self, _: &FrameBuffer, _: bool) -> Result<Mask> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(Mask {
             size: SizePx { w: 32, h: 18 },

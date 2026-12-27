@@ -16,30 +16,32 @@ use sc_platform::{Error, FrameBuffer, Mask, PeopleFinder, Result};
 
 use crate::text::copied;
 
-/// `VNGeneratePersonSegmentationRequestQualityLevelBalanced`: good hair and hands, and quick
-/// enough to play.
+/// `VNGeneratePersonSegmentationRequestQualityLevelAccurate`: 42 ms a frame on an M-series Mac.
+const ACCURATE: usize = 0;
+/// `…QualityLevelBalanced`: 12 ms, quick enough to play.
 const BALANCED: usize = 1;
 
 #[derive(Debug, Default)]
 pub struct VisionPeople;
 
 impl PeopleFinder for VisionPeople {
-    fn mask(&self, frame: &FrameBuffer) -> Result<Mask> {
+    fn mask(&self, frame: &FrameBuffer, finely: bool) -> Result<Mask> {
+        let quality = if finely { ACCURATE } else { BALANCED };
         autoreleasepool(|_| match frame.0.cv_pixel_buffer() {
             // SAFETY: the frame keeps its pixel buffer alive for this call.
-            Some(p) => find(unsafe { p.cast().as_ref() }),
-            None => find(&*copied(frame)?),
+            Some(p) => find(unsafe { p.cast().as_ref() }, quality),
+            None => find(&*copied(frame)?, quality),
         })
     }
 }
 
-fn find(pb: &CVPixelBuffer) -> Result<Mask> {
+fn find(pb: &CVPixelBuffer, quality: usize) -> Result<Mask> {
     // SAFETY: Vision's documented selectors with the types its headers give; the objects are
     // used on this thread only.
     unsafe {
         let request: Retained<AnyObject> =
             msg_send![class!(VNGeneratePersonSegmentationRequest), new];
-        let _: () = msg_send![&*request, setQualityLevel: BALANCED];
+        let _: () = msg_send![&*request, setQualityLevel: quality];
         let _: () = msg_send![&*request, setOutputPixelFormat: kCVPixelFormatType_OneComponent8];
         let handler: Allocated<AnyObject> = msg_send![class!(VNImageRequestHandler), alloc];
         let options = NSDictionary::<NSString, AnyObject>::new();
