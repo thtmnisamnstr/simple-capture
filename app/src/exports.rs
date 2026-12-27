@@ -37,6 +37,7 @@ impl Core {
                 let dir = self
                     .editor_dir()
                     .ok_or("no project is open in the editor")?;
+                self.editor_save_now();
                 let project = sc_core::project::ProjectV1::load(&dir).map_err(|e| e.to_string())?;
                 Ok(options(
                     &project,

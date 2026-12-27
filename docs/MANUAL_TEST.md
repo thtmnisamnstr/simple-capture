@@ -1378,7 +1378,7 @@ Needs a paired iPhone or iPad with the same version.
 
 | # | Do | Expect |
 |---|---|---|
-| SO1 | A 16:9 project, Export: choose TikTok, Instagram Reels and YouTube Shorts in turn | Frame says 9:16, the estimate says 1080 × 1920, and a line says the project stays 16:9. The preview behind the sheet does not change |
+| SO1 | A 16:9 project, Export: choose TikTok, Instagram Reels and YouTube Shorts in turn | Frame says 9:16, the estimate says 1080 × 1920, and a line says the project stays 16:9. The preview behind the sheet does not change. Change the Project Too makes the line go at once |
 | SO2 | Choose YouTube after TikTok | Frame goes back to "As in the Project", and the size is the recording's own |
 | SO3 | TikTok, Export, and open the file | 1080 × 1920, captions where the vertical frame puts them, sharp text also from a small window |
 | SO4 | YouTube Shorts with a video over 3 minutes; Instagram Reels with the same one | Each says what that app does with it; Export still works |
