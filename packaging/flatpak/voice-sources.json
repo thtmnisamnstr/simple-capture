@@ -1,0 +1,232 @@
+[
+  {
+    "type": "file",
+    "url": "https://github.com/microsoft/onnxruntime/archive/refs/tags/v1.32.0.tar.gz",
+    "sha256": "8bb6dde72d89509b8c014a440bf113505d86af99e8f143da3de1a3feb8132561",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "onnxruntime-1.32.0.tar.gz"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip",
+    "sha256": "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "abseil_cpp-20250814.0.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip",
+    "sha256": "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "date-v3.0.1.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/eigen-mirror/eigen/archive/bc3b39870ecb690a623a3f49149a358b95c5781d/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip",
+    "sha256": "851549d5c28971ba2ed322e764f3c05929235d37187caa252f0019e9755c6b89",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "eigen-eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip",
+    "sha256": "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "flatbuffers-v23.5.26.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip",
+    "sha256": "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "json-v3.11.3.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/ARM-software/kleidiai/archive/refs/tags/v1.30.0.tar.gz",
+    "sha256": "a5b3a7195b5302d3d68a067e19db63e663f9dfc8d19b46bd5253a68a7b8f1247",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kleidiai-v1.30.0.tar.gz"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip",
+    "sha256": "c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "microsoft_gsl-v4.2.1.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip",
+    "sha256": "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "mp11-boost-1.82.0.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/onnx/onnx/archive/refs/tags/v1.23.2.zip",
+    "sha256": "8e1d61e61314c15fcb5a0b2ee512e7113428a47b4e7f0e525e22e9300981f938",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "onnx-v1.23.2.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz",
+    "sha256": "16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "protobuf-protobuf-33.6.tar.gz"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-linux-x86_64.zip",
+    "sha256": "9c49962391ff8b5754342509efc3885db91dfe11a358e1e98c9a71518f0ad199",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "protoc_linux_x64-protoc-33.6-linux-x86_64.zip",
+    "only-arches": [
+      "x86_64"
+    ]
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-linux-aarch_64.zip",
+    "sha256": "4016cd2ad24c6a2405332a2ef7e04b719240e40d811587c6a1c4bbe514cd668c",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "protoc_linux_aarch64-protoc-33.6-linux-aarch_64.zip",
+    "only-arches": [
+      "aarch64"
+    ]
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip",
+    "sha256": "b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "pytorch_cpuinfo-66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip",
+    "sha256": "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "re2-2024-07-02.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip",
+    "sha256": "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "safeint-3.0.28.zip"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/onnx/model_quantized.onnx",
+    "sha256": "c0c02b3299fd97c34ea92a98e6d41eaa1a739c8f77bf685aac34bd7b34c1132c",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-model_quantized.onnx"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_heart.bin",
+    "sha256": "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_heart.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_bella.bin",
+    "sha256": "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_bella.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_nicole.bin",
+    "sha256": "cd2191ab31b914ed7b318416b0e4440fdf392ddad9106a060819aa600a64f59a",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_nicole.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_aoede.bin",
+    "sha256": "4a004c33430762e2461eedb2013fad808ef4ab3121f5300f554476caf58d8361",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_aoede.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_kore.bin",
+    "sha256": "9be5221b6a941c04b561959b8ff0b06e809444dcc4ab7e75a7b23606f691819e",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_kore.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_sarah.bin",
+    "sha256": "4409fbc125afabacc615d94db5398d847006a737b0247d6892b7a9a0007a2f0a",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_sarah.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_nova.bin",
+    "sha256": "18778272caa0d0eebaea251c35fd635f038434f9eee5e691d02a174bd328414f",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_nova.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_alloy.bin",
+    "sha256": "c4a6b876047fd7fb472edf4ebd63cfac7c3b958a7cae7c106e8f038ca6308c45",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-af_alloy.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_fenrir.bin",
+    "sha256": "c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-am_fenrir.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_michael.bin",
+    "sha256": "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-am_michael.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_puck.bin",
+    "sha256": "fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-am_puck.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bf_emma.bin",
+    "sha256": "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-bf_emma.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bf_isabella.bin",
+    "sha256": "3754352c4aaa46d17f27654ab7518d65b62ad6163a0f55a5f4330c2da2c4e94f",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-bf_isabella.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bm_fable.bin",
+    "sha256": "f889083196807b4adb15e9204252165f503b8d33d3982e681c52443c49d798f1",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-bm_fable.bin"
+  },
+  {
+    "type": "file",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bm_george.bin",
+    "sha256": "c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc",
+    "dest": "third_party/build/downloads",
+    "dest-filename": "kokoro-bm_george.bin"
+  }
+]

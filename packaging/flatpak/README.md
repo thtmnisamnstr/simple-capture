@@ -8,16 +8,18 @@ pinned sources only, on the GNOME 50 runtime.
 | `shared/libayatana-appindicator` | the tray library (copied from [flathub/shared-modules](https://github.com/flathub/shared-modules) at the commit in `shared/SHARED_MODULES_COMMIT`) |
 | `nasm` | the assembler the x264 and SVT-AV1 builds need; build-only |
 | `helpers` | Rust 1.100.1 (`rust-toolchain.toml`'s pin, which Flathub's rust-stable extension trails), unpacked in the build folder; then `sc-ffmpeg`, `sc-ffprobe` and `sc-gifski` with `third_party/ffmpeg/build-linux.sh` and `third_party/gifski/build.sh`, from the tarballs in `third_party/versions.toml` |
+| `voice` | text to speech: ONNX Runtime as a static library with `third_party/voice/build.sh`, and the Kokoro voice files, from the files in `third_party/voice/versions.toml` |
 | `simple-capture` | gn, then the UI (pnpm, offline), Skia from source (`SKIA_SOURCE_DIR`), the app, and the Rust notices (cargo-about) |
 
-The install layout matches the .deb: the app and helpers in `/app/bin`, fonts and licenses in
+The install layout matches the .deb: the app and helpers in `/app/bin`, fonts, voices and licenses in
 `/app/lib/simple-capture` (Tauri's resource folder for `bin/../lib/<product>`).
 
 ## Regenerating the source lists
 
-`cargo-sources.json`, `node-sources.json`, `helper-sources.json`, `rust-sources.json` and
-`skia-sources.json` are generated. After changing `Cargo.lock`, `ui/pnpm-lock.yaml`, `third_party/versions.toml`, the
-gifski lock or skia-safe:
+`cargo-sources.json`, `node-sources.json`, `helper-sources.json`, `voice-sources.json`,
+`rust-sources.json` and `skia-sources.json` are generated. After changing `Cargo.lock`,
+`ui/pnpm-lock.yaml`, `third_party/versions.toml`, `third_party/voice/versions.toml`, the gifski lock
+or skia-safe:
 
 ```sh
 python3 -m venv /tmp/fpgen && /tmp/fpgen/bin/pip install aiohttp tomlkit PyYAML
@@ -26,7 +28,7 @@ git clone https://github.com/flatpak/flatpak-builder-tools target/flatpak-builde
 PATH=/tmp/fpgen/bin:$PATH /tmp/fpgen/bin/python packaging/flatpak/generate-sources.py
 ```
 
-CI (`.github/workflows/flatpak.yml`) fails when a crate or helper pin is missing from the lists.
+CI (`.github/workflows/flatpak.yml`) fails when a crate, helper or voice pin is missing from the lists.
 
 ## Building locally
 
@@ -58,7 +60,7 @@ AI agents. This one was written with an AI agent. So, when Linux leaves experime
 
 What the submission has to cover:
 
-Flathub builds from a manifest in its own repository, where the two `type: dir` sources of a local
+Flathub builds from a manifest in its own repository, where the three `type: dir` sources of a local
 build become the release tag:
 
 ```yaml
@@ -68,9 +70,9 @@ build become the release tag:
         commit: <the tag's commit>
 ```
 
-(the `helpers` module keeps `dest: third_party` and its `skip` list does not apply to git
+(the `helpers` and `voice` modules keep `dest: third_party` and their `skip` lists do not apply to git
 sources). Then follow https://docs.flathub.org/docs/for-app-authors/submission: fork
-`flathub/flathub`, branch from `new-pr`, add the manifest, the five JSON lists and `shared/`, and
+`flathub/flathub`, branch from `new-pr`, add the manifest, the six JSON lists and `shared/`, and
 open the pull request. The metainfo's screenshots (`app/linux/screenshots`, made by
 `tools/linux-dev/screenshots.sh`) are referenced from the main branch, so merge this branch first.
 Until then CI's linter reports `appstream-missing-screenshots` (the URLs 404) and

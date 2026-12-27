@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Regenerates the offline source lists the Flatpak manifest builds from. Run it after changing
-Cargo.lock, ui/pnpm-lock.yaml, third_party/versions.toml, the gifski lock or the skia-safe
+Cargo.lock, ui/pnpm-lock.yaml, a versions.toml in third_party, the gifski lock or the skia-safe
 version, and commit what it writes:
 
   cargo-sources.json    every crate of the app, gifski and cargo-about (vendored, offline)
   node-sources.json     the UI's pnpm store, under ui/, and pnpm itself
   helper-sources.json   the export helpers' pinned tarballs, into third_party/build/downloads
+  voice-sources.json    the same for text to speech: ONNX Runtime, what it is built from, the voices
   rust-sources.json     the Rust toolchain rust-toolchain.toml pins, for each arch
   skia-sources.json     Skia at the milestone skia-bindings pins, the DEPS externals it builds,
                         and gn at the revision Skia's bin/fetch-gn names
@@ -117,9 +118,9 @@ def node_sources(tmp):
     write("node-sources.json", out)
 
 
-def pins():
+def pins(versions):
     sec, out = None, {}
-    for line in (ROOT / "third_party" / "versions.toml").read_text().splitlines():
+    for line in (ROOT / "third_party" / versions).read_text().splitlines():
         if m := re.match(r"^\[(.+)\]$", line):
             sec = m.group(1)
             out[sec] = {}
@@ -130,13 +131,27 @@ def pins():
 
 def helper_sources():
     out = []
-    for p in pins().values():
+    for p in pins("versions.toml").values():
         for url, file, sha in (("url", "file", "sha256"),
                                ("license_url", "license_file", "license_sha256")):
             if url in p:
                 out.append({"type": "file", "url": p[url], "sha256": p[sha],
                             "dest": "third_party/build/downloads", "dest-filename": p[file]})
     write("helper-sources.json", out)
+
+
+def voice_sources():
+    arches = {"protoc_linux_x64": "x86_64", "protoc_linux_aarch64": "aarch64"}
+    out = []
+    for name, p in pins("voice/versions.toml").items():
+        if name.startswith("protoc_") and name not in arches:
+            continue
+        s = {"type": "file", "url": p["url"], "sha256": p["sha256"],
+             "dest": "third_party/build/downloads", "dest-filename": p["file"]}
+        if name in arches:
+            s["only-arches"] = [arches[name]]
+        out.append(s)
+    write("voice-sources.json", out)
 
 
 def skia_sources(tmp):
@@ -191,6 +206,7 @@ def main():
         cargo_sources(fbt, tmp)
         node_sources(tmp)
         helper_sources()
+        voice_sources()
         rust_sources()
         skia_sources(tmp)
 

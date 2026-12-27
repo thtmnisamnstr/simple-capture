@@ -1,6 +1,7 @@
 # Flatpak build of simple-capture, entirely offline from pinned sources: the app (Rust + the
 # Svelte UI), Skia at the milestone skia-bindings pins, and the export helpers (FFmpeg with
-# networking off, gifski) from third_party/versions.toml, the same pins as the .deb and .rpm.
+# networking off, gifski) from third_party/versions.toml and text to speech (ONNX Runtime and the
+# Kokoro voices) from third_party/voice/versions.toml, the same pins as the .deb and .rpm.
 # The *-sources.json lists come from generate-sources.py; regenerate them when a lockfile or pin
 # changes. CI: .github/workflows/flatpak.yml. Flathub submission: packaging/flatpak/README.md.
 id: io.github.thtmnisamnstr.simple-capture
@@ -76,12 +77,28 @@ modules:
       - rust-sources.json
       - cargo-sources.json
 
+  - name: voice
+    buildsystem: simple
+    build-commands:
+      - third_party/voice/build.sh lib
+      - third_party/voice/build.sh model
+      - install -Dm644 -t /app/lib/sdk-build/voice third_party/out/voice-linux-*/libsc_voice.a
+      - install -Dm644 -t /app/lib/simple-capture/voice third_party/out/voice/*
+    sources:
+      - type: dir
+        path: ../../third_party
+        dest: third_party
+        skip: [build, out, native, ffmpeg, gifski]
+      - voice-sources.json
+
   - name: simple-capture
     buildsystem: simple
     build-options:
       append-path: /run/build/simple-capture/flatpak-tools/rust/bin
       env:
         CARGO_HOME: /run/build/simple-capture/cargo
+        SC_REQUIRE_VOICE: '1'
+        SC_VOICE_DIR: /app/lib/sdk-build/voice
         SKIA_GN_ARGS: skia_use_freetype=true skia_use_system_freetype2=false skia_enable_fontmgr_custom_empty=true
     build-commands:
       # Rust 1.100 (rust-toolchain.toml; Flathub's rust-stable trails it), unpacked here rather than

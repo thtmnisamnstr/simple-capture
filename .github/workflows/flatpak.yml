@@ -50,12 +50,15 @@ jobs:
           lock = (root / "Cargo.lock").read_text()
           missing = [f"{n}-{v}" for n, v, src in re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"\nsource = "([^"]+)"', lock)
                      if src.startswith("registry+") and f"cargo/vendor/{n}-{v}" not in vendored]
-          pins = {s["dest-filename"]: s["sha256"] for s in json.load(open("packaging/flatpak/helper-sources.json"))}
-          toml = (root / "third_party/versions.toml").read_text()
-          stale = [f for f, sha in pins.items() if sha not in toml]
+          pins, stale = {}, []
+          for name, versions in (("helper", "versions.toml"), ("voice", "voice/versions.toml")):
+              listed = {s["dest-filename"]: s["sha256"] for s in json.load(open(f"packaging/flatpak/{name}-sources.json"))}
+              toml = (root / "third_party" / versions).read_text()
+              stale += [f for f, sha in listed.items() if sha not in toml]
+              pins |= listed
           if missing or stale:
               raise SystemExit(f"run packaging/flatpak/generate-sources.py: crates missing {missing[:10]}, stale pins {stale}")
-          print(f"{len(vendored)} vendored crates, {len(pins)} helper sources match")
+          print(f"{len(vendored)} vendored crates, {len(pins)} helper and voice sources match")
           PY
       # The flathub-infra container cannot update its preinstalled runtimes on the runners'
       # overlayfs (EXDEV, flatpak/flatpak-github-actions#267), so flatpak-builder runs on the host.
