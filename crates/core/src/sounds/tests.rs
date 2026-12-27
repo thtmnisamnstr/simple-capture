@@ -27,6 +27,7 @@ fn sound(id: &str, start: i64, len: i64) -> Sound {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: Speed::ONE,
         extra: Extra::new(),
     }
 }
@@ -34,6 +35,7 @@ fn sound(id: &str, start: i64, len: i64) -> Sound {
 fn doc(sounds: Vec<Sound>) -> Doc {
     let mut d = Doc::of(&project());
     d.edl.clips.push(Clip {
+        fx: Default::default(),
         id: "c".into(),
         src_in_rec_ns: 0,
         src_out_rec_ns: 20 * S,

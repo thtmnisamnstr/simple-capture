@@ -57,6 +57,7 @@ fn setup() -> (TempDir, ProjectV1, Doc) {
     std::fs::write(dir.path().join(LOOKS_DIR).join("0.png"), png).expect("look");
     let mut doc = Doc::of(&p);
     doc.edl.clips = vec![Clip {
+        fx: Default::default(),
         id: "c".into(),
         src_in_rec_ns: 0,
         src_out_rec_ns: 1000 * MS,

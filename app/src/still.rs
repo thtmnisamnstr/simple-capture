@@ -127,7 +127,7 @@ pub fn compose_png(
             },
         );
         ScreenLayer {
-finish: Default::default(),
+            finish: Default::default(),
             frame: f,
             src,
             dst,
@@ -137,7 +137,7 @@ finish: Default::default(),
     });
     let camera = camera.map(|(p, f)| {
         let rects = sc_geometry::camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
-        sc_render::camera_layer(p, f, rects.dst)
+        sc_render::camera_layer(p, f, rects.dst, Default::default())
     });
     let job = FrameJob {
         text: &[],

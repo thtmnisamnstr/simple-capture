@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Doc, LEAST_ROOM_NS, Limits, MIN_TEXT_NS};
+use crate::edit::{Doc, LEAST_ROOM_NS, Limits, MIN_TEXT_NS, src_of, tl_of};
+use crate::effects::Effects;
 use crate::fsio::Placed;
 use crate::project::{
-    AudioInfo, DeviceInfo, Extra, ProjectV1, Track, TrackHealth, TrackKind, container_codec,
+    AudioInfo, Clip, DeviceInfo, Extra, ProjectV1, Speed, Track, TrackHealth, TrackKind,
+    container_codec,
 };
 use crate::takes::{ext_of, fresh_id};
 use crate::{Error, Result};
@@ -36,8 +38,19 @@ pub struct Sound {
     /// How much quieter it gets while someone speaks, in dB; 0 leaves it alone.
     #[serde(default, skip_serializing_if = "none")]
     pub duck_db: f64,
+    /// How fast it plays, at the same pitch.
+    #[serde(default = "normal", skip_serializing_if = "is_normal")]
+    pub speed: Speed,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn normal() -> Speed {
+    Speed::ONE
+}
+
+fn is_normal(s: &Speed) -> bool {
+    s.is_one()
 }
 
 fn none<T: Default + PartialEq>(v: &T) -> bool {
@@ -54,6 +67,7 @@ pub fn name_of(t: &Track) -> Option<&str> {
 
 impl Sound {
     pub const MAX_FADE_NS: i64 = 10_000_000_000;
+    pub const SPEED: std::ops::RangeInclusive<f64> = 0.25..=4.0;
     /// What music added to a project starts with.
     pub const MUSIC_DUCK_DB: f64 = 12.0;
     pub const MUSIC_FADE_OUT_NS: i64 = 2_000_000_000;
@@ -75,8 +89,25 @@ impl Sound {
         part(tl - self.start_tl_ns, self.fade_in_ns) * part(end - tl, self.fade_out_ns)
     }
 
+    /// How long it plays.
     pub fn len(&self) -> i64 {
-        self.src_out_ns - self.src_in_ns
+        tl_of(self.src_out_ns - self.src_in_ns, self.speed)
+    }
+
+    /// It as a clip of its own file, which knows when each moment of that plays.
+    pub fn as_clip(&self) -> Clip {
+        Clip {
+            id: self.id.clone(),
+            src_in_rec_ns: self.src_in_ns,
+            src_out_rec_ns: self.src_out_ns,
+            speed: self.speed,
+            muted: false,
+            hidden: false,
+            source: None,
+            transition: None,
+            fx: Effects::default(),
+            extra: Extra::new(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -95,6 +126,9 @@ pub(crate) fn upsert(d: &mut Doc, item: &Sound, lim: &Limits) -> Result<()> {
     let mut s = item.clone();
     s.src_in_ns = s.src_in_ns.clamp(0, len);
     s.src_out_ns = s.src_out_ns.clamp(0, len);
+    if !Sound::SPEED.contains(&s.speed.factor()) || s.speed.den == 0 {
+        return Err(Error::Invalid("a sound can't play at that speed".into()));
+    }
     if s.len() < MIN_SOUND_NS {
         return Err(Error::Invalid("a sound must last at least 0.1 s".into()));
     }
@@ -125,7 +159,7 @@ pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
             "move the playhead onto the sound to split it".into(),
         ));
     }
-    let cut = s.src_in_ns + at_tl - s.start_tl_ns;
+    let cut = s.src_in_ns + src_of(at_tl - s.start_tl_ns, s.speed);
     let first = &mut d.sounds[i];
     first.src_out_ns = cut;
     first.fade_out_ns = 0;
@@ -176,7 +210,7 @@ pub(crate) fn repeat(d: &mut Doc, id: &str) -> Result<()> {
         copies.push(Sound {
             id: crate::ids::new_id(),
             start_tl_ns: at,
-            src_out_ns: first.src_in_ns + len,
+            src_out_ns: first.src_in_ns + src_of(len, first.speed),
             fade_in_ns: 0,
             fade_out_ns: 0,
             ..first.clone()
@@ -328,6 +362,7 @@ pub(crate) fn placed(p: &ProjectV1, track_id: &str, at_tl: i64, t0_ns: i64) -> O
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: Speed::ONE,
         extra: Extra::new(),
     })
 }

@@ -254,7 +254,7 @@ pub fn render_loop(core: Weak<Core>) {
                     },
                 );
                 ScreenLayer {
-finish: Default::default(),
+                    finish: Default::default(),
                     frame: f,
                     src,
                     dst,
@@ -318,7 +318,10 @@ pub fn camera_layer<'a>(
     f: &'a FrameBuffer,
 ) -> (sc_render::CameraLayer<'a>, sc_geometry::RectF) {
     let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
-    (sc_render::camera_layer(p, f, rects.dst), rects.dst)
+    (
+        sc_render::camera_layer(p, f, rects.dst, Default::default()),
+        rects.dst,
+    )
 }
 
 pub fn spawn(core: &Arc<Core>) {

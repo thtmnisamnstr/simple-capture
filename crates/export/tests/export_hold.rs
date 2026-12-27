@@ -18,6 +18,7 @@ fn a_held_frame_stays_the_same_picture_and_the_recording_goes_on_after_it() {
     let mut proj = new_project(tmp.path(), "hold", 4_000);
     proj.segment(Seg::new(0, 4_000, 640, 360));
     proj.project.edl.clips = vec![Clip {
+        fx: Default::default(),
         id: "c1".into(),
         src_in_rec_ns: 0,
         src_out_rec_ns: 4_000 * MS,

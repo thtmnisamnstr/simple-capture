@@ -23,6 +23,7 @@ const CANVAS: SizePx = SizePx { w: 320, h: 180 };
 
 fn clip(a_ms: i64, b_ms: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: sc_core::ids::new_id(),
         src_in_rec_ns: a_ms * MS,
         src_out_rec_ns: b_ms * MS,

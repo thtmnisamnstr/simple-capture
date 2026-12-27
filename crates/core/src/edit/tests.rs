@@ -7,6 +7,7 @@ const S: i64 = 1_000_000_000;
 
 fn clip(a: i64, b: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: crate::ids::new_id(),
         src_in_rec_ns: a,
         src_out_rec_ns: b,
@@ -32,6 +33,9 @@ fn doc(clips: Vec<Clip>) -> Doc {
         extra: Extra::new(),
     };
     p.camera_layout.overlays.push(CameraOverlay {
+        quarter_turns: 0,
+        look: None,
+        cutout: None,
         id: "cam".into(),
         track_id: "camera".into(),
         keyframes: vec![CameraKey::default_placement()],
@@ -47,6 +51,7 @@ const LIM: Limits = Limits {
     joined: Vec::new(),
     own_mic: false,
     original: None,
+    only: None,
 };
 
 fn ranges(d: &Doc) -> Vec<(i64, i64)> {

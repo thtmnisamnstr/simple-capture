@@ -5,6 +5,7 @@ const MS: i64 = 1_000_000;
 
 fn clip(id: &str, a_ms: i64, b_ms: i64, speed: Speed) -> Clip {
     Clip {
+        fx: Default::default(),
         id: id.into(),
         src_in_rec_ns: a_ms * MS,
         src_out_rec_ns: b_ms * MS,

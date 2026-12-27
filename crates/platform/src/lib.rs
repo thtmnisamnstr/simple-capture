@@ -13,7 +13,7 @@ pub mod unsupported;
 pub use error::{Error, Result};
 pub use media::{
     Append, AudioBuffer, AudioData, AudioTrackKind, AudioWriterSpec, CpuNv12Frame, DecodedFrame,
-    FinishedTrack, FrameBuffer, NativeAudio, NativeFrame, Nv12View, TrackProbe, VideoCodec,
+    FinishedTrack, FrameBuffer, Mask, NativeAudio, NativeFrame, Nv12View, TrackProbe, VideoCodec,
     VideoFrame, VideoWriterSpec,
 };
 pub use sc_core::ClockKind;
@@ -29,7 +29,7 @@ pub use sources::{
 };
 pub use traits::{
     AudioReader, AudioSource, CameraSource, Decoder, Desktop, DeviceStream, FrameSink, LookNow,
-    OverlayWindows, Permissions, Platform, Pointer, PointerLook, ScreenSource, ScreenStream,
-    SourcePicker, SystemAudioSource, SystemAudioStream, TextReader, TrackWriter, VideoReader,
-    WriterFactory,
+    OverlayWindows, PeopleFinder, Permissions, Platform, Pointer, PointerLook, ScreenSource,
+    ScreenStream, SourcePicker, SystemAudioSource, SystemAudioStream, TextReader, TrackWriter,
+    VideoReader, WriterFactory,
 };

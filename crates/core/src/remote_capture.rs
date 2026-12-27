@@ -456,6 +456,9 @@ pub fn merge_capture(
         p.camera_layout.overlays.insert(
             0,
             CameraOverlay {
+                quarter_turns: 0,
+                look: None,
+                cutout: None,
                 id,
                 track_id: CAMERA_TRACK.into(),
                 keyframes: vec![CameraKey::default_placement()],

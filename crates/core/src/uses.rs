@@ -2,13 +2,14 @@
 
 use serde_json::Value;
 
-use crate::project::{ProjectV1, TrackKind};
+use crate::effects::Effects;
+use crate::project::{CameraOverlay, ProjectV1, TrackKind};
 
 pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 15] = [
     VOICE_OVER,
     EVEN_LOUDNESS,
     LESS_NOISE,
@@ -19,6 +20,11 @@ const KNOWN: [&str; 10] = [
     TRANSITIONS,
     FADES,
     JOINED,
+    REVERSED,
+    RAMPS,
+    CROP,
+    LOOKS,
+    CUTOUT,
 ];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
@@ -30,6 +36,11 @@ const MUSIC: &str = "music";
 const TRANSITIONS: &str = "transitions";
 const FADES: &str = "fades";
 const JOINED: &str = "joined-recordings";
+const REVERSED: &str = "reversed-clips";
+const RAMPS: &str = "speed-ramps";
+const CROP: &str = "crop";
+const LOOKS: &str = "filters";
+const CUTOUT: &str = "cutout";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
@@ -46,6 +57,12 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
         })
     };
     let turns = p.edl.clips.iter().any(|c| c.transition.is_some());
+    let lanes = || std::iter::once(&p.edl).chain(&p.camera_edl);
+    let any = |has: fn(&Effects) -> bool| {
+        let mut clips = lanes().flat_map(|e| &e.clips);
+        clips.any(|c| !c.hidden && has(&c.fx))
+    };
+    let camera = |has: fn(&CameraOverlay) -> bool| p.camera_layout.overlays.iter().any(has);
     let fades = p.fades.in_ns > 0 || p.fades.out_ns > 0;
     let ours = [
         (VOICE_OVER, "a voice-over", sound(false)),
@@ -58,6 +75,23 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
         (TRANSITIONS, "transitions", turns),
         (FADES, "fades", fades),
         (JOINED, "joined recordings", crate::join::shows_joined(p)),
+        (REVERSED, "clips played backwards", any(|f| f.reversed)),
+        (RAMPS, "speed that changes", any(|f| f.ramp.is_some())),
+        (
+            CROP,
+            "a cropped or turned picture",
+            any(|f| f.crop.is_some()) || camera(|o| o.quarter_turns > 0),
+        ),
+        (
+            LOOKS,
+            "filters",
+            any(|f| f.look.is_some()) || camera(|o| o.look.is_some()),
+        ),
+        (
+            CUTOUT,
+            "a replaced background",
+            any(|f| f.cutout.is_some()) || camera(|o| o.cutout.is_some()),
+        ),
     ];
     let mut list = match p.extra.get(KEY) {
         Some(Value::Array(l)) => l.clone(),
@@ -235,6 +269,9 @@ mod tests {
         refresh(&mut p);
         assert!(!p.extra.contains_key(KEY), "there is no camera");
         p.camera_layout.overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: "camera-1".into(),
             keyframes: vec![CameraKey::default_placement()],

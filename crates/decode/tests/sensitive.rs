@@ -38,6 +38,7 @@ impl TextReader for Stand {
 
 fn clip(a: i64, b: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: format!("{a}"),
         src_in_rec_ns: a * MS,
         src_out_rec_ns: b * MS,

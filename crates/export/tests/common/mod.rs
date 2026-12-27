@@ -355,6 +355,9 @@ impl Proj {
             extra: Default::default(),
         });
         self.project.camera_layout.overlays = vec![sc_core::project::CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: "camera".into(),
             keyframes: keys,

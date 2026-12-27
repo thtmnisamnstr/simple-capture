@@ -4,8 +4,9 @@
 
 use super::{
     Clip, Clipboard, Doc, Edge, Edl, Limits, MIN_CLIP_NS, Speed, Track, copies, delete_range,
-    duration, index_of, locate, put_in, ripple_insert_all, split_at, src_of, starts, tl_of, within,
+    duration, index_of, locate, put_in, ripple_insert_all, split_at, src_of, starts, within,
 };
+use crate::effects::Effects;
 use crate::join::{Piece, camera_at};
 use crate::project::{CameraKey, CameraOverlay, Extra};
 use crate::sounds::Sound;
@@ -42,6 +43,7 @@ pub(super) fn cut(edl: &mut Edl, a: i64, b: i64) {
 
 pub(super) fn gap(len: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: crate::ids::new_id(),
         src_in_rec_ns: 0,
         src_out_rec_ns: len,
@@ -230,25 +232,17 @@ pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits)
         next_start,
     } = spot(d, id)?;
     let p = &mut items[k];
-    let c = &mut p.clip;
-    let (first, last) = lim.reach(c);
-    match edge {
-        Edge::Start => {
-            let mut new_in = rec_ns.clamp(first, (c.src_out_rec_ns - MIN_CLIP_NS).max(first));
-            let earliest = c.src_in_rec_ns - src_of(p.at - prev_end, c.speed);
-            new_in = new_in.max(earliest);
-            p.at += tl_of(new_in - c.src_in_rec_ns, c.speed);
-            c.src_in_rec_ns = new_in;
-        }
-        Edge::End => {
-            let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
-            let mut new_out = rec_ns.clamp(shortest, last.max(shortest));
-            if next_start != i64::MAX {
-                new_out = new_out.min(c.src_in_rec_ns + src_of(next_start - p.at, c.speed));
-            }
-            c.src_out_rec_ns = new_out.max(c.src_in_rec_ns + MIN_CLIP_NS);
-        }
+    let c = &p.clip;
+    let most = match edge {
+        Edge::Start => c.src_len() + src_of(p.at - prev_end, c.speed),
+        Edge::End if next_start == i64::MAX => i64::MAX,
+        Edge::End => src_of(next_start - p.at, c.speed),
+    };
+    let new = c.trimmed(edge, rec_ns, lim.reach(c), most);
+    if edge == Edge::Start {
+        p.at = (p.at + c.tl_len() - new.tl_len()).max(prev_end);
     }
+    p.clip = new;
     put(d, track, items);
     Ok(())
 }
@@ -276,10 +270,7 @@ pub(super) fn slide(d: &mut Doc, id: &str, by: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()> {
-    if speed.num == 0 || speed.den == 0 {
-        return Err(Error::Invalid("speed must be positive".into()));
-    }
+pub(super) fn respeed(d: &mut Doc, ids: &[String], change: impl Fn(&mut Clip)) -> Result<()> {
     for id in ids {
         let Spot {
             track,
@@ -289,10 +280,7 @@ pub(super) fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()>
             ..
         } = spot(d, id)?;
         let p = &mut items[k];
-        p.clip.speed = speed;
-        if p.clip.tl_len() < MIN_CLIP_NS {
-            p.clip.src_out_rec_ns = p.clip.src_in_rec_ns + src_of(MIN_CLIP_NS, speed);
-        }
+        change(&mut p.clip);
         if p.at + p.clip.tl_len() > next_start {
             return Err(Error::Invalid(
                 "there's no room after the clip at that speed; leave a gap after it first".into(),
@@ -446,6 +434,7 @@ pub(super) struct NewTakeClip<'a> {
     pub key: Option<&'a CameraKey>,
     pub speed: Speed,
     pub muted: bool,
+    pub fx: &'a Effects,
 }
 
 /// The camera key in effect at timeline time `tl`: the overlay of whatever camera shows there,
@@ -482,7 +471,26 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
     let src_in = t.src_in.max(0);
     let take_len = lim.takes.get(t.track_id).copied().unwrap_or(i64::MAX);
     let src_out = t.src_out.min(take_len);
-    let len = tl_of(src_out - src_in, t.speed).min(total - a);
+    let mut clip = Clip {
+        id: crate::ids::new_id(),
+        src_in_rec_ns: src_in,
+        src_out_rec_ns: src_out.max(src_in),
+        speed: t.speed,
+        muted: t.muted,
+        hidden: false,
+        source: Some(t.track_id.to_string()),
+        transition: None,
+        fx: Effects {
+            reversed: t.fx.reversed,
+            ramp: t.fx.ramp.clone(),
+            ..Effects::default()
+        },
+        extra: Extra::new(),
+    };
+    if clip.tl_len() > total - a {
+        clip = clip.cut(total - a).0;
+    }
+    let len = clip.tl_len();
     if len < MIN_CLIP_NS {
         return Err(Error::Invalid("the take is too short".into()));
     }
@@ -511,20 +519,7 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
             items.push(Placed { at: b, clip: right });
         }
     }
-    items.push(Placed {
-        at: a,
-        clip: Clip {
-            id: crate::ids::new_id(),
-            src_in_rec_ns: src_in,
-            src_out_rec_ns: (src_in + src_of(len, t.speed)).min(src_out),
-            speed: t.speed,
-            muted: t.muted,
-            hidden: false,
-            source: Some(t.track_id.to_string()),
-            transition: None,
-            extra: Extra::new(),
-        },
-    });
+    items.push(Placed { at: a, clip });
     put(d, Track::Camera, items);
     let overlays = &mut d.camera_layout.overlays;
     if !overlays.iter().any(|o| o.track_id == t.track_id) {
@@ -533,6 +528,9 @@ pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<
             id.push('+');
         }
         overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id,
             track_id: t.track_id.to_string(),
             keyframes: vec![CameraKey {

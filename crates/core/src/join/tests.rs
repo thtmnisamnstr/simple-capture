@@ -93,6 +93,9 @@ fn recording(name: &str, len: i64, camera: bool) -> (Dir, ProjectV1) {
     if camera {
         track(&mut p, &dir.0, "camera", TrackKind::Camera, len);
         p.camera_layout.overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: "camera".into(),
             keyframes: vec![CameraKey::default_placement()],

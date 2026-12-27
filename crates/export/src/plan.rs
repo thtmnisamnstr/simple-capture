@@ -57,20 +57,10 @@ pub struct Plan {
     pub show: Show,
 }
 
-fn segments(project: &ProjectV1) -> Vec<SizePx> {
-    let sections = project.first_sections();
-    sections
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect()
-}
-
 /// The reference size and the exact frame shape the size choices lock to.
 pub fn reference(project: &ProjectV1) -> (SizePx, Ratio) {
     let c = &project.output.canvas;
-    let sections = segments(project);
+    let sections = project.shapes(&project.edl);
     let reference = sc_geometry::reference_canvas_size(c.aspect, c.ratio, &sections);
     let ratio = match c.aspect.ratio() {
         Some(r) => r,

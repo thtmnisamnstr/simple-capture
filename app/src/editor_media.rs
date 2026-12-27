@@ -481,7 +481,7 @@ fn render_thumbs(
             }
         };
         let screen = shown.as_ref().map(|(f, src)| ScreenLayer {
-finish: Default::default(),
+            finish: Default::default(),
             frame: f,
             src: *src,
             dst: sc_geometry::contain_fit(size, SizePx { w: src.w, h: src.h }),

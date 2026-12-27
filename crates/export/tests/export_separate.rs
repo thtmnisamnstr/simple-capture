@@ -27,6 +27,7 @@ fn platform() -> Arc<dyn Platform> {
 
 fn clip(id: &str, a_ms: i64, b_ms: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: id.into(),
         src_in_rec_ns: a_ms * MS,
         src_out_rec_ns: b_ms * MS,
@@ -89,6 +90,7 @@ fn project(t: &TempDir) -> Proj {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: sc_core::project::Speed::ONE,
         extra: Default::default(),
     });
     p.project.edl.clips = vec![clip("a", 0, 1_000), clip("b", 1_500, 2_000)];

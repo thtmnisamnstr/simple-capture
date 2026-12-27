@@ -1,7 +1,7 @@
 //! Pauses in a recording's sound, found from loudness windows in recording time and placed on
 //! the edited timeline (which may repeat, reorder or speed up the recording).
 
-use crate::edit::{starts, tl_of};
+use crate::edit::starts;
 use crate::project::Edl;
 
 /// What counts as a pause: quieter than `threshold_db` for at least `min_ns`. `pad_ns` of quiet
@@ -67,12 +67,8 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
             continue;
         }
         for &(a, b) in spans {
-            let (lo, hi) = (a.max(c.src_in_rec_ns), b.min(c.src_out_rec_ns));
-            if hi > lo {
-                found.push((
-                    st[k] + tl_of(lo - c.src_in_rec_ns, c.speed),
-                    st[k] + tl_of(hi - c.src_in_rec_ns, c.speed),
-                ));
+            if let Some((from, to)) = c.span_at(a, b) {
+                found.push((st[k] + from, st[k] + to));
             }
         }
     }
@@ -157,6 +153,7 @@ mod tests {
 
     fn clip(a_ms: i64, b_ms: i64, speed: Speed) -> Clip {
         Clip {
+            fx: Default::default(),
             id: format!("{a_ms}"),
             src_in_rec_ns: a_ms * MS,
             src_out_rec_ns: b_ms * MS,

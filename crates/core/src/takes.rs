@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, Limits, apply};
+use crate::effects::Effects;
 use crate::fsio::{Placed, same_content};
 use crate::project::{
     Clip, Extra, ProjectState, ProjectV1, SourceDescriptor, Speed, Track, TrackKind,
@@ -161,6 +162,7 @@ pub fn join_take(
         key: None,
         speed: None,
         muted: false,
+        fx: Effects::default(),
     };
     join(p, doc, rec_len_ns, dir, op, files)
 }
@@ -293,6 +295,7 @@ pub fn timeline_doc(p: &ProjectV1) -> Doc {
         && let Some(d) = p.duration_ns().filter(|d| *d > 0)
     {
         doc.edl.clips.push(Clip {
+            fx: Default::default(),
             id: "c0".into(),
             src_in_rec_ns: 0,
             src_out_rec_ns: d,

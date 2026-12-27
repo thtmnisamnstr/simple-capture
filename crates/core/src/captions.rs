@@ -18,7 +18,7 @@ pub use editor::{
 };
 
 use crate::edit::{Doc, starts, tl_of};
-use crate::project::{Edl, Extra, Output, Speed, TextItem, TrackKind};
+use crate::project::{Clip, Edl, Extra, Output, Speed, TextItem, TrackKind};
 
 pub const MIN_CAPTION_NS: i64 = 300_000_000;
 pub const MARKER_VERSION: u32 = 1;
@@ -84,18 +84,26 @@ pub fn lane(doc: &Doc, track: TrackKind) -> &Edl {
 /// belongs to every stretch of clips that holds its midpoint (twice for a duplicated clip) and is
 /// clipped to that stretch; words in hidden or muted clips are not heard and are left out. A
 /// stretch is a run of clips that continue each other at one speed, so a split changes nothing
-/// (as in [`fingerprint`]). A camera take's clips play the take's own microphone, not `words`.
+/// (as in [`fingerprint`]). A camera take's clips play the take's own microphone, not `words`, and
+/// nobody understands words played backwards.
 pub fn to_timeline(words: &[Word], doc: &Doc, track: TrackKind) -> Vec<Word> {
     let edl = lane(doc, track);
     let st = starts(edl);
-    let mut runs: Vec<Run> = Vec::new();
+    let mut runs: Vec<Run<'_>> = Vec::new();
     for (k, c) in edl.clips.iter().enumerate() {
-        if c.hidden || c.muted || c.source.is_some() {
+        if c.hidden || c.muted || c.source.is_some() || c.fx.reversed {
             continue;
         }
+        let ramp = c.fx.ramp.is_some().then_some(c);
         let speed = reduced(c.speed.num, c.speed.den);
         match runs.last_mut() {
-            Some(r) if r.last + 1 == k && r.src_out == c.src_in_rec_ns && r.speed == speed => {
+            Some(r)
+                if r.last + 1 == k
+                    && r.src_out == c.src_in_rec_ns
+                    && r.speed == speed
+                    && r.ramp.is_none()
+                    && ramp.is_none() =>
+            {
                 r.last = k;
                 r.src_out = c.src_out_rec_ns;
             }
@@ -106,6 +114,7 @@ pub fn to_timeline(words: &[Word], doc: &Doc, track: TrackKind) -> Vec<Word> {
                 src_out: c.src_out_rec_ns,
                 speed,
                 clip_speed: c.speed,
+                ramp,
             }),
         }
     }
@@ -113,7 +122,11 @@ pub fn to_timeline(words: &[Word], doc: &Doc, track: TrackKind) -> Vec<Word> {
     for r in &runs {
         let tl_out = st[r.last + 1];
         let at = |rec: i64| {
-            (r.tl_in + tl_of(rec.clamp(r.src_in, r.src_out) - r.src_in, r.clip_speed)).min(tl_out)
+            let into = match r.ramp {
+                Some(c) => c.tl_at(rec),
+                None => tl_of(rec.clamp(r.src_in, r.src_out) - r.src_in, r.clip_speed),
+            };
+            (r.tl_in + into).min(tl_out)
         };
         for w in words {
             let text = w.text.trim();
@@ -133,13 +146,15 @@ pub fn to_timeline(words: &[Word], doc: &Doc, track: TrackKind) -> Vec<Word> {
     out
 }
 
-struct Run {
+struct Run<'a> {
     tl_in: i64,
     last: usize,
     src_in: i64,
     src_out: i64,
     speed: (u32, u32),
     clip_speed: Speed,
+    /// The clip, when its speed changes.
+    ramp: Option<&'a Clip>,
 }
 
 /// Groups timeline `words` into captions: a new one starts after a pause longer than `gap_ns`,
@@ -224,13 +239,20 @@ pub fn fingerprint(doc: &Doc) -> String {
         let Some(edl) = edl else { continue };
         h.update([tag]);
         type Run<'a> = (i64, i64, u32, u32, bool, bool, Option<&'a str>);
+        let mut uneven = Vec::new();
         let mut runs: Vec<Run<'_>> = Vec::new();
         for c in &edl.clips {
             let (num, den) = reduced(c.speed.num, c.speed.den);
             let src = c.source.as_deref();
+            let after_uneven = uneven.last().is_some_and(|(k, _)| k + 1 == runs.len());
+            if !c.is_even() {
+                uneven.push((runs.len(), c));
+            }
             match runs.last_mut() {
                 Some(r)
-                    if r.1 == c.src_in_rec_ns
+                    if c.is_even()
+                        && !after_uneven
+                        && r.1 == c.src_in_rec_ns
                         && (r.2, r.3, r.4, r.5, r.6) == (num, den, c.muted, c.hidden, src) =>
                 {
                     r.1 = c.src_out_rec_ns;
@@ -257,6 +279,15 @@ pub fn fingerprint(doc: &Doc) -> String {
                 h.update(b"T");
                 h.update((src.len() as u64).to_le_bytes());
                 h.update(src.as_bytes());
+            }
+        }
+        for (k, c) in uneven {
+            h.update(b"U");
+            h.update((k as u64).to_le_bytes());
+            h.update([u8::from(c.fx.reversed)]);
+            for p in c.fx.ramp.iter().flat_map(|r| &r.points) {
+                h.update(p.at.to_le_bytes());
+                h.update(p.speed.to_le_bytes());
             }
         }
     }

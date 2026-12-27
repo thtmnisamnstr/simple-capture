@@ -389,6 +389,33 @@ fn a_camera_first_shown_late_is_not_read_from_its_start() {
 }
 
 #[test]
+fn a_clip_played_backwards_opens_its_file_now_and_then() {
+    let dir = TempDir::new("backwards");
+    let mut p = project();
+    let specs = [
+        SegSpec::new(0, 0, 3_000, every(17, 0, 3_000)),
+        SegSpec::new(1, 3_000, 6_000, every(17, 0, 3_000)),
+    ];
+    write_segments(dir.path(), &mut p, &specs);
+    for step in [16_666_667, 33_333_333, 100_000_000] {
+        let dec = Arc::new(Counting::default());
+        let mut src = SegmentFrameSource::open(&p, dir.path(), dec.clone()).unwrap();
+        let (mut t, mut frames) = (6_000 * MS - 1, 0);
+        while t >= 0 {
+            check(&mut src, &specs, t).unwrap();
+            // Times on the timeline are rounded, so steps are not all the same.
+            t -= step + frames % 3 - 1;
+            frames += 1;
+        }
+        let opened = dec.0.lock().unwrap().len() as i64;
+        assert!(opened < 15 + frames / 4, "{step}: {opened} for {frames}");
+        for t in [1_000, 1_040, 1_020, 2_900, 2_890, 2_880, 2_910, 4_000] {
+            check(&mut src, &specs, t * MS).unwrap();
+        }
+    }
+}
+
+#[test]
 fn random_access_matches_the_frame_rule() {
     let dir = TempDir::new("random-access");
     let specs = three_with_gap();

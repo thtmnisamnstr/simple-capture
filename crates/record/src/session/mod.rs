@@ -396,6 +396,9 @@ pub(crate) fn set_camera_layout(
     };
     keys.sort_by_key(|k| k.t_rec_ns);
     p.camera_layout.overlays = vec![sc_core::project::CameraOverlay {
+        quarter_turns: 0,
+        look: None,
+        cutout: None,
         id: "cam0".into(),
         track_id,
         keyframes: keys,

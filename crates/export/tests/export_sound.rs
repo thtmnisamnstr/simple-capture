@@ -64,6 +64,7 @@ fn a_recordings_sound_comes_in_as_its_edit_plays_it() {
         .collect();
     p.audio("mic", TrackKind::Mic, 48_000, 1, 0, &level);
     p.project.edl.clips = vec![Clip {
+        fx: Default::default(),
         id: "a".into(),
         src_in_rec_ns: 1_000 * MS,
         src_out_rec_ns: 1_800 * MS,

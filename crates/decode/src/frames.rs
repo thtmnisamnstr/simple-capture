@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,6 +52,44 @@ struct Cursor {
     reader: Option<Reader>,
     current: Option<DecodedFrame>,
     pending: Option<DecodedFrame>,
+    /// Frames before `current` and when each ended, kept while the times asked for go backwards.
+    before: VecDeque<(DecodedFrame, i64)>,
+    back: Option<Back>,
+    /// Once stepped back: when the frame after `current` was due. The reader is past it.
+    passed: Option<i64>,
+}
+
+/// The frames a cursor keeps for going backwards: those shown every `step` before `from`.
+#[derive(Clone, Copy)]
+struct Back {
+    from: i64,
+    step: i64,
+    keep: usize,
+}
+
+/// The most memory a file's frames take up while it plays backwards.
+const BACK_BYTES: u64 = 128 << 20;
+
+impl Back {
+    fn new(from: i64, step: i64, size: SizePx) -> Back {
+        let bytes = u64::from(size.w) * u64::from(size.h) * 3 / 2;
+        Back {
+            from,
+            step,
+            keep: (BACK_BYTES / bytes.max(1)).clamp(4, 90) as usize,
+        }
+    }
+
+    fn reach(self) -> i64 {
+        (self.step * self.keep as i64).min(SEEK_AHEAD_NS / 3)
+    }
+
+    /// Whether a frame shown from `a` to `b` is one of them, give or take the rounding of times.
+    fn wants(self, a: i64, b: i64) -> bool {
+        let slack = self.step / 8;
+        let steps = |t: i64| (self.from - t).div_euclid(self.step);
+        steps(a - slack) > steps(b + slack)
+    }
 }
 
 impl Cursor {
@@ -59,16 +98,33 @@ impl Cursor {
             reader: Some(reader),
             current: None,
             pending: None,
+            before: VecDeque::new(),
+            back: None,
+            passed: None,
         }
     }
 
-    /// At `rel`, opened there. A request past the last frame finds that frame.
-    fn at(open: &dyn Fn(i64) -> Result<Reader>, rel: i64, limit: Option<i64>) -> Result<Cursor> {
+    /// At `rel`, opened there or, when it is played backwards by `step`, as far before as frames
+    /// are kept. A request past the last frame finds that frame.
+    fn at(
+        open: &dyn Fn(i64) -> Result<Reader>,
+        rel: i64,
+        limit: Option<i64>,
+        step: Option<i64>,
+    ) -> Result<Cursor> {
         let near = limit.map_or(rel, |l| rel.min(l - 1));
         let mut from = near;
         let mut back = SEEK_AHEAD_NS;
+        let mut keep = None;
         loop {
             let mut c = Cursor::new(open(from.max(0))?);
+            if let (Some(step), None, Some(r)) = (step, keep, &c.reader) {
+                let b = Back::new(rel, step, r.size());
+                keep = Some(b);
+                from = near.saturating_sub(b.reach());
+                c = Cursor::new(open(from.max(0))?);
+            }
+            c.back = keep;
             c.advance(rel, limit)?;
             if from <= 0 || c.current.is_some() || c.pending.is_some() {
                 return Ok(c);
@@ -96,8 +152,35 @@ impl Cursor {
                 self.pending = Some(next);
                 return Ok(());
             }
-            self.current = Some(next);
+            let until = next.file_ns;
+            let was = self.current.replace(next);
+            if let (Some(b), Some(was)) = (self.back, was)
+                && b.wants(was.file_ns, until)
+            {
+                self.before.push_back((was, until));
+                if self.before.len() > b.keep {
+                    self.before.pop_front();
+                }
+            }
         }
+    }
+
+    /// Whether it gets from the time `last` asked for to `t`, `rel` in the file, without opening
+    /// the file again: a step back within the frame showing (as after a held frame) or the ones
+    /// kept, or a step ahead that is not far.
+    fn reaches(&mut self, last: i64, t: i64, rel: i64) -> bool {
+        if t >= last {
+            return t - last <= SEEK_AHEAD_NS && self.passed.is_none_or(|p| rel < p);
+        }
+        while let Some(f) = &self.current {
+            if f.file_ns <= rel {
+                return self.passed.is_none_or(|p| rel < p);
+            }
+            let earlier = self.before.pop_back();
+            self.passed = earlier.as_ref().map(|(_, until)| *until);
+            self.current = earlier.map(|(f, _)| f);
+        }
+        false
     }
 }
 
@@ -185,14 +268,15 @@ impl SegmentFrameSource {
             return Ok(None);
         };
         let rel = t_rec_ns - self.segs[k].start;
-        let here = self.active.as_ref().filter(|a| a.seg == k);
-        let showing = here.and_then(|a| Some(a.at.current.as_ref()?.file_ns));
-        if jumps(last, t_rec_ns, showing, rel) {
+        let here = self.active.as_mut().filter(|a| a.seg == k);
+        let elsewhere = here.is_none();
+        let ahead = |l| (0..=SEEK_AHEAD_NS).contains(&(t_rec_ns - l));
+        if !last.is_some_and(|l| here.map_or(ahead(l), |a| a.at.reaches(l, t_rec_ns, rel))) {
             self.carry = None;
             self.carry_known = false;
-            let at = self.cursor(k, rel)?;
+            let at = self.cursor(k, rel, backwards(last, t_rec_ns))?;
             self.active = Some(Active { seg: k, at });
-        } else if here.is_none() {
+        } else if elsewhere {
             self.switch_to(k)?;
         }
         let seg = &self.segs[k];
@@ -215,7 +299,7 @@ impl SegmentFrameSource {
         self.carry_known = true;
         for j in (0..k).rev() {
             let last = self.segs[j].limit().map_or(0, |l| (l - 1).max(0));
-            let mut prev = self.cursor(j, last)?;
+            let mut prev = self.cursor(j, last, None)?;
             prev.advance(i64::MAX, self.segs[j].limit())
                 .map_err(|e| self.segs[j].err(e))?;
             if let Some(f) = prev.current {
@@ -260,11 +344,12 @@ impl SegmentFrameSource {
         Ok(())
     }
 
-    fn cursor(&self, j: usize, rel: i64) -> Result<Cursor> {
+    fn cursor(&self, j: usize, rel: i64, step: Option<i64>) -> Result<Cursor> {
         Cursor::at(
             &|from| self.open_segment(j, from),
             rel,
             self.segs[j].limit(),
+            step,
         )
         .map_err(|e| self.segs[j].err(e))
     }
@@ -291,14 +376,10 @@ impl SegmentFrameSource {
     }
 }
 
-/// Whether the frame at `t` needs the file opened again there. A step back that stays within the
-/// frame `showing` (as after a held frame) does not.
-fn jumps(last: Option<i64>, t: i64, showing: Option<i64>, rel: i64) -> bool {
-    match last {
-        None => true,
-        Some(l) if t < l => showing.is_none_or(|from| rel < from),
-        Some(l) => t - l > SEEK_AHEAD_NS,
-    }
+/// How far a small step from `last` back to `t` goes: a clip played backwards takes many.
+fn backwards(last: Option<i64>, t: i64) -> Option<i64> {
+    const MOST: i64 = 500_000_000;
+    last.map(|l| l - t).filter(|s| (1..=MOST).contains(s))
 }
 
 /// Sequential frames of one continuous video track (the camera), at recording time
@@ -350,16 +431,18 @@ impl TrackFrameSource {
     fn try_frame_at(&mut self, t_rec_ns: i64) -> Result<Option<FrameBuffer>> {
         let rel = t_rec_ns - self.offset;
         let last = self.last_t.take();
-        let kept = self.at.take().filter(|c| match last {
+        let mut kept = self.at.take();
+        let reached = kept.as_mut().is_some_and(|c| match last {
             None => rel <= SEEK_AHEAD_NS,
-            Some(_) => !jumps(last, t_rec_ns, c.current.as_ref().map(|f| f.file_ns), rel),
+            Some(l) => c.reaches(l, t_rec_ns, rel),
         });
-        let mut at = match kept {
+        let mut at = match kept.filter(|_| reached) {
             Some(c) => c,
             None => Cursor::at(
                 &|from| self.decoder.open_video_at(&self.path, from),
                 rel,
                 None,
+                backwards(last, t_rec_ns),
             )?,
         };
         at.advance(rel, None)?;

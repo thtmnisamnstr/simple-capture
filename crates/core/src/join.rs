@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, Limits, MIN_CLIP_NS, apply, starts};
+use crate::effects::Crop;
 use crate::fsio::Copied;
 use crate::pictures::Picture;
 use crate::pointer;
@@ -552,6 +553,7 @@ impl Incoming {
                 key: None,
                 speed: Some(s.clip.speed).filter(|v| !v.is_one()),
                 muted: s.clip.muted,
+                fx: s.clip.fx.clone(),
             });
         }
         if ops.is_empty() {
@@ -629,23 +631,32 @@ fn camera_spans(p: &ProjectV1, doc: &Doc) -> Vec<CameraSpan> {
         if let Some(track) = c.source.clone().or_else(own) {
             let recorded = p.recording.tracks.iter().any(|t| t.id == track);
             if recorded {
+                let mut clip = c.clone();
+                let mut overlays = doc.camera_layout.overlays.iter();
+                if let Some(o) = overlays.find(|o| o.track_id == track) {
+                    clip.fx.look = o.look.clone();
+                    clip.fx.cutout = o.cutout.clone();
+                    clip.fx.crop = (o.quarter_turns > 0).then(|| Crop {
+                        quarter_turns: o.quarter_turns,
+                        ..Crop::default()
+                    });
+                }
                 out.push(CameraSpan {
                     track,
                     at: *at,
-                    clip: c.clone(),
+                    clip,
                 });
             }
             continue;
         }
         for s in &p.recording.screen.segments {
-            let a = c.src_in_rec_ns.max(s.start_rec_ns);
-            let b = c.src_out_rec_ns.min(s.end_rec_ns.unwrap_or(i64::MAX));
-            if a < b && matches!(s.source, SourceDescriptor::Camera { .. }) {
-                let mut clip = c.clone();
-                (clip.src_in_rec_ns, clip.src_out_rec_ns) = (a, b);
+            let part = c.part(s.start_rec_ns, s.end_rec_ns.unwrap_or(i64::MAX));
+            if let Some((from, clip)) = part
+                && matches!(s.source, SourceDescriptor::Camera { .. })
+            {
                 out.push(CameraSpan {
                     track: s.track_id.clone(),
-                    at: at + crate::edit::tl_of(a - c.src_in_rec_ns, c.speed),
+                    at: at + from,
                     clip,
                 });
             }

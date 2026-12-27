@@ -301,8 +301,7 @@ impl Look {
             adjust: self.adjust.checked(),
             ..self.clone()
         };
-        let says =
-            look.filter.is_some() || look.adjust != NONE || !look.extra.is_empty();
+        let says = look.filter.is_some() || look.adjust != NONE || !look.extra.is_empty();
         says.then_some(look)
     }
 }
@@ -319,7 +318,10 @@ mod tests {
         assert_eq!((look.strength, look.adjust.warmth), (1.0, 0.0));
         assert!(look.the_filter().is_none());
         let back = serde_json::to_value(look.checked().expect("says something")).expect("writes");
-        assert_eq!((&back["filter"], &back["glow"]), (&json!("from_later"), &json!(3)));
+        assert_eq!(
+            (&back["filter"], &back["glow"]),
+            (&json!("from_later"), &json!(3))
+        );
     }
 
     #[test]
@@ -347,7 +349,11 @@ mod tests {
     #[test]
     fn every_filter_has_its_own_name_and_does_something() {
         for (i, f) in FILTERS.iter().enumerate() {
-            assert!(FILTERS[..i].iter().all(|o| o.id != f.id && o.name != f.name));
+            assert!(
+                FILTERS[..i]
+                    .iter()
+                    .all(|o| o.id != f.id && o.name != f.name)
+            );
             assert_eq!(f.adjust, f.adjust.checked(), "{}", f.id);
             assert!(f.adjust != NONE);
         }

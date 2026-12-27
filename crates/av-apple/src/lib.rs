@@ -6,6 +6,7 @@ pub mod frames;
 pub mod icloud;
 pub mod import;
 pub mod pcm;
+pub mod people;
 pub mod reader;
 pub mod text;
 pub mod util;
@@ -16,8 +17,8 @@ use std::sync::Arc;
 
 use sc_geometry::SizePx;
 use sc_platform::{
-    AudioReader, AudioWriterSpec, Decoder, Result, TrackProbe, TrackWriter, VideoCodec,
-    VideoReader, VideoWriterSpec, WriterFactory,
+    AudioReader, AudioWriterSpec, Decoder, PeopleFinder, Result, TrackProbe, TrackWriter,
+    VideoCodec, VideoReader, VideoWriterSpec, WriterFactory,
 };
 
 pub use frames::{MacAudioSample, MacPixelFrame, PIX_420F, PIX_420V};
@@ -99,6 +100,9 @@ impl Decoder for MacDecoder {
     }
     fn probe(&self, path: &Path) -> Result<TrackProbe> {
         reader::probe(path)
+    }
+    fn people(&self) -> Option<Arc<dyn PeopleFinder>> {
+        Some(Arc::new(people::VisionPeople))
     }
 }
 

@@ -4,7 +4,8 @@
 
 use sc_core::image::RgbaImage;
 use sc_core::look::{Adjust, Look};
-use sc_geometry::SizePx;
+use sc_geometry::{PointF, RectPx, SizePx};
+use sc_platform::Mask;
 
 use crate::maths::{self, ScreenPlan};
 
@@ -68,22 +69,46 @@ impl Turn {
     }
 
     /// `at`, in fractions of the picture as recorded, in fractions of it turned.
-    pub fn point(self, at: sc_geometry::PointF) -> sc_geometry::PointF {
+    pub fn point(self, at: PointF) -> PointF {
         let (x, y) = match self.quarters % 4 {
             0 => (at.x, at.y),
             1 => (1.0 - at.y, at.x),
             2 => (1.0 - at.x, 1.0 - at.y),
             _ => (at.y, 1.0 - at.x),
         };
-        sc_geometry::PointF {
+        PointF {
             x: if self.flip { 1.0 - x } else { x },
             y,
         }
     }
 
+    /// A part of a picture of `size` as it was recorded, once that is turned.
+    pub fn rect_px(self, r: RectPx, size: SizePx) -> RectPx {
+        let (w, h) = (size.w as i32, size.h as i32);
+        let (right, below) = (w - r.x - r.w as i32, h - r.y - r.h as i32);
+        let (x, y) = match self.quarters % 4 {
+            0 => (r.x, r.y),
+            1 => (below, r.x),
+            2 => (right, below),
+            _ => (r.y, right),
+        };
+        let part = self.size(SizePx { w: r.w, h: r.h });
+        let turned_w = self.size(size).w as i32;
+        RectPx {
+            x: if self.flip {
+                turned_w - x - part.w as i32
+            } else {
+                x
+            },
+            y,
+            w: part.w,
+            h: part.h,
+        }
+    }
+
     /// `[x, y, w, h]` likewise.
     pub fn rect(self, r: [f64; 4]) -> [f64; 4] {
-        let at = |x, y| self.point(sc_geometry::PointF { x, y });
+        let at = |x, y| self.point(PointF { x, y });
         let (a, b) = (at(r[0], r[1]), at(r[0] + r[2], r[1] + r[3]));
         let (x, y) = (a.x.min(b.x), a.y.min(b.y));
         [x, y, (a.x - b.x).abs(), (a.y - b.y).abs()]
@@ -137,14 +162,6 @@ pub enum CutBy<'a> {
     },
     /// What stays, over the whole frame as it was recorded.
     Mask(&'a Mask),
-}
-
-/// 255 stays, 0 goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mask {
-    pub size: SizePx,
-    pub stride: usize,
-    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]

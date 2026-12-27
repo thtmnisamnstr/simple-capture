@@ -136,6 +136,7 @@ const LIM: EditLimits = EditLimits {
     joined: Vec::new(),
     own_mic: false,
     original: None,
+    only: None,
 };
 
 fn generate(dir: &Path, p: &ProjectV1, fake: &Path) -> (Transcript, Vec<String>) {

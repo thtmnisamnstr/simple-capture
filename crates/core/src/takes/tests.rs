@@ -10,6 +10,7 @@ const EXAMPLE: &str = include_str!("../../tests/data/architecture_example.json")
 
 fn clip(a: i64, b: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: crate::ids::new_id(),
         src_in_rec_ns: a,
         src_out_rec_ns: b,
@@ -40,6 +41,9 @@ fn doc(camera: bool) -> Doc {
         let mut key = CameraKey::default_placement();
         key.center_norm.x = 0.1;
         p.camera_layout.overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: "camera".into(),
             keyframes: vec![key],
@@ -60,6 +64,7 @@ fn lim(takes: &[(&str, i64)]) -> Limits {
         joined: Vec::new(),
         own_mic: false,
         original: None,
+        only: None,
     }
 }
 
@@ -67,6 +72,7 @@ fn add(d: &Doc, take: &str, at: i64, a: i64, b: i64, l: &Limits) -> Result<Doc> 
     apply(
         d,
         &EditOp::AddCameraTake {
+            fx: Default::default(),
             track_id: take.into(),
             at_tl_ns: at,
             src_in_rec_ns: a,
@@ -304,6 +310,7 @@ fn adding_a_take_is_one_undo_step() {
     let d0 = doc(true);
     let mut h = History::new(d0.clone());
     let op = EditOp::AddCameraTake {
+        fx: Default::default(),
         track_id: "camera-2".into(),
         at_tl_ns: 3 * S,
         src_in_rec_ns: 0,
@@ -339,6 +346,7 @@ fn the_json_shapes_are_optional_and_round_trip() {
     assert_eq!(
         op,
         EditOp::AddCameraTake {
+            fx: Default::default(),
             track_id: "camera-2".into(),
             at_tl_ns: 1,
             src_in_rec_ns: 2,

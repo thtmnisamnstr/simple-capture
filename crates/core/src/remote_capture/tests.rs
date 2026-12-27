@@ -381,6 +381,9 @@ fn an_existing_cam0_for_the_phone_camera_is_kept() {
     let mut key = CameraKey::default_placement();
     key.mirror = true;
     p.camera_layout.overlays.push(CameraOverlay {
+        quarter_turns: 0,
+        look: None,
+        cutout: None,
         id: "cam0".into(),
         track_id: "camera".into(),
         keyframes: vec![key.clone()],

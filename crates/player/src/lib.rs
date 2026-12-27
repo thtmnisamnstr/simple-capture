@@ -1,8 +1,10 @@
 //! The edited timeline: its audio mix, its pictures and (with the `output` feature) playback.
 
 pub mod audio;
+mod cutout;
 #[cfg(feature = "output")]
 pub mod output;
+mod stretch;
 pub mod video;
 pub mod voice;
 

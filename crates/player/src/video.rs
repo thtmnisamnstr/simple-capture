@@ -8,10 +8,13 @@ use std::sync::Arc;
 
 use sc_core::camera::{CameraPlacement, camera_at};
 use sc_core::edit::{Doc, crossing, locate_in, starts};
+use sc_core::effects::{Crop, Effects};
 use sc_core::image::RgbaImage;
+use sc_core::look::Look as Filtering;
 use sc_core::pointer::{LOOKS_DIR, Log, Look, Mode, mode_of, section_rect};
 use sc_core::project::{
-    Annotation, Background, Canvas, Fit, FrameStyle, PointerStyle, ProjectV1, Rgba, Transition,
+    Annotation, AnnotationKind, Background, Canvas, Fit, FrameStyle, PointerStyle, ProjectV1, Rgba,
+    Transition,
 };
 use sc_core::zoom::{sections, view_at};
 use sc_decode::{SegmentFrame, SegmentFrameSource, TrackFrameSource};
@@ -19,9 +22,14 @@ use sc_geometry::{
     PointF, Ratio, RectF, RectPx, SizePx, camera_rects, contain_fit, cover_src_rect,
 };
 use sc_platform::{Decoder, Error, FrameBuffer, Result};
-use sc_render::{CameraLayer, FrameJob, Mix, MixKind, Redact, ScreenLayer, ScreenStyle, TextLayer};
+use sc_render::{
+    CameraLayer, Finish, FrameJob, Grade, Mix, MixKind, Pixels, Redact, ScreenLayer, ScreenStyle,
+    TextLayer, Turn,
+};
 use sc_text::shape::{Shape, rasterize_shape};
 use sc_text::{BackgroundCache, PictureCache, TextEngine, TextFrame};
+
+use crate::cutout::{Cutouts, Found};
 
 pub struct TimelineVideo {
     main: Sources,
@@ -49,6 +57,7 @@ pub struct TimelineVideo {
     stand_in: Option<FrameBuffer>,
     /// The last frame's annotations, so one that has not moved is not drawn again.
     marks: std::collections::HashMap<u64, Arc<RgbaImage>>,
+    cutouts: Cutouts,
 }
 
 /// What of the video is drawn.
@@ -122,16 +131,6 @@ fn pointer_log(sections: &std::collections::HashMap<String, Section>, dir: &Path
     }
 }
 
-fn first_sizes(project: &ProjectV1) -> Vec<SizePx> {
-    let sections = project.first_sections();
-    sections
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect()
-}
-
 /// How long a click's ring shows after the press.
 pub const CLICK_SHOW_NS: i64 = 450_000_000;
 
@@ -163,6 +162,29 @@ pub struct Scene {
     pub pointer: Option<Drawn>,
     /// The part of the canvas the camera fills, below the screen, instead of being a bubble.
     pub camera_panel: Option<RectPx>,
+    screen_dress: Dress,
+    camera_dress: Dress,
+}
+
+/// What is done to a picture before it is placed (ADR-126, ADR-128).
+#[derive(Clone, Default)]
+struct Dress {
+    turn: Turn,
+    angle_deg: f64,
+    grade: Option<Grade>,
+    cut: Option<Found>,
+}
+
+impl Dress {
+    fn finish(&self) -> Finish<'_> {
+        Finish {
+            turn: self.turn,
+            angle_deg: self.angle_deg,
+            grade: self.grade.clone(),
+            cut: self.cut.as_ref().map(Found::cut),
+            radius_px: 0.0,
+        }
+    }
 }
 
 /// A frame of the edited timeline: the scene the playhead is on, and what is laid over it.
@@ -207,6 +229,7 @@ pub struct Layers<'a> {
 /// A moment of one clip.
 struct Moment {
     rec: i64,
+    fx: Effects,
     screen_shown: bool,
     /// The camera track shown and its time.
     camera: Option<(String, i64)>,
@@ -239,15 +262,16 @@ impl TimelineVideo {
             aside: Sources::open(project, dir, &decoder)?,
             ready: None,
             project: project.clone(),
-            decoder,
             starts: starts(&doc.edl),
             camera_starts: starts(doc.camera_clips()),
+            segment_sizes: project.shapes(&doc.edl),
+            cutouts: Cutouts::new(&*decoder),
+            decoder,
             doc,
             show: Show::All,
             backgrounds: BackgroundCache::new(2),
             pictures: PictureCache::default(),
             project_dir: dir.to_path_buf(),
-            segment_sizes: first_sizes(project),
             text: None,
             text_failed: false,
             looks: Looks::new(project, dir),
@@ -278,7 +302,7 @@ impl TimelineVideo {
         self.main = Sources::open(project, dir, &self.decoder)?;
         self.aside = Sources::open(project, dir, &self.decoder)?;
         self.ready = None;
-        self.segment_sizes = first_sizes(project);
+        self.segment_sizes = project.shapes(&self.doc.edl);
         self.sections = sections_of(project);
         self.looks = Looks::new(project, dir);
         self.pointer = pointer_log(&self.sections, dir);
@@ -291,6 +315,7 @@ impl TimelineVideo {
         self.pictures.retry();
         self.starts = starts(&doc.edl);
         self.camera_starts = starts(doc.camera_clips());
+        self.segment_sizes = self.project.shapes(&doc.edl);
         self.doc = doc;
     }
 
@@ -403,9 +428,11 @@ impl TimelineVideo {
                     Some((track.or_else(|| own(l.rec_ns))?, l.rec_ns))
                 }),
         };
+        let clip = &self.doc.edl.clips[index];
         Moment {
             rec,
-            screen_shown: !self.doc.edl.clips[index].hidden,
+            fx: clip.fx.clone(),
+            screen_shown: !clip.hidden,
             camera_rec: match &self.doc.camera_edl {
                 None => Some(rec),
                 Some(_) => camera.as_ref().map(|c| c.1),
@@ -442,6 +469,14 @@ impl TimelineVideo {
         });
         let camera_overlay = overlay.map(|o| o.id.clone());
         let keys = overlay.map(|o| &o.keyframes);
+        let turned = |quarters| Crop {
+            quarter_turns: quarters,
+            ..Crop::default()
+        };
+        let camera_crop = turned(overlay.map_or(0, |o| o.quarter_turns));
+        let camera_style = overlay.map(|o| (o.look.clone(), o.cutout.clone()));
+        let (camera_look, camera_cut) = camera_style.unwrap_or_default();
+        let mut camera_dress = Dress::default();
         let mut camera = None;
         let mut camera_stand_in = false;
         let mut camera_panel = None;
@@ -465,6 +500,14 @@ impl TimelineVideo {
                 }
             };
             if let Some((f, standing_in)) = frame {
+                camera_dress = Dress {
+                    turn: turn_of(&camera_crop),
+                    angle_deg: 0.0,
+                    grade: grade_of(camera_look.as_ref()),
+                    cut: self
+                        .cutouts
+                        .find(camera_cut.as_ref(), &f, canvas, &self.project_dir),
+                };
                 if screen_shown {
                     let placement = keys.and_then(|k| camera_at(k, cam_rec));
                     camera = placement.map(|p| (f, p));
@@ -474,26 +517,35 @@ impl TimelineVideo {
                 }
             }
         }
+        let crop = if screen_shown {
+            at.fx.crop.as_ref()
+        } else {
+            Some(&camera_crop)
+        };
         let placed = screen
             .as_ref()
             .filter(|f| f.content_px.w > 0 && f.content_px.h > 0)
             .map(|f| {
                 if self.show == Show::Camera {
-                    let mid = PointF { x: 0.5, y: 0.5 };
-                    let (src, dst) = place(Fit::Contain, mid, None, canvas, f.content_px);
-                    return Placed {
-                        content: f.content_px,
-                        src,
-                        dst,
-                        style: ScreenStyle::default(),
-                    };
+                    return Placed::plain(f, crop, canvas);
                 }
-                let mut p = Placed::new(&self.doc, &f.segment_id, rec, canvas, area, f.content_px);
-                if !screen_shown {
-                    p.style.view = None;
-                }
-                p
+                let zooms = screen_shown.then_some(rec);
+                Placed::new(&self.doc, f, crop, zooms, canvas, area)
             });
+        let screen_dress = if screen_shown {
+            Dress {
+                turn: crop.map_or_else(Turn::default, turn_of),
+                angle_deg: crop.map_or(0.0, |c| c.angle_deg),
+                grade: grade_of(at.fx.look.as_ref()),
+                cut: screen.as_ref().and_then(|f| {
+                    let dir = &self.project_dir;
+                    self.cutouts
+                        .find(at.fx.cutout.as_ref(), &f.frame, canvas, dir)
+                }),
+            }
+        } else {
+            camera_dress.clone()
+        };
         let on_screen = placed.filter(|_| screen_shown);
         let (mut clicks, mut pointer) = (Vec::new(), None);
         if let (Some(f), Some(p)) = (screen.as_ref(), &on_screen)
@@ -503,9 +555,8 @@ impl TimelineVideo {
             pointer = self.pointer_at(rec, section, p);
         }
         let marks = on_screen.map_or_else(Vec::new, |p| self.marks_at(rec, &p, canvas, last_marks));
-        let redact = on_screen.map_or_else(Vec::new, |p| {
-            recrop(&redactions_at(&self.doc, rec), p.content, p.src)
-        });
+        let redact =
+            on_screen.map_or_else(Vec::new, |p| p.covering(&redactions_at(&self.doc, rec)));
         Ok(Scene {
             rec_ns: rec,
             camera_rec_ns: camera_rec,
@@ -519,6 +570,8 @@ impl TimelineVideo {
             clicks,
             pointer,
             camera_panel,
+            screen_dress,
+            camera_dress,
         })
     }
 
@@ -578,19 +631,32 @@ impl TimelineVideo {
         } else {
             0.0
         };
-        let whole = placed.whole();
+        let m = placed.to_canvas();
         let k = style.size * (1.0 - PRESS_SHRINK * pressed);
-        let (px, py) = (whole.w / on.w * k, whole.h / on.h * k);
-        let (key, image) = self.looks.image(&look, look.w * px)?;
+        let (px, py) = (k / on.w, k / on.h);
+        let width = look.w * px * m[0].hypot(m[1]);
+        let (key, image) = self.looks.image(&look, width)?;
+        let (ix, iy) = (
+            look.w * px / f64::from(image.size.w),
+            look.h * py / f64::from(image.size.h),
+        );
+        let corner = through(
+            &m,
+            PointF {
+                x: at.x - look.x * px,
+                y: at.y - look.y * py,
+            },
+        );
         Some(Drawn {
             to_canvas: [
-                (look.w * px / f64::from(image.size.w)) as f32,
-                0.0,
-                0.0,
-                (look.h * py / f64::from(image.size.h)) as f32,
-                (whole.x + at.x * whole.w - look.x * px) as f32,
-                (whole.y + at.y * whole.h - look.y * py) as f32,
-            ],
+                m[0] * ix,
+                m[1] * ix,
+                m[2] * iy,
+                m[3] * iy,
+                corner.x,
+                corner.y,
+            ]
+            .map(|v| v as f32),
             image,
             key,
             opacity,
@@ -719,7 +785,7 @@ fn plain(white: bool) -> (&'static RgbaImage, u64) {
 fn cover_layer<'a>(image: &'a RgbaImage, key: u64, much: f32, canvas: SizePx) -> TextLayer<'a> {
     let k = canvas.w.max(canvas.h) as f32 / 2.0;
     TextLayer {
-        image,
+        pixels: Pixels::Image(image),
         key,
         to_canvas: [k, 0.0, 0.0, k, -k, -k],
         opacity: much,
@@ -965,40 +1031,126 @@ pub fn frame_look(frame: Option<&FrameStyle>, canvas: SizePx) -> ScreenStyle {
     })
 }
 
+fn turn_of(c: &Crop) -> Turn {
+    Turn {
+        quarters: c.quarter_turns,
+        flip: c.flip,
+    }
+}
+
+fn grade_of(look: Option<&Filtering>) -> Option<Grade> {
+    Grade::of(look?)
+}
+
+/// `[a, b, c, d, e, f]`: a point goes to `(a·x + c·y + e, b·x + d·y + f)`.
+fn through(m: &[f64; 6], p: PointF) -> PointF {
+    PointF {
+        x: m[0] * p.x + m[2] * p.y + m[4],
+        y: m[1] * p.x + m[3] * p.y + m[5],
+    }
+}
+
 /// A main picture placed on the canvas: its crop, where that is drawn, and the part of the crop
-/// a zoom shows there.
+/// a zoom shows there. Sizes and places are in the frame once turned by quarters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     pub content: RectPx,
     pub src: RectPx,
     pub dst: RectPx,
     pub style: ScreenStyle,
+    turn: Turn,
+    angle_deg: f64,
+    /// How much a zoom enlarges the picture.
+    zoom: f64,
+}
+
+/// The picture inside `f` and the part of it that `crop` leaves, both in the frame once turned.
+fn cropped(f: &SegmentFrame, crop: &Crop) -> (RectPx, RectPx) {
+    let turn = turn_of(crop);
+    let content = turn.rect_px(f.content_px, f.frame_px);
+    let r = crop.fitted(SizePx {
+        w: f.content_px.w,
+        h: f.content_px.h,
+    });
+    let part = |from: i32, len: u32, at: f64, share: f64| {
+        let w = ((share * f64::from(len)).round() as u32).clamp(1, len);
+        let x = ((at * f64::from(len)).round() as i32).clamp(0, (len - w) as i32);
+        (from + x, w)
+    };
+    let (x, w) = part(content.x, content.w, r.x, r.w);
+    let (y, h) = part(content.y, content.h, r.y, r.h);
+    (content, RectPx { x, y, w, h })
+}
+
+fn inside(part: RectPx, whole: RectPx) -> [f64; 4] {
+    let (w, h) = (f64::from(whole.w.max(1)), f64::from(whole.h.max(1)));
+    [
+        f64::from(part.x - whole.x) / w,
+        f64::from(part.y - whole.y) / h,
+        f64::from(part.w) / w,
+        f64::from(part.h) / h,
+    ]
 }
 
 impl Placed {
-    pub fn new(
+    /// All of what `crop` leaves, fitted inside the canvas.
+    fn plain(f: &SegmentFrame, crop: Option<&Crop>, canvas: SizePx) -> Placed {
+        let whole = Crop::default();
+        let crop = crop.unwrap_or(&whole);
+        let (content, part) = cropped(f, crop);
+        let mid = PointF { x: 0.5, y: 0.5 };
+        let (src, dst) = place(Fit::Contain, mid, None, canvas, part);
+        Placed {
+            content,
+            src,
+            dst,
+            style: ScreenStyle::default(),
+            turn: turn_of(crop),
+            angle_deg: 0.0,
+            zoom: 1.0,
+        }
+        .straightened(crop.angle_deg)
+    }
+
+    /// `f` where `doc` has it in the part `area` of the canvas, with the zoom at recording time
+    /// `zooms`.
+    fn new(
         doc: &Doc,
-        segment: &str,
-        rec: i64,
+        f: &SegmentFrame,
+        crop: Option<&Crop>,
+        zooms: Option<i64>,
         canvas: SizePx,
         area: RectPx,
-        content: RectPx,
     ) -> Placed {
-        let (fit, focus) = framing(doc, Some(segment));
+        let whole = Crop::default();
+        let crop = crop.unwrap_or(&whole);
+        let (content, part) = cropped(f, crop);
+        let turn = turn_of(crop);
+        // A place in the picture as recorded, in fractions of a part of it.
+        let within = |p: PointF, r: RectPx| {
+            let p = turned_by(turn.point(p), content, crop.angle_deg);
+            let at = |v: f64, from: i32, len: u32| (v - f64::from(from)) / f64::from(len.max(1));
+            PointF {
+                x: at(p.x, r.x, r.w),
+                y: at(p.y, r.y, r.h),
+            }
+        };
+        let (fit, mut focus) = framing(doc, Some(&f.segment_id));
+        if focus != (PointF { x: 0.5, y: 0.5 }) {
+            let p = within(focus, part);
+            focus = PointF {
+                x: p.x.clamp(0.0, 1.0),
+                y: p.y.clamp(0.0, 1.0),
+            };
+        }
         let frame = doc
             .output
             .canvas
             .frame
             .as_ref()
             .and_then(FrameStyle::checked);
-        let (src, dst) = place_in(fit, focus, frame.as_ref(), canvas, area, content);
-        let within = |at: f64, from: i32, len: u32, src0: i32, src_len: u32| {
-            (f64::from(from) + at * f64::from(len) - f64::from(src0)) / f64::from(src_len.max(1))
-        };
-        let view = view_at(&doc.zooms, rec, |p| PointF {
-            x: within(p.x, content.x, content.w, src.x, src.w),
-            y: within(p.y, content.y, content.h, src.y, src.h),
-        });
+        let (src, dst) = place_in(fit, focus, frame.as_ref(), canvas, area, part);
+        let view = zooms.and_then(|rec| view_at(&doc.zooms, rec, |p| within(p, src)));
         Placed {
             content,
             src,
@@ -1007,51 +1159,111 @@ impl Placed {
                 view,
                 ..frame_look(frame.as_ref(), canvas)
             },
+            turn,
+            angle_deg: 0.0,
+            zoom: 1.0 / view.map_or(1.0, |v| v[2]),
+        }
+        .straightened(crop.angle_deg)
+    }
+
+    /// A picture turned by some degrees is drawn from all of it: what shows reaches into corners
+    /// outside its own `src`.
+    fn straightened(self, angle_deg: f64) -> Placed {
+        if angle_deg == 0.0 {
+            return self;
+        }
+        let [x, y, w, h] = inside(self.src, self.content);
+        let v = self.style.view.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        Placed {
+            src: self.content,
+            angle_deg,
+            style: ScreenStyle {
+                view: Some([x + v[0] * w, y + v[1] * h, v[2] * w, v[3] * h]),
+                ..self.style
+            },
+            ..self
         }
     }
 
-    /// Where the whole picture would land on the canvas, past its edges when cropped or zoomed.
-    pub fn whole(&self) -> RectF {
+    /// Takes fractions of the whole picture as recorded to the canvas, past its edges when
+    /// cropped or zoomed.
+    pub fn to_canvas(&self) -> [f64; 6] {
         let [vx, vy, vw, vh] = self.style.view.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let (sw, sh) = (f64::from(self.src.w.max(1)), f64::from(self.src.h.max(1)));
         let (kx, ky) = (
-            f64::from(self.dst.w) / (f64::from(self.src.w.max(1)) * vw),
-            f64::from(self.dst.h) / (f64::from(self.src.h.max(1)) * vh),
+            f64::from(self.dst.w) / (sw * vw),
+            f64::from(self.dst.h) / (sh * vh),
         );
+        let at = |x, y| {
+            let p = turned_by(
+                self.turn.point(PointF { x, y }),
+                self.content,
+                self.angle_deg,
+            );
+            PointF {
+                x: f64::from(self.dst.x) + (p.x - f64::from(self.src.x) - vx * sw) * kx,
+                y: f64::from(self.dst.y) + (p.y - f64::from(self.src.y) - vy * sh) * ky,
+            }
+        };
+        let (o, x, y) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        [x.x - o.x, x.y - o.y, y.x - o.x, y.y - o.y, o.x, o.y]
+    }
+
+    /// The box around the whole picture on the canvas.
+    pub fn whole(&self) -> RectF {
+        let m = self.to_canvas();
+        let (w, h) = (m[0].abs() + m[2].abs(), m[1].abs() + m[3].abs());
+        let mid = through(&m, PointF { x: 0.5, y: 0.5 });
         RectF {
-            x: f64::from(self.dst.x)
-                - (f64::from(self.src.x - self.content.x) + vx * f64::from(self.src.w)) * kx,
-            y: f64::from(self.dst.y)
-                - (f64::from(self.src.y - self.content.y) + vy * f64::from(self.src.h)) * ky,
-            w: f64::from(self.content.w) * kx,
-            h: f64::from(self.content.h) * ky,
+            x: mid.x - w / 2.0,
+            y: mid.y - h / 2.0,
+            w,
+            h,
         }
     }
 
-    /// Where `a` is on the canvas, its line growing with a zoom like the picture under it.
+    /// Where `a` is on the canvas, its line growing with a zoom like the picture under it. A box
+    /// stays upright on a picture turned by some degrees.
     fn shape(&self, a: &Annotation, canvas: SizePx) -> Shape {
-        let r = self.whole();
-        let at = |p: PointF| PointF {
-            x: r.x + p.x * r.w,
-            y: r.y + p.y * r.h,
-        };
+        let m = self.to_canvas();
+        let (mut from, mut to) = (through(&m, a.from_norm), through(&m, a.to_norm));
+        if self.angle_deg != 0.0 && a.kind != AnnotationKind::Arrow {
+            let straight = Placed {
+                angle_deg: 0.0,
+                ..*self
+            }
+            .to_canvas();
+            let (f, t) = (
+                through(&straight, a.from_norm),
+                through(&straight, a.to_norm),
+            );
+            let (hw, hh) = ((t.x - f.x) / 2.0, (t.y - f.y) / 2.0);
+            let mid = PointF {
+                x: (from.x + to.x) / 2.0,
+                y: (from.y + to.y) / 2.0,
+            };
+            from = PointF {
+                x: mid.x - hw,
+                y: mid.y - hh,
+            };
+            to = PointF {
+                x: mid.x + hw,
+                y: mid.y + hh,
+            };
+        }
         let short = f64::from(canvas.w.min(canvas.h));
-        let zoom = 1.0 / self.style.view.map_or(1.0, |v| v[2]);
         Shape {
             kind: a.kind.clone(),
-            from: at(a.from_norm),
-            to: at(a.to_norm),
-            width: a.width_1080 * short / 1080.0 * zoom,
+            from,
+            to,
+            width: a.width_1080 * short / 1080.0 * self.zoom,
             color: a.color,
         }
     }
 
     /// `at` (fractions of the whole picture) on the canvas; `None` where it is not shown.
     pub fn point(&self, at: PointF) -> Option<PointF> {
-        let r = self.whole();
-        let p = PointF {
-            x: r.x + at.x * r.w,
-            y: r.y + at.y * r.h,
-        };
+        let p = through(&self.to_canvas(), at);
         let d = self.dst;
         let inside = p.x >= f64::from(d.x)
             && p.y >= f64::from(d.y)
@@ -1059,34 +1271,33 @@ impl Placed {
             && p.y <= f64::from(d.y) + f64::from(d.h);
         inside.then_some(p)
     }
+
+    /// Blur boxes given as fractions of the picture as recorded, as fractions of `src` instead
+    /// (the renderer takes them as fractions of the drawn source).
+    fn covering(&self, redact: &[Redact]) -> Vec<Redact> {
+        let [ox, oy, w, h] = inside(self.src, self.content);
+        redact
+            .iter()
+            .map(|r| {
+                let t = self.turn.rect(r.rect);
+                Redact {
+                    rect: [(t[0] - ox) / w, (t[1] - oy) / h, t[2] / w, t[3] / h],
+                    ..*r
+                }
+            })
+            .collect()
+    }
 }
 
-/// Blur boxes given as fractions of `whole`, as fractions of `crop` instead (the renderer takes
-/// them as fractions of the drawn source).
-fn recrop(redact: &[Redact], whole: RectPx, crop: RectPx) -> Vec<Redact> {
-    if crop == whole {
-        return redact.to_vec();
+/// `p`, in fractions of `content`, in pixels once that is turned clockwise about its middle.
+fn turned_by(p: PointF, content: RectPx, angle_deg: f64) -> PointF {
+    let (w, h) = (f64::from(content.w), f64::from(content.h));
+    let (x, y) = ((p.x - 0.5) * w, (p.y - 0.5) * h);
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    PointF {
+        x: f64::from(content.x) + w / 2.0 + cos * x - sin * y,
+        y: f64::from(content.y) + h / 2.0 + sin * x + cos * y,
     }
-    let (ox, oy) = (
-        f64::from(crop.x - whole.x) / f64::from(whole.w),
-        f64::from(crop.y - whole.y) / f64::from(whole.h),
-    );
-    let (sx, sy) = (
-        f64::from(whole.w) / f64::from(crop.w),
-        f64::from(whole.h) / f64::from(crop.h),
-    );
-    redact
-        .iter()
-        .map(|r| Redact {
-            rect: [
-                (r.rect[0] - ox) * sx,
-                (r.rect[1] - oy) * sy,
-                r.rect[2] * sx,
-                r.rect[3] * sy,
-            ],
-            ..*r
-        })
-        .collect()
 }
 
 /// The camera filling the picture where the screen track has a gap.
@@ -1122,7 +1333,7 @@ impl Scene {
     /// The annotations, then any click rings on top.
     fn layers(&self, canvas: SizePx) -> Vec<TextLayer<'_>> {
         let marks = self.marks.iter().map(|m| TextLayer {
-            image: &m.image,
+            pixels: Pixels::Image(&m.image),
             key: m.key,
             to_canvas: [1.0, 0.0, 0.0, 1.0, m.at.0 as f32, m.at.1 as f32],
             opacity: m.opacity,
@@ -1133,7 +1344,7 @@ impl Scene {
             let d = short as f32 * 0.05 * (0.6 + 0.4 * c.age.min(1.0));
             let s = d / RING_PX as f32;
             TextLayer {
-                image: ring_image(),
+                pixels: Pixels::Image(ring_image()),
                 key: RING_KEY,
                 to_canvas: [s, 0.0, 0.0, s, c.x - d / 2.0, c.y - d / 2.0],
                 opacity: (1.0 - c.age).clamp(0.0, 1.0),
@@ -1146,10 +1357,12 @@ impl Scene {
     fn camera_layer(&self, canvas: SizePx) -> Option<CameraLayer<'_>> {
         let (f, p) = self.camera.as_ref()?;
         if let Some(panel) = self.camera_panel {
-            return Some(sc_render::camera_panel(p, f, panel));
+            let finish = self.camera_dress.finish();
+            return Some(sc_render::camera_panel(p, f, panel, finish));
         }
         let rects = camera_rects(canvas, f.0.size(), p.shape.aspect(), &p.pose);
-        Some(sc_render::camera_layer(p, f, rects.dst))
+        let finish = self.camera_dress.finish();
+        Some(sc_render::camera_layer(p, f, rects.dst, finish))
     }
 
     fn job<'a>(
@@ -1168,9 +1381,10 @@ impl Scene {
                 dst: p.dst,
                 redact: &self.redact,
                 style: p.style,
+                finish: self.screen_dress.finish(),
             });
         let pointer = self.pointer.as_ref().map(|p| TextLayer {
-            image: &p.image,
+            pixels: Pixels::Image(&p.image),
             key: p.key,
             to_canvas: p.to_canvas,
             opacity: p.opacity,
@@ -1191,7 +1405,7 @@ impl Scene {
 
 fn placed_layer(t: &TextFrame) -> TextLayer<'_> {
     TextLayer {
-        image: &t.image,
+        pixels: Pixels::Image(&t.image),
         key: t.key,
         to_canvas: t.to_canvas,
         opacity: t.opacity,
@@ -1276,6 +1490,8 @@ impl Composed {
 
 #[cfg(test)]
 mod tests {
+    use sc_core::project::RectNorm;
+
     use super::*;
 
     const fn rect(x: i32, y: i32, w: u32, h: u32) -> RectPx {
@@ -1313,6 +1529,9 @@ mod tests {
                 view,
                 ..Default::default()
             },
+            turn: Turn::default(),
+            angle_deg: 0.0,
+            zoom: 1.0,
         }
     }
 
@@ -1350,21 +1569,96 @@ mod tests {
         assert_eq!((look.radius_px, look.shadow), (12, 128));
     }
 
+    fn frame(w: u32, h: u32, content_px: RectPx) -> SegmentFrame {
+        let frame_px = SizePx { w, h };
+        let black = sc_platform::CpuNv12Frame::black(SizePx { w: 2, h: 2 }, false);
+        SegmentFrame {
+            segment_id: "s".into(),
+            frame_px,
+            content_px,
+            frame: FrameBuffer(Arc::new(black)),
+            held: false,
+        }
+    }
+
+    fn crop(x: f64, y: f64, w: f64, h: f64) -> Crop {
+        Crop {
+            rect_norm: RectNorm { x, y, w, h },
+            ..Crop::default()
+        }
+    }
+
     #[test]
     fn blur_boxes_follow_the_crop() {
-        let whole = rect(0, 0, 1000, 500);
-        let crop = rect(250, 0, 500, 500);
-        let r = recrop(
-            &[Redact {
-                rect: [0.5, 0.2, 0.1, 0.4],
-                black: true,
-            }],
-            whole,
-            crop,
-        );
-        let [x, y, w, h] = r[0].rect;
-        assert!((x - 0.5).abs() < 1e-9 && (y - 0.2).abs() < 1e-9);
-        assert!((w - 0.2).abs() < 1e-9 && (h - 0.4).abs() < 1e-9);
-        assert!(r[0].black);
+        let f = frame(1000, 500, rect(0, 0, 1000, 500));
+        let c = crop(0.25, 0.0, 0.5, 1.0);
+        let r = [Redact {
+            rect: [0.5, 0.2, 0.1, 0.4],
+            black: true,
+        }];
+        let boxed = |c: &Crop| {
+            let p = Placed::plain(&f, Some(c), SizePx { w: 500, h: 500 });
+            let r = p.covering(&r)[0];
+            assert!(r.black);
+            r.rect.map(|v| (v * 1000.0).round() / 1000.0)
+        };
+        assert_eq!(boxed(&c), [0.5, 0.2, 0.2, 0.4]);
+        let flipped = Crop {
+            flip: true,
+            ..c.clone()
+        };
+        assert_eq!(boxed(&flipped), [0.3, 0.2, 0.2, 0.4]);
+        let turned = Crop {
+            quarter_turns: 1,
+            ..Crop::default()
+        };
+        assert_eq!(boxed(&turned), [0.4, 0.5, 0.4, 0.1]);
+    }
+
+    #[test]
+    fn what_is_on_the_picture_turns_with_it() {
+        let f = frame(1040, 640, rect(20, 10, 1000, 600));
+        let canvas = SizePx { w: 600, h: 1000 };
+        let at = |c: &Crop, x, y| {
+            let p = Placed::plain(&f, Some(c), canvas).point(PointF { x, y })?;
+            Some((p.x.round(), p.y.round()))
+        };
+        let turn = |quarter_turns, flip| Crop {
+            quarter_turns,
+            flip,
+            ..Crop::default()
+        };
+        assert_eq!(at(&turn(1, false), 0.1, 0.2), Some((480.0, 100.0)));
+        assert_eq!(at(&turn(3, false), 0.1, 0.2), Some((120.0, 900.0)));
+        assert_eq!(at(&turn(1, true), 0.1, 0.2), Some((120.0, 100.0)));
+        let half = Crop {
+            quarter_turns: 1,
+            ..crop(0.0, 0.0, 0.5, 0.5)
+        };
+        assert_eq!(at(&half, 0.1, 0.2), None, "right of what is left");
+        assert_eq!(at(&half, 0.1, 0.9), Some((120.0, 200.0)));
+    }
+
+    #[test]
+    fn a_straightened_picture_turns_about_its_middle() {
+        let f = frame(1000, 1000, rect(0, 0, 1000, 1000));
+        let c = Crop {
+            angle_deg: 30.0,
+            ..Crop::default()
+        };
+        let p = Placed::plain(&f, Some(&c), SizePx { w: 500, h: 500 });
+        assert_eq!(p.src, p.content);
+        let mid = p.point(PointF { x: 0.5, y: 0.5 }).expect("on the canvas");
+        assert!((mid.x - 250.0).abs() < 1.0 && (mid.y - 250.0).abs() < 1.0);
+        let m = p.to_canvas();
+        let (sin, cos) = 30f64.to_radians().sin_cos();
+        assert!((m[1] / m[0] - sin / cos).abs() < 1e-6, "clockwise");
+        for (x, y) in [(0.0, 0.0), (0.0, 500.0), (500.0, 0.0), (500.0, 500.0)] {
+            let det = m[0] * m[3] - m[1] * m[2];
+            let (dx, dy) = (x - m[4], y - m[5]);
+            let (u, v) = ((m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det);
+            let on = |v: f64| (-0.002..=1.002).contains(&v);
+            assert!(on(u) && on(v), "corner {x} {y} is at {u} {v}");
+        }
     }
 }

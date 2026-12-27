@@ -138,6 +138,15 @@ impl NativeFrame for CpuNv12Frame {
     }
 }
 
+/// What stays of a frame when its background goes: 255 stays, 0 goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mask {
+    /// Its own; it covers the whole frame.
+    pub size: SizePx,
+    pub stride: usize,
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct FrameBuffer(pub Arc<dyn NativeFrame>);
 

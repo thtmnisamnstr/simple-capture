@@ -40,7 +40,7 @@ impl TextReader for VisionReader {
     }
 }
 
-fn copied(frame: &FrameBuffer) -> Result<CFRetained<CVPixelBuffer>> {
+pub(crate) fn copied(frame: &FrameBuffer) -> Result<CFRetained<CVPixelBuffer>> {
     let size = frame.0.size();
     let mut out: *mut CVPixelBuffer = ptr::null_mut();
     // SAFETY: `out` receives a +1 buffer when the call succeeds.
@@ -55,7 +55,7 @@ fn copied(frame: &FrameBuffer) -> Result<CFRetained<CVPixelBuffer>> {
         );
         ptr::NonNull::new(out).map(|p| CFRetained::from_raw(p))
     }
-    .ok_or_else(|| Error::Other("read text: no pixel buffer".into()))?;
+    .ok_or_else(|| Error::Other("no pixel buffer".into()))?;
     let mut res = Ok(());
     frame.0.with_nv12(&mut |v| res = write_nv12(&pb, &v))?;
     res.map(|()| pb)

@@ -15,22 +15,6 @@ impl Clip {
     pub fn is_hold(&self) -> bool {
         !self.hidden && self.src_len() == HOLD_SRC_NS && self.speed.num == 1 && self.speed.den > 1
     }
-
-    /// The two pieces of this clip when it is cut `at_tl` into it.
-    pub(super) fn cut(&self, at_tl: i64) -> (Clip, Clip) {
-        let (mut left, mut right) = (self.clone(), self.fresh());
-        right.transition = None;
-        if self.is_hold() {
-            let den = (at_tl / HOLD_SRC_NS).clamp(1, i64::from(self.speed.den) - 1) as u32;
-            left.speed.den = den;
-            right.speed.den = self.speed.den - den;
-        } else {
-            let rec = self.rec_at(at_tl);
-            left.src_out_rec_ns = rec;
-            right.src_in_rec_ns = rec;
-        }
-        (left, right)
-    }
 }
 
 pub(super) fn is_hold(d: &Doc, id: &str) -> bool {
@@ -60,13 +44,14 @@ fn frame_at(edl: &Edl, tl: i64, speed: Speed) -> Option<Clip> {
         return None;
     }
     let src_in = if tl >= total {
-        c.src_out_rec_ns
+        c.edge_at(c.tl_len())
     } else {
         l.rec_ns
     }
     .min(c.src_out_rec_ns - HOLD_SRC_NS)
     .max(0);
     Some(Clip {
+        fx: c.fx.still(),
         id: crate::ids::new_id(),
         src_in_rec_ns: src_in,
         src_out_rec_ns: src_in + HOLD_SRC_NS,
@@ -124,7 +109,7 @@ pub(super) fn set_len(d: &mut Doc, id: &str, len: i64) -> Result<()> {
     }
     let speed = speed_for(len);
     if track == Track::Camera {
-        return tracks::set_speed(d, &[id.to_string()], speed);
+        return tracks::respeed(d, &[id.to_string()], |c| c.speed = speed);
     }
     let old = d.edl.clone();
     let (start, end) = (starts(&old)[i], starts(&old)[i + 1]);

@@ -202,7 +202,7 @@ pub fn caption_items(
     locale: &str,
 ) -> Vec<TextItem> {
     let words = to_timeline(words, doc, track);
-    items_for(&words, track, locale, lim.shape(&doc.output.canvas))
+    items_for(&words, track, locale, lim.shape(doc))
 }
 
 fn items_for(

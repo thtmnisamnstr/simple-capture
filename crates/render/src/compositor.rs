@@ -184,7 +184,7 @@ pub struct TextLayer<'a> {
 pub enum Pixels<'a> {
     /// Premultiplied.
     Image(&'a RgbaImage),
-    Film(Film<'a>),
+    Film(Box<Film<'a>>),
 }
 
 /// One frame of a video laid over the picture; the pixels its layer places are those of `src`.

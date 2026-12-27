@@ -14,6 +14,7 @@ fn project() -> ProjectV1 {
         ClockKind::MachHost,
     );
     p.edl.clips.push(Clip {
+        fx: Default::default(),
         id: "c".into(),
         src_in_rec_ns: 0,
         src_out_rec_ns: 20 * S,

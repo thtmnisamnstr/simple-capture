@@ -529,11 +529,11 @@ fn a_moving_picture_is_placed_like_a_still_one() {
         }]
     };
     let film = |finish| {
-        Pixels::Film(Film {
+        Pixels::Film(Box::new(Film {
             frame: &f,
             src: rect(0, 0, 160, 90),
             finish,
-        })
+        }))
     };
     let (a, b) = (place(film(Finish::default())), place(Pixels::Image(&still)));
     let mut j = job(&bg, None);
@@ -563,11 +563,11 @@ fn a_moving_picture_is_placed_like_a_still_one() {
 
     let big = textured(SizePx { w: 1920, h: 1080 });
     let small = [TextLayer {
-        pixels: Pixels::Film(Film {
+        pixels: Pixels::Film(Box::new(Film {
             frame: &big,
             src: rect(11, 7, 1901, 1069),
             finish: Finish::default(),
-        }),
+        })),
         key: 0,
         to_canvas: [0.1, 0.02, -0.02, 0.1, 60.0, 20.0],
         opacity: 1.0,

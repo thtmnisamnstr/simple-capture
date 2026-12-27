@@ -6,15 +6,19 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use sc_geometry::Ratio;
+use sc_geometry::{Ratio, SizePx};
 
+use crate::cutout::Cutout;
+use crate::effects::{Crop, Effects};
 use crate::join::{Part, Piece, part_span};
+use crate::look::Look;
 use crate::pictures::Picture;
 use crate::project::{
-    Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, Canvas, Clip, Edl, Extra,
-    Fades, Marker, Output, PointerStyle, ProjectV1, Redaction, SegmentFraming, SoundFix, Speed,
-    TextItem, TrackKind, Transition, Zoom,
+    Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, CameraOverlay, Canvas,
+    Clip, Edl, Extra, Fades, Marker, Output, PointerStyle, ProjectV1, Redaction, SegmentFraming,
+    SoundFix, Speed, TextItem, TrackKind, Transition, Zoom,
 };
+use crate::ramp::Ramp;
 use crate::sounds::{self, Sound};
 use crate::{Error, Result};
 
@@ -130,23 +134,7 @@ impl Speed {
 }
 
 impl Clip {
-    pub fn src_len(&self) -> i64 {
-        self.src_out_rec_ns - self.src_in_rec_ns
-    }
-
-    /// Length on the edited timeline: the source length divided by the speed.
-    pub fn tl_len(&self) -> i64 {
-        tl_of(self.src_len(), self.speed)
-    }
-
-    /// Recording time `offset_tl` into the clip.
-    pub fn rec_at(&self, offset_tl: i64) -> i64 {
-        let off =
-            i128::from(offset_tl) * i128::from(self.speed.num) / i128::from(self.speed.den.max(1));
-        (i128::from(self.src_in_rec_ns) + off).min(i128::from(self.src_out_rec_ns)) as i64
-    }
-
-    fn fresh(&self) -> Clip {
+    pub(crate) fn fresh(&self) -> Clip {
         Clip {
             id: crate::ids::new_id(),
             ..self.clone()
@@ -158,7 +146,7 @@ pub(crate) fn tl_of(src_len: i64, speed: Speed) -> i64 {
     (i128::from(src_len) * i128::from(speed.den) / i128::from(speed.num.max(1))) as i64
 }
 
-fn src_of(tl_len: i64, speed: Speed) -> i64 {
+pub(crate) fn src_of(tl_len: i64, speed: Speed) -> i64 {
     (i128::from(tl_len) * i128::from(speed.num) / i128::from(speed.den.max(1))) as i64
 }
 
@@ -188,6 +176,7 @@ pub fn edl_between_pauses(duration_ns: i64, pauses_rec: &[(i64, i64)]) -> Edl {
     for (a, b) in spans.into_iter().chain([(duration_ns, duration_ns)]) {
         if a - at >= MIN_CLIP_NS {
             clips.push(Clip {
+                fx: Default::default(),
                 id: format!("c{}", clips.len()),
                 src_in_rec_ns: at,
                 src_out_rec_ns: a,
@@ -218,9 +207,8 @@ pub struct TimelineMarker {
 
 /// Where each marker shows on the timeline of `edl` (the screen clips), sorted by time. A marker
 /// shows inside every clip that isn't hidden and whose source range holds its time, both ends
-/// included (a marker placed while paused sits on the cut the pause left), at `start_tl +
-/// (t_rec − src_in) / speed`; one in a cut-out range doesn't show, and one in a duplicated clip
-/// shows once per copy. The same id at the same time shows once. On a held frame it shows where the
+/// included (a marker placed while paused sits on the cut the pause left); one in a cut-out range
+/// doesn't show, and one in a duplicated clip shows once per copy. The same id at the same time shows once. On a held frame it shows where the
 /// frame starts, and not again where the recording goes on.
 pub fn markers_on_timeline(edl: &Edl, markers: &[Marker]) -> Vec<TimelineMarker> {
     let st = starts(edl);
@@ -237,7 +225,7 @@ pub fn markers_on_timeline(edl: &Edl, markers: &[Marker]) -> Vec<TimelineMarker>
                 continue;
             }
             if (c.src_in_rec_ns..=c.src_out_rec_ns).contains(&m.t_rec_ns) {
-                let tl_ns = start + tl_of(m.t_rec_ns - c.src_in_rec_ns, c.speed);
+                let tl_ns = start + c.tl_at(m.t_rec_ns);
                 if !out.iter().any(|o| o.id == m.id && o.tl_ns == tl_ns) {
                     out.push(TimelineMarker {
                         id: m.id.clone(),
@@ -391,6 +379,45 @@ pub enum EditOp {
         ids: Vec<String>,
         muted: bool,
     },
+    SetReversed {
+        ids: Vec<String>,
+        reversed: bool,
+    },
+    /// A speed that changes while the clips play (ADR-127); `None` leaves them at its average.
+    SetRamp {
+        ids: Vec<String>,
+        #[serde(default)]
+        ramp: Option<Ramp>,
+    },
+    SetCrop {
+        ids: Vec<String>,
+        #[serde(default)]
+        crop: Option<Crop>,
+    },
+    SetLook {
+        ids: Vec<String>,
+        #[serde(default)]
+        look: Option<Look>,
+    },
+    SetCutout {
+        ids: Vec<String>,
+        #[serde(default)]
+        cutout: Option<Cutout>,
+    },
+    SetCameraLook {
+        overlay_id: String,
+        #[serde(default)]
+        look: Option<Look>,
+    },
+    SetCameraCutout {
+        overlay_id: String,
+        #[serde(default)]
+        cutout: Option<Cutout>,
+    },
+    SetCameraTurn {
+        overlay_id: String,
+        quarter_turns: u8,
+    },
     /// Keeps the picture still at the time for `len_ns` (ADR-105).
     Hold {
         at_tl_ns: i64,
@@ -535,6 +562,9 @@ pub enum EditOp {
         speed: Option<Speed>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         muted: bool,
+        /// What the clip has; its look, cut-out and turn go to the take's new overlay.
+        #[serde(flatten)]
+        fx: Effects,
     },
 }
 
@@ -549,13 +579,19 @@ pub struct Limits {
     pub joined: Vec<Part>,
     /// The recording has a microphone of its own, which plays with the camera's clips.
     pub own_mic: bool,
-    /// The picture's own shape, which `Aspect::Original` shows.
+    /// The shape `Aspect::Original` shows for a recording of several pictures.
     pub original: Option<Ratio>,
+    /// The size of the picture of a recording that has only one.
+    pub only: Option<SizePx>,
 }
 
 impl Limits {
     /// The recording's length and the project's camera takes.
     pub fn of(p: &ProjectV1, rec_len_ns: i64) -> Limits {
+        let sizes = p.shapes(&Edl {
+            clips: Vec::new(),
+            extra: Extra::new(),
+        });
         Limits {
             rec_len_ns,
             takes: p
@@ -581,18 +617,24 @@ impl Limits {
                 .tracks
                 .iter()
                 .any(|t| t.kind == TrackKind::Mic && t.take.is_none()),
-            original: {
-                let mut own = p.first_sections();
-                own.next().map(|first| match own.next() {
-                    None => Ratio::new(first.content_px.w, first.content_px.h),
-                    Some(_) => p.output.canvas.ratio,
-                })
+            original: (sizes.len() > 1).then_some(p.output.canvas.ratio),
+            only: match sizes.as_slice() {
+                [only] => Some(*only),
+                _ => None,
             },
         }
     }
 
-    pub fn shape(&self, canvas: &Canvas) -> Option<Ratio> {
-        canvas.aspect.ratio().or(self.original)
+    /// The shape of the frame `doc` is shown in.
+    pub fn shape(&self, doc: &Doc) -> Option<Ratio> {
+        let own_end = self.joined.first().map_or(i64::MAX, |p| p.start_rec_ns);
+        let only = self.only.map(|size| {
+            Ratio::of(
+                crate::effects::common_crop(&doc.edl, own_end).map_or(size, |c| c.size_on(size)),
+            )
+        });
+        let canvas = &doc.output.canvas;
+        canvas.aspect.ratio().or(only).or(self.original)
     }
 
     /// The limits an editor of `doc` works within: the recording's length (at least as long as
@@ -701,18 +743,53 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         }
         EditOp::SetSpeed { ids, speed } => {
             let ids = hold::without_holds(&d, ids);
-            if d.linked() {
-                set_speed(&mut d, &ids, *speed)?;
-            } else {
-                tracks::set_speed(&mut d, &ids, *speed)?;
+            if speed.num == 0 || speed.den == 0 {
+                return Err(Error::Invalid("speed must be positive".into()));
             }
+            respeed(&mut d, &ids, |c| {
+                c.speed = *speed;
+                c.fx.ramp = None;
+            })?;
         }
+        EditOp::SetRamp { ids, ramp } => {
+            let ids = hold::without_holds(&d, ids);
+            let ramp = ramp.as_ref().and_then(Ramp::checked);
+            respeed(&mut d, &ids, |c| {
+                if let Some(r) = &ramp {
+                    c.speed = Speed::near(r.mean());
+                }
+                c.fx.ramp = ramp.clone();
+            })?;
+        }
+        EditOp::SetReversed { ids, reversed } => {
+            let ids = hold::without_holds(&d, ids);
+            each_clip(&mut d, &ids, |c| c.fx.reversed = *reversed)?;
+        }
+        EditOp::SetCrop { ids, crop } => {
+            let crop = crop.as_ref().and_then(Crop::checked);
+            each_picture(&mut d, ids, |c| c.fx.crop = crop.clone())?;
+        }
+        EditOp::SetLook { ids, look } => {
+            let look = look.as_ref().and_then(Look::checked);
+            each_picture(&mut d, ids, |c| c.fx.look = look.clone())?;
+        }
+        EditOp::SetCutout { ids, cutout } => {
+            let cutout = cutout.as_ref().map(Cutout::checked);
+            each_picture(&mut d, ids, |c| c.fx.cutout = cutout.clone())?;
+        }
+        EditOp::SetCameraLook { overlay_id, look } => {
+            overlay_mut(&mut d, overlay_id)?.look = look.as_ref().and_then(Look::checked);
+        }
+        EditOp::SetCameraCutout { overlay_id, cutout } => {
+            overlay_mut(&mut d, overlay_id)?.cutout = cutout.as_ref().map(Cutout::checked);
+        }
+        EditOp::SetCameraTurn {
+            overlay_id,
+            quarter_turns,
+        } => overlay_mut(&mut d, overlay_id)?.quarter_turns = quarter_turns % 4,
         EditOp::SetMuted { ids, muted } => {
-            for id in &hold::without_holds(&d, ids) {
-                let edl = tracks::edl_mut(&mut d, tracks::track_of(doc, id)?);
-                let i = index_of(edl, id)?;
-                edl.clips[i].muted = *muted;
-            }
+            let ids = hold::without_holds(&d, ids);
+            each_clip(&mut d, &ids, |c| c.muted = *muted)?;
         }
         EditOp::SetCameraKey { overlay_id, key } => {
             let keys = keys_mut(&mut d, overlay_id)?;
@@ -778,10 +855,9 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             for op in ops {
                 d = apply(&d, op, lim)?;
             }
+            return Ok(d);
         }
         EditOp::SetCanvas { canvas } => {
-            let (from, to) = (lim.shape(&d.output.canvas), lim.shape(canvas));
-            crate::captions::refit_captions(&mut d.text, from, to);
             d.output.canvas = canvas.checked();
         }
         EditOp::UpsertText { item } => {
@@ -849,6 +925,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             key,
             speed,
             muted,
+            fx,
         } => tracks::add_take(
             &mut d,
             tracks::NewTakeClip {
@@ -859,6 +936,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                 key: key.as_ref(),
                 speed: speed.unwrap_or(Speed::ONE),
                 muted: *muted,
+                fx,
             },
             lim,
         )?,
@@ -868,16 +946,47 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
             "the timeline needs at least one clip".into(),
         ));
     }
+    let (from, to) = (lim.shape(doc), lim.shape(&d));
+    crate::captions::refit_captions(&mut d.text, from, to);
     Ok(d)
 }
 
-fn keys_mut<'a>(d: &'a mut Doc, overlay_id: &str) -> Result<&'a mut Vec<CameraKey>> {
-    d.camera_layout
-        .overlays
-        .iter_mut()
+fn overlay_mut<'a>(d: &'a mut Doc, overlay_id: &str) -> Result<&'a mut CameraOverlay> {
+    let mut overlays = d.camera_layout.overlays.iter_mut();
+    overlays
         .find(|o| o.id == overlay_id)
-        .map(|o| &mut o.keyframes)
         .ok_or_else(|| Error::Invalid(format!("no camera overlay {overlay_id}")))
+}
+
+fn keys_mut<'a>(d: &'a mut Doc, overlay_id: &str) -> Result<&'a mut Vec<CameraKey>> {
+    Ok(&mut overlay_mut(d, overlay_id)?.keyframes)
+}
+
+/// Changes clips on whichever track they are without changing how long they are.
+fn each_clip(d: &mut Doc, ids: &[String], change: impl Fn(&mut Clip)) -> Result<()> {
+    for id in ids {
+        let track = tracks::track_of(d, id)?;
+        let edl = tracks::edl_mut(d, track);
+        let i = index_of(edl, id)?;
+        change(&mut edl.clips[i]);
+    }
+    Ok(())
+}
+
+/// The camera's clips are left as they are: its overlay has the look of the whole camera.
+fn each_picture(d: &mut Doc, ids: &[String], change: impl Fn(&mut Clip)) -> Result<()> {
+    let mut any = false;
+    for c in d.edl.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+        change(c);
+        any = true;
+    }
+    if any {
+        Ok(())
+    } else {
+        Err(Error::Invalid(
+            "none of these clips has a picture of its own".into(),
+        ))
+    }
 }
 
 fn index_of(edl: &Edl, id: &str) -> Result<usize> {
@@ -1203,49 +1312,35 @@ fn put_in(d: &mut Doc, cb: &Clipboard, at: i64) {
 fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<()> {
     let i = index_of(&d.edl, id)?;
     let st = starts(&d.edl);
-    let c = d.edl.clips[i].clone();
-    let (first, last) = lim.reach(&c);
-    match edge {
-        Edge::Start => {
-            let new_in = rec_ns.clamp(first, (c.src_out_rec_ns - MIN_CLIP_NS).max(first));
-            let delta_tl = tl_of(new_in - c.src_in_rec_ns, c.speed);
-            d.edl.clips[i].src_in_rec_ns = new_in;
-            if delta_tl > 0 {
-                ripple_remove_all(d, st[i], st[i] + delta_tl);
-            } else {
-                ripple_insert_all(d, st[i], -delta_tl);
-            }
-        }
-        Edge::End => {
-            let shortest = c.src_in_rec_ns + MIN_CLIP_NS;
-            let new_out = rec_ns.clamp(shortest, last.max(shortest));
-            let new_len = tl_of(new_out - c.src_in_rec_ns, c.speed);
-            let end = st[i + 1];
-            d.edl.clips[i].src_out_rec_ns = new_out;
-            let new_end = st[i] + new_len;
-            if new_end < end {
-                ripple_remove_all(d, new_end, end);
-            } else {
-                ripple_insert_all(d, end, new_end - end);
-            }
-        }
+    let c = &d.edl.clips[i];
+    let new = c.trimmed(edge, rec_ns, lim.reach(c), i64::MAX);
+    let shorter = c.tl_len() - new.tl_len();
+    d.edl.clips[i] = new;
+    let at = match edge {
+        Edge::Start => st[i],
+        Edge::End => st[i + 1] - shorter.max(0),
+    };
+    if shorter > 0 {
+        ripple_remove_all(d, at, at + shorter);
+    } else {
+        ripple_insert_all(d, at, -shorter);
     }
     Ok(())
 }
 
-fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()> {
-    if speed.num == 0 || speed.den == 0 {
-        return Err(Error::Invalid("speed must be positive".into()));
+/// Changes the speed of clips and moves what is around them along.
+fn respeed(d: &mut Doc, ids: &[String], change: impl Fn(&mut Clip)) -> Result<()> {
+    let change = |c: &mut Clip| {
+        change(c);
+        if c.tl_len() < MIN_CLIP_NS {
+            c.src_out_rec_ns = c.src_in_rec_ns + src_of(MIN_CLIP_NS, c.speed);
+        }
+    };
+    if !d.linked() {
+        return tracks::respeed(d, ids, change);
     }
     let old = d.edl.clone();
-    for id in ids {
-        let i = index_of(&d.edl, id)?;
-        let c = &mut d.edl.clips[i];
-        c.speed = speed;
-        if c.tl_len() < MIN_CLIP_NS {
-            c.src_out_rec_ns = c.src_in_rec_ns + src_of(MIN_CLIP_NS, speed);
-        }
-    }
+    each_clip(d, ids, change)?;
     retime_all(d, &old);
     Ok(())
 }
@@ -1270,6 +1365,10 @@ fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
 
 fn time_map(old: &Edl, new: &Edl) -> impl Fn(i64) -> i64 + use<> {
     let (so, sn) = (starts(old), starts(new));
+    let uneven = |(a, b): (&Clip, &Clip)| {
+        (a.fx.ramp != b.fx.ramp && a.src_len() == b.src_len()).then(|| (a.clone(), b.clone()))
+    };
+    let ramps: Vec<_> = old.clips.iter().zip(&new.clips).map(uneven).collect();
     let (to, tn) = (*so.last().unwrap_or(&0), *sn.last().unwrap_or(&0));
     move |t: i64| -> i64 {
         if t >= to {
@@ -1280,6 +1379,9 @@ fn time_map(old: &Edl, new: &Edl) -> impl Fn(i64) -> i64 + use<> {
         let (na, nb) = (sn[i], sn[i + 1]);
         if b == a {
             return na;
+        }
+        if let Some(Some((was, is))) = ramps.get(i) {
+            return na + is.after(was.played(t - a));
         }
         na + ((i128::from(t - a) * i128::from(nb - na)) / i128::from(b - a)) as i64
     }

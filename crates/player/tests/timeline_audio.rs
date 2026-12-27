@@ -14,6 +14,7 @@ const RATE: u32 = 48_000;
 
 fn clip(a_ms: i64, b_ms: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: sc_core::ids::new_id(),
         src_in_rec_ns: a_ms * MS,
         src_out_rec_ns: b_ms * MS,
@@ -232,6 +233,7 @@ fn a_voice_over_plays_from_its_place_and_runs_on_across_a_cut() {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: sc_core::project::Speed::ONE,
         extra: Extra::new(),
     });
     let open = |doc: &Doc| {
@@ -295,6 +297,7 @@ fn a_split_voice_over_plays_on_and_a_muted_half_fades() {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: sc_core::project::Speed::ONE,
         extra: Extra::new(),
     };
     doc.sounds = vec![piece("b", 700, 1500), piece("a", 100, 700)];
@@ -346,6 +349,7 @@ fn a_voice_over_stops_where_the_timeline_ends() {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: sc_core::project::Speed::ONE,
         extra: Extra::new(),
     });
     let dec = Arc::new(SctrkDecoder);
@@ -516,6 +520,7 @@ fn sound(track: &str, at_ms: i64, len_ms: i64) -> Sound {
         fade_in_ns: 0,
         fade_out_ns: 0,
         duck_db: 0.0,
+        speed: sc_core::project::Speed::ONE,
         extra: Extra::new(),
     }
 }
@@ -645,4 +650,110 @@ fn music_plays_at_once_and_ducks_when_the_voice_is_measured() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!((read(&mut a, 48_000)[24_000] - 0.02).abs() < 1e-3);
+}
+
+#[test]
+fn a_reversed_clip_plays_its_sound_backwards() {
+    let (dir, p) = setup(4000);
+    let mut back = clip(500, 3500);
+    back.fx.reversed = true;
+    let (left, right) = (clip(1700, 3500), clip(500, 1700));
+    let split = [left, right].map(|mut c| {
+        c.fx.reversed = true;
+        c
+    });
+    for clips in [vec![back], split.to_vec()] {
+        let mut a = timeline(&dir, &p, clips);
+        let out = read(&mut a, 144_000);
+        for i in [0, 1, 47_999, 48_000, 86_399, 86_400, 100_000, 143_999] {
+            assert_eq!(src_index(out[i]), 3500 * 48 - 1 - i as i64, "frame {i}");
+        }
+        a.seek(1234 * MS);
+        let out = read(&mut a, 10);
+        assert_eq!(src_index(out[0]), (3500 - 1234) * 48 - 1);
+    }
+}
+
+#[test]
+fn a_changing_speed_keeps_events_in_time() {
+    let dir = TempDir::new("tl-ramp");
+    let mut p = project();
+    let beeps = [500, 2000, 4000, 7000];
+    let mut tone = vec![0f32; 8000 * 48];
+    for at in beeps {
+        let from = (at as usize - 40) * 48;
+        for (i, v) in tone[from..from + 80 * 48].iter_mut().enumerate() {
+            *v = (i as f32 * std::f32::consts::TAU / 48.0).sin() * 0.8;
+        }
+    }
+    write_audio(dir.path(), &mut p, "mic", RATE, 1, 0, &tone);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 8000)];
+    let points = [(0.0, 1.0), (0.4, 1.0), (0.6, 4.0), (1.0, 4.0)];
+    let op = sc_core::edit::EditOp::SetRamp {
+        ids: vec![doc.edl.clips[0].id.clone()],
+        ramp: Some(sc_core::ramp::Ramp {
+            points: points
+                .iter()
+                .map(|&(at, speed)| sc_core::ramp::RampPoint { at, speed })
+                .collect(),
+            extra: Extra::new(),
+        }),
+    };
+    let lim = sc_core::edit::Limits {
+        rec_len_ns: 8000 * MS,
+        ..Default::default()
+    };
+    let mut doc = sc_core::edit::apply(&doc, &op, &lim).expect("ramps");
+    for reversed in [false, true] {
+        doc.edl.clips[0].fx.reversed = reversed;
+        let c = doc.edl.clips[0].clone();
+        assert_eq!(c.tl_len(), 3200 * MS);
+        let mut a = timeline(&dir, &p, vec![c.clone()]);
+        let out = read(&mut a, 3200 * 48);
+        for at in beeps.map(|t| c.tl_at(t * MS) / MS) {
+            let near = (at - 100).max(0) as usize * 48..((at + 100) as usize * 48).min(out.len());
+            let from = near.start as f64;
+            let (mut sum, mut mid) = (0.0, 0.0);
+            for (i, v) in out[near].iter().enumerate() {
+                let e = f64::from(v * v);
+                sum += e;
+                mid += e * (from + i as f64) / 48.0;
+            }
+            assert!(sum > 100.0, "{reversed}: nothing at {at} ms");
+            let off = mid / sum - at as f64;
+            assert!(off.abs() <= 12.0, "{reversed}: {off} ms from {at} ms");
+        }
+    }
+}
+
+#[test]
+fn a_sound_laid_over_plays_at_its_own_speed() {
+    let (dir, mut p) = setup(4000);
+    let tone = tone_with_clicks(3000, &[1000, 2000]);
+    write_audio(dir.path(), &mut p, "voice-1", RATE, 1, 0, &tone);
+    let t = p.recording.tracks.pop().expect("a track");
+    p.sound_tracks.push(t);
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 4000)];
+    doc.edl.clips[0].muted = true;
+    let slow = Sound {
+        speed: Speed { num: 4, den: 5 },
+        src_in_ns: 200 * MS,
+        ..sound("voice-1", 500, 2600)
+    };
+    assert_eq!(slow.len(), 3000 * MS);
+    doc.sounds.push(slow);
+    let mut a = TimelineAudio::new(
+        Arc::new(p.clone()),
+        dir.path(),
+        Arc::new(SctrkDecoder),
+        doc,
+        RATE,
+    );
+    let spots = loud_spots(&read(&mut a, 4000 * 48));
+    assert_eq!(spots.len(), 2, "{spots:?}");
+    for (got, want) in spots.iter().zip([1500, 2750]) {
+        assert!((got - want).abs() <= 30, "{got} for {want}");
+    }
 }

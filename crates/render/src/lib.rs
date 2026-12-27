@@ -19,6 +19,7 @@ pub use compositor::{
     camera_panel,
 };
 pub use diff::{DiffStats, diff};
-pub use finish::{Behind, Cut, CutBy, Finish, Grade, Mask, Turn};
+pub use finish::{Behind, Cut, CutBy, Finish, Grade, Turn};
+pub use sc_platform::Mask;
 pub use sc_platform::{Error, Result};
 pub use surface::NativeSurface;

@@ -221,6 +221,19 @@ impl Tracks {
         })
     }
 
+    /// `track` as `clip` plays it from its own time `from_ns` on, or back from there.
+    pub fn play(&self, doc: &Doc, track: &str, from_ns: i64, clip: &Clip) -> Result<Playing> {
+        if !clip.fx.reversed {
+            return Ok(Playing::On(Box::new(self.open(doc, track, from_ns)?)));
+        }
+        let until = i128::from(from_ns) * i128::from(self.rate) / 1_000_000_000;
+        Ok(Playing::Back(Backwards {
+            track: track.to_string(),
+            until: until as i64,
+            ahead: Vec::new(),
+        }))
+    }
+
     fn voice(&self, track: &str, canceled: &dyn Fn() -> bool) -> Result<Arc<Voice>> {
         let known = || self.voices.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(v) = known().get(track) {
@@ -234,6 +247,52 @@ impl Tracks {
         });
         known().insert(track.to_string(), v.clone());
         Ok(v)
+    }
+}
+
+/// A track played backwards, read a piece at a time.
+pub(crate) struct Backwards {
+    track: String,
+    /// The first frame, from the track's own start, already read.
+    until: i64,
+    /// Interleaved, the next frame last.
+    ahead: Vec<f32>,
+}
+
+impl Backwards {
+    const PIECE: i64 = 48_000;
+
+    fn read(&mut self, out: &mut [f32], files: &Tracks, doc: &Doc) -> Result<()> {
+        for frame in out.as_chunks_mut::<CH>().0 {
+            if self.ahead.is_empty() {
+                let from = self.until - Self::PIECE;
+                let ns = (i128::from(from) * 1_000_000_000).div_euclid(i128::from(files.rate));
+                self.ahead.resize(Self::PIECE as usize * CH, 0.0);
+                files
+                    .open(doc, &self.track, ns as i64)?
+                    .read(&mut self.ahead)?;
+                self.until = from;
+            }
+            let left = self.ahead.len() - CH;
+            frame.copy_from_slice(&self.ahead[left..]);
+            self.ahead.truncate(left);
+        }
+        Ok(())
+    }
+}
+
+/// A track as a clip plays it.
+pub(crate) enum Playing {
+    On(Box<Reader>),
+    Back(Backwards),
+}
+
+impl Playing {
+    pub fn read(&mut self, out: &mut [f32], files: &Tracks, doc: &Doc) -> Result<()> {
+        match self {
+            Playing::On(r) => r.read(out),
+            Playing::Back(b) => b.read(out, files, doc),
+        }
     }
 }
 
@@ -340,19 +399,16 @@ fn near_as_one(mut spans: Vec<(i64, i64)>, gap: i64) -> Vec<(i64, i64)> {
     out
 }
 
-/// Where the timeline plays a part of a track: `from..to` of its own time, from `at` on.
+/// A clip that plays a part of a track, and where it is on the timeline.
 struct Played {
-    from: i64,
-    to: i64,
+    clip: Clip,
     at: i64,
-    speed: f64,
 }
 
 impl Played {
     fn on_timeline(&self, (a, b): (i64, i64)) -> Option<(i64, i64)> {
-        let (a, b) = (a.max(self.from), b.min(self.to));
-        let tl = |t: i64| self.at + ((t - self.from) as f64 / self.speed) as i64;
-        (a < b).then(|| (tl(a), tl(b)))
+        let (from, to) = self.clip.span_at(a, b)?;
+        Some((self.at + from, self.at + to))
     }
 }
 
@@ -361,10 +417,8 @@ fn played(project: &ProjectV1, doc: &Doc, id: &str) -> Vec<Played> {
         let of_track = doc.sounds.iter().filter(|s| s.track_id == id);
         return of_track
             .map(|s| Played {
-                from: s.src_in_ns,
-                to: s.src_out_ns,
+                clip: s.as_clip(),
                 at: s.start_tl_ns,
-                speed: 1.0,
             })
             .collect();
     };
@@ -375,10 +429,8 @@ fn played(project: &ProjectV1, doc: &Doc, id: &str) -> Vec<Played> {
     clips
         .filter(|(c, _)| heard(c))
         .map(|(c, at)| Played {
-            from: c.src_in_rec_ns,
-            to: c.src_out_rec_ns,
+            clip: c.clone(),
             at,
-            speed: c.speed.factor(),
         })
         .collect()
 }

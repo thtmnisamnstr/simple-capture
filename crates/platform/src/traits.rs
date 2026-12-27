@@ -199,6 +199,16 @@ pub trait Decoder: Send + Sync {
         let _ = from_file_ns;
         self.open_audio(path, rate, channels)
     }
+
+    /// `None` where the system can't find people in a picture.
+    fn people(&self) -> Option<Arc<dyn PeopleFinder>> {
+        None
+    }
+}
+
+/// Finds the people in a picture, on this device.
+pub trait PeopleFinder: Send + Sync {
+    fn mask(&self, frame: &crate::FrameBuffer) -> Result<crate::Mask>;
 }
 
 /// Reads the text in a picture, on this device.

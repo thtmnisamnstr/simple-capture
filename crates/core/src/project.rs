@@ -591,6 +591,10 @@ pub struct GapRecord {
     pub extra: Extra,
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CameraLayout {
     pub overlays: Vec<CameraOverlay>,
@@ -603,6 +607,13 @@ pub struct CameraOverlay {
     pub id: String,
     pub track_id: String,
     pub keyframes: Vec<CameraKey>,
+    /// Clockwise, for a camera that was on its side.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub quarter_turns: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<crate::look::Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<crate::cutout::Cutout>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -690,6 +701,8 @@ pub struct Clip {
     /// How it takes over from the clip before it; `None` is a cut (ADR-123).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+    #[serde(flatten)]
+    pub fx: crate::effects::Effects,
     #[serde(flatten)]
     pub extra: Extra,
 }

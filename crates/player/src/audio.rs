@@ -12,9 +12,9 @@ use sc_core::edit::{Doc, starts};
 use sc_core::project::{Clip, Edl, Fades, ProjectV1, SoundFix, Track, TrackKind};
 use sc_core::sounds::Sound;
 use sc_platform::{Decoder, Result};
-use signalsmith_stretch::Stretch;
 
-use crate::voice::{Reader, Tracks};
+use crate::stretch::{Pace, Stretched};
+use crate::voice::{Playing, Reader, Tracks};
 
 pub const CHANNELS: u16 = 2;
 pub const CUT_FADE_NS: i64 = 5_000_000;
@@ -84,15 +84,8 @@ struct ClipAudio {
     index: usize,
     end_frame: u64,
     /// Each track the clip plays, with its gain.
-    readers: Vec<(Reader, f32)>,
+    readers: Vec<(Playing, f32)>,
     stretch: Option<Stretched>,
-}
-
-struct Stretched {
-    s: Stretch,
-    ratio: f64,
-    owed_in: f64,
-    drop_out: usize,
 }
 
 /// Which audio a lane plays and through which clips: everything through the screen's clips
@@ -355,8 +348,35 @@ struct SoundLane {
     speech: Vec<(i64, i64)>,
     items: Vec<SoundItem>,
     /// The sounds playing now, by their place in `items`, and the frame each reads next.
-    readers: BTreeMap<usize, (Reader, u64)>,
+    readers: BTreeMap<usize, (Laid, u64)>,
     buf: Vec<f32>,
+}
+
+/// A sound being played.
+struct Laid {
+    reader: Reader,
+    stretch: Option<Stretched>,
+}
+
+impl Laid {
+    fn open(tracks: &Tracks, doc: &Doc, s: &Sound, into: u64) -> Result<Laid> {
+        let ns = (i128::from(into) * 1_000_000_000 / i128::from(tracks.rate)) as i64;
+        let mut reader = tracks.open(doc, &s.track_id, s.as_clip().rec_at(ns))?;
+        let stretch = if s.speed.is_one() {
+            None
+        } else {
+            let pace = Pace::Even(s.speed.factor());
+            Some(Stretched::new(tracks.rate, pace, &mut |b| reader.read(b))?)
+        };
+        Ok(Laid { reader, stretch })
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> Result<()> {
+        match &mut self.stretch {
+            Some(s) => s.read(out, &mut |b| self.reader.read(b)),
+            None => self.reader.read(out),
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -364,7 +384,6 @@ struct SoundItem {
     track_id: String,
     start: u64,
     end: u64,
-    src_in_ns: i64,
     gain: f32,
     fixes: (bool, bool),
     /// The same recording goes on without a cut before and after.
@@ -404,7 +423,6 @@ impl SoundLane {
                 track_id: s.track_id.clone(),
                 start: frame(s.start_tl_ns),
                 end: frame(s.end_tl_ns()),
-                src_in_ns: s.src_in_ns,
                 gain: if tracks.plays(&s.track_id) {
                     mix_gain(doc, &s.track_id)
                 } else {
@@ -420,7 +438,9 @@ impl SoundLane {
             let next = doc.sounds.iter().position(|n| {
                 n.track_id == s.track_id
                     && n.start_tl_ns == s.end_tl_ns()
-                    && n.src_in_ns == s.src_in_ns + (s.end_tl_ns() - s.start_tl_ns)
+                    && n.src_in_ns == s.src_out_ns
+                    && n.speed.is_one()
+                    && s.speed.is_one()
             });
             if let Some(n) = next {
                 items[i].joined.1 = true;
@@ -452,10 +472,7 @@ impl SoundLane {
             }
             let mut reader = match self.readers.remove(&i) {
                 Some((r, next)) if next == a => r,
-                _ => {
-                    let into = i128::from(a - s.start) * 1_000_000_000 / i128::from(self.rate);
-                    tracks.open(doc, &s.track_id, s.src_in_ns + into as i64)?
-                }
+                _ => Laid::open(tracks, doc, &s.sound, a - s.start)?,
             };
             self.buf.resize((b - a) as usize * ch, 0.0);
             reader.read(&mut self.buf)?;
@@ -506,7 +523,6 @@ struct Lane {
     pos: u64,
     cur: Option<ClipAudio>,
     scratch: Vec<f32>,
-    mix: Vec<f32>,
 }
 
 impl Lane {
@@ -522,7 +538,6 @@ impl Lane {
             pos: 0,
             cur: None,
             scratch: Vec::new(),
-            mix: Vec::new(),
         };
         a.set_doc(doc);
         a
@@ -613,7 +628,7 @@ impl Lane {
         let index = st.partition_point(|s| *s <= self.pos).saturating_sub(1);
         let clip = self.edl().clips[index].clone();
         let into_ns = self.ns_of(self.pos - st[index]);
-        let rec = clip.rec_at(into_ns);
+        let rec = clip.edge_at(into_ns);
         let end_frame = st[index + 1];
         let keep = self.cur.take().filter(|c| {
             c.index + 1 == index
@@ -631,32 +646,34 @@ impl Lane {
             readers,
             stretch: None,
         };
-        if !clip.speed.is_one() && !clip.is_hold() {
-            let mut s = Stretch::preset_default(u32::from(CHANNELS), self.rate);
-            let ratio = clip.speed.factor();
-            let mut pre_in = vec![0f32; s.input_latency() * usize::from(CHANNELS)];
-            self.mix_sources(&mut cur, &mut pre_in)?;
-            s.seek(&pre_in, ratio);
-            cur.stretch = Some(Stretched {
-                drop_out: s.output_latency(),
-                s,
-                ratio,
-                owed_in: 0.0,
-            });
+        let pace = match &clip.fx.ramp {
+            _ if clip.is_hold() => None,
+            Some(_) => Some(Pace::Uneven {
+                clip: Box::new(clip.clone()),
+                from: self.pos - st[index],
+                rate: self.rate,
+            }),
+            None => (!clip.speed.is_one()).then(|| Pace::Even(clip.speed.factor())),
+        };
+        if let Some(pace) = pace {
+            let rate = self.rate;
+            let mut pull = |b: &mut [f32]| self.mix_sources(&mut cur, b);
+            let s = Stretched::new(rate, pace, &mut pull)?;
+            cur.stretch = Some(s);
         }
         self.cur = Some(cur);
         Ok(())
     }
 
     /// Readers for the tracks `clip` plays: the recording's own, or its take's microphone.
-    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(Reader, f32)>> {
+    fn open_readers(&self, rec: i64, clip: &Clip) -> Result<Vec<(Playing, f32)>> {
         if clip.hidden || clip.is_hold() {
             return Ok(Vec::new());
         }
         self.tracks
             .iter()
             .filter(|(_, _, take)| *take == clip.source)
-            .map(|(id, gain, _)| Ok((self.files.open(&self.doc, id, rec)?, *gain)))
+            .map(|(id, gain, _)| Ok((self.files.play(&self.doc, id, rec, clip)?, *gain)))
             .collect()
     }
 
@@ -670,7 +687,8 @@ impl Lane {
         };
         for (r, gain) in cur.readers.iter_mut() {
             let gain = *gain;
-            r.read(&mut self.scratch[..out.len()])?;
+            let doc = &self.doc;
+            r.read(&mut self.scratch[..out.len()], &self.files, doc)?;
             if muted || gain == 0.0 {
                 continue;
             }
@@ -689,48 +707,13 @@ impl Lane {
         let r = match cur.stretch.take() {
             None => self.mix_sources(&mut cur, out),
             Some(mut st) => {
-                let r = self.stretch_into(&mut cur, &mut st, out);
+                let r = st.read(out, &mut |b| self.mix_sources(&mut cur, b));
                 cur.stretch = Some(st);
                 r
             }
         };
         self.cur = Some(cur);
         r
-    }
-
-    /// The stretcher's first `output_latency` frames come before the clip's first sample, so
-    /// they are produced and dropped.
-    fn stretch_into(
-        &mut self,
-        cur: &mut ClipAudio,
-        st: &mut Stretched,
-        out: &mut [f32],
-    ) -> Result<()> {
-        let ch = usize::from(CHANNELS);
-        let mut want = out.len() / ch;
-        let mut filled = 0;
-        let mut sink = Vec::new();
-        while want > 0 {
-            let dropping = st.drop_out.min(4096);
-            let n_out = if dropping > 0 { dropping } else { want };
-            st.owed_in += n_out as f64 * st.ratio;
-            let n_in = st.owed_in.floor() as usize;
-            st.owed_in -= n_in as f64;
-            let mut input = std::mem::take(&mut self.mix);
-            input.resize(n_in * ch, 0.0);
-            self.mix_sources(cur, &mut input)?;
-            if dropping > 0 {
-                sink.resize(n_out * ch, 0.0);
-                st.s.process(&input, &mut sink);
-                st.drop_out -= dropping;
-            } else {
-                st.s.process(&input, &mut out[filled * ch..(filled + n_out) * ch]);
-                filled += n_out;
-                want -= n_out;
-            }
-            self.mix = input;
-        }
-        Ok(())
     }
 
     fn apply_fades(&self, out: &mut [f32], from: u64) {
@@ -770,7 +753,12 @@ impl Lane {
 
 /// `b` picks up exactly where `a` stops, at normal speed: there is no cut to hear.
 fn continues(a: &Clip, b: &Clip) -> bool {
-    a.src_out_rec_ns == b.src_in_rec_ns
+    let next = if a.fx.reversed {
+        a.src_in_rec_ns == b.src_out_rec_ns
+    } else {
+        a.src_out_rec_ns == b.src_in_rec_ns
+    };
+    next && a.fx.reversed == b.fx.reversed
         && a.speed == b.speed
         && a.speed.is_one()
         && a.source == b.source

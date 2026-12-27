@@ -24,6 +24,7 @@ const RATE: u32 = 48_000;
 
 fn clip(a_ms: i64, b_ms: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: sc_core::ids::new_id(),
         src_in_rec_ns: a_ms * MS,
         src_out_rec_ns: b_ms * MS,
@@ -102,6 +103,9 @@ fn camera(dir: &TempDir, p: &mut ProjectV1, id: &str, tag: u32, end_ms: i64, tak
     });
     if !take {
         p.camera_layout.overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: id.into(),
             keyframes: vec![CameraKey::default_placement()],
@@ -124,6 +128,7 @@ fn add_take(doc: &Doc, p: &ProjectV1, take: &str, at_ms: i64, a_ms: i64, b_ms: i
     apply(
         doc,
         &EditOp::AddCameraTake {
+            fx: Default::default(),
             track_id: take.into(),
             at_tl_ns: at_ms * MS,
             src_in_rec_ns: a_ms * MS,

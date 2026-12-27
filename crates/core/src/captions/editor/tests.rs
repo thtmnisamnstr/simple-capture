@@ -16,6 +16,7 @@ const LIM: EditLimits = EditLimits {
     joined: Vec::new(),
     own_mic: false,
     original: None,
+    only: None,
 };
 
 struct Temp(PathBuf);
