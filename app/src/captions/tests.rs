@@ -133,6 +133,7 @@ const LIM: EditLimits = EditLimits {
     rec_len_ns: LEN,
     takes: std::collections::BTreeMap::new(),
     sounds: std::collections::BTreeMap::new(),
+    films: std::collections::BTreeMap::new(),
     joined: Vec::new(),
     own_mic: false,
     original: None,

@@ -2,6 +2,7 @@
 
 pub mod audio;
 mod cutout;
+mod laid;
 #[cfg(feature = "output")]
 pub mod output;
 mod stretch;

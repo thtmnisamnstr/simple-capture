@@ -127,6 +127,10 @@ impl Placed {
         Ok(())
     }
 
+    pub fn and(&mut self, mut more: Placed) {
+        self.0.append(&mut more.0);
+    }
+
     /// Saves `p`, which lists these files, and lets go of where they came from. When that fails,
     /// the project and the files are as they were.
     pub fn save(mut self, p: &ProjectV1, dir: &Path) -> Result<()> {

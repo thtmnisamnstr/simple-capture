@@ -61,6 +61,7 @@ fn lim(takes: &[(&str, i64)]) -> Limits {
             .map(|(k, v)| ((*k).to_string(), *v))
             .collect::<BTreeMap<_, _>>(),
         sounds: BTreeMap::new(),
+        films: BTreeMap::new(),
         joined: Vec::new(),
         own_mic: false,
         original: None,

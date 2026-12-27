@@ -402,7 +402,7 @@ impl TrackFrameSource {
         decoder: Arc<dyn Decoder>,
         track_id: &str,
     ) -> Result<Option<TrackFrameSource>> {
-        let Some(track) = project.recording.tracks.iter().find(|t| t.id == track_id) else {
+        let Some(track) = project.all_tracks().find(|t| t.id == track_id) else {
             return Ok(None);
         };
         let path = track.path_in(dir)?;

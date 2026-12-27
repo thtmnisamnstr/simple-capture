@@ -27,9 +27,11 @@ use sc_render::{
     TextLayer, Turn,
 };
 use sc_text::shape::{Shape, rasterize_shape};
-use sc_text::{BackgroundCache, PictureCache, TextEngine, TextFrame};
+use sc_text::{BackgroundCache, TextEngine, TextFrame};
 
 use crate::cutout::{Cutouts, Found};
+pub use crate::laid::Laid;
+use crate::laid::Overlays;
 
 pub struct TimelineVideo {
     main: Sources,
@@ -44,7 +46,7 @@ pub struct TimelineVideo {
     starts: Vec<i64>,
     camera_starts: Vec<i64>,
     backgrounds: BackgroundCache,
-    pictures: PictureCache,
+    overlays: Overlays,
     project_dir: PathBuf,
     segment_sizes: Vec<SizePx>,
     text: Option<TextEngine>,
@@ -168,15 +170,15 @@ pub struct Scene {
 
 /// What is done to a picture before it is placed (ADR-126, ADR-128).
 #[derive(Clone, Default)]
-struct Dress {
-    turn: Turn,
-    angle_deg: f64,
-    grade: Option<Grade>,
-    cut: Option<Found>,
+pub(crate) struct Dress {
+    pub turn: Turn,
+    pub angle_deg: f64,
+    pub grade: Option<Grade>,
+    pub cut: Option<Found>,
 }
 
 impl Dress {
-    fn finish(&self) -> Finish<'_> {
+    pub fn finish(&self) -> Finish<'_> {
         Finish {
             turn: self.turn,
             angle_deg: self.angle_deg,
@@ -194,7 +196,7 @@ pub struct Composed {
     other: Option<Other>,
     /// A plain colour over the scene, as in a dip to black, and how much of it.
     cover: Option<(&'static RgbaImage, u64, f32)>,
-    pub pictures: Vec<TextFrame>,
+    pub pictures: Vec<Laid>,
     pub text: Vec<TextFrame>,
     /// How dark the whole frame is: the video fading in or out.
     pub dark: f32,
@@ -270,7 +272,7 @@ impl TimelineVideo {
             doc,
             show: Show::All,
             backgrounds: BackgroundCache::new(2),
-            pictures: PictureCache::default(),
+            overlays: Overlays::default(),
             project_dir: dir.to_path_buf(),
             text: None,
             text_failed: false,
@@ -301,6 +303,10 @@ impl TimelineVideo {
     /// Takes up a project whose recording changed (a camera take was added, another recording
     /// joined); its files reopen when next shown.
     pub fn set_project(&mut self, project: &ProjectV1) -> Result<()> {
+        if self.project.film_tracks != project.film_tracks {
+            self.project.film_tracks = project.film_tracks.clone();
+            self.overlays.close();
+        }
         if self.project.recording == project.recording {
             return Ok(());
         }
@@ -318,7 +324,7 @@ impl TimelineVideo {
 
     pub fn set_doc(&mut self, doc: Doc) {
         self.ready = None;
-        self.pictures.retry();
+        self.overlays.retry();
         self.starts = starts(&doc.edl);
         self.camera_starts = starts(doc.camera_clips());
         self.segment_sizes = self.project.shapes(&doc.edl);
@@ -400,11 +406,13 @@ impl TimelineVideo {
         let (mut text, mut pictures) = (Vec::new(), Vec::new());
         if all {
             text = self.text_at(at, canvas);
-            pictures =
-                self.pictures
-                    .frames(&self.doc.pictures, tl, canvas, &self.project_dir, |p, e| {
-                        tracing::warn!("sc_player: picture {}: {e}", p.file);
-                    });
+            pictures = self.overlays.at(
+                &self.doc.pictures,
+                tl,
+                canvas,
+                (&self.project, &self.project_dir, &self.decoder),
+                &mut self.cutouts,
+            );
         }
         let dark = if all {
             1.0 - self.doc.fades.at(at, end) as f32
@@ -1037,14 +1045,14 @@ pub fn frame_look(frame: Option<&FrameStyle>, canvas: SizePx) -> ScreenStyle {
     })
 }
 
-fn turn_of(c: &Crop) -> Turn {
+pub(crate) fn turn_of(c: &Crop) -> Turn {
     Turn {
         quarters: c.quarter_turns,
         flip: c.flip,
     }
 }
 
-fn grade_of(look: Option<&Filtering>) -> Option<Grade> {
+pub(crate) fn grade_of(look: Option<&Filtering>) -> Option<Grade> {
     Grade::of(look?)
 }
 
@@ -1070,14 +1078,14 @@ pub struct Placed {
     zoom: f64,
 }
 
-/// The picture inside `f` and the part of it that `crop` leaves, both in the frame once turned.
-fn cropped(f: &SegmentFrame, crop: &Crop) -> (RectPx, RectPx) {
-    let turn = turn_of(crop);
-    let content = turn.rect_px(f.content_px, f.frame_px);
+/// The picture `content` of a `frame` and the part of it that `crop` leaves, both in the frame
+/// once turned.
+pub(crate) fn cropped(content: RectPx, frame: SizePx, crop: &Crop) -> (RectPx, RectPx) {
     let r = crop.fitted(SizePx {
-        w: f.content_px.w,
-        h: f.content_px.h,
+        w: content.w,
+        h: content.h,
     });
+    let content = turn_of(crop).rect_px(content, frame);
     let part = |from: i32, len: u32, at: f64, share: f64| {
         let w = ((share * f64::from(len)).round() as u32).clamp(1, len);
         let x = ((at * f64::from(len)).round() as i32).clamp(0, (len - w) as i32);
@@ -1103,7 +1111,7 @@ impl Placed {
     fn plain(f: &SegmentFrame, crop: Option<&Crop>, canvas: SizePx) -> Placed {
         let whole = Crop::default();
         let crop = crop.unwrap_or(&whole);
-        let (content, part) = cropped(f, crop);
+        let (content, part) = cropped(f.content_px, f.frame_px, crop);
         let mid = PointF { x: 0.5, y: 0.5 };
         let (src, dst) = place(Fit::Contain, mid, None, canvas, part);
         Placed {
@@ -1130,7 +1138,7 @@ impl Placed {
     ) -> Placed {
         let whole = Crop::default();
         let crop = crop.unwrap_or(&whole);
-        let (content, part) = cropped(f, crop);
+        let (content, part) = cropped(f.content_px, f.frame_px, crop);
         let turn = turn_of(crop);
         // A place in the picture as recorded, in fractions of a part of it.
         let within = |p: PointF, r: RectPx| {
@@ -1427,7 +1435,8 @@ impl Composed {
         if let Some((image, key, much)) = self.cover {
             over.push(cover_layer(image, key, much, self.canvas));
         }
-        over.extend(self.pictures.iter().chain(&self.text).map(placed_layer));
+        over.extend(self.pictures.iter().map(Laid::layer));
+        over.extend(self.text.iter().map(placed_layer));
         if self.dark > 0.0 {
             let (image, key) = plain(false);
             over.push(cover_layer(image, key, self.dark, self.canvas));

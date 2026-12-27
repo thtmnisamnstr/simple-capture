@@ -122,8 +122,7 @@ pub fn doc(dir: &Path, project: &ProjectV1, name: &str) -> Result<Doc, String> {
         .and_then(|at| read(dir, at))
         .ok_or("This version can't be read.")?;
     let tracks = |p: &ProjectV1| -> std::collections::HashSet<String> {
-        let all = p.recording.tracks.iter().chain(&p.sound_tracks);
-        all.map(|t| t.id.clone()).collect()
+        p.all_tracks().map(|t| t.id.clone()).collect()
     };
     if !tracks(&old).is_subset(&tracks(project)) {
         return Err("This version uses recordings that are no longer in the project.".into());

@@ -9,7 +9,7 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 17] = [
     VOICE_OVER,
     EVEN_LOUDNESS,
     LESS_NOISE,
@@ -25,6 +25,8 @@ const KNOWN: [&str; 15] = [
     CROP,
     LOOKS,
     CUTOUT,
+    FILMS,
+    MOTION,
 ];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
@@ -41,6 +43,8 @@ const RAMPS: &str = "speed-ramps";
 const CROP: &str = "crop";
 const LOOKS: &str = "filters";
 const CUTOUT: &str = "cutout";
+const FILMS: &str = "videos-on-top";
+const MOTION: &str = "motion";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
@@ -64,13 +68,25 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
     };
     let camera = |has: fn(&CameraOverlay) -> bool| p.camera_layout.overlays.iter().any(has);
     let fades = p.fades.in_ns > 0 || p.fades.out_ns > 0;
+    let moving = p.pictures.iter().any(|p| !p.motion.is_empty())
+        || p.text.iter().any(|t| !t.motion.is_empty());
     let ours = [
         (VOICE_OVER, "a voice-over", sound(false)),
         (EVEN_LOUDNESS, "even loudness", p.sound_fix.even_loudness),
         (LESS_NOISE, "less noise", p.sound_fix.less_noise),
         (SCREEN_ABOVE, "the screen above the camera", screen_above),
         (POINTER, "a pointer kept apart from the picture", pointer),
-        (PICTURES, "pictures", !p.pictures.is_empty()),
+        (
+            PICTURES,
+            "pictures",
+            p.pictures.iter().any(|p| p.film.is_none()),
+        ),
+        (
+            FILMS,
+            "videos over the video",
+            p.pictures.iter().any(|p| p.film.is_some()),
+        ),
+        (MOTION, "text or pictures that move", moving),
         (MUSIC, "music", sound(true)),
         (TRANSITIONS, "transitions", turns),
         (FADES, "fades", fades),

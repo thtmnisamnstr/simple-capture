@@ -61,6 +61,7 @@ impl TextItem {
             style: TextStyle::default(),
             transform: TextTransform::default(),
             anim: TextAnim::default(),
+            motion: Vec::new(),
             extra: Extra::new(),
         }
     }

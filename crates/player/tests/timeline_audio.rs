@@ -757,3 +757,37 @@ fn a_sound_laid_over_plays_at_its_own_speed() {
         assert!((got - want).abs() <= 30, "{got} for {want}");
     }
 }
+
+#[test]
+fn a_film_brings_its_own_sound() {
+    let (dir, mut p) = setup(4000);
+    let tone: Vec<f32> = (0..144_000).map(|i| 0.3 + i as f32 / 1e6).collect();
+    add_sound(&dir, &mut p, "music-1", TrackKind::Music, &tone);
+    let px = sc_geometry::SizePx { w: 16, h: 9 };
+    let mut item = sc_core::pictures::Picture::new("assets/f.png".into(), px, 1000 * MS, 4000 * MS);
+    item.fade_ns = 0;
+    item.end_tl_ns = 3000 * MS;
+    item.film = Some(sc_core::films::Film {
+        track_id: "film-1".into(),
+        sound_id: Some("music-1".into()),
+        src_in_ns: 500 * MS,
+        speed: Speed::ONE,
+        extra: Extra::new(),
+    });
+    let mut doc = Doc::of(&p);
+    doc.edl.clips = vec![clip(0, 4000)];
+    doc.edl.clips[0].muted = true;
+    doc.pictures = vec![item];
+    let mut a = TimelineAudio::new(
+        Arc::new(p.clone()),
+        dir.path(),
+        Arc::new(SctrkDecoder),
+        doc,
+        RATE,
+    );
+    let out = read(&mut a, 4 * RATE as usize);
+    assert_eq!(out[40_000], 0.0);
+    let at = |ms: i64| src_index(out[ms as usize * 48] - 0.3);
+    assert_eq!((at(2000), at(2900)), (1500 * 48, 2400 * 48));
+    assert_eq!(out[145_000], 0.0);
+}

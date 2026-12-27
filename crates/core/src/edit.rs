@@ -12,6 +12,7 @@ use crate::cutout::Cutout;
 use crate::effects::{Crop, Effects};
 use crate::join::{Part, Piece, part_span};
 use crate::look::Look;
+use crate::motion;
 use crate::pictures::Picture;
 use crate::project::{
     Annotation, AnnotationKind, AudioMixEntry, CameraKey, CameraLayout, CameraOverlay, Canvas,
@@ -468,6 +469,10 @@ pub enum EditOp {
     DeletePictures {
         ids: Vec<String>,
     },
+    SplitPicture {
+        id: String,
+        at_tl_ns: i64,
+    },
     /// Another recording's clips and what goes with them (ADR-124); its files are in the project.
     Insert {
         at_tl_ns: i64,
@@ -568,6 +573,11 @@ pub enum EditOp {
     },
 }
 
+fn lengths(tracks: &[crate::project::Track]) -> BTreeMap<String, i64> {
+    let one = |t: &crate::project::Track| (t.id.clone(), t.duration_ns.unwrap_or(0));
+    tracks.iter().map(one).collect()
+}
+
 /// Fixed facts the edits are checked against.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Limits {
@@ -576,6 +586,8 @@ pub struct Limits {
     pub takes: BTreeMap<String, i64>,
     /// Each `sound_tracks` file's length.
     pub sounds: BTreeMap<String, i64>,
+    /// Each `film_tracks` file's.
+    pub films: BTreeMap<String, i64>,
     pub joined: Vec<Part>,
     /// The recording has a microphone of its own, which plays with the camera's clips.
     pub own_mic: bool,
@@ -606,11 +618,8 @@ impl Limits {
                     (t.id.clone(), len)
                 })
                 .collect(),
-            sounds: p
-                .sound_tracks
-                .iter()
-                .map(|t| (t.id.clone(), t.duration_ns.unwrap_or(0)))
-                .collect(),
+            sounds: lengths(&p.sound_tracks),
+            films: lengths(&p.film_tracks),
             joined: p.recording.joined.clone(),
             own_mic: p
                 .recording
@@ -848,7 +857,8 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         EditOp::SetTransition { ids, transition } => {
             set_transition(&mut d, ids, transition.as_ref())?;
         }
-        EditOp::UpsertPicture { item } => crate::pictures::upsert(&mut d, item)?,
+        EditOp::UpsertPicture { item } => crate::pictures::upsert(&mut d, item, lim)?,
+        EditOp::SplitPicture { id, at_tl_ns } => crate::pictures::split(&mut d, id, *at_tl_ns)?,
         EditOp::DeletePictures { ids } => d.pictures.retain(|p| !ids.contains(&p.id)),
         EditOp::Insert { at_tl_ns, piece } => tracks::insert(&mut d, *at_tl_ns, piece, lim),
         EditOp::Several { ops } => {
@@ -866,9 +876,13 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                     "a text item must last at least 0.1 s".into(),
                 ));
             }
+            let item = TextItem {
+                motion: motion::checked(&item.motion),
+                ..item.clone()
+            };
             match d.text.iter().position(|t| t.id == item.id) {
-                Some(i) => d.text[i] = item.clone(),
-                None => d.text.push(item.clone()),
+                Some(i) => d.text[i] = item,
+                None => d.text.push(item),
             }
         }
         EditOp::DeleteText { ids } => d.text.retain(|t| !ids.contains(&t.id)),
@@ -1236,6 +1250,10 @@ pub trait Timed: Clone {
     fn span(&self) -> (i64, i64);
     fn set_span(&mut self, start: i64, end: i64);
     fn renew_id(&mut self);
+    /// Its first `by` go; its span is set after this.
+    fn cut_start(&mut self, by: i64);
+    /// What was at a time is now at `to` of it.
+    fn moved(&mut self, to: &dyn Fn(i64) -> i64);
 }
 
 impl Timed for TextItem {
@@ -1247,6 +1265,14 @@ impl Timed for TextItem {
     }
     fn renew_id(&mut self) {
         self.id = crate::ids::new_id();
+    }
+    fn cut_start(&mut self, by: i64) {
+        self.motion = motion::from(&self.motion, by);
+    }
+    fn moved(&mut self, to: &dyn Fn(i64) -> i64) {
+        let (start, end) = self.span();
+        motion::moved(&mut self.motion, start, to);
+        self.set_span(to(start), to(end));
     }
 }
 
@@ -1358,7 +1384,8 @@ fn retime_all(d: &mut Doc, old: &Edl) {
 fn retime<T: Timed>(items: &mut [T], old: &Edl, new: &Edl) {
     let map = time_map(old, new);
     for t in items.iter_mut() {
-        let (s, e) = (map(t.span().0), map(t.span().1));
+        t.moved(&map);
+        let (s, e) = t.span();
         t.set_span(s, e.max(s + MIN_TEXT_NS));
     }
 }
@@ -1404,9 +1431,17 @@ pub fn ripple_remove<T: Timed>(items: &mut Vec<T>, a: i64, b: i64) {
         }
     };
     items.retain_mut(|t| {
-        let (s, e) = (f(t.span().0), f(t.span().1));
-        t.set_span(s, e);
-        e - s >= MIN_TEXT_NS
+        let (s, e) = t.span();
+        if (a..b).contains(&s) {
+            t.cut_start(b - s);
+            t.set_span(a, f(e));
+        } else if s < a && a < e {
+            t.moved(&f);
+            t.set_span(s, f(e));
+        } else {
+            t.set_span(f(s), f(e));
+        }
+        t.span().1 - t.span().0 >= MIN_TEXT_NS
     });
 }
 

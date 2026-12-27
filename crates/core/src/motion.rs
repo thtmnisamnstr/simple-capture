@@ -49,10 +49,6 @@ pub const SCALE: std::ops::RangeInclusive<f64> = 0.05..=10.0;
 /// Keys closer than this are one.
 pub const LEAST_GAP_NS: i64 = 20_000_000;
 
-pub fn none(keys: &[MotionKey]) -> bool {
-    keys.is_empty()
-}
-
 /// The pose at `at` after the item's start; `None` for an item that keeps still.
 pub fn pose_at(keys: &[MotionKey], at: i64) -> Option<Pose> {
     let next = keys.partition_point(|k| k.at_ns <= at);
@@ -62,7 +58,10 @@ pub fn pose_at(keys: &[MotionKey], at: i64) -> Option<Pose> {
         rotation_deg: k.rotation_deg,
         opacity: k.opacity,
     };
-    let (Some(a), Some(b)) = (next.checked_sub(1).and_then(|i| keys.get(i)), keys.get(next)) else {
+    let (Some(a), Some(b)) = (
+        next.checked_sub(1).and_then(|i| keys.get(i)),
+        keys.get(next),
+    ) else {
         return if next == 0 { keys.first() } else { keys.last() }.map(of);
     };
     let x = (at - a.at_ns) as f64 / (b.at_ns - a.at_ns).max(1) as f64;
@@ -154,14 +153,22 @@ pub fn from(keys: &[MotionKey], by: i64) -> Vec<MotionKey> {
     out
 }
 
-/// The keys spread over an item that now lasts `to` instead of `was`.
-pub fn stretched(keys: &mut [MotionKey], was: i64, to: i64) {
-    if was <= 0 || was == to {
+/// The keys of an item that started at `start`, once each moment is at `moved` of it.
+pub(crate) fn moved(keys: &mut Vec<MotionKey>, start: i64, moved: &dyn Fn(i64) -> i64) {
+    if keys.is_empty() {
         return;
     }
-    for k in keys {
-        k.at_ns = (i128::from(k.at_ns) * i128::from(to) / i128::from(was)) as i64;
+    let from = moved(start);
+    for k in keys.iter_mut() {
+        k.at_ns = moved(start + k.at_ns) - from;
     }
+    *keys = checked(keys);
+}
+
+/// The size to draw pixels at that are shown `scale` times as big: a few sizes, so growing
+/// doesn't draw them anew for every frame.
+pub fn drawn_scale(scale: f64) -> f64 {
+    2f64.powf(scale.log2().ceil())
 }
 
 #[cfg(test)]
@@ -214,9 +221,17 @@ mod tests {
     #[test]
     fn odd_keys_become_ones_that_can_be_drawn() {
         let mut bad = key(0, f64::NAN, 1.0);
-        let keys = checked(&[key(5, 9.0, 99.0), key(2 * S, 0.1, 1.0), key(0, 0.3, 1.0), bad.clone()]);
+        let keys = checked(&[
+            key(5, 9.0, 99.0),
+            key(2 * S, 0.1, 1.0),
+            key(0, 0.3, 1.0),
+            bad.clone(),
+        ]);
         assert_eq!(keys.len(), 2);
-        assert_eq!((keys[0].at_ns, keys[0].center_norm.x, keys[0].scale), (0, 2.0, 10.0));
+        assert_eq!(
+            (keys[0].at_ns, keys[0].center_norm.x, keys[0].scale),
+            (0, 2.0, 10.0)
+        );
         bad.center_norm.x = 0.0;
         assert_eq!(checked(&[bad]).len(), 1);
     }

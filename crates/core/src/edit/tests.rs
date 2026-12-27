@@ -48,6 +48,7 @@ const LIM: Limits = Limits {
     rec_len_ns: 60 * S,
     takes: BTreeMap::new(),
     sounds: BTreeMap::new(),
+    films: BTreeMap::new(),
     joined: Vec::new(),
     own_mic: false,
     original: None,

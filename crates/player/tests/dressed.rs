@@ -12,12 +12,15 @@ use common::{MS, SegSpec, TempDir, every, identify, project, write_segments};
 use sc_core::cutout::{Behind, Cutout};
 use sc_core::edit::{Doc, EditOp, Limits, apply};
 use sc_core::effects::Crop;
+use sc_core::films::Film;
 use sc_core::image::RgbaImage;
 use sc_core::look::Look;
-use sc_core::project::{Clip, Extra, Fit, ProjectV1, RectNorm, Rgba, Speed};
+use sc_core::motion::MotionKey;
+use sc_core::pictures::Picture;
+use sc_core::project::{Clip, Easing, Extra, Fit, ProjectV1, RectNorm, Rgba, Speed};
 use sc_core::ramp::{Ramp, RampPoint};
 use sc_core::time::HostTime;
-use sc_geometry::SizePx;
+use sc_geometry::{PointF, SizePx};
 use sc_platform::synthetic::{SctrkDecoder, SctrkWriterFactory};
 use sc_platform::{
     AudioReader, CpuNv12Frame, Decoder, FrameBuffer, Mask, PeopleFinder, Result, StreamTag,
@@ -90,6 +93,14 @@ fn coded(name: &str) -> (TempDir, ProjectV1, Doc) {
 
 fn painted(name: &str) -> (TempDir, ProjectV1, Doc) {
     let (dir, p, doc) = coded(name);
+    paint(&dir.path().join(&p.recording.tracks[0].file), |_| {
+        quarters()
+    });
+    (dir, p, doc)
+}
+
+/// Writes 4 s of `picture` at each time.
+fn paint(file: &Path, picture: impl Fn(i64) -> CpuNv12Frame) {
     let spec = VideoWriterSpec {
         size: PICTURE,
         fps: 10,
@@ -98,8 +109,7 @@ fn painted(name: &str) -> (TempDir, ProjectV1, Doc) {
         fragment_interval_s: 1.0,
         bits_per_pixel: 0.1,
     };
-    let file = dir.path().join(&p.recording.tracks[0].file);
-    let mut w = SctrkWriterFactory.video(&file, &spec).expect("writer");
+    let mut w = SctrkWriterFactory.video(file, &spec).expect("writer");
     for ms in (0..4000).step_by(100) {
         let frame = VideoFrame {
             stream: StreamTag(0),
@@ -107,12 +117,11 @@ fn painted(name: &str) -> (TempDir, ProjectV1, Doc) {
             size: PICTURE,
             content_rect_pt: None,
             content_scale: None,
-            buffer: FrameBuffer(Arc::new(quarters())),
+            buffer: FrameBuffer(Arc::new(picture(ms))),
         };
         w.append_video(&frame, ms * MS).expect("append");
     }
     w.finish(Some(4000 * MS)).expect("finish");
-    (dir, p, doc)
 }
 
 /// Finds a person in the left half of every picture.
@@ -360,4 +369,161 @@ fn a_ramp_shows_the_frame_its_sound_is_at() {
         assert_eq!(got, want / 20 * 20, "at {ms} ms");
         assert!((c.rec_ns - want * MS).abs() < 10, "{}", c.rec_ns);
     }
+}
+
+/// A video in the middle, half as big as the canvas, from 1 s to 3 s: green for its first second,
+/// then the quarters.
+fn with_film(name: &str) -> (TempDir, ProjectV1, Doc) {
+    let (dir, mut p, mut doc) = painted(name);
+    let mut track = p.recording.tracks[0].clone();
+    track.id = "film-1".into();
+    track.file = "tracks/film-1.sctrk".into();
+    paint(&dir.path().join(&track.file), |ms| {
+        let (y, u, v) = yuv(GREEN);
+        if ms < 1000 {
+            CpuNv12Frame::filled(PICTURE, y, u, v, false)
+        } else {
+            quarters()
+        }
+    });
+    p.film_tracks.push(track);
+    let film = Film {
+        track_id: "film-1".into(),
+        sound_id: None,
+        src_in_ns: 500 * MS,
+        speed: Speed::ONE,
+        extra: Extra::new(),
+    };
+    doc.pictures = vec![Picture {
+        id: "f".into(),
+        end_tl_ns: 3000 * MS,
+        size_norm: 160.0 / 180.0,
+        fade_ns: 0,
+        film: Some(film),
+        ..Picture::new("assets/gone.png".into(), PICTURE, 1000 * MS, 4000 * MS)
+    }];
+    (dir, p, doc)
+}
+
+#[test]
+fn a_film_plays_over_the_video_from_where_it_was_cut() {
+    let (dir, p, mut doc) = with_film("film");
+    let mut v = open(&dir, &p, &doc, SctrkDecoder);
+    let at = |v: &mut TimelineVideo, ms| shown(v, ms, PICTURE);
+    at(&mut v, 900).is(0.4, 0.4, RED);
+    let s = at(&mut v, 1200);
+    s.is(0.27, 0.27, GREEN);
+    s.is(0.73, 0.73, GREEN);
+    s.is(0.23, 0.4, RED);
+    let s = at(&mut v, 1600);
+    s.is(0.4, 0.4, RED);
+    s.is(0.6, 0.6, GREY);
+    s.is(0.27, 0.73, BLUE);
+    at(&mut v, 3100).is(0.6, 0.4, GREEN);
+
+    let film = &mut doc.pictures[0];
+    film.film.as_mut().expect("a film").speed = Speed { num: 1, den: 2 };
+    film.crop = Some(Crop {
+        quarter_turns: 2,
+        rect_norm: RectNorm {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 1.0,
+        },
+        ..Crop::default()
+    });
+    film.opacity = 0.5;
+    v.set_doc(doc.clone());
+    at(&mut v, 1900).is(0.45, 0.3, [(RED[0] + GREEN[0]) / 2, 105, 30]);
+    let s = at(&mut v, 2100);
+    let half = |a: [u8; 3], b: [u8; 3]| [0, 1, 2].map(|i| a[i] / 2 + b[i] / 2);
+    s.is(0.45, 0.3, half(GREY, RED));
+    s.is(0.55, 0.3, half(GREY, GREEN));
+    s.is(0.45, 0.7, half(GREEN, BLUE));
+    s.is(0.26, 0.3, RED);
+}
+
+#[test]
+fn a_film_moves_from_key_to_key_and_grows() {
+    let (dir, p, mut doc) = with_film("film-moves");
+    let key = |ms: i64, x: f64, scale: f64| MotionKey {
+        at_ns: ms * MS,
+        center_norm: PointF { x, y: 0.5 },
+        scale,
+        rotation_deg: 0.0,
+        opacity: 1.0,
+        easing: Easing::Linear,
+        extra: Extra::new(),
+    };
+    doc.pictures[0].motion = vec![key(0, 0.25, 0.5), key(400, 0.75, 0.5), key(401, 0.5, 2.0)];
+    let mut v = open(&dir, &p, &doc, SctrkDecoder);
+    let mut quad = |ms: i64| {
+        let c = v.compose(ms * MS, PICTURE).expect("compose");
+        let [a, _, b, _] = c.pictures[0].quad;
+        [a.0, a.1, b.0, b.1].map(f32::round)
+    };
+    assert_eq!(quad(1000), [40.0, 68.0, 120.0, 113.0]);
+    assert_eq!(quad(1200), [120.0, 68.0, 200.0, 113.0]);
+    assert_eq!(quad(2000), [0.0, 0.0, 320.0, 180.0]);
+}
+
+#[test]
+fn a_film_whose_file_is_gone_shows_its_picture() {
+    let (dir, p, doc) = with_film("film-gone");
+    std::fs::remove_file(dir.path().join("tracks/film-1.sctrk")).expect("removed");
+    std::fs::create_dir_all(dir.path().join("assets")).expect("assets");
+    let img = RgbaImage {
+        size: SizePx { w: 32, h: 18 },
+        stride: 32 * 4,
+        data: [BLUE[0], BLUE[1], BLUE[2], 255].repeat(32 * 18),
+    };
+    let png = sc_text::encode_png(&img).expect("png");
+    std::fs::write(dir.path().join("assets/gone.png"), png).expect("written");
+    let mut v = open(&dir, &p, &doc, SctrkDecoder);
+    shown(&mut v, 1200, PICTURE).is(0.4, 0.4, BLUE);
+}
+
+#[test]
+fn a_still_picture_is_cropped_and_turned_like_a_clip() {
+    let (dir, p, mut doc) = painted("still-crop");
+    std::fs::create_dir_all(dir.path().join("assets")).expect("assets");
+    let px = |i: usize| match (i % 40 < 20, i / 40 < 10) {
+        (true, true) => RED,
+        (false, true) => GREEN,
+        (true, false) => BLUE,
+        (false, false) => GREY,
+    };
+    let data = (0..800).flat_map(|i| {
+        let [r, g, b] = px(i);
+        [r, g, b, 255]
+    });
+    let img = RgbaImage {
+        size: SizePx { w: 40, h: 20 },
+        stride: 160,
+        data: data.collect(),
+    };
+    let png = sc_text::encode_png(&img).expect("png");
+    std::fs::write(dir.path().join("assets/q.png"), png).expect("written");
+    let mut item = Picture::new("assets/q.png".into(), img.size, 0, 4000 * MS);
+    item.fade_ns = 0;
+    item.size_norm = 1.0;
+    item.crop = Some(Crop {
+        quarter_turns: 1,
+        flip: true,
+        rect_norm: RectNorm {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 0.5,
+        },
+        ..Crop::default()
+    });
+    doc.pictures = vec![item];
+    let mut v = open(&dir, &p, &doc, SctrkDecoder);
+    let s = shown(&mut v, 500, PICTURE);
+    s.is(0.35, 0.3, RED);
+    s.is(0.35, 0.8, RED);
+    s.is(0.65, 0.3, BLUE);
+    s.is(0.65, 0.8, BLUE);
 }

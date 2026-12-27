@@ -5,6 +5,7 @@ mod job;
 pub mod audio;
 pub mod dto;
 pub mod encode;
+pub mod film;
 pub mod places;
 pub mod plan;
 pub mod poster;

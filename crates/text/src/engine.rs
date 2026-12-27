@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use sc_core::Result;
 use sc_core::image::RgbaImage;
+use sc_core::motion::{Pose, drawn_scale, pose_at};
 use sc_core::project::TextItem;
 use sc_geometry::SizePx;
 
@@ -48,7 +49,7 @@ impl TextEngine {
         })
     }
 
-    fn key(item: &TextItem, canvas: SizePx) -> u64 {
+    fn key(item: &TextItem, canvas: SizePx, scale: f64) -> u64 {
         let mut h = DefaultHasher::new();
         item.content.hash(&mut h);
         serde_json::to_string(&item.style)
@@ -56,12 +57,19 @@ impl TextEngine {
             .hash(&mut h);
         canvas.w.hash(&mut h);
         canvas.h.hash(&mut h);
-        item.transform.scale.to_bits().hash(&mut h);
+        scale.to_bits().hash(&mut h);
         h.finish()
     }
 
-    pub fn prepare(&mut self, item: &TextItem, canvas: SizePx) -> Result<(u64, Arc<PreparedText>)> {
-        let key = Self::key(item, canvas);
+    /// `item` drawn `larger` times its own size.
+    fn prepare(
+        &mut self,
+        item: &TextItem,
+        canvas: SizePx,
+        larger: f64,
+    ) -> Result<(u64, Arc<PreparedText>)> {
+        let scale = (item.transform.scale * larger).clamp(0.05, 20.0);
+        let key = Self::key(item, canvas, scale);
         if let Some(p) = self.prepared.get(&key) {
             return Ok((key, p.clone()));
         }
@@ -74,7 +82,7 @@ impl TextEngine {
             &item.content,
             &item.style,
             canvas,
-            item.transform.scale.clamp(0.05, 20.0) as f32,
+            scale as f32,
         )?);
         self.prepared.insert(key, p.clone());
         Ok((key, p))
@@ -107,15 +115,24 @@ impl TextEngine {
         tl_ns: i64,
         canvas: SizePx,
     ) -> Result<Option<TextFrame>> {
-        let (key, p) = self.prepare(item, canvas)?;
+        let pose = pose_at(&item.motion, tl_ns - item.start_tl_ns).unwrap_or(Pose {
+            center: item.transform.center_norm,
+            scale: 1.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+        });
+        let larger = drawn_scale(pose.scale);
+        let (key, p) = self.prepare(item, canvas, larger)?;
         let len = (item.end_tl_ns - item.start_tl_ns).max(1);
-        let a = evaluate(
+        let mut a = evaluate(
             &item.anim,
             tl_ns - item.start_tl_ns,
             len,
             p.cluster_count(),
             p.word_count(),
         );
+        a.scale *= (pose.scale / larger) as f32;
+        a.opacity *= pose.opacity as f32;
         let opacity = a.opacity * item.style.opacity.clamp(0.0, 1.0) as f32;
         if opacity <= 0.0 || a.scale <= 0.001 {
             return Ok(None);
@@ -137,9 +154,10 @@ impl TextEngine {
         reveal.hash(&mut h);
         let image_key = h.finish();
         let unit = canvas.w.min(canvas.h) as f32 / 1080.0;
-        let cx = item.transform.center_norm.x as f32 * canvas.w as f32 + a.offset.0 * unit;
-        let cy = item.transform.center_norm.y as f32 * canvas.h as f32 + a.offset.1 * unit;
-        let th = (item.transform.rotation_deg as f32 + a.rotation_deg).to_radians();
+        let cx = pose.center.x as f32 * canvas.w as f32 + a.offset.0 * unit;
+        let cy = pose.center.y as f32 * canvas.h as f32 + a.offset.1 * unit;
+        let turn = item.transform.rotation_deg + pose.rotation_deg;
+        let th = (turn as f32 + a.rotation_deg).to_radians();
         let (s, c) = th.sin_cos();
         let (ma, mb) = (a.scale * c, a.scale * s);
         let (ax, ay) = p.anchor;

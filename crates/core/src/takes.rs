@@ -44,7 +44,7 @@ pub(crate) fn fresh_id(
     (from..)
         .map(|n| format!("{base}-{n}"))
         .find(|id| {
-            let mut tracks = p.recording.tracks.iter().chain(&p.sound_tracks);
+            let mut tracks = p.all_tracks();
             let at = dir.join("tracks").join(format!("{id}.{ext}"));
             !tracks.any(|t| &t.id == id) && (!at.exists() || same_content(&at, file))
         })
@@ -125,7 +125,7 @@ pub struct Joined {
 }
 
 /// Saves `p`, which lists `files`, with `op` applied to `doc`.
-fn join(
+pub(crate) fn join(
     mut p: ProjectV1,
     doc: &Doc,
     rec_len_ns: i64,

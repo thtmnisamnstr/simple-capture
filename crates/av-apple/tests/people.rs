@@ -14,7 +14,7 @@ fn a_tiled_wall_has_nobody_in_front_of_it() {
     let mut wall = CpuNv12Frame::filled(SizePx { w: 1280, h: 720 }, 60, 110, 140, false);
     let stride = wall.y.len() / 720;
     for (i, y) in wall.y.iter_mut().enumerate() {
-        if (i % stride / 40 + i / stride / 40) % 2 == 0 {
+        if (i % stride / 40 + i / stride / 40).is_multiple_of(2) {
             *y = 200;
         }
     }

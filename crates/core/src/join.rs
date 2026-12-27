@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{Doc, EditOp, Limits, MIN_CLIP_NS, apply, starts};
 use crate::effects::Crop;
+use crate::films::Film;
 use crate::fsio::Copied;
 use crate::pictures::Picture;
 use crate::pointer;
@@ -118,12 +119,21 @@ pub struct Incoming {
     only: Option<Only>,
     tracks: Vec<Track>,
     sound_tracks: Vec<Track>,
+    film_tracks: Vec<Track>,
     /// The new id of each of its tracks.
     ids: BTreeMap<String, String>,
     pictures: BTreeMap<String, String>,
     /// For [`Only::Camera`], what to put where.
     camera: Vec<CameraSpan>,
     files: Copied,
+}
+
+/// Which list of a project's tracks one goes into.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Recording,
+    Sound,
+    Film,
 }
 
 /// A stretch of the other timeline on which one camera track shows.
@@ -161,6 +171,7 @@ impl Incoming {
             only,
             tracks: Vec::new(),
             sound_tracks: Vec::new(),
+            film_tracks: Vec::new(),
             ids: BTreeMap::new(),
             pictures: BTreeMap::new(),
             files: Copied::default(),
@@ -181,8 +192,15 @@ impl Incoming {
         Ok(inc)
     }
 
-    fn wanted(&self) -> Vec<(Track, bool)> {
+    fn wanted(&self) -> Vec<(Track, Place)> {
         let all = &self.other.recording.tracks;
+        let films = || {
+            let shown = self.doc.pictures.iter().filter_map(|p| p.film.as_ref());
+            let shown: Vec<&str> = shown.map(|f| f.track_id.as_str()).collect();
+            let all = self.other.film_tracks.iter();
+            all.filter(move |t| shown.contains(&t.id.as_str()))
+                .map(|t| (t.clone(), Place::Film))
+        };
         let shown = |take: &str| {
             let clips = &self.doc.camera_clips().clips;
             clips
@@ -193,10 +211,11 @@ impl Incoming {
             Some(Only::Screen) => all
                 .iter()
                 .filter(|t| t.kind == TrackKind::Screen)
-                .map(|t| (t.clone(), false))
+                .map(|t| (t.clone(), Place::Recording))
+                .chain(films())
                 .collect(),
             Some(Only::Camera) => {
-                let mut out: Vec<(Track, bool)> = Vec::new();
+                let mut out: Vec<(Track, Place)> = Vec::new();
                 for id in self.camera.iter().map(|s| &s.track) {
                     if out.iter().any(|(t, _)| &t.id == id) {
                         continue;
@@ -211,7 +230,7 @@ impl Incoming {
                                 kind: TrackKind::Camera,
                                 ..t
                             },
-                            false,
+                            Place::Recording,
                         ));
                     }
                 }
@@ -219,16 +238,18 @@ impl Incoming {
             }
             None => {
                 let sounds = &self.other.sound_tracks;
-                let used = |id: &str| self.doc.sounds.iter().any(|s| s.track_id == id);
+                let heard = crate::films::sounds(&self.doc);
+                let used = |id: &str| heard.iter().any(|s| s.track_id == id);
                 all.iter()
                     .filter(|t| t.take.as_deref().is_none_or(shown))
-                    .map(|t| (t.clone(), false))
+                    .map(|t| (t.clone(), Place::Recording))
                     .chain(
                         sounds
                             .iter()
                             .filter(|t| used(&t.id))
-                            .map(|t| (t.clone(), true)),
+                            .map(|t| (t.clone(), Place::Sound)),
                     )
+                    .chain(films())
                     .collect()
             }
         }
@@ -239,7 +260,7 @@ impl Incoming {
         std::fs::create_dir_all(&folder).map_err(|e| Error::io_at(e, "create folder", &folder))?;
         crate::fsio::clear_partial(&folder);
         let mut names = p.clone();
-        for (track, sound) in self.wanted() {
+        for (track, place) in self.wanted() {
             let (id, file) = self.copy_track(&mut names, dir, &track)?;
             self.ids.insert(track.id.clone(), id.clone());
             let mics: Vec<Track> = match self.only {
@@ -259,10 +280,10 @@ impl Incoming {
                 ..track
             };
             let camera = t.id.clone();
-            if sound {
-                self.sound_tracks.push(t);
-            } else {
-                self.tracks.push(t);
+            match place {
+                Place::Recording => self.tracks.push(t),
+                Place::Sound => self.sound_tracks.push(t),
+                Place::Film => self.film_tracks.push(t),
             }
             for mic in mics {
                 let (id, file) = self.copy_track(&mut names, dir, &mic)?;
@@ -367,6 +388,7 @@ impl Incoming {
             t
         }));
         p.sound_tracks.extend(self.sound_tracks);
+        p.film_tracks.extend(self.film_tracks);
         let r = &mut p.recording;
         let camera_of = |rec| {
             let track = self.other.camera_track_at(&self.doc.camera_layout, rec)?;
@@ -460,7 +482,20 @@ impl Incoming {
                 .iter()
                 .filter_map(|x| {
                     let file = self.pictures.get(&x.file)?.clone();
-                    Some(Picture { file, ..x.clone() })
+                    let new = |id: &String| self.ids.get(id).cloned();
+                    let film = match &x.film {
+                        Some(f) => Some(Film {
+                            track_id: new(&f.track_id)?,
+                            sound_id: f.sound_id.as_ref().and_then(new),
+                            ..f.clone()
+                        }),
+                        None => None,
+                    };
+                    Some(Picture {
+                        file,
+                        film,
+                        ..x.clone()
+                    })
                 })
                 .collect(),
             framing: framing

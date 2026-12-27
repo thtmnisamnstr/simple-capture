@@ -42,6 +42,9 @@ pub struct ProjectV1 {
     pub sound_tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<crate::sounds::Sound>,
+    /// The videos that `pictures` play, each on its own clock (ADR-129).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub film_tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "SoundFix::is_off")]
     pub sound_fix: SoundFix,
     /// How a pointer recorded apart from the picture is drawn (ADR-116).
@@ -930,6 +933,9 @@ pub struct TextItem {
     pub style: TextStyle,
     pub transform: TextTransform,
     pub anim: TextAnim,
+    /// Moves it while it shows, instead of `transform`'s place (ADR-130).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<crate::motion::MotionKey>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -1128,6 +1134,7 @@ impl ProjectV1 {
             zooms: Vec::new(),
             annotations: Vec::new(),
             sound_tracks: Vec::new(),
+            film_tracks: Vec::new(),
             sounds: Vec::new(),
             sound_fix: SoundFix::default(),
             pointer: PointerStyle::default(),
@@ -1194,11 +1201,16 @@ impl ProjectV1 {
         Ok(project)
     }
 
+    /// The recording's tracks and those of what is laid over it.
+    pub fn all_tracks(&self) -> impl Iterator<Item = &Track> {
+        let own = self.recording.tracks.iter();
+        own.chain(&self.sound_tracks).chain(&self.film_tracks)
+    }
+
     /// The files of tracks that are not inside `dir`; without them a project can't be edited. A
     /// picture that is gone is only not drawn.
     pub fn missing_files(&self, dir: &Path) -> Vec<String> {
-        let tracks = self.recording.tracks.iter().chain(&self.sound_tracks);
-        tracks
+        self.all_tracks()
             .filter(|t| !file_in(dir, &t.file).is_ok_and(|p| p.exists()))
             .map(|t| t.file.clone())
             .collect()

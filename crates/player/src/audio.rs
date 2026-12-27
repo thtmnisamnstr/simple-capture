@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use sc_core::edit::{Doc, starts};
+use sc_core::films;
 use sc_core::project::{Clip, Edl, Fades, ProjectV1, SoundFix, Track, TrackKind};
 use sc_core::sounds::Sound;
 use sc_platform::{Decoder, Result};
@@ -35,18 +36,20 @@ pub fn audio_track_ids(project: &ProjectV1) -> Vec<String> {
 /// a voice-over that is on the timeline.
 pub fn has_audio(project: &ProjectV1) -> bool {
     let doc = sc_core::takes::timeline_doc(project);
+    let laid = films::sounds(&doc);
     let tracks = &project.recording.tracks;
     tracks.iter().any(|t| t.kind.is_audio() && in_use(t, &doc))
         || project
             .sound_tracks
             .iter()
-            .any(|t| doc.sounds.iter().any(|s| s.track_id == t.id))
+            .any(|t| laid.iter().any(|s| s.track_id == t.id))
 }
 
 /// The tracks `doc` plays, muted ones left out, and whether each is laid over the timeline.
 pub fn heard<'a>(project: &'a ProjectV1, doc: &Doc) -> Vec<(&'a Track, bool)> {
     let muted = |t: &Track| doc.audio_mix.get(&t.id).is_some_and(|m| m.muted);
-    let on = |t: &Track| doc.sounds.iter().any(|s| s.track_id == t.id);
+    let laid = films::sounds(doc);
+    let on = |t: &Track| laid.iter().any(|s| s.track_id == t.id);
     let recorded = project.recording.tracks.iter();
     let recorded = recorded.filter(|t| t.kind.is_audio() && in_use(t, doc));
     let laid_over = project.sound_tracks.iter().filter(|t| on(t));
@@ -416,8 +419,8 @@ impl SoundLane {
             Vec::new()
         });
         let frame = |ns: i64| (i128::from(ns.max(0)) * i128::from(rate) / 1_000_000_000) as u64;
-        let mut items: Vec<SoundItem> = doc
-            .sounds
+        let sounds = films::sounds(doc);
+        let mut items: Vec<SoundItem> = sounds
             .iter()
             .map(|s| SoundItem {
                 track_id: s.track_id.clone(),
@@ -434,8 +437,8 @@ impl SoundLane {
                 joined: (false, false),
             })
             .collect();
-        for (i, s) in doc.sounds.iter().enumerate() {
-            let next = doc.sounds.iter().position(|n| {
+        for (i, s) in sounds.iter().enumerate() {
+            let next = sounds.iter().position(|n| {
                 n.track_id == s.track_id
                     && n.start_tl_ns == s.end_tl_ns()
                     && n.src_in_ns == s.src_out_ns

@@ -6,8 +6,13 @@ use std::path::Path;
 use sc_geometry::{PointF, SizePx};
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Doc, EditOp, LEAST_ROOM_NS, MIN_TEXT_NS, Timed};
+use crate::cutout::Cutout;
+use crate::edit::{Doc, EditOp, LEAST_ROOM_NS, Limits, MIN_TEXT_NS, Timed};
+use crate::effects::Crop;
+use crate::films::Film;
 use crate::fsio::Copied;
+use crate::look::Look;
+use crate::motion::{self, MotionKey, Pose};
 use crate::project::{Extra, is_project_relative};
 use crate::{Error, Result};
 
@@ -37,6 +42,19 @@ pub struct Picture {
     /// How long it takes to fade in and out; 0 shows and goes at once.
     #[serde(default)]
     pub fade_ns: i64,
+    /// A video instead; `file` is then a picture of its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film: Option<Film>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    /// Only for a video, like `cutout`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<Cutout>,
+    /// Moves it while it shows, instead of `center_norm` (ADR-130).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<MotionKey>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -76,6 +94,11 @@ impl Picture {
             opacity: 1.0,
             corner_radius: 0.0,
             fade_ns: Self::FADE_NS,
+            film: None,
+            crop: None,
+            look: None,
+            cutout: None,
+            motion: Vec::new(),
             extra: Extra::new(),
         }
     }
@@ -83,7 +106,8 @@ impl Picture {
     /// Its width and height in pixels on `canvas`.
     pub fn size_on(&self, canvas: SizePx) -> (f64, f64) {
         let long = self.size_norm * f64::from(canvas.w.min(canvas.h));
-        let (w, h) = (f64::from(self.px.w.max(1)), f64::from(self.px.h.max(1)));
+        let px = self.crop.as_ref().map_or(self.px, |c| c.size_on(self.px));
+        let (w, h) = (f64::from(px.w.max(1)), f64::from(px.h.max(1)));
         let k = long / w.max(h);
         (w * k, h * k)
     }
@@ -103,7 +127,24 @@ impl Picture {
         Some(shown * self.opacity)
     }
 
-    fn checked(&self) -> Result<Picture> {
+    /// Where it is and how it looks at `tl`, its own fade included.
+    pub fn pose_at(&self, tl: i64) -> Option<Pose> {
+        let shown = self.opacity_at(tl)?;
+        let still = Pose {
+            center: self.center_norm,
+            scale: 1.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+        };
+        let p = motion::pose_at(&self.motion, tl - self.start_tl_ns).unwrap_or(still);
+        Some(Pose {
+            rotation_deg: self.rotation_deg + p.rotation_deg,
+            opacity: shown * p.opacity,
+            ..p
+        })
+    }
+
+    fn checked(&self, lim: &Limits) -> Result<Picture> {
         let c = self.center_norm;
         let numbers = [
             c.x,
@@ -119,12 +160,40 @@ impl Picture {
         if self.px.w == 0 || self.px.h == 0 || !is_project_relative(&self.file) {
             return Err(Error::Invalid("that picture can't be shown".into()));
         }
-        if self.end_tl_ns - self.start_tl_ns < MIN_TEXT_NS {
+        let start_tl_ns = self.start_tl_ns.max(0);
+        let mut len = self.end_tl_ns - start_tl_ns;
+        let mut film = None;
+        if let Some(f) = &self.film {
+            let (f, most) = f.checked(len, lim)?;
+            (film, len) = (Some(f), most);
+        }
+        if len < MIN_TEXT_NS {
             return Err(Error::Invalid("a picture must last at least 0.1 s".into()));
         }
         let (lo, hi) = Self::SIZE.into_inner();
         Ok(Picture {
-            start_tl_ns: self.start_tl_ns.max(0),
+            start_tl_ns,
+            end_tl_ns: start_tl_ns + len,
+            // Its own turn does what straightening does for a clip.
+            crop: self.crop.as_ref().and_then(|c| {
+                let upright = Crop {
+                    angle_deg: 0.0,
+                    ..c.clone()
+                };
+                upright.checked()
+            }),
+            look: self
+                .look
+                .as_ref()
+                .filter(|_| film.is_some())
+                .and_then(Look::checked),
+            cutout: self
+                .cutout
+                .as_ref()
+                .filter(|_| film.is_some())
+                .map(Cutout::checked),
+            motion: motion::checked(&self.motion),
+            film,
             center_norm: PointF {
                 x: c.x.clamp(-1.0, 2.0),
                 y: c.y.clamp(-1.0, 2.0),
@@ -148,10 +217,50 @@ impl Timed for Picture {
     fn renew_id(&mut self) {
         self.id = crate::ids::new_id();
     }
+    fn cut_start(&mut self, by: i64) {
+        self.motion = motion::from(&self.motion, by);
+        if let Some(f) = &mut self.film {
+            f.src_in_ns = f.src_at(by);
+        }
+    }
+    fn moved(&mut self, to: &dyn Fn(i64) -> i64) {
+        let (start, end) = self.span();
+        if self.film.is_some() {
+            self.set_span(to(start), to(start) + end - start);
+        } else {
+            motion::moved(&mut self.motion, start, to);
+            self.set_span(to(start), to(end));
+        }
+    }
 }
 
-pub(crate) fn upsert(d: &mut Doc, item: &Picture) -> Result<()> {
-    let item = item.checked()?;
+/// Cuts it in two at `at_tl`.
+pub(crate) fn split(d: &mut Doc, id: &str, at_tl: i64) -> Result<()> {
+    let i = d
+        .pictures
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or_else(|| Error::Invalid(format!("no picture {id}")))?;
+    let p = &mut d.pictures[i];
+    if at_tl - p.start_tl_ns < MIN_TEXT_NS || p.end_tl_ns - at_tl < MIN_TEXT_NS {
+        return Err(Error::Invalid(
+            "move the playhead onto the picture to split it".into(),
+        ));
+    }
+    let mut second = p.clone();
+    second.renew_id();
+    second.cut_start(at_tl - p.start_tl_ns);
+    second.start_tl_ns = at_tl;
+    p.end_tl_ns = at_tl;
+    // It would fade out and in again in the middle.
+    p.fade_ns = 0;
+    second.fade_ns = 0;
+    d.pictures.insert(i + 1, second);
+    Ok(())
+}
+
+pub(crate) fn upsert(d: &mut Doc, item: &Picture, lim: &Limits) -> Result<()> {
+    let item = item.checked(lim)?;
     match d.pictures.iter().position(|p| p.id == item.id) {
         Some(i) => d.pictures[i] = item,
         None => d.pictures.push(item),

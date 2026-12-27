@@ -137,10 +137,15 @@ fn write(
 }
 
 fn append(w: &mut dyn TrackWriter, a: &AudioBuffer, at: i64) -> Result<()> {
+    until_taken(|| w.append_audio(a, at, 0))
+}
+
+/// Tries again while the writer is busy.
+pub(crate) fn until_taken(mut give: impl FnMut() -> Result<Append>) -> Result<()> {
     let deadline = Instant::now() + WRITER_WAIT;
-    while w.append_audio(a, at, 0)? == Append::NotReady {
+    while give()? == Append::NotReady {
         if Instant::now() >= deadline {
-            return Err(Error::Other("The sound could not be written.".into()));
+            return Err(Error::Other("The file could not be written.".into()));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
