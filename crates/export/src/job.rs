@@ -472,8 +472,9 @@ impl Worker<'_> {
                 .map_err(|e| Error::Other(format!("{}: {e}", beside.path().display())))?;
             beside.commit()?;
         }
-        if inside {
-            cover::embed(video, &jpeg)?;
+        let most = self.plan.target.map(|t| t.bytes);
+        if inside && !cover::embed(video, &jpeg, most)? {
+            tracing::info!("no room for the cover within the size limit");
         }
         Ok(())
     }

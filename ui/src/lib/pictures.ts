@@ -3,7 +3,7 @@
 import type { Speed } from './editor.ts';
 import { croppedSize, type Crop, type Cutout, type Look } from './effects.ts';
 import type { Size } from './geometry.ts';
-import { keysFrom, spotAt, spotted, type MotionKey, type Spot } from './motion.ts';
+import { keysFrom, spotAt, spotted, within, type MotionKey, type Spot } from './motion.ts';
 import type { PointF } from './types.ts';
 
 /** What a video over the video plays (sc_core::films, ADR-129). */
@@ -53,10 +53,10 @@ export function pictureSize(p: Pick<Picture, 'px' | 'size_norm' | 'crop'>, canva
 const ownSpot = (p: Picture): Spot => ({ center_norm: p.center_norm, size: p.size_norm, rotation_deg: p.rotation_deg, opacity: p.opacity });
 
 /** Where a picture is at `tl` on the timeline. */
-export const pictureSpot = (p: Picture, tl: number): Spot => spotAt(ownSpot(p), p.motion, tl - p.start_tl_ns);
+export const pictureSpot = (p: Picture, tl: number): Spot => spotAt(ownSpot(p), p.motion, within(p, tl));
 
 export function pictureAt(p: Picture, tl: number, patch: Partial<Spot>): Picture {
-  const { own, motion } = spotted(ownSpot(p), p.motion, tl - p.start_tl_ns, { ...pictureSpot(p, tl), ...patch });
+  const { own, motion } = spotted(ownSpot(p), p.motion, within(p, tl), { ...pictureSpot(p, tl), ...patch });
   return { ...p, center_norm: own.center_norm, size_norm: own.size, rotation_deg: own.rotation_deg, opacity: own.opacity, motion };
 }
 

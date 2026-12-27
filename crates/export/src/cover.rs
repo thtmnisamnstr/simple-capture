@@ -86,8 +86,9 @@ pub fn path_beside(out: &Path) -> Result<PathBuf> {
     crate::plan::free_path(folder, &format!("{stem} cover"), "jpg")
 }
 
-/// Puts a JPEG into the MP4 `file` as its artwork. The file is replaced only when that worked.
-pub fn embed(file: &Path, jpeg: &[u8]) -> Result<()> {
+/// Puts a JPEG into the MP4 `file` as its artwork, unless that makes it longer than `most` bytes.
+/// The file is replaced only when that worked. Whether the picture is in it.
+pub fn embed(file: &Path, jpeg: &[u8], most: Option<u64>) -> Result<bool> {
     let failed = |e: std::io::Error| Error::Other(format!("cover in {}: {e}", file.display()));
     let odd = |what: &str| Error::Other(format!("cover in {}: {what}", file.display()));
     let mut src = std::fs::File::open(file).map_err(failed)?;
@@ -122,6 +123,9 @@ pub fn embed(file: &Path, jpeg: &[u8]) -> Result<()> {
     src.read_exact(&mut index).map_err(failed)?;
     drop(src);
     let mut new = with_artwork(&index, jpeg).ok_or_else(|| odd("its index can't be read"))?;
+    if most.is_some_and(|m| len - size + new.len() as u64 > m) {
+        return Ok(false);
+    }
     if data.is_some_and(|d| d > at) {
         let more = new.len() as u64 - size;
         shift_chunks(&mut new, more).ok_or_else(|| odd("too long for a cover"))?;
@@ -141,7 +145,7 @@ pub fn embed(file: &Path, jpeg: &[u8]) -> Result<()> {
         drop((src, out));
         std::fs::rename(&next, file)
     };
-    write().map_err(|e| {
+    write().map(|()| true).map_err(|e| {
         let _ = std::fs::remove_file(&next);
         failed(e)
     })
@@ -313,7 +317,7 @@ mod tests {
         ] {
             std::fs::write(&file, mp4(udta.clone(), first)).expect("write");
             for picture in [&b"\xff\xd8\xffone"[..], b"\xff\xd8\xffanother, longer one"] {
-                embed(&file, picture).expect("embeds");
+                assert!(embed(&file, picture, None).expect("embeds"));
                 let b = std::fs::read(&file).expect("read");
                 let stco = find(
                     &b,
@@ -339,8 +343,19 @@ mod tests {
             b"\0\0\0\x40moov",
         ] {
             std::fs::write(&file, bad).expect("write");
-            assert!(embed(&file, b"\xff\xd8\xff").is_err());
+            assert!(embed(&file, b"\xff\xd8\xff", None).is_err());
             assert_eq!(std::fs::read(&file).expect("read"), bad);
+        }
+        let plain = mp4(None, true);
+        let length = || std::fs::metadata(&file).expect("file").len();
+        std::fs::write(&file, &plain).expect("write");
+        assert!(embed(&file, b"\xff\xd8\xffone", None).expect("embeds"));
+        let whole = length();
+        for (most, goes_in) in [(whole, true), (whole - 1, false)] {
+            std::fs::write(&file, &plain).expect("write");
+            let done = embed(&file, b"\xff\xd8\xffone", Some(most)).expect("read");
+            assert_eq!(done, goes_in);
+            assert_eq!(length(), if goes_in { whole } else { plain.len() as u64 });
         }
         assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1);
         std::fs::remove_dir_all(&dir).expect("removed");

@@ -19,7 +19,7 @@
     type TextItem,
     type TimelineMarker,
   } from '../../lib/editor.ts';
-  import { scUrl } from '../../lib/format.ts';
+  import { projectUrl } from '../../lib/format.ts';
   import type { CameraKey } from '../../lib/types.ts';
   import { transitionTitle } from '../../lib/transitions.ts';
   import Icon from '../Icon.svelte';
@@ -37,6 +37,7 @@
   export interface Thumbs { step_ms: number; count: number; w: number; h: number; ready: Set<number> }
 
   let {
+    project,
     clips,
     text,
     keys,
@@ -74,6 +75,8 @@
     keysSource = null,
     height = $bindable(150),
   }: {
+    /** The project's folder. */
+    project: string;
     /** The camera takes' camera track ids, in order (ADR-080). */
     takes?: string[];
     takeThumbs?: Record<string, Thumbs>;
@@ -238,10 +241,8 @@
           setTimeout(() => imageTick++, 500);
         }
       };
-      img.src =
-        lane === 'camera' && src
-          ? `${scUrl('kthumb')}/${encodeURIComponent(src)}/${set.step_ms}/${i}.png`
-          : `${scUrl(lane === 'camera' ? 'cthumb' : 'thumb')}/${set.step_ms}/${i}.png`;
+      const kind = lane !== 'camera' ? 'thumb' : src ? `kthumb/${encodeURIComponent(src)}` : 'cthumb';
+      img.src = projectUrl(project, `${kind}/${set.step_ms}/${i}.png`);
       images.set(key, img);
     }
     return img.complete && img.naturalWidth > 0 ? img : null;

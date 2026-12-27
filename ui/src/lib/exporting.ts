@@ -138,7 +138,7 @@ export interface Place {
 /** The settings of `place`, keeping what is about the file and not about the place. Copied as
  * JSON because `structuredClone` refuses Svelte's state objects. */
 export function forPlace(place: Place, now: ExportSettings): ExportSettings {
-  return { ...(JSON.parse(JSON.stringify(place.settings)) as ExportSettings), out_dir: now.out_dir, name: now.name };
+  return { ...(JSON.parse(JSON.stringify(place.settings)) as ExportSettings), out_dir: now.out_dir, name: now.name, cover_file: now.cover_file };
 }
 
 /** The Size menu as [key, label]. A long side the menu would not list (the vertical

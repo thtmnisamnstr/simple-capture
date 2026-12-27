@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hostOs, kbd, revealLabel } from '../src/lib/format.ts';
+import { hostOs, kbd, projectUrl, revealLabel } from '../src/lib/format.ts';
 
 test('reveal label follows the host OS', () => {
   assert.equal(revealLabel(hostOs('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')), 'Show in Finder');
@@ -14,6 +14,13 @@ test('shortcut labels keep ⌘ on macOS and say Ctrl elsewhere', () => {
   assert.equal(kbd('⇧⌘Z', 'macos'), '⇧⌘Z');
   assert.equal(kbd('⌘E', 'linux'), 'Ctrl+E');
   assert.equal(kbd('⇧⌘Z', 'windows'), 'Ctrl+Shift+Z');
+});
+
+test('two projects never share the address of a picture', () => {
+  const at = (dir: string, ua = 'Macintosh') => projectUrl(dir, 'thumb/1000/3.png', ua);
+  assert.equal(at('/v/A & B.sc'), 'sc://thumb/1000/3.png?of=%2Fv%2FA%20%26%20B.sc');
+  assert.equal(at('C:\\v\\a.sc', 'Windows NT'), 'http://sc.localhost/thumb/1000/3.png?of=C%3A%5Cv%5Ca.sc');
+  assert.notEqual(at('/v/a.sc'), at('/v/b.sc'));
 });
 
 test('library posters and dates', async () => {

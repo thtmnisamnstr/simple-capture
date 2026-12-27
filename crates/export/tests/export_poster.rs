@@ -8,7 +8,7 @@ use sc_export::ExportJob;
 use sc_export::cover;
 use sc_export::plan::ExportRequest;
 use sc_export::poster::{poster, poster_path, save_frame};
-use sc_export::settings::{ExportSettings, Format};
+use sc_export::settings::{ExportSettings, Format, Quality};
 use sc_export::validate::{Expect, ffprobe_check};
 use sc_geometry::SizePx;
 use sc_platform::synthetic::{Scenario, SctrkDecoder, SyntheticPlatform};
@@ -128,6 +128,50 @@ fn a_cover_is_the_poster_and_goes_into_the_video_and_beside_it() {
     };
     let r = ffprobe_check(&video, &whole).expect("still plays");
     assert_eq!(r.frames, Some(90));
+}
+
+#[test]
+fn a_size_limit_counts_the_cover() {
+    let tmp = TempDir::new("cover-limit");
+    let mut proj = new_project(tmp.path(), "Small", 1_000);
+    proj.segment(Seg::new(0, 1_000, 640, 360));
+    let noise = image_background(&proj.dir, SizePx { w: 640, h: 360 }, |x, y| {
+        let v = (y * 640 + x).wrapping_mul(2_654_435_761);
+        let [_, r, g, b] = (v ^ v >> 15).wrapping_mul(2_246_822_519).to_le_bytes();
+        [r, g, b]
+    });
+    let Background::Image { asset, .. } = noise else {
+        panic!("a picture");
+    };
+    proj.project.output.cover = Some(Cover {
+        file: Some(asset),
+        ..Default::default()
+    });
+    let project_dir = proj.save();
+    if !helpers_available() {
+        return;
+    }
+    let made = |mb: f64| {
+        let settings = ExportSettings {
+            quality: Quality::TargetSize { mb },
+            ..ExportSettings::for_format(Format::Mp4)
+        };
+        let req = ExportRequest {
+            project_dir: project_dir.clone(),
+            settings,
+            canvas: None,
+            out_path: None,
+            range: None,
+        };
+        let platform = SyntheticPlatform::new(Scenario::new());
+        let job = ExportJob::start_with(platform, req, Arc::new(Obs::default())).expect("start");
+        let video = std::fs::read(job.wait().expect("export")).expect("read");
+        let covered = video.windows(4).any(|w| w == b"covr");
+        (video.len(), covered)
+    };
+    assert!(made(5.0).1);
+    let (len, covered) = made(0.1);
+    assert!(!covered && len <= 100_000, "{len} bytes");
 }
 
 #[test]

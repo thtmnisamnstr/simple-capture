@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { basename, hostOs, kbd, revealLabel, scUrl } from '../lib/format.ts';
+  import { basename, hostOs, kbd, projectUrl, revealLabel, scUrl } from '../lib/format.ts';
   import { api, errorText } from '../lib/api.ts';
   import { onEvent } from '../lib/events.ts';
   import { focusSelect } from '../lib/focus.ts';
@@ -1190,9 +1190,11 @@
     const i = Math.floor(rec / 1e6 / set.step_ms);
     return set.ready.has(i) ? `${kind}/${set.step_ms}/${i}.png` : null;
   }
+  const projectDir = $derived(st?.project_dir ?? '');
+  const ofProject = (path: string) => projectUrl(projectDir, path);
   const zoomThumb = $derived.by(() => {
     const at = thumbAt(thumbs, 'thumb', recNs);
-    return at && scUrl(at);
+    return at && ofProject(at);
   });
 
   /** The clip the controls are about, and where in it: the playhead when it is on one of those. */
@@ -1216,10 +1218,10 @@
     const screen = thumbAt(thumbs, 'thumb', still.rec);
     const camera = take ? thumbAt(takeThumbs[take], `kthumb/${encodeURIComponent(take)}`, still.camera) : thumbAt(cameraThumbs, 'cthumb', still.camera);
     return {
-      whole: wholeShows ? scUrl(`whole/${still.rec}.png`) : null,
-      camera: camera && scUrl(camera),
-      screenLooks: screen && scUrl(`looks/${screen}`),
-      cameraLooks: camera && scUrl(`looks/${camera}`),
+      whole: wholeShows ? ofProject(`whole/${still.rec}.png`) : null,
+      camera: camera && ofProject(camera),
+      screenLooks: screen && ofProject(`looks/${screen}`),
+      cameraLooks: camera && ofProject(`looks/${camera}`),
     };
   });
 
@@ -1862,6 +1864,7 @@
     <div class="timeline" style:height="{timelineH}px" bind:this={timelineEl}>
       {#if doc}
         <Timeline
+          project={projectDir}
           bind:height={timelineH}
           {clips}
           text={doc.text}

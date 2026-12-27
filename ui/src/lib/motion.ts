@@ -80,6 +80,10 @@ export function spotAt(own: Spot, keys: MotionKey[] | undefined, at: number): Sp
   return p ? { center_norm: p.center_norm, size: own.size * p.scale, rotation_deg: own.rotation_deg + p.rotation_deg, opacity: own.opacity * p.opacity } : own;
 }
 
+/** How far into an item the time `tl` on the timeline is; before and after it, its ends. */
+export const within = (item: { start_tl_ns: number; end_tl_ns: number }, tl: number): number =>
+  Math.max(Math.min(tl, item.end_tl_ns) - item.start_tl_ns, 0);
+
 /** What changes on the item so that it is at `next` at `at`: its own place, or once it moves, the
  *  key there. */
 export function spotted(own: Spot, keys: MotionKey[] | undefined, at: number, next: Spot): { own: Spot; motion: MotionKey[] } {
@@ -91,7 +95,7 @@ export function spotted(own: Spot, keys: MotionKey[] | undefined, at: number, ne
     rotation_deg: next.rotation_deg - own.rotation_deg,
     opacity: own.opacity > 0 ? Math.min(next.opacity / own.opacity, 1) : 1,
   };
-  return { own, motion: withKey(keys, Math.max(at, 0), pose) };
+  return { own, motion: withKey(keys, at, pose) };
 }
 
 /** The keys of an item whose start moves by `by` while the moments stay where they are. */

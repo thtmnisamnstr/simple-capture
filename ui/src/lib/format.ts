@@ -21,6 +21,12 @@ export function scUrl(host: string, ua: string = typeof navigator === 'undefined
   return /Windows|Android/.test(ua) ? `http://sc.localhost/${host}` : `sc://${host}`;
 }
 
+/** A picture of the open project. Its folder is in the address so that the web view, which keeps
+ *  pictures by address, doesn't show another project's; the app itself doesn't read it. */
+export function projectUrl(dir: string, path: string, ua?: string): string {
+  return `${scUrl(path, ua)}?of=${encodeURIComponent(dir)}`;
+}
+
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;

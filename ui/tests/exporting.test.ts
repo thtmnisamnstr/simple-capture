@@ -11,11 +11,11 @@ test('TikTok, Reels, Shorts and YouTube each have a shortcut of their own, first
   assert.deepEqual(places.slice(0, 4).map((p) => p.name), ['TikTok', 'Instagram Reels', 'YouTube Shorts', 'YouTube']);
 });
 
-test('a place brings its own settings and keeps the folder and name', () => {
-  const now = { ...forFormat('gif'), out_dir: '/Volumes/Videos', name: '{title} {size}', separate: true };
+test('a place brings its own settings and keeps the folder, name and cover file', () => {
+  const now = { ...forFormat('gif'), out_dir: '/Volumes/Videos', name: '{title} {size}', separate: true, cover_file: true };
   const st = forPlace(place('tiktok'), now);
   assert.deepEqual([st.format, st.frame, st.made_for, st.separate], ['mp4', '9:16', 'tiktok', false]);
-  assert.deepEqual([st.out_dir, st.name], ['/Volumes/Videos', '{title} {size}']);
+  assert.deepEqual([st.out_dir, st.name, st.cover_file], ['/Volumes/Videos', '{title} {size}', true]);
   st.gif.quality = 1;
   assert.notEqual(place('tiktok').settings.gif.quality, 1, 'the table is not changed');
 });

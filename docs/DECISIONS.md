@@ -5352,7 +5352,8 @@ they are not a substitute for an M1 run.
   Library shows it too. It has no entry in `uses`: a version without covers shows and exports the same video.
 - **Alternatives:** the cover as the video's first frame (it would flash when the video plays).
 - **Consequences:** the MP4's index is written again after the export and the file is replaced only when that
-  worked. MOV, WebM and GIF have no artwork; the JPEG works for all of them.
+  worked. MOV, WebM and GIF have no artwork; the JPEG works for all of them. An export with a size limit has
+  no artwork when that would take it over the limit.
 
 ## ADR-134: Stickers and emoji
 

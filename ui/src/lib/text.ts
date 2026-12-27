@@ -1,7 +1,7 @@
 // Text items (mirrors sc_core::project::TextItem), their defaults, style presets and the
 // animation lists the text engine knows (crates/text/src/anim.rs).
 
-import { keysFrom, spotAt, spotted, type MotionKey, type Spot } from './motion.ts';
+import { keysFrom, spotAt, spotted, within, type MotionKey, type Spot } from './motion.ts';
 import type { PointF, Rgba } from './types.ts';
 
 export type SpokenKind = 'color' | 'said' | 'box' | 'grow' | 'alone';
@@ -60,7 +60,7 @@ export interface TextItemFull {
 const ownSpot = (t: TextItemFull): Spot => ({ center_norm: t.transform.center_norm, size: t.transform.scale, rotation_deg: t.transform.rotation_deg, opacity: t.style.opacity });
 
 /** Where a text is at `tl` on the timeline. */
-export const textSpot = (t: TextItemFull, tl: number): Spot => spotAt(ownSpot(t), t.motion, tl - t.start_tl_ns);
+export const textSpot = (t: TextItemFull, tl: number): Spot => spotAt(ownSpot(t), t.motion, within(t, tl));
 
 /** `t` moved or trimmed to `s..e` on the timeline; what a trimmed start leaves moves on as it did. */
 export function dragText(t: TextItemFull, s: number, e: number): TextItemFull {
@@ -69,7 +69,7 @@ export function dragText(t: TextItemFull, s: number, e: number): TextItemFull {
 }
 
 export function textAt(t: TextItemFull, tl: number, patch: Partial<Spot>): TextItemFull {
-  const { own, motion } = spotted(ownSpot(t), t.motion, tl - t.start_tl_ns, { ...textSpot(t, tl), ...patch });
+  const { own, motion } = spotted(ownSpot(t), t.motion, within(t, tl), { ...textSpot(t, tl), ...patch });
   return { ...t, style: { ...t.style, opacity: own.opacity }, transform: { center_norm: own.center_norm, scale: own.size, rotation_deg: own.rotation_deg }, motion };
 }
 export interface FontInfo {

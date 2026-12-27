@@ -25,6 +25,15 @@ test('a picture that stays still is changed itself, one that moves gets a key', 
   assert.equal(pictureSpot(put, 12 * NS).size, 1);
 });
 
+test('a change while the playhead is outside an item is made at its nearer end', () => {
+  const moving = picture({ motion: [key(NS, 0.2), key(2 * NS, 0.8)] });
+  const at = (tl: number) => pictureAt(moving, tl, { rotation_deg: 9 }).motion!.map((k) => [k.at_ns / NS, k.rotation_deg]);
+  assert.deepEqual(at(20 * NS), [[1, 0], [2, 0], [4, 9]]);
+  assert.deepEqual(at(3 * NS), [[0, 9], [1, 0], [2, 0]]);
+  const t = { ...newTextItem('t', NS), motion: [key(0, 0.2)] };
+  assert.deepEqual(textAt(t, 99 * NS, { size: 2 }).motion!.map((k) => k.at_ns), [0, t.end_tl_ns - t.start_tl_ns]);
+});
+
 test('a trimmed start leaves the rest as it was', () => {
   const p = picture({ film, motion: [key(0, 0.2), key(4 * NS, 0.8)] });
   const t = dragPicture(p, 11 * NS, 14 * NS);
