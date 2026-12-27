@@ -34,8 +34,10 @@ directly on your local network, encrypted, and only after you pair them.
 - Clips that play backwards, or whose speed rises and falls along a curve.
 - Transitions: dissolve, fade, slide or wipe. The whole video can fade in and out.
 - Join another recording from your Library, or only its screen, camera or sound.
-- Your own music, quieter while someone speaks. Voice-over, ten voice effects and twenty sound effects (X).
-- Even loudness, and less noise.
+- Text to speech (R): type it, and one of 15 English voices says it, made on your computer. Put any word at
+  the playhead, and make captions from the text.
+- Your own music, quieter while someone speaks. Voice-over, voice effects and sound effects (X). Even
+  loudness, and less noise.
 - Zooms (Z), by hand or with Zoom to Clicks. Arrows, boxes and highlights (D) that stay on what they mark.
 - Hold a frame (H). More camera takes, each cut and placed like the first. In a tall frame, the screen
   above the camera.
@@ -43,8 +45,8 @@ directly on your local network, encrypted, and only after you pair them.
 - Find Text to Hide looks for email addresses, card numbers, keys and passwords on the screen, and
   suggests boxes for you to check.
 - Markers show on the ruler (M). Name them and copy them as chapters for a video description.
-- Duplicate a project, or go back to an earlier version of it. When it is on two devices, the app says
-  which copy was changed later.
+- Duplicate a project, or go back to an earlier version of it. With a copy on
+  two devices, it says which changed later.
 
 ### Export
 - Shortcuts for TikTok, Instagram Reels, YouTube Shorts and YouTube set the shape, size and quality each
@@ -54,14 +56,14 @@ directly on your local network, encrypted, and only after you pair them.
 
 ### Library
 - Import Video… turns any video into a project. Or drag videos and `.sc` projects onto the Library.
-- Damaged or newer projects stay in the Library, and "Add from folder…" adds projects from anywhere.
+- Damaged or newer projects stay in the Library.
 - Double-click a recording in Finder to open it. The editor says when a project has something from a later
   version.
 
 ### Changed
 - Quick export and the vertical export keep the recording's frame rate.
 - System audio goes on when you change the output device, and any input of an audio interface is heard.
-- Canceling an export stops it at once, and a frozen editor preview recovers by itself.
+- Canceling an export stops it at once.
 - Sheets and panels work from the keyboard.
 
 ### Linux

@@ -191,6 +191,13 @@ pull request and in the phone app. The roadmap no longer lists them.
   `text/tests/captions.rs`, `core/tests/effects_math.rs` with `ui/tests/effects.test.ts` and
   `overlays.test.ts`. The interface was looked at in screenshots of the browser mock only. By eye and ear:
   MANUAL_TEST §10ak to §10as; green screen with a real person was not tried by anyone yet.
+- [ ] Text to speech (ADR-135): the owner approved the voice and ONNX Runtime on 2026-12-27. Built: the library
+  (`third_party/voice`), words to sounds and the voice (`crates/voice`), speech in a project and captions from
+  its text (`crates/core`), the editor. Tests: `voice/tests/speech.rs` with the real voice,
+  `export/tests/export_speech.rs` (each exported word is the voice's, when the project says),
+  `core/src/speech/tests.rs`, `ui/tests/speech.test.ts`. **Open, for the owner:** `app/tauri.bundle.conf.json`
+  needs `"../third_party/out/voice/": "voice/"` under `resources`; until then a packaged app says that text to
+  speech isn't part of it. (The Flatpak installs the voices itself.)
 - [x] Everything up to ADR-125 was reviewed twice, by readers who had not written it. They found 25 things, all
   fixed: among them a joined recording whose sound was shorter than its picture stopped the sound, a camera
   take slid past the end of its screen moved what came after it, and clicks of one part counted for the other.

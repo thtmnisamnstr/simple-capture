@@ -5387,8 +5387,9 @@ they are not a substitute for an M1 run.
     (Apache-2.0), and a guess for unknown words learned from the same lists. A person can also type how a word is
     said.
   - **In a project:** speech is a voice-over (ADR-106), one file for the text and one sound for each sentence.
-    The text, the voice and the time of each word are in the track's `extra` as `speech`. A version that doesn't
-    know them plays the same sound, so there is no `uses` entry of its own.
+    The text, the voice and the time of each word are in the track's `extra` as `speech`. A version that knows
+    voice-overs plays the same sound without knowing speech, so there is no `uses` entry beside theirs; 0.1.x
+    leaves it out, like every voice-over.
   - **Fitting it to the video:** each sentence moves on its own; a chosen word can be put at the playhead, which
     splits the sentence there; a sentence can be made to end at the playhead, by its speed. Changing the text keeps
     the places of the sentences that stayed the same.

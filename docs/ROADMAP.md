@@ -28,16 +28,14 @@ Words:
 - **Captions as a file.** Save SRT or VTT next to the video, and open one made elsewhere, which also
   gives Windows and Linux a way to add captions.
 
-Sound and narration:
+Sound:
 
-- **A voice that reads your text.** Type what should be said, choose a voice, put each sentence at
-  its moment in the video and set how fast it is spoken. Made on your device, on the desktop and on
-  iPhone and iPad.
 - **Sound you can rely on.** Say so when the microphone delivers nothing, pick it up again when it
   comes back, and say why a recording ended if you did not stop it.
 
 ### Later
 
+- Text to speech in more languages than English.
 - Save a look (background, spacing, camera and caption style) and use it again, or give it to
   someone as a file.
 - The interface in more languages.

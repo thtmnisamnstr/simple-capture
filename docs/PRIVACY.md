@@ -147,6 +147,12 @@ Drive. It is off until you turn it on, and versions without it do not show it. W
   or after 30 days, the next time the device that made it opens simple-capture with iCloud on.
   Turning iCloud off deletes nothing, so remove the copies first if you no longer want them there.
 
+## Text to speech
+
+The voice that reads your text is part of the app and runs on your computer, iPhone or iPad. The
+text and the sound are never sent anywhere. Both are kept in the recording's project, so that you
+can change the text later; they are deleted with the recording.
+
 ## Captions (macOS 26 or later)
 
 Captions are made on your Mac by macOS's own speech recognition: the app hands it the sound of

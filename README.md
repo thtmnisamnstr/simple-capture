@@ -29,6 +29,9 @@ local network only when you copy it there.
   and fade like text.
 - **Sound**: voice-over, your own music that gets quieter while someone speaks, sound effects, voice
   effects, volume per track, even loudness, less noise, and silence removal.
+- **Text to speech**: type what to say and one of 15 English voices says it, made on your computer.
+  Each sentence has its own place on the timeline, any word can be put at the playhead, a sentence
+  can be made to end there, and captions can come from the text on every system.
 - **Hide** parts of the screen with blur or black boxes. Find Text to Hide suggests boxes for email
   addresses, card numbers, access keys and passwords (macOS and Windows).
 - **Text overlays**: 13 bundled font families plus your system fonts, colour emoji, outlines,
@@ -61,7 +64,7 @@ local network only when you copy it there.
 | Recording encode | VideoToolbox HEVC | GPU encoder or Media Foundation through the helper, else x264 | GStreamer (VA-API, NVENC or OpenH264), else x264 through the helper |
 | Export H.264, HEVC, GIF | VideoToolbox, VideoToolbox, FFmpeg palette | x264, x265, gifski (or the Fast encoders) | x264, x265, gifski (or the Fast encoders) |
 | Our windows in the video | excluded | excluded | hidden while recording |
-| Captions | SpeechAnalyzer on macOS 26+ (on the Mac) | not available (captions made elsewhere still show) | not available (captions made elsewhere still show) |
+| Captions | SpeechAnalyzer on macOS 26+ (on the Mac) | from text to speech only (captions made elsewhere still show) | from text to speech only (captions made elsewhere still show) |
 
 macOS is the primary platform. The Windows and Linux builds are experimental. Linux has been tried
 on a real GNOME desktop, and on KDE Plasma only in an automated session; Windows has recorded,

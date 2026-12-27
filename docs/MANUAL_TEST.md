@@ -1504,6 +1504,21 @@ Needs a paired iPhone or iPad with the same version.
 | ST1 | Press E, search "fire", add it, then a sticker from each group | They appear at the playhead, sharp when made large |
 | ST2 | Send the project to an iPhone and back | The same stickers on both |
 
+## 10at. Text to speech (ADR-135)
+
+| # | Do | Expect |
+|---|---|---|
+| TS1 | Press R, type three sentences, Listen | Each sentence plays, the line under the text says which; Stop stops at once; the next one follows without a long wait |
+| TS2 | Other voices, 0.8× and 1.4× | They differ clearly; faster and slower keep their pitch and stay understandable |
+| TS3 | A name or a made-up word; click it below the text and type how it sounds; Listen | It is said the new way |
+| TS4 | Add at Playhead with "Make captions from the text" | A bar for each sentence under Voice, and a caption for each, in step with the voice |
+| TS5 | Click a bar, click a word, move the playhead to where something happens on the screen, "Say … at Playhead" | The word is heard exactly there; what comes before it stays before it |
+| TS6 | Move the playhead a little past or before the end of a sentence, End at Playhead | It ends there, slightly faster or slower, with the same pitch |
+| TS7 | Three markers, then add speech with "Start each sentence at a marker" | Each sentence starts at its marker |
+| TS8 | Change Text or Voice…, change one sentence | The others keep their places; the captions follow |
+| TS9 | Speech longer than the video | The app says by how much, and what helps |
+| TS10 | Copy the project to a phone and back; open a copy of it in version 0.1.x | The speech plays the same, and its text can be changed on both; 0.1.x opens it and leaves the speech out, like every voice-over |
+
 ## 11. Results log
 
 Copy this table into the M1 review notes (or STATUS) with one line per step run.
@@ -1594,8 +1609,9 @@ holds the release; one in C, D or E can be fixed later or left out of the notes.
 | # | Do | IDs |
 |---|---|---|
 | RP14 | Take a recording with speech: 9:16, music under it, a transition, a sticker that moves, a filter, the Karaoke caption look; export with the TikTok shortcut and a cover | EP1, MU1, TR1, ST1, MV1, CL2, CS1, CO1 |
-| RP15 | On a Mac, replace what is behind you in the camera picture, then play and export it | GS1 |
-| RP16 | Put a second video over the first, crop it, and give the first a speed curve; picture and sound stay together | OV1, OV2, RV2 |
+| RP15 | Add text to speech over a silent recording, put one word at a click on the screen, make captions from the text, export and watch | TS1, TS4, TS5 |
+| RP16 | On a Mac, replace what is behind you in the camera picture, then play and export it | GS1 |
+| RP17 | Put a second video over the first, crop it, and give the first a speed curve; picture and sound stay together | OV1, OV2, RV2 |
 
 **D. If you have a second Mac:** DL17, DL19 and DL20.
 

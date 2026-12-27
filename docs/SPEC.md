@@ -146,6 +146,7 @@ Opens automatically after recording. It must stay light and fast.
   - Space, rounded corners and a shadow around the screen picture, over the chosen background (added 2026-12-23, ADR-099).
   - Pictures and logos over the video, music, a few transitions, fades of the whole video, and other recordings joined whole or track by track (added 2026-12-26, ADR-121 to ADR-124). Export as separate files for another editor (ADR-125), and shortcuts for TikTok, Instagram Reels, YouTube Shorts and YouTube (ADR-120).
   - Crop, turn, filters and colour (ADR-126); clips that play backwards or change speed (ADR-127); green screen (ADR-128); videos, stickers and emoji over the video (ADR-129, ADR-134), and text, pictures and videos that move (ADR-130); voice effects and sound effects (ADR-131); caption looks that follow the voice (ADR-132); a cover picture (ADR-133). Added 2026-12-26.
+  - Text to speech, made on the device, with each sentence and word placed against the video, and captions from the text (added 2026-12-27, ADR-135).
   - Short automatic audio fades at every cut so there are no clicks (Cap does the same in crates/editor join_fade.rs).
 - Autosaves. Any recording can be reopened from the Library and edited further.
 - Output aspect ratio and letterbox background (see Capture) can be changed for the whole project. Nice-to-have: a 4:5 preset, and fill/crop-and-pan of the screen layer instead of letterboxing.
