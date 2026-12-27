@@ -65,13 +65,14 @@ impl Obs {
 
     fn notices_at_end(&self) -> Vec<Notice> {
         let get = || self.notices_at_end.lock().expect("lock").clone();
-        assert!(wait_for(Duration::from_secs(3), || get().is_some()));
+        assert!(wait_for(|| get().is_some()));
         get().expect("terminal state")
     }
 }
 
-fn wait_for(timeout: Duration, f: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + timeout;
+/// Waits for something that has to happen. Hosted Windows machines stand still for up to six seconds.
+fn wait_for(f: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
         if f() {
             return true;
@@ -149,14 +150,8 @@ fn sleep_host(p: &dyn Platform, ns: i64) {
 fn switch_and_settle(s: &Session, pdir: &Path, spec: SourceSpec, sections: usize) {
     s.switch_source(spec, Via::OwnChooser).expect("switch");
     assert!(
-        wait_for(Duration::from_secs(10), || s.state()
-            == SessionState::Recording
-            && ProjectV1::load(pdir).is_ok_and(|p| p
-                .recording
-                .screen
-                .segments
-                .len()
-                == sections)),
+        wait_for(|| s.state() == SessionState::Recording
+            && ProjectV1::load(pdir).is_ok_and(|p| p.recording.screen.segments.len() == sections)),
         "the switch to section {sections} never cut over"
     );
 }
@@ -431,7 +426,7 @@ fn switch_every_500ms_across_three_sizes() {
         s.switch_source(specs[i % 3].clone(), Via::OwnChooser)
             .expect("switch");
         assert!(
-            wait_for(Duration::from_secs(10), || recordings() > i),
+            wait_for(|| recordings() > i),
             "switch {i} never cut over; states: {:?}",
             obs.states.lock().expect("lock")
         );
@@ -541,8 +536,7 @@ fn trailing_old_frames_are_dropped_and_counted() {
     sleep_host(&*p, 400 * MS);
     s.switch_source(display_spec("new", Some(size(320, 180))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || s.state()
-        == SessionState::Recording
+    assert!(wait_for(|| s.state() == SessionState::Recording
         && ProjectV1::load(&pdir).is_ok_and(|p| p
             .recording
             .screen
@@ -588,8 +582,7 @@ fn old_stream_without_trailing_frames_stops_after_the_drain() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("new", Some(size(320, 180))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || s.state()
-        == SessionState::Recording
+    assert!(wait_for(|| s.state() == SessionState::Recording
         && ProjectV1::load(&pdir).is_ok_and(|p| p
             .recording
             .screen
@@ -639,8 +632,12 @@ fn start_failing_while_old_runs_retries_stop_then_start() {
     sleep_host(&*p, 400 * MS);
     s.switch_source(display_spec("shy", Some(size(320, 180))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || ProjectV1::load(&pdir)
-        .is_ok_and(|p| p.recording.screen.segments.len() == 2)));
+    assert!(wait_for(|| ProjectV1::load(&pdir).is_ok_and(|p| p
+        .recording
+        .screen
+        .segments
+        .len()
+        == 2)));
     assert_eq!(p.active_screen_streams(), 1);
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
@@ -706,13 +703,10 @@ fn retry_failing_restores_the_old_source() {
     sleep_host(&*p, 400 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(10), || obs
-        .notices()
-        .iter()
-        .any(|n| matches!(
-            n,
-            Notice::SwitchFailed { restored: true, .. }
-        ))));
+    assert!(wait_for(|| obs.notices().iter().any(|n| matches!(
+        n,
+        Notice::SwitchFailed { restored: true, .. }
+    ))));
     assert_eq!(p.active_screen_streams(), 1);
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
@@ -786,13 +780,10 @@ fn restored_application_segment_records_the_current_crop() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("broken", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(10), || obs
-        .notices()
-        .iter()
-        .any(|n| matches!(
-            n,
-            Notice::SwitchFailed { restored: true, .. }
-        ))));
+    assert!(wait_for(|| obs.notices().iter().any(|n| matches!(
+        n,
+        Notice::SwitchFailed { restored: true, .. }
+    ))));
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
     let crops = |segs: Vec<&SourceDescriptor>| -> Vec<Option<RectPt>> {
@@ -843,13 +834,10 @@ fn idle_new_source_keeps_old_after_first_frame_timeout() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("frozen", None), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || obs
-        .notices()
-        .iter()
-        .any(|n| matches!(
-            n,
-            Notice::SwitchFailed { restored: true, .. }
-        ))));
+    assert!(wait_for(|| obs.notices().iter().any(|n| matches!(
+        n,
+        Notice::SwitchFailed { restored: true, .. }
+    ))));
     assert_eq!(
         p.active_screen_streams(),
         1,
@@ -884,7 +872,7 @@ fn source_lost_then_switch() {
     )
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
-    assert!(wait_for(Duration::from_secs(10), || obs
+    assert!(wait_for(|| obs
         .notices()
         .iter()
         .any(|n| matches!(n, Notice::SourceLost { .. }))));
@@ -897,8 +885,12 @@ fn source_lost_then_switch() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("b", Some(size(256, 144))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || ProjectV1::load(&pdir)
-        .is_ok_and(|p| p.recording.screen.segments.len() == 2)));
+    assert!(wait_for(|| ProjectV1::load(&pdir).is_ok_and(|p| p
+        .recording
+        .screen
+        .segments
+        .len()
+        == 2)));
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
     let proj = ProjectV1::load(&pdir).expect("load");
@@ -930,10 +922,7 @@ fn lost_system_audio_is_told_and_the_recording_goes_on() {
     req.system_audio = SystemAudioMode::All;
     let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
     let lost = |n: &Notice| matches!(n, Notice::SystemAudioLost { .. });
-    assert!(wait_for(Duration::from_secs(3), || obs
-        .notices()
-        .iter()
-        .any(lost)));
+    assert!(wait_for(|| obs.notices().iter().any(lost)));
     assert_eq!(s.state(), SessionState::Recording);
     s.stop(StopReason::User).expect("stop");
 }
@@ -956,16 +945,13 @@ fn device_lost_finishes_that_track_and_continues() {
     req.camera = Some(sc_platform::synthetic::CAMERA_DEVICE_ID.into());
     let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
-    assert!(wait_for(Duration::from_secs(3), || obs
-        .notices()
-        .iter()
-        .any(|n| matches!(
-            n,
-            Notice::DeviceLost {
-                kind: DeviceKind::Mic,
-                ..
-            }
-        ))));
+    assert!(wait_for(|| obs.notices().iter().any(|n| matches!(
+        n,
+        Notice::DeviceLost {
+            kind: DeviceKind::Mic,
+            ..
+        }
+    ))));
     assert_eq!(s.state(), SessionState::Recording);
     sleep_host(&*p, 600 * MS);
     s.stop(StopReason::User).expect("stop");
@@ -1048,7 +1034,7 @@ fn another_microphone_and_camera_carry_on_in_the_same_files() {
     assert!(change(DeviceKind::Camera, "no-such-camera").is_err());
     let name = change(DeviceKind::Camera, sc_platform::synthetic::OTHER_CAMERA_ID);
     assert_eq!(name.expect("camera"), "Synthetic Camera 2");
-    assert!(wait_for(Duration::from_secs(3), || obs
+    assert!(wait_for(|| obs
         .notices()
         .iter()
         .any(|n| matches!(n, Notice::DeviceLost { .. }))));
@@ -1131,7 +1117,7 @@ fn sleep_stops_and_finalizes() {
     )
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
-    assert!(wait_for(Duration::from_secs(3), || matches!(
+    assert!(wait_for(|| matches!(
         s.state(),
         SessionState::Finalized { .. }
     )));
@@ -1172,7 +1158,7 @@ fn low_disk_warns_then_stops() {
     req.tuning.disk_stop_bytes = gb;
     let s = Session::start(as_dyn(&p), req, obs.clone()).expect("start");
     let pdir = s.project_dir().to_path_buf();
-    assert!(wait_for(Duration::from_secs(5), || matches!(
+    assert!(wait_for(|| matches!(
         s.state(),
         SessionState::Finalized { .. }
     )));
@@ -1301,8 +1287,12 @@ fn original_ratio_comes_from_the_first_frame() {
     sleep_host(&*p, 300 * MS);
     s.switch_source(display_spec("odd", Some(size(320, 180))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || ProjectV1::load(&pdir)
-        .is_ok_and(|p| p.recording.screen.segments.len() == 2)));
+    assert!(wait_for(|| ProjectV1::load(&pdir).is_ok_and(|p| p
+        .recording
+        .screen
+        .segments
+        .len()
+        == 2)));
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
     let proj = ProjectV1::load(&pdir).expect("load");
@@ -1389,9 +1379,7 @@ fn exclusions_and_app_audio_follow_the_session() {
     req.system_audio = SystemAudioMode::App;
     req.exclude = vec![WindowId(7)];
     let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
-    assert!(wait_for(Duration::from_secs(3), || !p
-        .exclusion_updates()
-        .is_empty()));
+    assert!(wait_for(|| !p.exclusion_updates().is_empty()));
     s.set_exclusions(vec![WindowId(7), WindowId(9)])
         .expect("set exclusions");
     let ups = p.exclusion_updates();
@@ -1399,7 +1387,7 @@ fn exclusions_and_app_audio_follow_the_session() {
     assert_eq!(ups.last().expect("last").1, vec![WindowId(7), WindowId(9)]);
     s.switch_source(display_spec("b", Some(size(320, 180))), Via::OwnChooser)
         .expect("switch");
-    assert!(wait_for(Duration::from_secs(3), || p.followed_apps().len() >= 2));
+    assert!(wait_for(|| p.followed_apps().len() >= 2));
     s.stop(StopReason::User).expect("stop");
     assert_eq!(p.followed_apps(), vec![Some(app), None]);
 }
@@ -1715,10 +1703,7 @@ impl SlowVideo {
 
     fn wait_asked(&self, n: usize) {
         assert!(
-            wait_for(Duration::from_secs(10), || self
-                .asked
-                .load(Ordering::SeqCst)
-                == n),
+            wait_for(|| self.asked.load(Ordering::SeqCst) == n),
             "{n} video files were never asked for"
         );
     }
@@ -1803,7 +1788,7 @@ fn a_source_lost_while_the_first_encoder_starts_is_told() {
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
     slow.wait_asked(1);
-    assert!(wait_for(Duration::from_secs(5), || obs
+    assert!(wait_for(|| obs
         .notices()
         .iter()
         .any(|n| matches!(n, Notice::SourceLost { .. }))));
@@ -2433,14 +2418,11 @@ fn a_resized_source_gets_a_new_section_once_it_settles() {
     .expect("start");
     let pdir = s.project_dir().to_path_buf();
     let sections = || ProjectV1::load(&pdir).map_or(0, |p| p.recording.screen.segments.len());
-    assert!(
-        wait_for(Duration::from_secs(5), || sections() == 1),
-        "the first section is open"
-    );
+    assert!(wait_for(|| sections() == 1), "the first section is open");
     let resized_host = p.host_now().0;
     assert!(p.emit(ScriptedEvent::Resize(size(200, 300))), "a watcher");
     assert!(
-        wait_for(Duration::from_secs(5), || sections() == 2),
+        wait_for(|| sections() == 2),
         "a second section after the resize settles"
     );
     sleep_host(&*p, 300 * MS);
