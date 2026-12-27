@@ -30,6 +30,9 @@ Words:
 
 Sound and narration:
 
+- **A voice that reads your text.** Type what should be said, choose a voice, put each sentence at
+  its moment in the video and set how fast it is spoken. Made on your device, on the desktop and on
+  iPhone and iPad.
 - **Sound you can rely on.** Say so when the microphone delivers nothing, pick it up again when it
   comes back, and say why a recording ended if you did not stop it.
 
@@ -83,7 +86,6 @@ Before Linux stops being experimental:
 
 ### After that
 
-- **Camera basics**: tap to focus and set exposure, hold to lock, zoom, and stabilization.
 - **Move screen recording to the new method** on iOS 27, if the trial works out.
 
 ### Later
