@@ -9,6 +9,7 @@ import { locate, starts, type Clip, type Doc, type EditOp, type KeptTake, type S
 import { MOCK_STICKERS, mockEffect, mockMap } from './mockeffects.ts';
 import { pictureSize, pictureSpot, type Picture } from './pictures.ts';
 import { SOUND_EFFECTS } from './effects.ts';
+import type { Asked, Speech, SpeechStatus } from './speech.ts';
 import type { Transition } from './transitions.ts';
 import type {
   Background,
@@ -967,6 +968,126 @@ function mockAdd(action: string, a: Record<string, unknown>): unknown {
   }
   return added({ recording: from.title });
 }
+type SpeechOp = { op: 'sync_sound'; id: string; src_ns: number; at_tl_ns: number } | { op: 'fit_sound'; id: string; end_tl_ns: number };
+const mockSpeeches: { id: string; speech: Speech; duration_ns: number }[] = [];
+const MOCK_UNKNOWN = /^(kubernetes|blorptastic)$/i;
+
+const mockSentences = (text: string) =>
+  text.split(/\n\s*\n/).flatMap((p) => {
+    const all = p.match(/[^.!?]+[.!?]*/g)?.map((x) => x.trim()).filter(Boolean) ?? [];
+    return all.map((t, i) => ({ text: t, ends_paragraph: i === all.length - 1 }));
+  });
+
+function mockSpoken(a: Asked): { speech: Speech; duration_ns: number } {
+  let at = 0;
+  const lines = mockSentences(a.text).map((l) => {
+    const start = at;
+    const words = l.text.split(/\s+/).map((text) => {
+      const w = { start_ns: at, end_ns: at + Math.round((0.3 * S) / a.speed), text };
+      at = w.end_ns + Math.round((0.05 * S) / a.speed);
+      return w;
+    });
+    const end = at;
+    at += S / 5;
+    return { start_ns: start, end_ns: end, ends_paragraph: l.ends_paragraph, words };
+  });
+  return { speech: { ...a, lines }, duration_ns: at };
+}
+
+const mockSpeechCaptions = () => mockTexts().filter((t) => (t.caption as { speech?: boolean } | undefined)?.speech);
+let mockSpeechCaptioned = -1;
+
+function mockSpeechStatus(): SpeechStatus {
+  const heard = new Set((addedDoc().sounds ?? []).map((s) => s.track_id));
+  const words = mockSpeeches.filter((t) => heard.has(t.id)).flatMap((t) => t.speech.lines.flatMap((l) => l.words)).length;
+  const count = mockSpeechCaptions().length;
+  return { words, count, stale: count > 0 && mockSpeechCaptioned !== mockRevision };
+}
+
+function mockSync(op: SpeechOp) {
+  const doc = addedDoc();
+  const s = doc.sounds?.find((x) => x.id === op.id);
+  if (!s) return;
+  if (op.op === 'fit_sound') {
+    s.speed = { num: Math.round(((s.src_out_ns - s.src_in_ns) / (op.end_tl_ns - s.start_tl_ns)) * 1000), den: 1000 };
+  } else if (op.src_ns - s.src_in_ns < S / 10) {
+    s.start_tl_ns = op.at_tl_ns;
+  } else {
+    doc.sounds!.push({ ...s, id: `${s.id}-b`, src_in_ns: op.src_ns, start_tl_ns: op.at_tl_ns });
+    s.src_out_ns = op.src_ns;
+  }
+}
+
+function mockSpeech(action: string, a: Record<string, unknown>): unknown {
+  const asked = a.asked as Asked;
+  const doc = addedDoc();
+  switch (action) {
+    case 'speech_voices':
+      return {
+        ready: q.get('speech') !== 'none',
+        voices: [
+          { id: 'af_heart', name: 'Heart', accent: 'american', woman: true },
+          { id: 'am_michael', name: 'Michael', accent: 'american', woman: false },
+          { id: 'bf_emma', name: 'Emma', accent: 'british', woman: true },
+          { id: 'bm_george', name: 'George', accent: 'british', woman: false },
+        ],
+      };
+    case 'speech_look': {
+      const lines = mockSentences(asked.text);
+      const words = asked.text.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''));
+      const taught = new Set(asked.say_as.map((w) => w.word.toLowerCase()));
+      return {
+        lines,
+        guessed: [...new Set(words.filter((w) => MOCK_UNKNOWN.test(w) && !taught.has(w.toLowerCase())))],
+        left_out: words.filter((w) => /[^\u0000-\u024f]/.test(w)),
+        seconds: mockSpoken(asked).duration_ns / S,
+      };
+    }
+    case 'speech_listen':
+      return Number(a.line);
+    case 'speech_status':
+      return mockSpeechStatus();
+    case 'speech_caption': {
+      const kept = mockTexts().filter((t) => !mockSpeechCaptions().includes(t));
+      const made = (doc.sounds ?? []).flatMap((s) => {
+        const line = mockSpeeches.find((t) => t.id === s.track_id)?.speech.lines.find((l) => l.start_ns < s.src_out_ns && l.end_ns > s.src_in_ns);
+        if (!line) return [];
+        const text = line.words.filter((w) => w.start_ns >= s.src_in_ns && w.end_ns <= s.src_out_ns).map((w) => w.text).join(' ');
+        return [{ ...JSON.parse(JSON.stringify(mockTexts()[0] ?? {})), id: `spoken-${s.id}`, start_tl_ns: s.start_tl_ns, end_tl_ns: s.start_tl_ns + s.src_out_ns - s.src_in_ns, content: text, caption: { v: 1, track: 'mic', locale: 'en', words: [], speech: true } }];
+      });
+      mockTexts().splice(0, mockTexts().length, ...kept, ...made);
+      const u = mockCaptionsDocUpdate({ count: made.length });
+      mockSpeechCaptioned = mockRevision;
+      return u;
+    }
+    case 'speech_uncaption': {
+      const gone = mockSpeechCaptions();
+      mockTexts().splice(0, mockTexts().length, ...mockTexts().filter((t) => !gone.includes(t)));
+      return mockCaptionsDocUpdate({ count: gone.length });
+    }
+    case 'speech_add': {
+      busEmit('editor-add', { state: 'adding', name: 'Speech', fraction: 0.5 });
+      const made = mockSpoken(asked);
+      const id = `speech-${mockSpeeches.length + 1}`;
+      const before = (doc.sounds ?? []).filter((s) => s.track_id === a.instead);
+      doc.sounds = (doc.sounds ?? []).filter((s) => s.track_id !== a.instead);
+      mockSpeeches.push({ id, ...made });
+      let at = before[0]?.start_tl_ns ?? playheadNs;
+      made.speech.lines.forEach((l, i) => {
+        doc.sounds!.push({ id: `${id}-${i}`, track_id: id, start_tl_ns: before[i]?.start_tl_ns ?? at, src_in_ns: l.start_ns, src_out_ns: l.end_ns });
+        at += l.end_ns - l.start_ns + (l.ends_paragraph ? 0.7 : 0.3) * S;
+      });
+      mockRevision += 1;
+      busEmit('editor-doc', { doc: JSON.parse(JSON.stringify(mockDoc)), revision: mockRevision, can_undo: true, can_redo: false });
+      const added = { state: 'added', item: { sound: `${id}-0` } };
+      busEmit('editor-add', added);
+      if (a.captions) mockSpeech('speech_caption', {});
+      return added;
+    }
+    default:
+      return null;
+  }
+}
 let mockTakes: string[] = [];
 let mockVoices = 0;
 let takeVoice = false;
@@ -1036,7 +1157,8 @@ function mockCaptionsDocUpdate(extra: Record<string, unknown>) {
 
 async function mockCaptions(action: string, a: Record<string, unknown>): Promise<unknown> {
   const mac = q.get('os') !== 'windows' && q.get('os') !== 'linux';
-  if (!mac) return { available: false };
+  if (!mac && action === 'captions_status') return { available: false, count: mockCaptionCount(), speech: mockSpeechStatus() };
+  if (!mac && action !== 'captions_remove') return { available: false };
   const locale = String(a.locale ?? '');
   const step = (stage: string, fraction?: number) => busEmit('captions-progress', fraction === undefined ? { stage } : { stage, fraction });
   const pause = () => new Promise((r) => setTimeout(r, 5));
@@ -1053,6 +1175,7 @@ async function mockCaptions(action: string, a: Record<string, unknown>): Promise
         fingerprint: mockFingerprint(),
         regenerate: count > 0 && !!marker && marker.fingerprint !== mockFingerprint(),
         busy: captionsMock.busy,
+        speech: mockSpeechStatus(),
       };
     }
     case 'captions_locales':
@@ -1228,6 +1351,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         ]),
         ...Array.from({ length: mockVoices }, (_, i) => ({ id: `voice-${i + 1}`, kind: 'voice_over', duration_ns: 4 * S })),
         ...mockMusic.map((m) => ({ ...m, kind: 'music', duration_ns: MOCK_MUSIC_NS })),
+        ...mockSpeeches.map((t) => ({ ...t, kind: 'voice_over', name: 'Speech' })),
       ],
       segments: [{ id: 's1', start_rec_ns: 0, end_rec_ns: 75 * S }],
       doc: mockDoc,
@@ -1315,6 +1439,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
   }
   if (action === 'stickers') return MOCK_STICKERS;
   if (action.startsWith('add_')) return mockAdd(action, a);
+  if (action.startsWith('speech_')) return mockSpeech(action, a);
   if (action === 'rect' && a.rect && typeof a.rect === 'object') {
     mockRect = a.rect as { x: number; y: number; w: number; h: number };
     emitMockFrame();
@@ -1387,6 +1512,7 @@ function mockEditor(action: string, a: Record<string, unknown> = {}): unknown {
         more.sounds!.push({ ...s, id: `${s.id}-${n}`, start_tl_ns: at, src_out_ns: s.src_in_ns + Math.min(len, mockTotal() - at) });
       }
     }
+    if (op.op === 'sync_sound' || op.op === 'fit_sound') mockSync(op as unknown as SpeechOp);
     if (op.op === 'set_canvas') (mockDoc as { output: { canvas: unknown } }).output.canvas = (op as unknown as { canvas: unknown }).canvas;
     mockRevision += 1;
     emitMockFrame();

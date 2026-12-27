@@ -2,11 +2,12 @@
 //! writes one track's sound in recording time to `thumbs/speech-<track>.wav` (16 kHz mono
 //! 16-bit), has `sc-companion transcribe` recognize it on this Mac, caches the transcript in
 //! `thumbs/transcript-v1-<track>-<locale>.json` and deletes the WAV. `captions_apply` places a
-//! cached transcript through the clips with `sc_core::captions` and swaps every caption item for
-//! new ones in one undo step; `captions_remove` deletes them. The speech model is fetched only by
-//! `captions_download` (the "Download from Apple" button). Windows and Linux answer
-//! `{"available": false}`. The track choice, the WAV, the cache and the caption items are shared
-//! with the iPhone and iPad app: `sc_core::captions` and `sc_decode::speech` (ADR-090).
+//! cached transcript through the clips with `sc_core::captions` and swaps every caption item it
+//! made before for new ones in one undo step; `captions_remove` deletes all captions. The speech
+//! model is fetched only by `captions_download` (the "Download from Apple" button). Windows and
+//! Linux answer `"available": false`: only the text of speech can be captioned there
+//! (`editor_speech`). The track choice, the WAV, the cache and the caption items are shared with
+//! the iPhone and iPad app: `sc_core::captions` and `sc_decode::speech` (ADR-090).
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
@@ -248,8 +249,16 @@ impl crate::core::Core {
     pub fn editor_captions(&self, action: &str, args: &Value) -> crate::core::Reply {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (action, args);
-            Ok(json!({ "available": false }))
+            let _ = args;
+            match action {
+                "captions_status" => {
+                    let mut v = self.captions_status()?;
+                    v["available"] = json!(false);
+                    Ok(v)
+                }
+                "captions_remove" => self.captions_remove(),
+                _ => Ok(json!({ "available": false })),
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -285,7 +294,6 @@ impl crate::core::Core {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn captions_status(&self) -> crate::core::Reply {
         self.with_session(|s| Ok(status(&s.dir, &s.project, s.history.doc())))
     }
@@ -361,7 +369,6 @@ impl crate::core::Core {
         })
     }
 
-    #[cfg(target_os = "macos")]
     fn captions_remove(&self) -> crate::core::Reply {
         self.with_session(|s| {
             let (removed, changed) = remove_all(&mut s.history, &s.limits)?;
@@ -371,8 +378,7 @@ impl crate::core::Core {
         })
     }
 
-    #[cfg(target_os = "macos")]
-    fn doc_update(&self, s: &mut crate::editor::Session, changed: bool) -> Value {
+    pub(crate) fn doc_update(&self, s: &mut crate::editor::Session, changed: bool) -> Value {
         if changed {
             self.doc_changed(s)
         } else {

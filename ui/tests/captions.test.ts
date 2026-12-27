@@ -53,14 +53,17 @@ test('the language defaults to the stored one, then this Mac’s, then en-US', (
   assert.equal(defaultLocale('it-IT', [], 'en-US'), 'it-IT');
 });
 
-test('the editor offers Captions on the Mac only, and the model downloads only from its button', () => {
+test('speech is recognized on the Mac only, other systems caption typed speech, and the model downloads only from its button', () => {
   const ed = readFileSync(new URL('../src/routes/Editor.svelte', import.meta.url), 'utf8');
-  assert.match(ed, /\{#if mac\}<button[^\n]*\{CAPTIONS_BUTTON\}<\/button>\{\/if\}/);
+  assert.match(ed, /\{#if mac \|\| hasSpeech\}<button[^\n]*\{CAPTIONS_BUTTON\}<\/button>\{\/if\}/);
+  assert.match(ed, /const hasSpeech = \$derived\(sounds\.some\(\(s\) => speechOf\(/);
   assert.match(ed, /const mac = hostOs\(\) === 'macos'/);
   assert.match(ed, /<CaptionsPanel \{revision\} onupdate=\{absorb\}/);
   assert.equal(CAPTIONS_BUTTON, 'Captions…');
   const panel = readFileSync(new URL('../src/components/editor/CaptionsPanel.svelte', import.meta.url), 'utf8');
   assert.equal(panel.match(/captionsApi\.download\(/g)?.length, 1, 'one download call');
+  assert.match(panel, /const recognizes = hostOs\(\) === 'macos'/);
+  assert.match(panel, /const available = \$derived\(recognizes && /);
   assert.match(panel, /function download\(\)/);
   assert.match(panel, /<button onclick=\{download\} disabled=\{busy\}>\{DOWNLOAD\}<\/button>/);
   for (const banned of ['openPermissionSettings', 'open_permission_settings', 'set_focus', 'setFocus', 'x-apple.systempreferences', 'fetch(']) {

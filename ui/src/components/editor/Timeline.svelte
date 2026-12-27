@@ -137,7 +137,9 @@
   const laneClips = (l: Lane) => (l === 'camera' ? (cameraClips ?? []) : clips);
   const laneSt = (l: Lane) => (l === 'camera' ? camSt : st);
   const duration = $derived(st[st.length - 1] ?? 0);
-  const contentW = $derived(PAD * 2 + (duration / NS) * pxPerSec);
+  /** Speech can go on after the video. */
+  const lastEnd = $derived(lanes.flatMap((l) => (l.kind === 'voice' ? l.items : [])).reduce((n, i) => ('end_tl_ns' in i ? Math.max(n, i.end_tl_ns) : n), duration));
+  const contentW = $derived(PAD * 2 + (lastEnd / NS) * pxPerSec);
   const x = (t: number) => PAD + (t / NS) * pxPerSec;
   const t = (px: number) => ((px - PAD) / pxPerSec) * NS;
 

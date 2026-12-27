@@ -95,6 +95,7 @@ pub struct EditorHost {
     pub saving: Mutex<()>,
     /// Held while something is added, so two additions never take the same file names.
     pub adding: Mutex<()>,
+    pub speech: crate::editor_speech::SpeechHost,
 }
 
 impl EditorHost {
@@ -159,6 +160,7 @@ fn track_json(p: &ProjectV1) -> Value {
             "id": t.id, "kind": kind, "duration_ns": t.duration_ns,
             "name": sc_core::sounds::name_of(t),
             "effect": t.extra.get(sc_core::takes::EFFECT_KEY),
+            "speech": sc_core::speech::Speech::read(t),
         })
     };
     Value::Array(
@@ -235,6 +237,7 @@ impl Core {
         match action {
             "pause" if self.take_active() => self.editor_take("take_stop", args),
             a if a.starts_with("add_") => self.editor_add(a, args),
+            a if a.starts_with("speech_") => self.editor_speech(a, args),
             a if a.starts_with("take_") => self.editor_take(a, args),
             "open" => self.editor_open(Path::new(&arg::<String>(args, "project_dir")?)),
             "state" => self.editor_state(),

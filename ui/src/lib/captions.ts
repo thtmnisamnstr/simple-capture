@@ -3,6 +3,7 @@
 
 import { actionCall, errorText } from './api.ts';
 import type { DocUpdate } from './editor.ts';
+import type { SpeechStatus } from './speech.ts';
 
 interface CaptionsMarker { v: number; track: string; locale: string; fingerprint: string }
 
@@ -14,6 +15,7 @@ export interface CaptionsStatus {
   captions?: CaptionsMarker | null;
   fingerprint?: string;
   regenerate?: boolean;
+  speech?: SpeechStatus;
   busy?: boolean;
 }
 

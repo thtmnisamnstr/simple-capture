@@ -31,6 +31,8 @@
     type CaptionsStatus,
   } from '../../lib/captions.ts';
   import { CAPTION_LOOKS, lookCss } from '../../lib/looks.ts';
+  import { captionsText, speechApi } from '../../lib/speech.ts';
+  import { hostOs } from '../../lib/format.ts';
   import EditorPanel from './EditorPanel.svelte';
 
   let {
@@ -61,13 +63,17 @@
   let error = $state<string | null>(null);
   let last = $state<string | null>(null);
 
+  /** Other systems only caption the text of speech. */
+  const recognizes = hostOs() === 'macos';
   let acting = false;
   let gone = false;
 
   const busy = $derived(step !== null);
-  const available = $derived(status?.available !== false && supported);
+  const available = $derived(recognizes && status?.available !== false && supported);
   const hasSound = $derived(!!status?.track);
   const count = $derived(status?.count ?? 0);
+  const spoken = $derived(status?.speech?.words ? status.speech : null);
+  const recognized = $derived(count - (spoken?.count ?? 0));
   const installed = $derived(languages.find((l) => l.id === locale)?.installed ?? false);
   const listed = $derived(languages.some((l) => l.id === locale));
   const canGenerate = $derived(available && hasSound && installed && !busy && !!locale);
@@ -179,6 +185,15 @@
     });
   }
 
+  function fromSpeech() {
+    if (busy) return;
+    void act(stageText('placing'), async () => {
+      const r = await speechApi.caption();
+      onupdate(r);
+      return madeText(r.count);
+    });
+  }
+
   function remove() {
     if (busy || count === 0) return;
     void act(stageText('removing'), async () => {
@@ -201,12 +216,21 @@
 </script>
 
 <EditorPanel title={CAPTIONS} width={360} stage={busy} {onclose}>
-  <p class="caption muted">{ABOUT}</p>
-  {#if !available}
-    <p role="status">{UNSUPPORTED}</p>
-  {:else if status && !hasSound}
-    <p role="status">{NO_SOUND}</p>
-  {:else}
+  {#if spoken}
+    <div class="row">
+      <span class="caption muted">{captionsText(spoken)}</span>
+      {#if !spoken.count || spoken.stale}<button onclick={fromSpeech} disabled={busy}>{spoken.count ? 'Update from the Text' : 'Make from the Text'}</button>{/if}
+    </div>
+  {/if}
+  {#if recognizes}
+    <p class="caption muted">{ABOUT}</p>
+    {#if !available}
+      <p role="status">{UNSUPPORTED}</p>
+    {:else if status && !hasSound}
+      <p role="status">{NO_SOUND}</p>
+    {/if}
+  {/if}
+  {#if available && (!status || hasSound)}
     <div class="row">
       <label for="captions-language">Language</label>
       <select id="captions-language" bind:value={locale} disabled={busy || !languages.length} onchange={() => (error = null)}>
@@ -253,14 +277,16 @@
     </div>
     <p class="caption muted">{look === 'own' ? 'Every caption has the style of one you changed.' : 'To make your own, select a caption, change it under Text and use it for all captions.'}</p>
   {/if}
-  {#if available && hasSound}
+  {#if (available && hasSound) || count > 0}
     <div class="actions">
       {#if count > 0}<button onclick={remove} disabled={busy}>{REMOVE}</button>{/if}
       <span class="spacer"></span>
-      {#if status?.regenerate}
-        <button class="primary" onclick={again} disabled={!canRegenerate} title="Places the captions through the clips as they are now">{REGENERATE}</button>
+      {#if available && hasSound}
+        {#if status?.regenerate}
+          <button class="primary" onclick={again} disabled={!canRegenerate} title="Places the captions through the clips as they are now">{REGENERATE}</button>
+        {/if}
+        <button class={{ primary: !status?.regenerate }} onclick={generate} disabled={!canGenerate} title={recognized > 0 ? 'Replaces the captions it made before' : ''}>{recognized > 0 ? GENERATE_AGAIN : GENERATE}</button>
       {/if}
-      <button class={{ primary: !status?.regenerate }} onclick={generate} disabled={!canGenerate} title={count > 0 ? 'Replaces the current captions' : ''}>{count > 0 ? GENERATE_AGAIN : GENERATE}</button>
     </div>
   {/if}
 </EditorPanel>

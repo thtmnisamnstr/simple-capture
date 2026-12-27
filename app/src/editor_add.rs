@@ -1,6 +1,6 @@
 //! Adding to the open project from outside: pictures (ADR-121), music (ADR-122), other
 //! recordings, whole or in part (ADR-124), videos over the video (ADR-129), sound effects
-//! (ADR-131) and stickers (ADR-134). Each is one undo step.
+//! (ADR-131) and stickers (ADR-134). Each is one undo step. Speech is in `editor_speech`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,10 +24,10 @@ use crate::core::{Core, Reply, lock};
 use crate::editor::{Gone, Session};
 
 /// Where a sound is written, inside its project, until it is part of it.
-const ADDING_DIR: &str = ".adding";
+pub(crate) const ADDING_DIR: &str = ".adding";
 /// The error of an adding that was canceled, which nobody has to be told.
-const STOPPED: &str = "stopped";
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+pub(crate) const STOPPED: &str = "stopped";
+pub(crate) const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 const STICKER_SIZE: f64 = 0.35;
 
 /// What of another recording to join.
@@ -410,7 +410,7 @@ impl Core {
         })
     }
 
-    fn add_made(
+    pub(crate) fn add_made(
         self: &Arc<Self>,
         name: &str,
         at_tl: Option<i64>,
@@ -437,9 +437,11 @@ impl Core {
                     let at = at_tl.unwrap_or(here).clamp(0, room_for_sound(s));
                     let sound = (&voice, from.as_path());
                     let joined = join(s, &dir, sound, at).map_err(|e| e.to_string())?;
-                    if let EditOp::UpsertSound { item } = &joined.op {
-                        sound_id = Some(item.id.clone());
-                    }
+                    sound_id = match &joined.op {
+                        EditOp::UpsertSound { item } => Some(item.id.clone()),
+                        EditOp::PlaceSounds { items, .. } => items.first().map(|s| s.id.clone()),
+                        _ => None,
+                    };
                     Ok((joined, at))
                 })
             });

@@ -28,6 +28,7 @@ simple-capture-record.workspace = true
 simple-capture-decode.workspace = true
 simple-capture-render.workspace = true
 simple-capture-text.workspace = true
+simple-capture-voice.workspace = true
 simple-capture-helpers.workspace = true
 simple-capture-export.workspace = true
 simple-capture-diagnostics.workspace = true

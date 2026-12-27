@@ -109,6 +109,7 @@ export interface EditorTrack {
   /** The camera take this track belongs to (its camera track id). */
   take?: string | null;
   effect?: string | null;
+  speech?: import('./speech.ts').Speech | null;
   duration_ns?: number | null;
 }
 export interface Sound {
@@ -254,6 +255,8 @@ export type EditOp =
   | { op: 'delete_sounds'; ids: string[] }
   | { op: 'split_sound'; id: string; at_tl_ns: number }
   | { op: 'repeat_sound'; id: string }
+  | { op: 'sync_sound'; id: string; src_ns: number; at_tl_ns: number }
+  | { op: 'fit_sound'; id: string; end_tl_ns: number }
   | { op: 'upsert_picture'; item: Picture }
   | { op: 'delete_pictures'; ids: string[] }
   | { op: 'set_transition'; ids: string[]; transition: Transition | null }

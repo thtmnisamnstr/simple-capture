@@ -37,6 +37,7 @@
     ["add_sticker", "Add Sticker…", "E"],
     ["add_music", "Add Music…", ""],
     ["add_effect", "Add Sound Effect…", "X"],
+    ["add_speech", "Add Text to Speech…", "R"],
     ["join_recording", "Join Recording…", ""],
     "-",
     ["zoom_in", "Zoom In", "CmdOrCtrl+Equal"],

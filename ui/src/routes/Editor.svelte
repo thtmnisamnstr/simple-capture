@@ -77,12 +77,14 @@
   import JoinSheet from '../components/editor/JoinSheet.svelte';
   import StickerSheet from '../components/editor/StickerSheet.svelte';
   import EffectSheet from '../components/editor/EffectSheet.svelte';
+  import SpeechSheet from '../components/editor/SpeechSheet.svelte';
   import MarkersPanel from '../components/editor/MarkersPanel.svelte';
   import VersionsPanel from '../components/editor/VersionsPanel.svelte';
   import SensitivePanel from '../components/editor/SensitivePanel.svelte';
   import SilencePanel from '../components/editor/SilencePanel.svelte';
   import CaptionsPanel from '../components/editor/CaptionsPanel.svelte';
   import { autoText, CAPTIONS_BUTTON, type CaptionsAuto } from '../lib/captions.ts';
+  import { askedOf, overrunText, sayText, speechApi, speechOf, wordsIn, type Asked } from '../lib/speech.ts';
   import CameraTakePanel from '../components/editor/CameraTakePanel.svelte';
   import KeptTake from '../components/editor/KeptTake.svelte';
   import PhoneBubbleLabel from '../components/PhoneBubbleLabel.svelte';
@@ -201,7 +203,11 @@
   let exportState = $state<ExportStateDto | null>(null);
   let exportSheet = $state(initial.get('export') === '1');
   let joinSheet = $state(false);
-  let picker = $state<'sticker' | 'effect' | null>(null);
+  let picker = $state<'sticker' | 'effect' | 'speech' | null>(null);
+  /** The speech track the sheet changes; null for new speech. */
+  let speechTrack = $state<string | null>(null);
+  /** What was typed and isn't on the timeline, by that track, or '' for new speech. */
+  let drafts: Record<string, Asked> = {};
   const sheetOpen = $derived(exportSheet || joinSheet || picker !== null);
   let adding = $state<string | null>(null);
   let addedPart = $state<number | null>(null);
@@ -504,6 +510,10 @@
     if (item?.picture) selectItem('picture', item.picture);
     const sound = sounds.find((s) => s.id === item?.sound);
     if (sound) selectItem(soundKind(st?.tracks ?? [], sound), sound.id);
+    if (sound && speechOf(st?.tracks ?? [], sound)) {
+      const ends = sounds.filter((s) => s.track_id === sound.track_id).map((s) => s.start_tl_ns + soundLen(s));
+      toast = overrunText(Math.max(...ends), duration);
+    }
     if (item?.recording) toast = `“${item.recording}” is part of this video now (${kbd('⌘Z')} to undo)`;
   }
 
@@ -987,6 +997,7 @@
     add_video: () => void (doc && !takeBusy && add(editor.addVideo())),
     add_sticker: () => pick('sticker'),
     add_effect: () => pick('effect'),
+    add_speech: () => openSpeech(null),
     join_recording: () => {
       if (!doc || takeBusy) return;
       if (playing) void editor.pause();
@@ -1000,7 +1011,32 @@
     export: () => (exportSheet = true),
   };
 
-  function pick(what: 'sticker' | 'effect') {
+  function openSpeech(track: string | null) {
+    speechTrack = track;
+    pick('speech');
+  }
+
+  function speechDraft(track: string | null): Asked | null {
+    const speech = st?.tracks.find((t) => t.id === track)?.speech;
+    return drafts[track ?? ''] ?? (speech ? askedOf(speech) : null);
+  }
+
+  async function addSpeech(asked: Asked, how: { at_markers: boolean; captions: boolean }) {
+    const track = speechTrack;
+    picker = null;
+    drafts[track ?? ''] = asked;
+    if (playing) void editor.pause();
+    if (await run(speechApi.add(asked, track ? { instead: track } : how))) delete drafts[track ?? ''];
+    adding = null;
+  }
+
+  function closeSpeech(asked: Asked) {
+    if (speechTrack) delete drafts[speechTrack];
+    else drafts[''] = asked;
+    picker = null;
+  }
+
+  function pick(what: 'sticker' | 'effect' | 'speech') {
     if (!doc || takeBusy || adding) return;
     if (playing) void editor.pause();
     picker = what;
@@ -1068,10 +1104,15 @@
   const drawings = $derived(doc?.annotations ?? []);
   const drawSel = $derived(drawings.find((a) => a.id === selectedDraw) ?? null);
   const shownDrawings = $derived(drawings.filter((a) => a.start_rec_ns <= recNs && recNs < a.end_rec_ns));
+  const hasSpeech = $derived(sounds.some((s) => speechOf(st?.tracks ?? [], s)));
+  function soundLabel(s: Sound): string {
+    const speech = speechOf(st?.tracks ?? [], s);
+    return (speech && sayText(wordsIn(speech, s))) || soundName(st?.tracks ?? [], s.track_id);
+  }
   const soundLane = (list: Sound[]) =>
     list.map((s) => ({
       id: s.id,
-      label: soundName(st?.tracks ?? [], s.track_id),
+      label: soundLabel(s),
       start_tl_ns: s.start_tl_ns,
       end_tl_ns: s.start_tl_ns + soundLen(s),
       src_in_ns: s.src_in_ns,
@@ -1412,6 +1453,8 @@
   <StickerSheet onadd={(id) => void add(editor.addSticker(id))} onclose={() => (picker = null)} />
 {:else if picker === 'effect'}
   <EffectSheet onadd={(id) => void add(editor.addEffect(id))} onclose={() => (picker = null)} />
+{:else if picker === 'speech'}
+  <SpeechSheet draft={speechDraft(speechTrack)} changing={speechTrack !== null} markers={markers.filter((m) => m.tl_ns >= playhead).length} onadd={(asked, how) => void addSpeech(asked, how)} onclose={closeSpeech} />
 {/if}
 
 {#if joinSheet && st}
@@ -1713,6 +1756,11 @@
           onvoice={(item, c) => void edit({ op: 'upsert_sound', item }, c && stepKey(c, item.id))}
           onaddmusic={commands.add_music}
           onaddeffect={commands.add_effect}
+          onaddspeech={commands.add_speech}
+          onspeech={openSpeech}
+          onupdate={absorb}
+          {revision}
+          {soundLabel}
           picture={pictureSel}
           onaddpicture={commands.add_picture}
           onaddvideo={commands.add_video}
@@ -1813,7 +1861,7 @@
       <button class="plain" onclick={addZoom} disabled={!doc} title="Zoom in on the screen from the playhead (Z)"><Icon name="zoom" size={14} /> Zoom</button>
       <button class="plain" onclick={() => openPanel(panel === 'silences' ? null : 'silences')} aria-expanded={panel === 'silences'} disabled={!doc || takeBusy} title="Find the pauses and cut them out">Remove Silences…</button>
       <button class="plain" onclick={() => openPanel(panel === 'markers' ? null : 'markers')} aria-expanded={panel === 'markers'} disabled={!doc || takeBusy} title="Name the markers and copy them as chapters (M adds one)">Markers…</button>
-      {#if mac}<button class="plain" onclick={() => openPanel(panel === 'captions' ? null : 'captions')} aria-expanded={panel === 'captions'} disabled={!doc || takeBusy} title="Turn the speech into captions on this Mac">{CAPTIONS_BUTTON}</button>{/if}
+      {#if mac || hasSpeech}<button class="plain" onclick={() => openPanel(panel === 'captions' ? null : 'captions')} aria-expanded={panel === 'captions'} disabled={!doc || takeBusy} title={mac ? 'Turn the speech into captions on this Mac' : 'Captions from the text of your speech'}>{CAPTIONS_BUTTON}</button>{/if}
       <button
         class="plain"
         onclick={() => openPanel(panel === 'camera' ? null : 'camera')}
@@ -1829,7 +1877,7 @@
       <select
         class="adder"
         aria-label="Add"
-        title="Add a picture, a video, a sticker, music, a sound effect or another recording"
+        title="Add a picture, a video, a sticker, music, a sound effect, speech or another recording"
         value=""
         disabled={!doc || takeBusy || !!adding}
         onchange={(e) => {
@@ -1844,6 +1892,7 @@
         <option value="add_sticker">Sticker or Emoji…</option>
         <option value="add_music">Music…</option>
         <option value="add_effect">Sound Effect…</option>
+        <option value="add_speech">Text to Speech…</option>
         <option value="join_recording">Recording…</option>
       </select>
       <span class="spacer"></span>

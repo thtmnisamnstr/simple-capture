@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, filmSound, soundName, joinedAt, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
+  import { SCREEN_ABOVE, isStacked, isTall, SPEEDS, HOLD_MAX_NS, HOLD_MIN_NS, isHold, formatTime, keyAt, stepKey, sameSpeed, speedLabel, takeLabel, trackLabel, soundTracks, filmSound, soundName, joinedAt, type Sound, tlLen, type CameraOverlay, type Clip, type Doc, type DocUpdate, type EditOp, type EditorTrack, type ProjectCanvas, type RedactStyle, type Redaction, type Zoom, type Annotation, type DrawKind } from '../../lib/editor.ts';
   import { CAMERA_SHAPES, shapeAspect, shapeChange } from '../../lib/camera.ts';
   import { CAMERA_SIZE_MAX, CAMERA_SIZE_MIN, CAMERA_SIZE_PRESETS, CAMERA_ZOOM_MAX, cornerCenter, type Corner } from '../../lib/geometry.ts';
   import { GRADIENT_PRESETS, SOLID_PALETTE, backgroundCss, hexToRgba, linear, rgbaToHex } from '../../lib/backgrounds.ts';
@@ -104,6 +104,11 @@
     onaddvideo,
     onaddsticker,
     onaddeffect,
+    onaddspeech,
+    onspeech,
+    onupdate,
+    revision,
+    soundLabel,
     onasset,
     onseek,
     onlook,
@@ -194,6 +199,11 @@
     onaddvideo: () => void;
     onaddsticker: () => void;
     onaddeffect: () => void;
+    onaddspeech: () => void;
+    onspeech: (track: string) => void;
+    onupdate: (u: DocUpdate) => void;
+    revision: number;
+    soundLabel: (s: Sound) => string;
     /** Asks for a picture and copies it into the project. */
     onasset: () => Promise<string | null>;
     onseek: (tl: number) => void;
@@ -204,7 +214,7 @@
   let error = $state<string | null>(null);
 
   const voiceRows = $derived(
-    (doc.sounds ?? []).map((s) => ({ id: s.id, label: soundName(tracks, s.track_id), at: s.start_tl_ns })).sort((a, b) => a.at - b.at),
+    (doc.sounds ?? []).map((s) => ({ id: s.id, label: soundLabel(s), at: s.start_tl_ns })).sort((a, b) => a.at - b.at),
   );
 
   const onCamera = (id: string) => !!doc.camera_edl?.clips.some((c) => c.id === id);
@@ -683,11 +693,12 @@
       {/if}
     {:else if tab === 'audio'}
       {#if voice}
-        <SoundInspector sound={voice} {tracks} {total} onchange={onvoice} {onsplit} onrepeat={() => voice && onedit({ op: 'repeat_sound', id: voice.id })} ondelete={ondeletevoice} />
+        <SoundInspector sound={voice} {tracks} {total} {playhead} {revision} {onedit} {onseek} {onspeech} {onupdate} onchange={onvoice} {onsplit} onrepeat={() => voice && onedit({ op: 'repeat_sound', id: voice.id })} ondelete={ondeletevoice} />
       {:else}
         <div class="actions">
           <button onclick={onaddmusic} title="Adds a sound file at the playhead">Add Music…</button>
           <button onclick={onaddeffect} title="A whoosh, a ding and more, at the playhead">Add Sound Effect…</button>
+          <button onclick={onaddspeech} title="A voice says what you type">Add Text to Speech…</button>
         </div>
         <ItemList rows={voiceRows} name="Music, voice-overs and sound effects" one="sound" onselect={onselectvoice} />
       {/if}

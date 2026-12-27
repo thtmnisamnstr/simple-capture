@@ -98,8 +98,8 @@ fn project_file(dir: &Path, host: &str, path: &str) -> Option<(PathBuf, &'static
 }
 
 /// What the controls for effects show and play: `sticker/<id>.png`, `sfx/<id>.wav`,
-/// `looks/<a picture as in [`project_file`]>`, that picture with each filter side by side, and
-/// `whole/<rec_ns>.png`, the screen before any crop.
+/// `speech/<n>.wav`, `looks/<a picture as in [`project_file`]>`, that picture with each filter
+/// side by side, and `whole/<rec_ns>.png`, the screen before any crop.
 fn effect_file(
     core: &Core,
     host: &str,
@@ -128,6 +128,10 @@ fn effect_file(
         }
         "sfx" => {
             let wav = sc_core::sfx::wav(path.strip_suffix(".wav")?)?;
+            Some(Ok((wav, "audio/wav")))
+        }
+        "speech" => {
+            let wav = core.heard_speech(path.strip_suffix(".wav")?.parse().ok()?)?;
             Some(Ok((wav, "audio/wav")))
         }
         "looks" => {

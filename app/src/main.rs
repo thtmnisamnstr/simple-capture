@@ -17,6 +17,7 @@ mod editor;
 mod editor_add;
 mod editor_media;
 mod editor_render;
+mod editor_speech;
 mod editor_take;
 mod exports;
 mod handoff;
@@ -152,6 +153,7 @@ fn driver_active() -> bool {
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(r) = app.path().resource_dir() {
         sc_text::fonts::set_resource_fonts_dir(r.join("fonts"));
+        sc_voice::set_resource_dir(r.join("voice"));
     }
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);

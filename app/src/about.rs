@@ -63,6 +63,24 @@ fn files_in(dir: &Path, filter: impl Fn(&str) -> bool + Copy) -> Vec<PathBuf> {
     v
 }
 
+/// How the names of the license texts of text to speech start (third_party/voice/build.sh).
+const VOICE_TEXTS: &[&str] = &[
+    "voice-",
+    "kokoro-",
+    "onnx",
+    "abseil-",
+    "cpuinfo-",
+    "date-",
+    "eigen-",
+    "flatbuffers-",
+    "gsl-",
+    "kleidiai-",
+    "nlohmann-json-",
+    "protobuf-",
+    "re2-",
+    "safeint-",
+];
+
 fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
     let (app_license, helpers, notices, native) = match &bundled {
         Some(d) => (
@@ -122,6 +140,15 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
         files: notices.into_iter().filter(|p| p.is_file()).collect(),
         source: false,
     });
+    let voice = |n: &str| VOICE_TEXTS.iter().any(|p| n.starts_with(p));
+    out.push(Entry {
+        title: "Text to speech",
+        license: "Apache-2.0, MIT, MPL-2.0, BSD and others",
+        note: "The Kokoro-82M voice, misaki’s word lists, and ONNX Runtime with the libraries in it. \
+               voice-NOTICE.txt says which is which, and where Eigen’s source code is.",
+        files: files_in(&native, voice),
+        source: false,
+    });
     out.push(Entry {
         title: "Graphics, text and interface libraries",
         license: "BSD, MIT, FreeType License and others",
@@ -129,7 +156,7 @@ fn entries(bundled: Option<PathBuf>) -> Vec<Entry> {
                others. Portions of this software are copyright © 2026 The FreeType Project \
                (www.freetype.org). All rights reserved. This software is based in part on the \
                work of the Independent JPEG Group.",
-        files: files_in(&native, |_| true),
+        files: files_in(&native, |n| !voice(n)),
         source: false,
     });
     out
@@ -397,6 +424,8 @@ mod tests {
             "helpers/ffmpeg/ffmpeg-LICENSE.md",
             "native/skia-LICENSE",
             "native/freetype-FTL.TXT",
+            "native/voice-NOTICE.txt",
+            "native/onnxruntime-LICENSE",
         ];
         if !cfg!(target_os = "macos") {
             names.push("helpers/gifski/gifski-LICENSE");
