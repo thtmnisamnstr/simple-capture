@@ -5364,3 +5364,38 @@ they are not a substitute for an M1 run.
 - **Alternatives:** the system's emoji (Apple's may not be handed on in files, and each system's look
   different); animated stickers (motion, ADR-130, covers the usual need).
 - **Consequences:** a new emoji needs a newer font first.
+
+## ADR-135: Text to speech
+
+- **Status:** Accepted (2026-12-27). The owner approved the voice and the library that runs it on 2026-12-27.
+- **Context:** a typed text should be read out by a voice that is good enough to publish, on every desktop system,
+  iPhone and iPad, without the network, and parts of it must go with parts of the video.
+- **Evidence** (Apple M3 Pro, a busy machine):
+  - Kokoro-82M (Apache-2.0) also gives the length of every sound, so the time of every word is known.
+  - Its 8-bit file is 92 MB. Beside the 325 MB original the lengths, the loudness, the noise floor and the
+    spectrograms are the same.
+  - ONNX Runtime 1.32.0, built with only the 58 operators the model has, adds 12 MB. It opens the model in 0.3 s
+    and needs 2.6 s of processor time for 6.8 s of speech. The peak is 0.4 to 0.5 GB for a piece that long.
+  - The ready-made ONNX Runtime packages since 1.29 send usage data to Microsoft over HTTPS unless told not to.
+    Our build has that left out, and imports no network function.
+- **Decision:**
+  - **The voice:** Kokoro-82M, 8-bit, with 15 of its English voices, the ones its authors grade C or better.
+  - **The library:** ONNX Runtime from its pinned source, linked into the app as a static library with a small C
+    interface of our own (`third_party/voice`). The model and the voices are files beside the app. A build without
+    the library works, and says that speech isn't part of it; packages can't be made without it.
+  - **Words to sounds:** our own code (`crates/voice`), with the American and British word lists of misaki
+    (Apache-2.0), and a guess for unknown words learned from the same lists. A person can also type how a word is
+    said.
+  - **In a project:** speech is a voice-over (ADR-106), one file for the text and one sound for each sentence.
+    The text, the voice and the time of each word are in the track's `extra` as `speech`. A version that doesn't
+    know them plays the same sound, so there is no `uses` entry of its own.
+  - **Fitting it to the video:** each sentence moves on its own; a chosen word can be put at the playhead, which
+    splits the sentence there; a sentence can be made to end at the playhead, by its speed. Changing the text keeps
+    the places of the sentences that stayed the same.
+  - **Captions** can be made from the text itself, on every system, with no speech recognition.
+- **Alternatives:** the system's voices (Apple's may not be used in published videos, and each system has others);
+  espeak-ng for words to sounds (GPL-3.0); Piper (its maintained version is GPL-3.0); the `ort` crate (it
+  downloads the ready-made library); a helper program (iOS has none); half-precision weights (6 MB smaller, but
+  650 more conversions while running, and no faster).
+- **Consequences:** each app is about 115 MB larger. English only. Some of Kokoro's training audio was made by
+  commercial speech services, which its authors say openly; its licence covers the weights.
