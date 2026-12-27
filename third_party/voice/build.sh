@@ -131,7 +131,15 @@ lib() {
         ios-*) args+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0) ;;
     esac
     case "$plat" in
-        windows-*) args+=(-A x64) ;;
+        # The C runtime as a DLL in all of it, as Rust links it. Protobuf's own default is the other.
+        windows-*)
+            args+=(
+                -A x64
+                -DONNX_USE_MSVC_STATIC_RUNTIME=OFF
+                -Dprotobuf_MSVC_STATIC_RUNTIME=OFF
+                -DABSL_MSVC_STATIC_RUNTIME=OFF
+            )
+            ;;
         *) args+=(-G Ninja) ;;
     esac
 
@@ -163,7 +171,8 @@ lib() {
         windows-*)
             ar=$(sed -n 's/^CMAKE_AR:FILEPATH=//p' "$B/ort/CMakeCache.txt")
             cygpath -m -f "$libs" > "$libs.win"
-            "$ar" //NOLOGO "//OUT:$(cygpath -m "$out/sc_voice.lib")" "@$(cygpath -m "$libs.win")"
+            MSYS2_ARG_CONV_EXCL='*' "$ar" /NOLOGO "/OUT:$(cygpath -m "$out/sc_voice.lib")" \
+                "@$(cygpath -m "$libs.win")"
             ;;
     esac
     no_network "$out" "$plat"

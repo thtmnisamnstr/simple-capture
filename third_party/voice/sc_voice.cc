@@ -58,6 +58,8 @@ extern "C" ScVoice* sc_voice_open(const char* model, int threads, char* err, siz
   std::unique_ptr<ScVoice> v;
   bool ok = guarded(err, err_len, [&] {
     v = std::make_unique<ScVoice>();
+    // Telemetry is not built in, but on Windows it would still write events to the local trace.
+    v->env.DisableTelemetryEvents();
     Ort::SessionOptions o;
     o.SetIntraOpNumThreads(threads);
     o.SetInterOpNumThreads(1);

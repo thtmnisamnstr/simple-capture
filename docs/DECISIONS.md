@@ -5377,7 +5377,8 @@ they are not a substitute for an M1 run.
   - ONNX Runtime 1.32.0, built with only the 58 operators the model has, adds 12 MB. It opens the model in 0.3 s
     and needs 2.6 s of processor time for 6.8 s of speech. The peak is 0.4 to 0.5 GB for a piece that long.
   - The ready-made ONNX Runtime packages since 1.29 send usage data to Microsoft over HTTPS unless told not to.
-    Our build has that left out, and imports no network function.
+    Our build has that left out, and imports no network function. On Windows the library would still write events to
+    the local trace, outside Microsoft's telemetry group; we switch those off too.
 - **Decision:**
   - **The voice:** Kokoro-82M, 8-bit, with 15 of its English voices, the ones its authors grade C or better.
   - **The library:** ONNX Runtime from its pinned source, linked into the app as a static library with a small C
@@ -5393,7 +5394,8 @@ they are not a substitute for an M1 run.
   - **Fitting it to the video:** each sentence moves on its own; a chosen word can be put at the playhead, which
     splits the sentence there; a sentence can be made to end at the playhead, by its speed. Changing the text keeps
     the places of the sentences that stayed the same.
-  - **Captions** can be made from the text itself, on every system, with no speech recognition.
+  - **Captions** can be made from the text itself, on every system, with no speech recognition. Made while adding the
+    speech, they are one step to undo with it.
 - **Alternatives:** the system's voices (Apple's may not be used in published videos, and each system has others);
   espeak-ng for words to sounds (GPL-3.0); Piper (its maintained version is GPL-3.0); the `ort` crate (it
   downloads the ready-made library); a helper program (iOS has none); half-precision weights (6 MB smaller, but

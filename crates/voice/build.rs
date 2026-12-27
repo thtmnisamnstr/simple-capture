@@ -52,6 +52,10 @@ fn main() {
             println!("cargo::rustc-link-lib=framework=Foundation");
         }
         "linux" => println!("cargo::rustc-link-lib=stdc++"),
+        "windows" => {
+            println!("cargo::rustc-link-lib=advapi32");
+            println!("cargo::rustc-link-lib=shell32");
+        }
         _ => {}
     }
 }
