@@ -963,8 +963,38 @@ pub struct TextStyle {
     pub glow: Option<TextGlow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<TextBackground>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoken: Option<SpokenWord>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// How the word being said stands out (ADR-132).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpokenWord {
+    pub kind: SpokenKind,
+    /// Of the word, or of the box behind it.
+    pub color: Rgba,
+    /// Of the word on its box; the text's own when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<Rgba>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpokenKind {
+    Color,
+    /// It and every word before it.
+    Said,
+    Box,
+    Grow,
+    /// Only this word shows.
+    Alone,
+    /// A later version's: kept, and the text drawn without it.
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

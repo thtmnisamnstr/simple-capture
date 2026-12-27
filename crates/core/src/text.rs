@@ -23,6 +23,7 @@ impl Default for TextStyle {
             shadow: None,
             glow: None,
             background: None,
+            spoken: None,
             extra: Extra::new(),
         }
     }

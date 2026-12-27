@@ -8,14 +8,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 mod editor;
+mod looks;
+pub mod spoken;
 
-pub(crate) use editor::refit_captions;
 pub use editor::{
     TRACK_ORDER, apply_cached, apply_to_new, apply_transcript, cached_locales, caption_closed,
     caption_items, caption_style, check_locale, check_transcript, choose_track, parse_track,
     read_cached, remove_all, resolve_track, save_transcript, status, track_name, transcript_path,
     uncaptioned_track, wav_path, with_captions, words_anim,
 };
+pub(crate) use editor::{refit_captions, set_look};
+pub use looks::{CaptionLook, looks};
 
 use crate::edit::{Doc, starts, tl_of};
 use crate::project::{Clip, Edl, Extra, Output, Speed, TextItem, TrackKind};

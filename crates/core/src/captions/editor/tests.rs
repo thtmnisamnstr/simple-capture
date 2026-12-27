@@ -7,9 +7,9 @@ use crate::edit::{EditOp, History, Limits as EditLimits};
 use crate::project::{ProjectV1, TextItem, TrackKind};
 use crate::time::ClockKind;
 
-const MS: i64 = 1_000_000;
+pub(super) const MS: i64 = 1_000_000;
 const LEN: i64 = 3_000 * MS;
-const LIM: EditLimits = EditLimits {
+pub(super) const LIM: EditLimits = EditLimits {
     rec_len_ns: LEN,
     takes: std::collections::BTreeMap::new(),
     sounds: std::collections::BTreeMap::new(),
@@ -91,7 +91,7 @@ fn transcript() -> Transcript {
     .expect("transcript")
 }
 
-fn captions(d: &Doc) -> Vec<&TextItem> {
+pub(super) fn captions(d: &Doc) -> Vec<&TextItem> {
     d.text
         .iter()
         .filter(|t| t.extra.contains_key("caption"))
@@ -457,14 +457,14 @@ fn long_transcript() -> Transcript {
     }
 }
 
-fn captioned(aspect: Aspect) -> History {
+pub(super) fn captioned(aspect: Aspect) -> History {
     let mut h = History::new(crate::takes::timeline_doc(&project(true)));
     set_aspect(&mut h, aspect);
     apply_transcript(&mut h, &LIM, TrackKind::Mic, &long_transcript()).expect("captions");
     h
 }
 
-fn set_aspect(h: &mut History, aspect: Aspect) {
+pub(super) fn set_aspect(h: &mut History, aspect: Aspect) {
     let canvas = crate::project::Canvas {
         aspect,
         ..h.doc().output.canvas.clone()

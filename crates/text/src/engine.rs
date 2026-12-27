@@ -6,14 +6,15 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use sc_core::Result;
+use sc_core::captions::spoken;
 use sc_core::image::RgbaImage;
 use sc_core::motion::{Pose, drawn_scale, pose_at};
-use sc_core::project::TextItem;
+use sc_core::project::{SpokenKind, TextItem};
 use sc_geometry::SizePx;
 
-use crate::anim::evaluate;
+use crate::anim::{ease, evaluate};
 use crate::fonts::FontLibrary;
-use crate::item::{PreparedText, Reveal, prepare};
+use crate::item::{Lit, PreparedText, Reveal, prepare_said};
 
 /// One text item placed on the canvas.
 #[derive(Debug, Clone)]
@@ -30,13 +31,64 @@ pub struct TextFrame {
     pub unresolved: usize,
 }
 
+/// What of an item shows at a moment.
+struct State<'a> {
+    text: &'a str,
+    lit: Option<Lit<'a>>,
+    scale: f32,
+}
+
+impl State<'_> {
+    /// How long a word takes to grow, and in how many steps, each drawn once.
+    const GROW_NS: i64 = 120_000_000;
+    const STEPS: f32 = 4.0;
+
+    fn at(item: &TextItem, into: i64) -> State<'_> {
+        let text = item.content.as_str();
+        let whole = State {
+            text,
+            lit: None,
+            scale: 1.0,
+        };
+        let Some(how) = item.style.spoken.as_ref().filter(|_| spoken::follows(item)) else {
+            return whole;
+        };
+        let words = spoken::said(item);
+        let now = spoken::now(&words, into);
+        let grown = |ns: i64| ease("ease_out", ns as f32 / Self::GROW_NS as f32);
+        let lit = |how, at, grown| Some(Lit { how, at, grown });
+        if how.kind == SpokenKind::Alone {
+            let (i, since) = now.unwrap_or((0, i64::MAX));
+            let Some(w) = words.get(i) else { return whole };
+            return State {
+                text: &text[w.at.clone()],
+                lit: lit(how, 0..w.at.len(), 0.0),
+                scale: 0.85 + 0.15 * grown(since),
+            };
+        }
+        let Some((i, since)) = now else { return whole };
+        let at = match how.kind {
+            SpokenKind::Said => words[0].at.start..words[i].at.end,
+            _ => words[i].at.clone(),
+        };
+        let step = match how.kind {
+            SpokenKind::Grow => (grown(since) * Self::STEPS).round() / Self::STEPS,
+            _ => 1.0,
+        };
+        State {
+            lit: lit(how, at, step),
+            ..whole
+        }
+    }
+}
+
 pub struct TextEngine {
     fonts: FontLibrary,
     prepared: HashMap<u64, Arc<PreparedText>>,
     composed: HashMap<(u64, Reveal), Arc<RgbaImage>>,
 }
 
-const KEEP: usize = 64;
+const KEEP: usize = 96;
 /// Composed bitmaps kept: a typewriter reveal makes one per character, each the size of the text.
 const KEEP_COMPOSED: usize = 32;
 
@@ -49,9 +101,11 @@ impl TextEngine {
         })
     }
 
-    fn key(item: &TextItem, canvas: SizePx, scale: f64) -> u64 {
+    fn key(item: &TextItem, state: &State, canvas: SizePx, scale: f64) -> u64 {
         let mut h = DefaultHasher::new();
-        item.content.hash(&mut h);
+        state.text.hash(&mut h);
+        let lit = state.lit.as_ref();
+        lit.map(|l| (&l.at, l.grown.to_bits())).hash(&mut h);
         serde_json::to_string(&item.style)
             .unwrap_or_default()
             .hash(&mut h);
@@ -65,11 +119,12 @@ impl TextEngine {
     fn prepare(
         &mut self,
         item: &TextItem,
+        state: &State,
         canvas: SizePx,
         larger: f64,
     ) -> Result<(u64, Arc<PreparedText>)> {
         let scale = (item.transform.scale * larger).clamp(0.05, 20.0);
-        let key = Self::key(item, canvas, scale);
+        let key = Self::key(item, state, canvas, scale);
         if let Some(p) = self.prepared.get(&key) {
             return Ok((key, p.clone()));
         }
@@ -77,12 +132,13 @@ impl TextEngine {
             self.prepared.clear();
             self.composed.clear();
         }
-        let p = Arc::new(prepare(
+        let p = Arc::new(prepare_said(
             &mut self.fonts,
-            &item.content,
+            state.text,
             &item.style,
             canvas,
             scale as f32,
+            state.lit.as_ref(),
         )?);
         self.prepared.insert(key, p.clone());
         Ok((key, p))
@@ -122,7 +178,8 @@ impl TextEngine {
             opacity: 1.0,
         });
         let larger = drawn_scale(pose.scale);
-        let (key, p) = self.prepare(item, canvas, larger)?;
+        let state = State::at(item, tl_ns - item.start_tl_ns);
+        let (key, p) = self.prepare(item, &state, canvas, larger)?;
         let len = (item.end_tl_ns - item.start_tl_ns).max(1);
         let mut a = evaluate(
             &item.anim,
@@ -131,7 +188,7 @@ impl TextEngine {
             p.cluster_count(),
             p.word_count(),
         );
-        a.scale *= (pose.scale / larger) as f32;
+        a.scale *= (pose.scale / larger) as f32 * state.scale;
         a.opacity *= pose.opacity as f32;
         let opacity = a.opacity * item.style.opacity.clamp(0.0, 1.0) as f32;
         if opacity <= 0.0 || a.scale <= 0.001 {

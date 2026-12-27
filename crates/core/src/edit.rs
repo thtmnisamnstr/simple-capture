@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use sc_geometry::{Ratio, SizePx};
 
+use crate::captions::CaptionLook;
 use crate::cutout::Cutout;
 use crate::effects::{Crop, Effects};
 use crate::join::{Part, Piece, part_span};
@@ -447,6 +448,13 @@ pub enum EditOp {
         gain_db: f64,
         muted: bool,
     },
+    /// Gives every caption the look `id`, or that of the caption `like`.
+    SetCaptionLook {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        like: Option<String>,
+    },
     /// `None` plays the track as it was recorded.
     SetVoiceEffect {
         track_id: String,
@@ -849,6 +857,19 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
                     extra: Extra::new(),
                 });
         }
+        EditOp::SetCaptionLook { id, like } => {
+            let look = match (id, like) {
+                (Some(id), None) => CaptionLook::by_id(id),
+                (None, Some(like)) => {
+                    let item = d.text.iter().find(|t| &t.id == like);
+                    item.map(CaptionLook::of_item)
+                }
+                _ => None,
+            };
+            let look = look.ok_or_else(|| Error::Invalid("no such look for captions".into()))?;
+            let shape = lim.shape(&d);
+            crate::captions::set_look(&mut d, &look, shape);
+        }
         EditOp::SetVoiceEffect { track_id, effect } => {
             if let Some(VoiceEffect::Other(name)) = effect {
                 return Err(Error::Invalid(format!("no voice effect {name:?}")));
@@ -981,7 +1002,7 @@ pub fn apply(doc: &Doc, op: &EditOp, lim: &Limits) -> Result<Doc> {
         ));
     }
     let (from, to) = (lim.shape(doc), lim.shape(&d));
-    crate::captions::refit_captions(&mut d.text, from, to);
+    crate::captions::refit_captions(&mut d, from, to);
     Ok(d)
 }
 

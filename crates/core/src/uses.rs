@@ -9,7 +9,7 @@ pub const KEY: &str = "uses";
 
 /// The `id`s this version can show. A version that adds something older ones would leave out lists
 /// it here and writes `{"id", "name"}` to [`KEY`] while a project has it.
-const KNOWN: [&str; 18] = [
+const KNOWN: [&str; 19] = [
     VOICE_OVER,
     EVEN_LOUDNESS,
     LESS_NOISE,
@@ -28,6 +28,7 @@ const KNOWN: [&str; 18] = [
     FILMS,
     MOTION,
     VOICE_EFFECTS,
+    SPOKEN,
 ];
 const VOICE_OVER: &str = "voice-over";
 const EVEN_LOUDNESS: &str = "even-loudness";
@@ -47,6 +48,7 @@ const CUTOUT: &str = "cutout";
 const FILMS: &str = "videos-on-top";
 const MOTION: &str = "motion";
 const VOICE_EFFECTS: &str = "voice-effects";
+const SPOKEN: &str = "spoken-words";
 
 /// Brings the entries this version writes up to date with what is in `p`.
 pub(crate) fn refresh(p: &mut ProjectV1) {
@@ -93,6 +95,11 @@ pub(crate) fn refresh(p: &mut ProjectV1) {
             VOICE_EFFECTS,
             "voice effects",
             p.audio_mix.values().any(|m| m.effect.is_some()),
+        ),
+        (
+            SPOKEN,
+            "captions that follow the voice",
+            p.text.iter().any(|t| t.style.spoken.is_some()),
         ),
         (MUSIC, "music", sound(true)),
         (TRANSITIONS, "transitions", turns),

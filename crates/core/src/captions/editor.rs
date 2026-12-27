@@ -8,8 +8,8 @@ use sc_geometry::{Aspect, PointF, Ratio};
 use serde_json::{Value, json};
 
 use super::{
-    CaptionMarker, Limits, MARKER_VERSION, MIN_CAPTION_NS, OUTPUT_KEY, OutputCaptions, Transcript,
-    Word, caption_ids, fingerprint, group, is_caption, join, to_timeline,
+    CaptionLook, CaptionMarker, Limits, MARKER_VERSION, MIN_CAPTION_NS, OUTPUT_KEY, OutputCaptions,
+    Transcript, Word, caption_ids, fingerprint, group, is_caption, join, to_timeline,
 };
 use crate::edit::{Doc, EditOp, History, Limits as EditLimits};
 use crate::project::{
@@ -202,7 +202,8 @@ pub fn caption_items(
     locale: &str,
 ) -> Vec<TextItem> {
     let words = to_timeline(words, doc, track);
-    items_for(&words, track, locale, lim.shape(doc))
+    let look = CaptionLook::read(&doc.output);
+    items_for(&words, track, locale, lim.shape(doc), &look)
 }
 
 fn items_for(
@@ -210,18 +211,27 @@ fn items_for(
     track: TrackKind,
     locale: &str,
     shape: Option<Ratio>,
+    look: &CaptionLook,
 ) -> Vec<TextItem> {
-    group(words, placement(shape).1)
+    group(words, look.limits(placement(shape).1))
         .iter()
         .map(|c| {
             let mut item = c.to_item(track, locale);
-            item.style = caption_style();
+            item.style = look.style.clone();
             item.transform = caption_place(shape);
             let last = c.words.last().map_or(0, |w| w.start_ns - c.start_ns);
-            item.anim = words_anim(c.end_ns - c.start_ns, last, c.words.len());
+            item.anim = anim(look, c.end_ns - c.start_ns, last, c.words.len());
             item
         })
         .collect()
+}
+
+fn anim(look: &CaptionLook, item_ns: i64, last_word_rel_ns: i64, n: usize) -> TextAnim {
+    if look.reveals {
+        words_anim(item_ns, last_word_rel_ns, n)
+    } else {
+        TextAnim::default()
+    }
 }
 
 /// Reading a project back can change the last digit of a duration.
@@ -236,7 +246,7 @@ fn same_anim(a: &TextAnim, b: &TextAnim) -> bool {
 }
 
 /// The words of a caption nobody has changed since it was generated, in timeline time.
-fn untouched_words(item: &TextItem) -> Option<Vec<Word>> {
+fn untouched_words(item: &TextItem, look: &CaptionLook) -> Option<Vec<Word>> {
     let m = CaptionMarker::read(&item.extra).filter(|m| m.v == MARKER_VERSION)?;
     let words: Vec<Word> = m
         .words
@@ -252,40 +262,69 @@ fn untouched_words(item: &TextItem) -> Option<Vec<Word>> {
     let last = m.words.last().map_or(0, |w| w.0);
     let generated = (item.end_tl_ns == said || len == MIN_CAPTION_NS)
         && item.content == join(&words)
-        && item.style == caption_style()
-        && same_anim(&item.anim, &words_anim(len, last, words.len()));
+        && item.style == look.style
+        && same_anim(&item.anim, &anim(look, len, last, words.len()));
     generated.then_some(words)
 }
 
 /// Fits the captions in `text` to a new frame shape: ones still where they were generated move,
 /// and when nobody has changed any of them their lines are split again for the new width.
-pub(crate) fn refit_captions(text: &mut Vec<TextItem>, from: Option<Ratio>, to: Option<Ratio>) {
+pub(crate) fn refit_captions(d: &mut Doc, from: Option<Ratio>, to: Option<Ratio>) {
     let (old, new) = (caption_place(from), caption_place(to));
     if old == new {
         return;
     }
-    let caps: Vec<&TextItem> = text.iter().filter(|t| is_caption(t)).collect();
+    let look = CaptionLook::read(&d.output);
+    if again(d, (from, &look), (to, &look)) {
+        return;
+    }
+    for t in &mut d.text {
+        if is_caption(t) && t.transform == old {
+            t.transform = new.clone();
+        }
+    }
+}
+
+/// Makes the captions of `d` again for another frame or look, if nobody has changed any since
+/// they were made.
+fn again(
+    d: &mut Doc,
+    (from, was): (Option<Ratio>, &CaptionLook),
+    (to, look): (Option<Ratio>, &CaptionLook),
+) -> bool {
+    let old = caption_place(from);
+    let caps: Vec<&TextItem> = d.text.iter().filter(|t| is_caption(t)).collect();
     let words: Option<Vec<Vec<Word>>> = caps
         .iter()
-        .map(|t| untouched_words(t).filter(|_| t.transform == old))
+        .map(|t| untouched_words(t, was).filter(|_| t.transform == old && t.motion.is_empty()))
         .collect();
-    let source = caps
-        .first()
-        .and_then(|t| CaptionMarker::read(&t.extra))
-        .map(|m| (m.track, m.locale));
-    match (words, source) {
-        (Some(words), Some((track, locale))) => {
-            let items = items_for(&words.concat(), track, &locale, to);
-            text.retain(|t| !is_caption(t));
-            text.extend(items);
-        }
-        _ => {
-            for t in text.iter_mut() {
-                if is_caption(t) && t.transform == old {
-                    t.transform = new.clone();
-                }
-            }
-        }
+    let source = caps.first().and_then(|t| CaptionMarker::read(&t.extra));
+    let (Some(words), Some(m)) = (words, source) else {
+        return false;
+    };
+    let items = items_for(&words.concat(), m.track, &m.locale, to, look);
+    d.text.retain(|t| !is_caption(t));
+    d.text.extend(items);
+    true
+}
+
+/// Gives every caption of `d` the look; text, time and place stay as they are, except that lines
+/// nobody has changed are split again for its size.
+pub(crate) fn set_look(d: &mut Doc, look: &CaptionLook, shape: Option<Ratio>) {
+    let was = CaptionLook::read(&d.output);
+    if let Some(mut marker) = OutputCaptions::read(&d.output) {
+        look.write(&mut marker);
+        marker.write(&mut d.output);
+    }
+    if again(d, (shape, &was), (shape, look)) {
+        return;
+    }
+    for t in d.text.iter_mut().filter(|t| is_caption(t)) {
+        t.style = look.style.clone();
+        let words = super::spoken::said(t);
+        let last = words.last().map_or(0, |w| w.from_ns);
+        let len = t.end_tl_ns - t.start_tl_ns;
+        t.anim = anim(look, len, last, words.len());
     }
 }
 
@@ -332,7 +371,8 @@ pub fn apply_transcript(
 ) -> Result<(usize, bool), String> {
     let doc = h.doc().clone();
     let items = caption_items(&doc, lim, &t.words, track, &t.locale);
-    let marker = OutputCaptions::new(track, &t.locale, &doc);
+    let mut marker = OutputCaptions::new(track, &t.locale, &doc);
+    CaptionLook::read(&doc.output).write(&mut marker);
     let next = with_captions(&doc, &items, Some(&marker), lim)?;
     Ok((items.len(), commit(h, next)))
 }
@@ -411,10 +451,13 @@ pub fn status(dir: &Path, project: &ProjectV1, doc: &Doc) -> Value {
         "cached": track.map(|t| cached_locales(dir, t)).unwrap_or_default(),
         "count": count,
         "captions": doc.output.extra.get(OUTPUT_KEY),
+        "look": CaptionLook::read(&doc.output).id,
         "fingerprint": current,
         "regenerate": count > 0 && stored.is_some_and(|c| c.fingerprint != current),
     })
 }
 
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod tests;
