@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::model::{MOST_SOUNDS, Model, RATE, STEP, Style};
 use crate::said::{Accent, Own, Said, Speller};
 use crate::sounds::{MARKS, model_id};
-use crate::text::sentences;
+use crate::text::{Sentence, sentences};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Voice {
@@ -89,25 +89,37 @@ pub struct Plan {
     pub words: Vec<Said>,
 }
 
-/// The sentences of `text` that have something to say in them.
-pub fn plan(text: &str, accent: Accent, own: &[Own]) -> Vec<Plan> {
-    let mut out: Vec<Plan> = Vec::new();
-    for s in sentences(text) {
+/// The sentences of `text`, also those with nothing to say in them.
+pub(crate) fn read(text: &str, accent: Accent, own: &[Own]) -> Vec<Plan> {
+    let read = |s: Sentence| {
         let mut words = Speller::of(accent).read(&text[s.at.clone()], own);
         for w in &mut words {
             w.at = w.at.start + s.at.start..w.at.end + s.at.start;
         }
-        if words.iter().any(|w| has_sound(&w.sounds)) {
-            out.push(Plan {
-                at: s.at,
-                ends_paragraph: s.ends_paragraph,
-                words,
-            });
+        Plan {
+            at: s.at,
+            ends_paragraph: s.ends_paragraph,
+            words,
+        }
+    };
+    sentences(text).into_iter().map(read).collect()
+}
+
+/// The ones that have something to say in them.
+pub(crate) fn sayable(read: Vec<Plan>) -> Vec<Plan> {
+    let mut out: Vec<Plan> = Vec::new();
+    for p in read {
+        if p.words.iter().any(|w| has_sound(&w.sounds)) {
+            out.push(p);
         } else if let Some(last) = out.last_mut() {
-            last.ends_paragraph |= s.ends_paragraph;
+            last.ends_paragraph |= p.ends_paragraph;
         }
     }
     out
+}
+
+pub fn plan(text: &str, accent: Accent, own: &[Own]) -> Vec<Plan> {
+    sayable(read(text, accent, own))
 }
 
 fn has_sound(sounds: &str) -> bool {

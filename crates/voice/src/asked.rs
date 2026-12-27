@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::model::RATE;
 use crate::said::{Accent, Own};
-use crate::speak::{Line, Plan, SPEED, Talker, VOICES, Voice, plan, voice_of};
+use crate::speak::{Line, Plan, SPEED, Talker, VOICES, Voice, read, sayable, voice_of};
 
 /// In characters: more than half an hour of speech.
 pub const MOST_TEXT: usize = 30_000;
@@ -88,7 +88,7 @@ fn bare(word: &str) -> &str {
 }
 
 impl Asked {
-    fn plans(&self) -> Result<(Voice, Vec<Plan>), String> {
+    fn read(&self) -> Result<(Voice, Vec<Plan>), String> {
         let voice = voice_of(&self.voice);
         let voice = voice.ok_or_else(|| format!("There is no voice {:?}.", self.voice))?;
         if self.text.chars().count() > MOST_TEXT {
@@ -102,35 +102,42 @@ impl Asked {
             say: o.say.clone(),
         });
         let own: Vec<Own> = own.collect();
-        Ok((voice, plan(&self.text, voice.accent, &own)))
+        Ok((voice, read(&self.text, voice.accent, &own)))
+    }
+
+    fn plans(&self) -> Result<(Voice, Vec<Plan>), String> {
+        let (voice, read) = self.read()?;
+        Ok((voice, sayable(read)))
     }
 
     pub fn look(&self) -> Result<Look, String> {
-        let (_, plans) = self.plans()?;
+        let (_, read) = self.read()?;
         let mut look = Look {
             lines: Vec::new(),
             guessed: Vec::new(),
             left_out: Vec::new(),
             seconds: 0.0,
         };
+        for w in read.iter().flat_map(|p| &p.words) {
+            let list = match (w.guessed, w.unsayable) {
+                (_, true) => &mut look.left_out,
+                (true, _) => &mut look.guessed,
+                _ => continue,
+            };
+            let word = bare(&self.text[w.at.clone()]);
+            if !word.is_empty() && !list.iter().any(|g| g.eq_ignore_ascii_case(word)) {
+                list.push(word.into());
+            }
+        }
+        let plans = sayable(read);
         let mut sounds = 0;
         for (i, p) in plans.iter().enumerate() {
             look.lines.push(LookLine {
                 text: self.text[p.at.clone()].trim().into(),
                 ends_paragraph: p.ends_paragraph,
             });
-            for w in &p.words {
-                sounds += w.sounds.chars().count() + 1;
-                let list = match (w.guessed, w.unsayable) {
-                    (_, true) => &mut look.left_out,
-                    (true, _) => &mut look.guessed,
-                    _ => continue,
-                };
-                let word = bare(&self.text[w.at.clone()]);
-                if !word.is_empty() && !list.iter().any(|g| g.eq_ignore_ascii_case(word)) {
-                    list.push(word.into());
-                }
-            }
+            let said = p.words.iter().map(|w| w.sounds.chars().count() + 1);
+            sounds += said.sum::<usize>();
             if i + 1 < plans.len() {
                 look.seconds += pause(p.ends_paragraph);
             }
@@ -297,6 +304,16 @@ mod tests {
         let faster = a.look().expect("a look");
         assert!(faster.seconds < look.seconds);
         assert!(faster.guessed.iter().all(|w| w != "Blorptastic"));
+    }
+
+    #[test]
+    fn a_whole_sentence_that_is_left_out_is_told() {
+        let look = asked("Hello. Привет, 你好!\n\nBye. *** ").look();
+        let look = look.expect("a look");
+        let lines: Vec<_> = look.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(lines, ["Hello.", "Bye."]);
+        assert!(look.lines[0].ends_paragraph);
+        assert_eq!(look.left_out, ["Привет", "你好"]);
     }
 
     #[test]
