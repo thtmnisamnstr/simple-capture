@@ -123,7 +123,12 @@ fn request(dir: &Path, source: SourceSpec) -> RecordRequest {
         camera_key: None,
         keys_without_camera: false,
         remote: Vec::new(),
-        tuning: Tuning::default(),
+        // A hosted machine that stands still for seconds hands over everything it missed at once.
+        tuning: Tuning {
+            camera_queue: 512,
+            audio_queue: 4096,
+            ..Tuning::default()
+        },
     }
 }
 
