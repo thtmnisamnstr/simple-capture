@@ -25,10 +25,21 @@
   } = $props();
 
   let panel = $state<HTMLElement>();
+  let room = $state<number>();
 
   export function focus() {
     panel?.focus();
   }
+
+  /** The panel stands on the timeline, so what is above the timeline is all it can use. */
+  $effect(() => {
+    const below = panel?.offsetParent;
+    if (top || !below) return;
+    const sizes = new ResizeObserver(() => (room = below.getBoundingClientRect().top - 14));
+    sizes.observe(below);
+    sizes.observe(document.documentElement);
+    return () => sizes.disconnect();
+  });
 
   $effect(() => {
     void stage;
@@ -44,7 +55,7 @@
   }
 </script>
 
-<div class={['panel', { top }]} style:width="{width}px" role="dialog" aria-label={title} tabindex="-1" bind:this={panel} {onkeydown} {@attach borrowFocus}>
+<div class={['panel', { top }]} style:width="{width}px" style:max-height={room && `${room}px`} role="dialog" aria-label={title} tabindex="-1" bind:this={panel} {onkeydown} {@attach borrowFocus}>
   <header>
     <h2>{title}</h2>
     {#if closable}<button class="plain close" aria-label="Close" onclick={onclose}>✕</button>{/if}
@@ -61,6 +72,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    overflow-y: auto;
     background: var(--window);
     border-radius: 10px;
     box-shadow: var(--shadow-pop);
@@ -71,9 +83,16 @@
     position: fixed;
     top: 58px;
     bottom: auto;
+    max-height: calc(100vh - 70px);
     z-index: 30;
   }
   header {
+    position: sticky;
+    top: -10px;
+    margin: -10px -12px 0;
+    padding: 10px 12px 0;
+    background: var(--window);
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: space-between;
