@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod item;
 pub mod pictures;
 pub mod shape;
+pub mod stickers;
 
 pub use background::{BackgroundCache, rasterize_background};
 pub use build::{BuildInfo, build_info};

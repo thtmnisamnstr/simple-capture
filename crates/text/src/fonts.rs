@@ -269,6 +269,11 @@ impl FontLibrary {
         Ok(alias)
     }
 
+    pub(crate) fn face(&self, family: &str, weight: u32) -> Result<Typeface> {
+        let fam = bundled(family).ok_or_else(|| Error::Other(format!("no {family}")))?;
+        self.bundled_face(fam, weight, false)
+    }
+
     fn bundled_face(&self, fam: &BundledFamily, weight: u32, italic: bool) -> Result<Typeface> {
         let pick = |want_italic: bool| {
             fam.faces
