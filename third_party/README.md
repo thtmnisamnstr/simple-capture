@@ -15,6 +15,7 @@ binaries to `third_party/out/<os>-<arch>/` (both gitignored).
 | `ffmpeg/build-macos.sh [arm64\|x86_64]` | Static LGPL FFmpeg + ffprobe for macOS (min 14.0); `SC_FFMPEG_LICENSE=gpl` builds an unshipped GPL variant with x264/x265 for local experiments |
 | `ffmpeg/build-linux.sh [linux\|windows]` | Static GPL FFmpeg + ffprobe for Linux and Windows |
 | `gifski/build.sh [linux\|windows\|arm64\|x86_64]` | gifski CLI from the pinned crates.io source, `--locked` against `gifski/gifski-<version>.Cargo.lock` and `--offline` from the vendored crates (shipped on Windows and Linux only) |
+| `voice/build.sh [fetch\|model\|lib [PLAT]\|licenses]` | Text to speech (ADR-135): the Kokoro voice files, and ONNX Runtime with our small C interface as one static library for macOS, iOS, Linux and Windows, from `voice/versions.toml` |
 | `native/` | License texts of the native code and UI libraries inside the app itself, for every package (docs/LICENSES.md §2.4) |
 | `gifski/gifski-gifsicle-*` | gifsicle's notice and license, for the code of it that gifski contains (docs/LICENSES.md §3.2) |
 | `gifski/gifski-<version>.Cargo.lock` | The crate's own lockfile with security bumps (`lock_note` in versions.toml); replaces the crate's copy before the build |
@@ -46,6 +47,11 @@ license, gifsicle's, and the license text of each of those crates).
 The release asset `simple-capture-helper-sources.tar.gz` is this folder, without `native/` and with
 `build/downloads/` filled, so `ffmpeg/build-linux.sh` and `gifski/build.sh` build from it without downloading sources.
 
+Text to speech goes to `third_party/out/voice/` (the model and the voices, 96 MB, the same for
+every system) and `third_party/out/voice-<os>-<arch>/` (the library, which `crates/voice/build.rs`
+links when it is there). `third_party/voice/build.sh lib` needs cmake, python3, a C++20 compiler and,
+except on Windows, ninja.
+
 ## Licensing rules enforced by the scripts
 
 - FFmpeg on macOS: no `--enable-gpl`, `--enable-version3` or `--enable-nonfree`, and no
@@ -67,6 +73,8 @@ The release asset `simple-capture-helper-sources.tar.gz` is this folder, without
 - gifski: default features only (`binary`, `gifsicle`); the `video` feature (links FFmpeg) is
   never enabled. gifski is AGPL-3.0-or-later and pulls in libimagequant (GPL-3.0-or-later);
   `gifsicle` is a port of gifsicle code (GPL-2.0-only, or gifsicle's alternative license).
+- Text to speech: `voice/build.sh lib` fails when the library calls a network function or holds the
+  address of a telemetry server.
 - Shipping either helper means shipping its license files (collected into `out/`) and pointing to
   the exact source (URLs + SHA-256 in `versions.toml`).
 

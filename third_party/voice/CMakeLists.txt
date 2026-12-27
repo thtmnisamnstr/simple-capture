@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.28)
+project(sc_voice CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_library(sc_voice_c STATIC sc_voice.cc)
+target_include_directories(sc_voice_c PRIVATE "${ORT_INCLUDE}")

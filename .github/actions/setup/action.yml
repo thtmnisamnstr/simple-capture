@@ -4,7 +4,7 @@ description: >-
   and the per-OS test switches (M1 plan §6.4, wp-ci).
 inputs:
   full:
-    description: "'true' for jobs that link Skia and Tauri (system packages for both)"
+    description: "'true' for jobs that link Skia and Tauri (system packages for both, and text to speech)"
     default: "false"
 runs:
   using: composite
@@ -82,6 +82,10 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
       run: brew install ninja
+
+    - name: Text to speech
+      if: inputs.full == 'true'
+      uses: ./.github/actions/voice
 
     - name: macOS runner switches
       if: runner.os == 'macOS'

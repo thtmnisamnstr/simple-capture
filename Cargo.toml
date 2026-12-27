@@ -14,6 +14,7 @@ members = [
     "crates/decode",
     "crates/render",
     "crates/text",
+    "crates/voice",
     "crates/player",
     "crates/helpers",
     "crates/tracks",
@@ -46,6 +47,7 @@ simple-capture-record = { path = "crates/record" }
 simple-capture-decode = { path = "crates/decode" }
 simple-capture-render = { path = "crates/render" }
 simple-capture-text = { path = "crates/text" }
+simple-capture-voice = { path = "crates/voice" }
 simple-capture-helpers = { path = "crates/helpers" }
 simple-capture-tracks = { path = "crates/tracks" }
 simple-capture-diagnostics = { path = "crates/diagnostics" }

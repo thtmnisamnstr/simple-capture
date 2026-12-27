@@ -12,3 +12,4 @@ simple-capture-helpers
 simple-capture-tracks
 simple-capture-capture-common
 sc-devtools
+simple-capture-voice

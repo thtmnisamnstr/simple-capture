@@ -9,10 +9,11 @@ Sources: S1-S4 are the M0 spikes (`spikes/01-helpers`, `02-preview-transport`, `
 | What | Allowed licenses | How it ships |
 |---|---|---|
 | simple-capture's own code | MIT | The app binary and CLI, and on macOS the `sc-companion` helper (Swift, `apple/SimpleCaptureKit`: the device link and speech recognition), a separate bundled executable. |
-| Everything linked into the app binary (Rust crates, C/C++ libraries compiled into crates, the TypeScript UI bundle) | MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, plus MPL-2.0 only as a named per-crate exception | Statically or dynamically linked, no restrictions beyond notices. |
+| Everything linked into the app binary (Rust crates, C/C++ libraries compiled into crates, the TypeScript UI bundle) | MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, plus MPL-2.0 only as a named per-crate exception, and Eigen (MPL-2.0) and Boost.Mp11 (BSL-1.0) inside ONNX Runtime (§2.5) | Statically or dynamically linked, no restrictions beyond notices. |
 | LGPL code | LGPL-2.1-or-later (or LGPL-3.0-or-later) | Never linked statically into the app. **Linux:** the app loads the system's GStreamer, GTK and WebKitGTK as shared libraries; the AppImage carries unmodified copies of some of them as separate `.so` files, which users can replace. **macOS (the DMG and the Mac App Store alike):** the `sc-ffmpeg` and `sc-ffprobe` executables, whose whole program is LGPL-2.1-or-later with its full source published (§3.4); never linked into the app. |
 | GPL / AGPL code | GPL-2.0-or-later, GPL-3.0-or-later, AGPL-3.0-or-later | **Only as separate bundled executables** (Tauri sidecars) that we start as processes and talk to over pipes. Never linked into the app. Today, on Windows and Linux: `ffmpeg`, `ffprobe` and `gifski`, bundled as `sc-ffmpeg`, `sc-ffprobe` and `sc-gifski`. Never in any macOS build (§3.4, DECISIONS ADR-058). |
 | Non-free code | none | Never. No `--enable-nonfree`, no fdk-aac. |
+| The voice model and word lists | Apache-2.0 | Files beside the app, and data compiled into it (§2.5). |
 | Fonts | SIL OFL-1.1, Apache-2.0 | Bundled with their license files (section 6). |
 | Icons | MIT, ISC | Section 7. |
 
@@ -110,6 +111,21 @@ Their license texts are checked in under `third_party/native/` and ship in every
 - Optional, for the owner or orchestrator: `default-features = false, features = ["textlayout", "embed-freetype", "jpeg"]` would drop PDF and expat (and the binary-cache feature). It is a manifest change that rebuilds Skia everywhere, so it was not made in M1.
 - macOS: `otool -L` shows only system libraries and frameworks in the app, CLI and devtools binaries (M1:scaffold, as in S4).
 
+### 2.5 Text to speech
+
+Added on 2026-12-27 with the owner's approval of the voice and the library (ADR-135). `third_party/voice/versions.toml` pins every file by SHA-256; `third_party/voice/build.sh licenses` copies the texts into `third_party/native/all`, from where they ship like those of §2.4. About → Licenses lists them under "Text to speech", and `voice-NOTICE.txt` there says what each is for.
+
+| Part | License | Note |
+|---|---|---|
+| Kokoro-82M v1.0, 8-bit ONNX form, and 15 of its voices | Apache-2.0 (the weights) | Unchanged files beside the app. The model card says some training audio is synthetic, from commercial speech services, and names two CC BY recordings (Koniwa `tnc`, SIWIS), which the notice credits. |
+| misaki's American and British word lists | Apache-2.0 | Packed into `crates/voice/data`, with a guesser learned from them. |
+| ONNX Runtime 1.32.0 | MIT | Linked statically, with only the operators the model has, no telemetry and no network function (`build.sh` fails on either). |
+| Abseil, FlatBuffers, ONNX, KleidiAI | Apache-2.0 (KleidiAI also BSD-3-Clause) | In ONNX Runtime; KleidiAI on ARM only. |
+| cpuinfo, Protocol Buffers, RE2 | BSD-2-Clause, BSD-3-Clause | In ONNX Runtime. |
+| date, GSL, JSON for Modern C++, SafeInt | MIT | In ONNX Runtime. |
+| Eigen | **MPL-2.0** | In ONNX Runtime, unchanged. MPL-2.0 asks us to say where its source is: the notice names the repository and commit. |
+| Boost.Mp11 | **BSL-1.0** | In ONNX Runtime, headers only. BSL-1.0 asks for nothing with compiled code; its text is in `onnxruntime-ThirdPartyNotices.txt`. |
+
 ## 3. Bundled helpers
 
 ### 3.1 FFmpeg, macOS (built by us)
@@ -159,7 +175,7 @@ Known gaps: there is no AV1 decoder (S1). Sizes (9.1): arm64 ffmpeg 20,970,216 B
 - **Lockfile:** the build replaces the crate's `Cargo.lock` with `third_party/gifski/gifski-1.34.0.Cargo.lock` (SHA-256 pinned in versions.toml), which differs only in crossbeam-epoch 0.9.18 → 0.9.20 for RUSTSEC-2026-0204. `cargo audit -f` on it reports no advisories (2026-11-24). Neither Dependabot nor cargo-deny reads this lockfile, so re-run `cargo audit -f` on it when touching the helpers.
 - **Features:** defaults only (`binary`, `gifsicle`); the `video` feature, which links FFmpeg, is never enabled.
 - **Result license:** **AGPL-3.0-or-later**. It contains libimagequant 4.4.1 (**GPL-3.0-or-later**); code from gifsicle is below; every other compiled crate is permissive (`gifski.deps.txt` beside the built helper lists them with their licenses).
-- **gifsicle code: on.** The default `gifsicle` feature is the export sheet's "Lossy quality" slider (Windows and Linux). Its code, `src/gifsicle.rs`, is a Rust port of the LZW writer in gifsicle's `src/gifwrite.c` (the same functions, constants and table-clearing rule); gifski commit ea16946e of 2023-10-22, "Replace gifsicle with a Rust impl", put it in place of the C `gifsicle` crate 1.93. The file has no notice of its own, and the crate declares only AGPL-3.0-or-later.
+- **gifsicle code: on**, which the owner confirmed on 2026-12-27. The default `gifsicle` feature is the export sheet's "Lossy quality" slider (Windows and Linux). Its code, `src/gifsicle.rs`, is a Rust port of the LZW writer in gifsicle's `src/gifwrite.c` (the same functions, constants and table-clearing rule); gifski commit ea16946e of 2023-10-22, "Replace gifsicle with a Rust impl", put it in place of the C `gifsicle` crate 1.93. The file has no notice of its own, and the crate declares only AGPL-3.0-or-later.
   - **Its licence:** gifsicle is Copyright (C) 1997-2021 Eddie Kohler, "GNU General Public License, Version 2 (and only Version 2)"; Kornel Lesiński, gifski's author, contributed the lossy search to it. GPL-2.0-only code cannot join an AGPL-3.0 program on the GPL's own terms, but gifsicle's README also offers an alternative license: copying and altering it, whole or in part, is allowed as long as its copyright notices are kept and the product's source code is available to its users. That is the license we rely on. Neither the crate nor that commit mentions a separate permission.
   - **What we do for it:** ship gifsicle's notice, both licenses included, and the GPL-2.0 text (`third_party/gifski/gifski-gifsicle-*`) in the packages and in the source archive.
   - **Without it:** `--no-default-features --features binary` leaves the code out, and then the slider does nothing. At its default of 100 the code is not used: a 20-frame test clip gave the same file, byte for byte, with and without the feature (2026-12-25).
