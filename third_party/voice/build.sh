@@ -8,7 +8,7 @@
 #   third_party/voice/build.sh licenses     after a change of versions.toml: the license texts, into
 #                                           third_party/native/all
 # PLAT: macos-arm64, ios-arm64, ios-sim-arm64, linux-x86_64, linux-arm64, windows-x86_64; this
-# machine's by default. Needs cmake, python3 and a C++20 compiler, and ninja except on Windows.
+# machine's by default. Needs cmake, patch, python3 and a C++20 compiler, and ninja except on Windows.
 # SC_VOICE_BUILD: another folder for the build tree.
 set -euo pipefail
 . "$(dirname -- "$0")/../lib.sh"
@@ -95,6 +95,9 @@ lib() {
     MIRROR="$root/mirror"
     PY="$root/python"
     out="$TP_OUT/voice-$plat"
+    for f in cmake patch ninja; do
+        [ "$f-${plat%%-*}" = ninja-windows ] || command -v "$f" >/dev/null || die "$f is missing"
+    done
     lay_out
     rm -rf "$B" "$out"
     mkdir -p "$B" "$out"
