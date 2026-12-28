@@ -4690,11 +4690,20 @@ they are not a substitute for an M1 run.
 - **Evidence:** on a hosted Ubuntu 24.04 machine the Flatpak built with ashpd 0.14.3 failed every
   screen pick with "D-Bus handshake failed: Unexpected EOF during handshake", so it could not
   record. The same code with ashpd 0.13.13 picked the screen (temporary runs 51632295105 and
-  51638176974).
+  51638176974). On 2026-12-27 ashpd 0.14.3 with zbus 6.9.0 failed the same way when CI
+  started the Flatpak (run 52183666011, both processors).
 - **Decision:** ashpd 0.13.13 with zbus 5. Dependabot does not offer 0.14.
+- **RUSTSEC-2026-0724 (2026-12-26):** a message with an unknown header field ends a zbus connection;
+  only zbus 6.9 has the fix. Who could send one here: the app uses the session bus only and owns no
+  name on it, and a sandboxed program reaches only the names it was allowed. That leaves a program of
+  the same user outside any sandbox, which can also just end the app. The effect is that the portal
+  does not answer until the app is started again. `just deny` reports it, and an exception in
+  `deny.toml` is the owner's to give (`docs/STATUS.md`).
 - **Alternatives:** asking people to update `xdg-dbus-proxy` (it comes with the distribution, and
   Ubuntu 24.04 is the oldest system we support); a proxy inside the Flatpak (the sandbox's bus
-  connection is the host's).
+  connection is the host's); zbus 6.9 over a socket of our own that signs in step by step. zbus 6 also
+  dropped its second workaround, which kept messages in the order the old proxy insists on, and a
+  socket cannot put that back.
 - **Consequences:** revisit when Ubuntu 24.04 is no longer supported, or if it gets 0.1.6.
 
 ## ADR-103: A project says what it uses, so an older version can say what it leaves out

@@ -197,7 +197,13 @@ pull request and in the phone app. The roadmap no longer lists them.
   `export/tests/export_speech.rs` (each exported word is the voice's, when the project says),
   `core/src/speech/tests.rs`, `ui/tests/speech.test.ts`. **Open, for the owner:** `app/tauri.bundle.conf.json`
   needs `"../third_party/out/voice/": "voice/"` under `resources`; until then a packaged app says that text to
-  speech isn't part of it. (The Flatpak installs the voices itself.)
+  speech isn't part of it. (The Flatpak installs the voices itself.) The iPhone and iPad app has it too
+  (its ADR-116).
+- [ ] **Open, for the owner:** the licence and advisory check (`just deny`) is red for RUSTSEC-2026-0724 in zbus 5.
+  zbus 6.9 has the fix, but with it the Flatpak cannot record on Ubuntu 24.04 and Debian 12 (tried on
+  2026-12-27, seen in CI, taken back). ADR-102 says who could use the hole: only a program that could end the
+  app anyway. Suggested: `ignore = ["RUSTSEC-2026-0724"]` in `deny.toml` with that reason, until Ubuntu 24.04
+  is no longer supported.
 - [x] Everything up to ADR-125 was reviewed twice, by readers who had not written it. They found 25 things, all
   fixed: among them a joined recording whose sound was shorter than its picture stopped the sound, a camera
   take slid past the end of its screen moved what came after it, and clicks of one part counted for the other.
