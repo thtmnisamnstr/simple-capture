@@ -38,6 +38,16 @@ define_class!(
     }
 );
 
+/// `object_setClass` for a class that may be smaller than the object. objc2's own refuses (in debug
+/// builds) any difference in size, and the windows Tauri makes carry a few bytes that `NSWindow` does
+/// not. Neither `NSPanel` nor `OverlayPanel` has instance variables, so those bytes stay as they were
+/// until the class is put back.
+fn swap_class(obj: &AnyObject, cls: &AnyClass) -> &'static AnyClass {
+    let ptr = obj as *const AnyObject as *mut AnyObject;
+    let old = unsafe { objc2::ffi::object_setClass(ptr, cls) };
+    unsafe { &*old }
+}
+
 /// isa before the swap, by object address. It may be AppKit's KVO subclass
 /// (`NSKVONotifying_…`): KVO registrations are tied to it, so it must be back in place before
 /// AppKit tears the window down, or removing its `_windowLayerContext` observer throws.
@@ -51,7 +61,7 @@ fn restore_class(obj: &AnyObject) -> bool {
     });
     match orig {
         Some(cls) => {
-            unsafe { AnyObject::set_class(obj, cls) };
+            swap_class(obj, cls);
             true
         }
         None => false,
@@ -96,22 +106,6 @@ impl MacOverlays {
 
     pub fn panel_class_name() -> &'static str {
         "SCCaptureOverlayPanel"
-    }
-
-    /// Puts back the window's original class (also done by `close`) and unregisters it.
-    ///
-    /// # Safety
-    /// `raw_window` must be a live window passed to `configure`; main thread only.
-    pub unsafe fn unconfigure(&self, raw_window: *mut c_void) {
-        if let Some(obj) = unsafe { raw_window.cast::<AnyObject>().as_ref() } {
-            restore_class(obj);
-            let n: isize = unsafe { objc2::msg_send![obj, windowNumber] };
-            if let Ok(n) = u32::try_from(n)
-                && let Ok(mut r) = REGISTERED.lock()
-            {
-                r.retain(|w| w.0 != n);
-            }
-        }
     }
 }
 
@@ -168,8 +162,16 @@ impl OverlayWindows for MacOverlays {
             return register(win);
         }
         if !is_kind(obj, NSPanel::class()) {
-            let orig: &'static AnyClass =
-                unsafe { AnyObject::set_class(obj, OverlayPanel::class()) };
+            let (have, need) = (
+                obj.class().instance_size(),
+                OverlayPanel::class().instance_size(),
+            );
+            if need > have {
+                return Err(Error::Other(format!(
+                    "overlays: a panel needs {need} bytes and this window has {have}"
+                )));
+            }
+            let orig = swap_class(obj, OverlayPanel::class());
             if let Ok(mut v) = ORIGINAL_CLASS.lock() {
                 v.push((obj as *const AnyObject as usize, orig));
             }
@@ -206,6 +208,25 @@ mod tests {
         let o = OverlayPanel::class().instance_size();
         assert_eq!(w, p, "NSWindow {w} vs NSPanel {p}");
         assert_eq!(p, o, "NSPanel {p} vs overlay {o}");
+        for cls in [NSPanel::class(), OverlayPanel::class()] {
+            assert_eq!(cls.instance_variables().len(), 0, "{:?}", cls.name());
+        }
+    }
+
+    #[test]
+    fn a_window_with_state_of_its_own_keeps_it_through_the_swap() {
+        let mut b = objc2::runtime::ClassBuilder::new(c"SCTestStateObject", NSObject::class())
+            .expect("a new class");
+        b.add_ivar::<u64>(c"_state");
+        let bigger = b.register();
+        let obj: objc2::rc::Retained<AnyObject> = unsafe { objc2::msg_send![bigger, new] };
+        let ivar = bigger.instance_variable(c"_state").expect("ivar");
+        unsafe { *ivar.load_mut::<u64>(&mut *(&*obj as *const AnyObject as *mut AnyObject)) = 7 };
+        let old = swap_class(&obj, NSObject::class());
+        assert_eq!(old, bigger);
+        assert_eq!(obj.class(), NSObject::class());
+        swap_class(&obj, old);
+        assert_eq!(unsafe { *ivar.load::<u64>(&obj) }, 7);
     }
 
     #[test]

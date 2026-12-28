@@ -202,6 +202,9 @@ fn run(a: Args) -> Result<(), String> {
         resolution: Resolution::Native,
         show_cursor: true,
         click_highlight: false,
+        log_pointer: false,
+        pointer_apart: false,
+        log_shortcuts: false,
         camera: a.camera.then(|| CAMERA_DEVICE_ID.to_string()),
         mic: a.audio.then(|| MIC_DEVICE_ID.to_string()),
         system_audio: if a.audio {
@@ -214,6 +217,8 @@ fn run(a: Args) -> Result<(), String> {
         exclude: Vec::new(),
         duration_ns: None,
         camera_key: None,
+        keys_without_camera: false,
+        remote: Vec::new(),
         tuning: Tuning::default(),
     };
     if a.hold_at.as_deref() == Some("after_start") {

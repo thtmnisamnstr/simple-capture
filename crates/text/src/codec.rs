@@ -1,34 +1,49 @@
-use sc_core::image::RgbaImage;
+use sc_core::image::{PNG_SIG, RgbaImage, push_png_chunk};
 use sc_core::{Error, Result};
-use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Pixmap, png_encoder};
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, Pixmap, jpeg_encoder, png_encoder};
 
 use crate::raster::{check_layout, read_rgba};
 
 /// PNG with an sRGB chunk and no ICC profile.
 pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
+    // Untagged, so with_srgb_chunk adds the only colour chunk.
+    let png = encode(img, AlphaType::Premul, |pixels, out| {
+        png_encoder::encode(pixels, out, &png_encoder::Options::default())
+    })?;
+    with_srgb_chunk(&png)
+}
+
+/// `quality` goes from 0 to 100. What can be seen through is black.
+pub fn encode_jpeg(img: &RgbaImage, quality: u32) -> Result<Vec<u8>> {
+    let options = jpeg_encoder::Options {
+        quality: quality.min(100),
+        ..Default::default()
+    };
+    encode(img, AlphaType::Opaque, |pixels, out| {
+        jpeg_encoder::encode(pixels, out, &options)
+    })
+}
+
+fn encode(
+    img: &RgbaImage,
+    alpha: AlphaType,
+    with: impl FnOnce(&Pixmap, &mut Vec<u8>) -> bool,
+) -> Result<Vec<u8>> {
     check_layout(img)?;
-    // Untagged so Skia writes no colour chunk; with_srgb_chunk adds the only one.
-    let info = ImageInfo::new(
-        (img.size.w as i32, img.size.h as i32),
-        ColorType::RGBA8888,
-        AlphaType::Premul,
-        None,
-    );
+    let size = (img.size.w as i32, img.size.h as i32);
+    let info = ImageInfo::new(size, ColorType::RGBA8888, alpha, None);
     let mut pixels = img.data.clone();
     let pixmap = Pixmap::new(&info, &mut pixels, img.stride).ok_or_else(|| {
-        Error::Invalid(format!(
-            "encode_png: {}x{} pixel buffer rejected by Skia",
-            img.size.w, img.size.h
-        ))
+        Error::Invalid(format!("Skia takes no picture of {} x {}", size.0, size.1))
     })?;
-    let mut png = Vec::new();
-    if !png_encoder::encode(&pixmap, &mut png, &png_encoder::Options::default()) {
+    let mut out = Vec::new();
+    if !with(&pixmap, &mut out) {
         return Err(Error::Other(format!(
-            "encode_png: Skia PNG encoder failed for {}x{}",
-            img.size.w, img.size.h
+            "Skia could not encode a picture of {} x {}",
+            size.0, size.1
         )));
     }
-    with_srgb_chunk(&png)
+    Ok(out)
 }
 
 /// PNG/JPEG through Skia, to premultiplied RGBA8 sRGB.
@@ -41,8 +56,6 @@ pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
     })?;
     read_rgba(&image)
 }
-
-const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
     let bad = |why: &str| Error::Other(format!("encode_png: malformed encoder output: {why}"));
@@ -70,7 +83,7 @@ pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
         }
         if kind == b"IHDR" {
             saw_ihdr = true;
-            push_chunk(&mut out, b"sRGB", &[0]);
+            push_png_chunk(&mut out, b"sRGB", &[0]);
         }
         pos = end;
     }
@@ -80,38 +93,31 @@ pub(crate) fn with_srgb_chunk(png: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn crc32_matches_png_iend() {
-        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+    fn rejects_non_png() {
+        assert!(with_srgb_chunk(b"not a png").is_err());
     }
 
     #[test]
-    fn rejects_non_png() {
-        assert!(with_srgb_chunk(b"not a png").is_err());
+    fn a_photo_taken_upright_is_decoded_upright() {
+        let size = sc_geometry::SizePx { w: 32, h: 16 };
+        let row = |v: u8| [v, v, v, 255].repeat(32);
+        let lying = RgbaImage {
+            size,
+            stride: 32 * 4,
+            data: [row(255).repeat(8), row(0).repeat(8)].concat(),
+        };
+        let mut jpeg = encode_jpeg(&lying, 95).expect("jpeg");
+        // An iPhone held upright: the picture lies on its side, with "turn it right" (6) beside it.
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let up = decode_image(&jpeg).expect("decodes");
+        assert_eq!((up.size.w, up.size.h), (16, 32));
+        let at = |x: usize| up.data[16 * up.stride + x * 4];
+        assert!(at(1) < 40 && at(14) > 215, "{} {}", at(1), at(14));
     }
 }

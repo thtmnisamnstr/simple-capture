@@ -89,6 +89,7 @@ fn px(f: &sc_render::RenderedFrame, x: u32, y: u32) -> [u8; 4] {
 
 fn layer(frame: &FrameBuffer, dst: RectPx, radius: u32) -> CameraLayer<'_> {
     CameraLayer {
+        finish: Default::default(),
         frame,
         src: rect(0, 0, frame.0.size().w, frame.0.size().h),
         dst,
@@ -159,17 +160,21 @@ fn gpu_matches_cpu_for_every_camera_option() {
     for (name, cam_layer) in variants {
         for (bg_name, bg, with_screen) in [("canvas", &opaque, true), ("bubble", &clear, false)] {
             let job = FrameJob {
+                pointer: None,
                 text: &[],
                 background_key: None,
                 canvas,
                 background: bg,
                 screen: with_screen.then(|| sc_render::ScreenLayer {
+                    finish: Default::default(),
                     frame: &screen,
                     src: rect(0, 0, 1920, 1080),
                     dst: rect(0, 0, 1280, 720),
                     redact: &[],
+                    style: Default::default(),
                 }),
                 camera: Some(cam_layer.clone()),
+                mix: None,
             };
             for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
                 let a = g.render(&job, out).expect("gpu");
@@ -205,7 +210,9 @@ fn circle_shows_the_camera_inside_and_the_background_outside() {
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
         camera: Some(layer(&red, rect(100, 100, 200, 200), 100)),
+        mix: None,
     };
     let f = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("render");
     let centre = px(&f, 200, 200);
@@ -239,11 +246,13 @@ fn mirror_flips_the_camera_horizontally() {
     let bg = background(canvas, 255);
     let draw = |mirror| {
         let job = FrameJob {
+            mix: None,
             text: &[],
             background_key: None,
             canvas,
             background: &bg,
             screen: None,
+            pointer: None,
             camera: Some(CameraLayer {
                 mirror,
                 ..layer(&left_dark, rect(0, 0, 200, 200), 0)
@@ -262,11 +271,13 @@ fn border_sits_inside_the_edge_and_shadow_falls_below() {
     let black = frame(sz(64, 64), |_, _| (16, 128, 128));
     let bg = background(canvas, 255);
     let job = FrameJob {
+        mix: None,
         text: &[],
         background_key: None,
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
         camera: Some(CameraLayer {
             border: Some((10, [255, 255, 0])),
             shadow: 255,
@@ -310,10 +321,12 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
     let cam = noise(sz(640, 480), 3);
     let (shown, off_canvas) = (rect(0, 0, 640, 360), rect(700, 0, 640, 360));
     let screen = |f, dst| sc_render::ScreenLayer {
+        finish: Default::default(),
         frame: f,
         src: rect(0, 0, 800, 450),
         dst,
         redact: &[],
+        style: Default::default(),
     };
     let steps: [(&RgbaImage, Option<u64>, &FrameBuffer, RectPx); 9] = [
         (&bg1, Some(1), &a, shown),
@@ -328,12 +341,14 @@ fn reused_background_and_screen_uploads_match_fresh_renders() {
     ];
     for (i, (bg, key, frame, dst)) in steps.into_iter().enumerate() {
         let job = FrameJob {
+            pointer: None,
             text: &[],
             canvas,
             background: bg,
             background_key: key,
             screen: Some(screen(frame, dst)),
             camera: Some(layer(&cam, rect(400, 150, 180, 180), 90)),
+            mix: None,
         };
         let s = diff(
             &g.render(&job, OutputFormat::Rgba8).expect("gpu"),
@@ -440,7 +455,9 @@ fn iosurface_camera_frames_match_uploaded_copies() {
                     background: &bg,
                     background_key: Some(1),
                     screen: None,
+                    pointer: None,
                     camera: Some(l(f)),
+                    mix: None,
                 };
                 let before = g.camera_frames_read_in_place();
                 let a = g.render(&job(&surface), out).expect("iosurface");

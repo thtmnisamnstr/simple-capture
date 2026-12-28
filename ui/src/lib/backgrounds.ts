@@ -21,7 +21,7 @@ export function rgbaToCss(c: Rgba): string {
 
 export const SOLID_PALETTE = ['#121214', '#ffffff', '#1f2937', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#f5f0e6'];
 
-export interface GradientPreset { name: string; from: string; to: string }
+interface GradientPreset { name: string; from: string; to: string }
 export const GRADIENT_PRESETS: GradientPreset[] = [
   { name: 'Dusk', from: '#3b2667', to: '#bc78ec' },
   { name: 'Ocean', from: '#0f2027', to: '#2c5364' },
@@ -31,7 +31,7 @@ export const GRADIENT_PRESETS: GradientPreset[] = [
   { name: 'Peach', from: '#ffecd2', to: '#fcb69f' },
 ];
 
-export function twoStops(from: string, to: string): GradientStop[] {
+function twoStops(from: string, to: string): GradientStop[] {
   return [
     { at: 0, color: hexToRgba(from) },
     { at: 1, color: hexToRgba(to) },

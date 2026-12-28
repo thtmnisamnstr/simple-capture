@@ -2,6 +2,10 @@
 //! options and where the file goes. Stored per format in the app's export settings and as named
 //! presets.
 
+use std::borrow::Cow;
+
+use sc_core::project::ProjectV1;
+use sc_geometry::Aspect;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -135,6 +139,24 @@ pub struct ExportSettings {
     pub name: String,
     /// Overrides the quality tier's audio bitrate (lossy codecs).
     pub audio_kbps: Option<u32>,
+    /// A folder with the screen, the camera and each kind of sound as files of their own
+    /// (ADR-125) instead of one video.
+    pub separate: bool,
+    /// The project's cover as a picture beside the video.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cover_file: bool,
+    /// The most the video may use, for a place with a limit; quality stays the goal below it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_kbps: Option<u32>,
+    /// A frame shape for this export only; the project keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Aspect>,
+    /// The id of the [`crate::places::Place`] it is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_for: Option<String>,
+    /// Fields from another version, kept so saving these settings again does not drop them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for ExportSettings {
@@ -178,6 +200,12 @@ impl ExportSettings {
             out_dir: None,
             name: "{title}".into(),
             audio_kbps: None,
+            separate: false,
+            cover_file: false,
+            max_kbps: None,
+            frame: None,
+            made_for: None,
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -254,7 +282,21 @@ impl ExportSettings {
         if !self.fps_choices().contains(&self.fps) {
             self.fps = d.fps;
         }
+        self.separate &= !self.is_animation();
         self
+    }
+
+    /// The project as this export shows it: in [`ExportSettings::frame`] when that is set.
+    /// Separate files are the recording's own pictures, so they have no frame.
+    pub fn framed<'a>(&self, project: &'a ProjectV1) -> sc_core::Result<Cow<'a, ProjectV1>> {
+        match self.frame {
+            Some(a) if !self.separate && a != project.output.canvas.aspect => {
+                let mut p = project.clone();
+                sc_core::edit::set_aspect(&mut p, a)?;
+                Ok(Cow::Owned(p))
+            }
+            _ => Ok(Cow::Borrowed(project)),
+        }
     }
 }
 

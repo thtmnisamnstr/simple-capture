@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use objc2_core_graphics::{
+    CGEventTapInformation, CGEventTapOptions, CGEventType, CGGetEventTapList,
+};
 use sc_capture_macos::sck::{
     MacOverlays, MacPicker, MacScreenSource, MacSystemAudio, current_process_report,
 };
@@ -18,6 +21,10 @@ pub const ALL: &[LiveTest] = &[
     LiveTest {
         name: "sck_status_granted_without_prompt",
         run: status_granted,
+    },
+    LiveTest {
+        name: "sck_shortcuts_only_listen_and_stop",
+        run: shortcuts_only_listen,
     },
     LiveTest {
         name: "sck_displays_and_list",
@@ -146,6 +153,52 @@ fn status_granted() -> R {
         got.iter().all(|(_, s)| *s == PermissionStatus::Granted),
         || format!("not all granted: {got:?}"),
     )
+}
+
+/// The event taps of this process.
+fn own_taps() -> Vec<CGEventTapInformation> {
+    let mut taps = Vec::with_capacity(256);
+    let mut n = 0;
+    // SAFETY: the system writes at most the 256 entries there is room for, and `n` is how many.
+    unsafe {
+        CGGetEventTapList(256, taps.as_mut_ptr(), &mut n);
+        taps.set_len(n.min(256) as usize);
+    }
+    let me = std::process::id();
+    taps.retain(|t: &CGEventTapInformation| u32::try_from(t.tappingProcess) == Ok(me));
+    taps
+}
+
+fn shortcuts_only_listen() -> R {
+    let p = sc_capture_macos::platform();
+    let status = p.permissions().status(PermissionKind::Keyboard);
+    ensure(status == PermissionStatus::Granted, || {
+        format!("Input Monitoring: {status:?}")
+    })?;
+    let before = own_taps().len();
+    ensure(before == 0, || format!("{before} taps before watching"))?;
+    let watch = p
+        .desktop()
+        .watch_shortcuts(Box::new(|_| {}))
+        .map_err(|e| e.to_string())?;
+    std::thread::sleep(Duration::from_secs(2));
+    let taps = own_taps();
+    let seen: Vec<_> = taps
+        .iter()
+        .map(|t| (t.enabled, t.options, t.eventsOfInterest))
+        .collect();
+    measure("shortcut_taps", format!("{seen:?}"));
+    ensure(
+        seen == [(
+            true,
+            CGEventTapOptions::ListenOnly,
+            1 << CGEventType::KeyDown.0,
+        )],
+        || format!("want one enabled tap that only listens to key presses: {seen:?}"),
+    )?;
+    drop(watch);
+    let after = own_taps().len();
+    ensure(after == 0, || format!("{after} taps after stopping"))
 }
 
 fn displays_and_list() -> R {

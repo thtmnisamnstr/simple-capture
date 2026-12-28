@@ -2,7 +2,8 @@
   "bundle": {
     "externalBin": [
       "binaries/sc-ffmpeg",
-      "binaries/sc-ffprobe"
+      "binaries/sc-ffprobe",
+      "binaries/sc-companion"
     ],
     "copyright": "Copyright © 2026 Gavin Johnson. MIT License; the bundled FFmpeg export helpers are LGPL-2.1-or-later."
   }

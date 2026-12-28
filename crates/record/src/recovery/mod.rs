@@ -3,7 +3,10 @@
 //! probe of every track file. Track files and the journal are never modified or deleted; only
 //! `project.json` is rewritten (atomically) and `session.log` is appended to.
 
+mod json;
 mod rebuild;
+
+pub use json::report_json;
 
 use std::fs;
 use std::path::{Path, PathBuf};

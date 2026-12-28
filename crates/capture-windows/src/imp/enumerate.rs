@@ -171,6 +171,24 @@ pub fn window_rect_px(hwnd: HWND) -> Option<RECT> {
     Some(r)
 }
 
+pub fn window_rect(id: WindowId) -> Option<RectPt> {
+    let hwnd = hwnd_of(id);
+    let r = window_rect_px(hwnd)?;
+    let (mut dx, mut dy) = (96u32, 96u32);
+    // SAFETY: plain queries with valid out-pointers.
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    let scale = f64::from(dx.max(48)) / 96.0;
+    Some(RectPt {
+        x: f64::from(r.left) / scale,
+        y: f64::from(r.top) / scale,
+        w: f64::from(r.right - r.left) / scale,
+        h: f64::from(r.bottom - r.top) / scale,
+    })
+}
+
 fn cloaked(hwnd: HWND) -> bool {
     let mut c = 0u32;
     unsafe {

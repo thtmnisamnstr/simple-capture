@@ -9,6 +9,7 @@
   import Pick from './routes/Pick.svelte';
   import Saved from './routes/Saved.svelte';
   import Stage from './routes/Stage.svelte';
+  import Notes from './routes/Notes.svelte';
   import Editor from './routes/Editor.svelte';
   import Library from './routes/Library.svelte';
   import Diagnostics from './routes/Diagnostics.svelte';
@@ -40,6 +41,8 @@
     <Pick />
   {:else if route === 'stage'}
     <Stage />
+  {:else if route === 'notes'}
+    <Notes />
   {:else if route === 'editor'}
     <Editor />
   {:else if route === 'library'}

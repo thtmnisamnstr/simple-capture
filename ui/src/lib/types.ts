@@ -1,18 +1,19 @@
 // DTOs mirroring the app commands and events (plan §5.2). Hand-written, snake_case.
 
-export type PermissionKind = 'screen' | 'camera' | 'microphone';
+export type PermissionKind = 'screen' | 'camera' | 'microphone' | 'keyboard';
 export type PermissionStatus = 'granted' | 'denied' | 'not_determined' | 'restricted' | 'unknown';
 export interface PermissionsDto {
   screen: PermissionStatus;
   camera: PermissionStatus;
   mic: PermissionStatus;
+  keyboard?: PermissionStatus;
 }
 
 export interface SizePx { w: number; h: number }
 export interface RectPt { x: number; y: number; w: number; h: number }
 export interface PointF { x: number; y: number }
 
-export interface AppRef { pid: number; bundle_id: string | null }
+interface AppRef { pid: number; bundle_id: string | null }
 export interface DisplayInfo {
   id: string;
   name: string;
@@ -32,7 +33,7 @@ export interface WindowInfo {
   layer: number;
   z_index: number;
 }
-export interface AppInfo { app: AppRef; name: string }
+interface AppInfo { app: AppRef; name: string }
 export interface SourceList { displays: DisplayInfo[]; windows: WindowInfo[]; apps: AppInfo[] }
 
 export interface CaptureDevice {
@@ -45,7 +46,7 @@ export interface CaptureDevice {
 }
 export interface DevicesDto { cameras: CaptureDevice[]; mics: CaptureDevice[]; screens?: CaptureDevice[] }
 
-export type ExclusionKind = 'per_window' | 'auto_hide' | 'none';
+type ExclusionKind = 'per_window' | 'auto_hide' | 'none';
 export interface DisplayProbeDto { display_id: string; can_60fps_native: boolean; can_60fps_1x: boolean }
 export interface CapabilitiesDto {
   system_picker: boolean;
@@ -54,6 +55,9 @@ export interface CapabilitiesDto {
   show_clicks: boolean;
   /** simple-capture draws the click highlights itself (the system cannot). */
   own_clicks?: boolean;
+  follows_clicks?: boolean;
+  sees_pointer?: boolean;
+  sees_shortcuts?: boolean;
   mic_modes: boolean;
   switch_source: boolean;
   exclusion: ExclusionKind;
@@ -81,7 +85,9 @@ export type Background =
   | { kind: 'image'; asset: string; sha256: string; fit: 'cover'; focus_norm: PointF };
 
 export type Aspect = 'original' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
-export interface CanvasDto { aspect: Aspect; background: Background; background_image: string | null; fit?: 'contain' | 'cover' }
+/** The screen picture set into the background; lengths in 1080ths of the short side. */
+export interface FrameStyle { padding_1080: number; radius_1080: number; shadow: number }
+export interface CanvasDto { aspect: Aspect; background: Background; background_image: string | null; fit?: 'contain' | 'cover'; frame?: FrameStyle | null }
 
 export interface RecorderSettings {
   source: SourceSpecDto | null;
@@ -102,6 +108,13 @@ export interface RecorderSettings {
   countdown_s?: number;
   delete_raw_after_export?: boolean;
   debug_overlay?: boolean;
+  phone_camera?: string | null;
+  phone_mic?: string | null;
+  auto_captions?: string | null;
+  auto_zoom?: boolean;
+  show_shortcuts?: boolean;
+  pointer_apart?: boolean;
+  icloud?: boolean;
 }
 
 export type CameraShape = 'circle' | 'square' | 'rect_4_3' | 'rect_16_9' | 'rect_3_4' | 'rect_9_16' | 'rounded';
@@ -137,7 +150,7 @@ export type RecordingState =
   | { state: 'finalized'; project_dir: string; duration_ns?: number | null; tracks?: string[] }
   | { state: 'failed'; error: string };
 
-export interface TrackHealthDto {
+interface TrackHealthDto {
   track_id: string;
   frames: number;
   dropped: number;
@@ -153,6 +166,7 @@ export type NoticeDto =
   | { kind: 'switch_failed'; error: string; restored: boolean }
   | { kind: 'source_lost'; segment: string }
   | { kind: 'device_lost'; device: 'camera' | 'mic'; name: string }
+  | { kind: 'system_audio_lost'; error: string }
   | { kind: 'disk_low'; bytes_left: number }
   | { kind: 'audio_gap'; track: 'mic' | 'system_audio' | 'device_audio'; dur_ns: number }
   | { kind: 'frames_dropping'; track: string; pct: number }
@@ -169,7 +183,7 @@ export type ExportStateDto =
   | { id: string; state: 'done'; path: string }
   | { id: string; state: 'failed'; error: string };
 
-export type RecoveryOutcome = 'recovered' | 'damaged' | 'already_final' | 'locked' | 'not_a_project';
+type RecoveryOutcome = 'recovered' | 'damaged' | 'already_final' | 'locked' | 'not_a_project';
 export interface RecoveryReportDto {
   dir: string;
   outcome: RecoveryOutcome;
@@ -181,4 +195,3 @@ export interface RecoveryReportDto {
 export interface PickedDto { purpose: Purpose; source: SourceSpecDto; via: Via }
 export interface RegionSelectedDto { purpose: Purpose; display_id: string; region_pt: RectPt }
 
-export interface PreviewStateDto { shown: boolean; key: CameraKey | null; frame: number; camera_open: string | null }

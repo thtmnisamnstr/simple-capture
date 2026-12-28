@@ -8,6 +8,8 @@ export interface ShortcutRow {
   keys: string;
   default: string;
   error: string | null;
+  /** The keys the system bound (Linux on Wayland, where the compositor owns them). */
+  system?: string | null;
 }
 
 export const shortcutsApi = {
@@ -26,6 +28,40 @@ export function keysFromEvent(e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKe
 }
 
 const ARROWS: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+
+const NAMED: Record<string, [mac: string, other: string]> = {
+  Enter: ['↩', 'Enter'],
+  NumpadEnter: ['↩', 'Enter'],
+  Escape: ['⎋', 'Esc'],
+  Tab: ['⇥', 'Tab'],
+  Space: ['Space', 'Space'],
+  Backspace: ['⌫', 'Backspace'],
+  Delete: ['⌦', 'Del'],
+  PageUp: ['⇞', 'Page Up'],
+  PageDown: ['⇟', 'Page Down'],
+  Home: ['↖', 'Home'],
+  End: ['↘', 'End'],
+};
+
+/** What a keydown is called in a video: the character on the keyboard in use, not the US key. */
+export function shownKeys(
+  e: Pick<KeyboardEvent, 'code' | 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>,
+  mac: boolean,
+): string | null {
+  const keys = keysFromEvent(e);
+  if (!keys) return null;
+  const parts = keys.split('+');
+  const code = parts[parts.length - 1];
+  const typed = /^[\x21-\x7e\u00a1-\u024f]$/.test(e.key) && !(mac && e.altKey) && !(e.shiftKey && /^Digit/.test(code));
+  const name = NAMED[code]?.[mac ? 0 : 1] ?? (typed ? e.key.toUpperCase() : (PUNCTUATION[code] ?? keyName(code)));
+  const held = keysLabel([...parts.slice(0, -1), 'x'].join('+'), mac).slice(0, -1);
+  return mac ? held + name : held.replaceAll('+', ' + ') + name;
+}
+
+const PUNCTUATION: Record<string, string> = {
+  Comma: ',', Period: '.', Slash: '/', Backslash: '\\', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']',
+  Minus: '-', Equal: '=', Backquote: '`',
+};
 
 function keyName(code: string): string {
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);

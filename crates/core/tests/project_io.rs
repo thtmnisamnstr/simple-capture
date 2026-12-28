@@ -45,11 +45,17 @@ fn save_leaves_no_temp_files_and_overwrites() {
     p.title = "second".into();
     p.state = ProjectState::Recovered;
     p.save(dir.path()).expect("save 2");
-    let names: Vec<String> = std::fs::read_dir(dir.path())
-        .expect("ls")
-        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, vec!["project.json".to_string()]);
+    let names = |at: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(at)
+            .expect("ls")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(dir.path()), [".versions", "project.json"]);
+    let kept = names(&dir.path().join(".versions"));
+    assert!(kept.len() == 1 && kept[0].ends_with(".json"), "{kept:?}");
     let back = ProjectV1::load(dir.path()).expect("load");
     assert_eq!(back.title, "second");
     assert_eq!(back.state, ProjectState::Recovered);

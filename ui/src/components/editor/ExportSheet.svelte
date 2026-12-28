@@ -1,52 +1,88 @@
 <script lang="ts">
-  import { editor } from '../../lib/editor.ts';
-  import { formatBytes } from '../../lib/format.ts';
+  import { errorText } from '../../lib/api.ts';
+  import { editor, formatTime, type Cover } from '../../lib/editor.ts';
+  import { formatBytes, scUrl } from '../../lib/format.ts';
   import {
     AUDIO_LABELS,
-    DESTINATIONS,
     FORMAT_ALLOWED,
     GIF_FPS,
     isAnimation,
     VIDEO_FPS,
     VIDEO_LABELS,
-    destinationOf,
     forFormat,
-    type Destination,
+    forPlace,
+    sizeOptions,
     type FrameShape,
     type ExportEstimate,
     type ExportOptions,
     type ExportSettings,
     type Format,
+    type Place,
   } from '../../lib/exporting.ts';
+  import Modal from '../Modal.svelte';
 
   let {
     onclose,
     onstarted,
     frame = 'original',
     onframe,
+    range = null,
+    cover = null,
+    oncover,
+    onasset,
+    revision = 0,
+    playhead = 0,
   }: {
     onclose: () => void;
-    onstarted: (job: string) => void;
+    /** `separate`: it makes a folder of files. */
+    onstarted: (job: string, separate: boolean) => void;
     frame?: FrameShape;
     onframe?: (shape: FrameShape) => Promise<void>;
+    /** The part of the timeline selected with I and O. */
+    range?: [number, number] | null;
+    /** The picture that stands for the video; without one the app chooses. */
+    cover?: Cover | null;
+    oncover: (cover: Cover | null) => Promise<void>;
+    /** Asks for a picture and copies it into the project. */
+    onasset: () => Promise<string | null>;
+    revision?: number;
+    playhead?: number;
   } = $props();
+
+  const coverName = $derived(cover?.file ? 'A picture you chose' : cover?.at_tl_ns != null ? `The frame at ${formatTime(cover.at_tl_ns)}` : 'Chosen by the app');
+
+  async function coverPicture() {
+    const file = await onasset();
+    if (file) await oncover({ file });
+  }
 
   let opts = $state<ExportOptions | null>(null);
   let st = $state<ExportSettings>(forFormat('mp4'));
   let est = $state<ExportEstimate | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let onlyPart = $state(false);
+  const part = $derived(onlyPart && range ? range : null);
   let presetName = $state('');
   let customW = $state(0);
   let customH = $state(0);
 
-  const ratio = $derived(opts ? opts.ratio[0] / opts.ratio[1] : 16 / 9);
-  const dest = $derived(destinationOf(st));
-  const wantsFrame = $derived(DESTINATIONS.find((d) => d.id === dest)?.frame);
+  const FRAMES: FrameShape[] = ['original', '16:9', '4:3', '1:1', '4:5', '9:16'];
+  const nameOf = (f: FrameShape) => (f === 'original' ? 'original shape' : f);
+  /** A shape this export has and the project hasn't. */
+  const ownFrame = $derived(st.frame && st.frame !== frame && !st.separate ? st.frame : null);
+  const ratio = $derived.by(() => {
+    if (ownFrame && ownFrame !== 'original') {
+      const [w, h] = ownFrame.split(':').map(Number);
+      return w / h;
+    }
+    return opts ? opts.ratio[0] / opts.ratio[1] : 16 / 9;
+  });
+  const place = $derived(opts?.places.find((p) => p.id === st.made_for));
   let reshaping = $state(false);
 
-  function useDestination(d: Destination) {
-    st = { ...d.settings(), out_dir: st.out_dir, name: st.name };
+  function usePlace(p: Place) {
+    st = forPlace(p, st);
   }
 
   async function switchFrame(shape: FrameShape) {
@@ -57,7 +93,7 @@
       opts = (await editor.exportOptions()) as ExportOptions;
       st = { ...st };
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       reshaping = false;
     }
@@ -80,7 +116,7 @@
       const f = opts.store.last_format ?? 'mp4';
       st = opts.store.per_format[f] ? { ...forFormat(f), ...opts.store.per_format[f] } : forFormat(f);
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     }
   }
 
@@ -96,23 +132,30 @@
     if (opts && st.encoder === 'best' && !avail(st.video, 'best') && avail(st.video, 'fast')) st.encoder = 'fast';
   });
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const snap = JSON.stringify(st);
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
+    const snap = $state.snapshot(st);
+    const wanted = part;
+    let stale = false;
+    const timer = setTimeout(async () => {
       try {
-        est = (await editor.exportEstimate(JSON.parse(snap))) as ExportEstimate;
+        const next = (await editor.exportEstimate(snap, wanted)) as ExportEstimate;
+        if (stale) return;
+        est = next;
         error = null;
         if (st.size.kind !== 'width' && st.size.kind !== 'height') {
           customW = est.canvas.w;
           customH = est.canvas.h;
         }
       } catch (e) {
+        if (stale) return;
         est = null;
-        error = String(e);
+        error = errorText(e);
       }
     }, 120);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
   });
 
   function setFormat(f: Format) {
@@ -139,34 +182,45 @@
     st.size = { kind: 'height', value: h };
   }
 
-  async function chooseFolder() {
-    const p = await editor.chooseFolder();
-    if (p) st.out_dir = p;
+  async function attempt(f: () => Promise<void>) {
+    try {
+      await f();
+    } catch (e) {
+      error = errorText(e);
+    }
   }
 
-  async function savePreset() {
-    if (!presetName.trim()) return;
-    opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
-    presetName = '';
-  }
+  const chooseFolder = () =>
+    attempt(async () => {
+      const p = await editor.chooseFolder();
+      if (p) st.out_dir = p;
+    });
 
-  async function usePreset(name: string) {
+  const savePreset = () =>
+    attempt(async () => {
+      if (!presetName.trim()) return;
+      opts = { ...opts!, store: (await editor.exportPresetSave(presetName.trim(), $state.snapshot(st))) as ExportOptions['store'] };
+      presetName = '';
+    });
+
+  function usePreset(name: string) {
     const p = opts?.store.presets.find((x) => x.name === name);
-    if (p) st = { ...forFormat(p.settings.format), ...structuredClone(p.settings) };
+    if (p) st = { ...forFormat(p.settings.format), ...$state.snapshot(p.settings) };
   }
 
-  async function deletePreset(name: string) {
-    opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
-  }
+  const deletePreset = (name: string) =>
+    attempt(async () => {
+      opts = { ...opts!, store: (await editor.exportPresetDelete(name)) as ExportOptions['store'] };
+    });
 
   async function start() {
     busy = true;
     try {
-      const job = await editor.exportStart($state.snapshot(st));
-      onstarted(job);
+      const job = await editor.exportStart($state.snapshot(st), part);
+      onstarted(job, !!st.separate && !isAnim);
       onclose();
     } catch (e) {
-      error = String(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
@@ -177,24 +231,10 @@
     return `${Math.round(s / 60)} min`;
   }
 
-  const sizes = $derived.by(() => {
-    const list: [string, string][] = [['original', opts ? `Original (${opts.reference.w} × ${opts.reference.h})` : 'Original']];
-    if (isAnim) list.push(['long:960', 'Long side 960 (default)']);
-    for (const c of isAnim ? [1080, 720, 480, 360, 240] : [2160, 1440, 1080, 720, 480]) list.push([`class:${c}`, `${c}p`]);
-    list.push(['custom', 'Custom…']);
-    return list;
-  });
-
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onclose();
-    }
-  }
+  const sizes = $derived(sizeOptions(isAnim, ownFrame ? null : (opts?.reference ?? null), st.size));
 </script>
 
-<div class="scrim" role="presentation" onpointerdown={onclose}></div>
-<div class="sheet" role="dialog" aria-label="Export" tabindex="-1" {onkeydown}>
+<Modal kind="hanging" label="Export" width={520} {onclose}>
   <header>
     <h1>Export</h1>
     {#if opts?.store.presets.length}
@@ -207,19 +247,25 @@
 
   <div class="body">
     <div class="dests" role="radiogroup" aria-label="Made for">
-      {#each DESTINATIONS as d (d.id)}
-        <button role="radio" class="chip" aria-checked={dest === d.id} title={d.hint} onclick={() => useDestination(d)}>{d.label}</button>
+      {#each opts?.places ?? [] as p (p.id)}
+        <button role="radio" class="chip" aria-checked={place?.id === p.id} title={p.hint} onclick={() => usePlace(p)}>{p.name}</button>
       {/each}
     </div>
-    {#if dest}
-      <p class="caption hint">{DESTINATIONS.find((d) => d.id === dest)?.hint}</p>
+    {#if place}
+      <p class="caption hint">{place.hint}</p>
     {/if}
-    {#if wantsFrame && wantsFrame !== frame}
-      <p class="frame-note" role="status">
-        <span>This is made for a {wantsFrame} frame; yours is {frame === 'original' ? 'the original shape' : frame}.</span>
-        {#if onframe}<button class="plain" disabled={reshaping} onclick={() => switchFrame(wantsFrame)}>Switch Frame to {wantsFrame}</button>{/if}
+    {#if opts?.newer}
+      <p class="frame-note" role="status"><span>{opts.newer}</span></p>
+    {/if}
+    {#if ownFrame}
+      <p class="frame-note plain-note" role="status">
+        <span>This export is {nameOf(ownFrame)}. Your project stays {nameOf(frame)}.</span>
+        {#if onframe}<button class="plain" disabled={reshaping} title="Change the project's frame, to arrange the screen, camera and text for it" onclick={() => switchFrame(ownFrame)}>Change the Project Too</button>{/if}
       </p>
     {/if}
+    {#each est?.notes ?? [] as n (n)}
+      <p class="frame-note" role="status"><span>{n}</span></p>
+    {/each}
 
     <div class="segmented formats" role="radiogroup" aria-label="Format">
       {#each [['mp4', 'MP4'], ['mov', 'MOV'], ['webm', 'WebM'], ['gif', 'GIF'], ['webp', 'WebP']] as [f, label] (f)}
@@ -294,7 +340,7 @@
           </div>
         {/if}
         {#if st.quality.tier === 'custom'}
-          {@const q = st.quality}
+          {const q = $derived(st.quality)}
           <div class="grow">
             <span class="glabel">{q.kbps != null ? 'Bitrate' : 'Constant quality'}</span>
             <span class="gcontrol">
@@ -382,6 +428,17 @@
           </select>
         </span>
       </div>
+      {#if !st.separate}
+        <div class="grow">
+          <span class="glabel">Frame</span>
+          <span class="gcontrol">
+            <select value={ownFrame ?? ''} onchange={(e) => (st.frame = (e.currentTarget.value || null) as FrameShape | null)} aria-label="Frame">
+              <option value="">As in the Project ({nameOf(frame)})</option>
+              {#each FRAMES.filter((f) => f !== frame) as f (f)}<option value={f}>{f === 'original' ? 'Original' : f}</option>{/each}
+            </select>
+          </span>
+        </div>
+      {/if}
       <div class="grow">
         <span class="glabel">Size</span>
         <span class="gcontrol">
@@ -406,7 +463,51 @@
       {/if}
     </div>
 
+    {#if !isAnim && !st.separate}
+      <div class="group">
+        <div class="grow">
+          <img class="cover" src="{scUrl('cover')}/{revision}.png" alt="Cover" />
+          <span class="glabel">
+            Cover
+            <span class="caption muted">{coverName}</span>
+          </span>
+          <span class="gcontrol">
+            <button onclick={() => void oncover({ at_tl_ns: Math.round(playhead) })} title="Uses the frame at {formatTime(playhead)}">Frame at Playhead</button>
+            <button onclick={() => void coverPicture()}>Picture…</button>
+            {#if cover}<button class="plain" onclick={() => void oncover(null)}>Reset</button>{/if}
+          </span>
+        </div>
+        {#if cover}
+          <div class="grow">
+            <label class="glabel" for="cover-file">Also save the cover as a picture</label>
+            <span class="gcontrol"><input id="cover-file" type="checkbox" class="switch" checked={!!st.cover_file} onchange={(e) => (st.cover_file = e.currentTarget.checked)} /></span>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     <div class="group">
+      <div class="grow">
+        <span class="glabel">Export</span>
+        <span class="gcontrol">
+          <span class="segmented" role="radiogroup" aria-label="How much to export">
+            <button role="radio" aria-checked={!part} onclick={() => (onlyPart = false)}>Whole Video</button>
+            <button role="radio" aria-checked={!!part} disabled={!range} title={range ? undefined : 'Mark a part on the timeline with I and O first'} onclick={() => (onlyPart = true)}
+              >{range ? `${formatTime(range[0])} to ${formatTime(range[1])}` : 'Selected Part'}</button>
+          </span>
+        </span>
+      </div>
+      {#if !isAnim}
+        <div class="grow">
+          <span class="glabel">Files</span>
+          <span class="gcontrol">
+            <span class="segmented" role="radiogroup" aria-label="Files">
+              <button role="radio" aria-checked={!st.separate} onclick={() => (st.separate = false)}>One Video</button>
+              <button role="radio" aria-checked={!!st.separate} title="A folder with the screen, the camera and each sound on its own, for another editor" onclick={() => (st.separate = true)}>Separate Files</button>
+            </span>
+          </span>
+        </div>
+      {/if}
       <div class="grow">
         <span class="glabel">Save to</span>
         <span class="gcontrol path">
@@ -425,8 +526,12 @@
 
     <div class="estimate" aria-live="polite">
       {#if est}
-        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
+        <span class="tnum">{est.canvas.w} × {est.canvas.h} · {formatTime(est.duration_ns)} · {est.fps} fps · about {formatBytes(est.bytes_low)}–{formatBytes(est.bytes_high)} · about {seconds(est.seconds)}</span>
         <span class="caption ell">{est.file}</span>
+        {#if est.files?.length}
+          <span class="caption">{est.files.join(' · ')}</span>
+          <span class="caption muted">All start together and have the same length. Text, pictures, transitions and fades are only in the one video.</span>
+        {/if}
         {#if est.less_compatible}<span class="warn small">{est.less_compatible}</span>{/if}
         {#if est.too_large_for_fast}<span class="warn small">The hardware H.264 encoder stops at 4096 pixels; choose a smaller size, HEVC, or Best Quality.</span>{/if}
       {/if}
@@ -449,28 +554,16 @@
     <button onclick={onclose}>Cancel</button>
     <button class="primary" onclick={start} disabled={busy || !est || est.too_large_for_fast}>Export</button>
   </footer>
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.25);
-    z-index: 20;
-  }
-  .sheet {
-    position: fixed;
-    top: 52px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 520px;
-    max-height: calc(100vh - 70px);
-    display: flex;
-    flex-direction: column;
-    background: var(--window);
-    border-radius: 0 0 12px 12px;
-    box-shadow: var(--shadow-pop);
-    z-index: 21;
+  .cover {
+    flex: none;
+    max-width: 72px;
+    height: 48px;
+    object-fit: contain;
+    border-radius: 4px;
+    background: var(--fill);
   }
   header {
     display: flex;
@@ -567,6 +660,9 @@
     border-radius: 8px;
     font-size: 12px;
     background: color-mix(in srgb, var(--orange, #ff9f0a) 16%, transparent);
+  }
+  .plain-note {
+    background: color-mix(in srgb, var(--label-1, currentColor) 8%, transparent);
   }
   .frame-note span {
     flex: 1;

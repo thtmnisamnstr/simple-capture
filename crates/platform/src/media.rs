@@ -138,6 +138,15 @@ impl NativeFrame for CpuNv12Frame {
     }
 }
 
+/// What stays of a frame when its background goes: 255 stays, 0 goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mask {
+    /// Its own; it covers the whole frame.
+    pub size: SizePx,
+    pub stride: usize,
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct FrameBuffer(pub Arc<dyn NativeFrame>);
 
@@ -222,6 +231,11 @@ pub struct VideoWriterSpec {
     pub keyframe_interval_s: f64,
     pub fragment_interval_s: f64,
     pub bits_per_pixel: f64,
+}
+
+impl VideoWriterSpec {
+    /// For raw tracks, per frame.
+    pub const BITS_PER_PIXEL: f64 = 0.05;
 }
 
 #[derive(Debug, Clone, PartialEq)]

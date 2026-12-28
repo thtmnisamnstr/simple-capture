@@ -1,7 +1,7 @@
 use objc2_av_foundation::{
     AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio, AVMediaTypeVideo,
 };
-use objc2_core_graphics::CGRequestScreenCaptureAccess;
+use objc2_core_graphics::{CGRequestListenEventAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::NSString;
 use sc_platform::{PermissionKind, PermissionStatus, Permissions};
 
@@ -23,7 +23,7 @@ fn media_type(k: PermissionKind) -> Option<&'static NSString> {
     match k {
         PermissionKind::Camera => unsafe { AVMediaTypeVideo },
         PermissionKind::Microphone => unsafe { AVMediaTypeAudio },
-        PermissionKind::Screen => None,
+        PermissionKind::Screen | PermissionKind::Keyboard => None,
     }
 }
 
@@ -57,6 +57,8 @@ impl Permissions for MacPermissions {
                     PermissionStatus::NotDetermined
                 }
             }
+            PermissionKind::Keyboard if super::keys::allowed() => PermissionStatus::Granted,
+            PermissionKind::Keyboard => PermissionStatus::NotDetermined,
             _ => av_status(k),
         }
     }
@@ -67,8 +69,12 @@ impl Permissions for MacPermissions {
             return;
         }
         match k {
-            PermissionKind::Screen => main_async(move |_| {
-                let ok = CGRequestScreenCaptureAccess();
+            PermissionKind::Screen | PermissionKind::Keyboard => main_async(move |_| {
+                let ok = if k == PermissionKind::Screen {
+                    CGRequestScreenCaptureAccess()
+                } else {
+                    CGRequestListenEventAccess()
+                };
                 done(if ok {
                     PermissionStatus::Granted
                 } else {
@@ -100,6 +106,7 @@ impl Permissions for MacPermissions {
             PermissionKind::Screen => "Privacy_ScreenCapture",
             PermissionKind::Camera => "Privacy_Camera",
             PermissionKind::Microphone => "Privacy_Microphone",
+            PermissionKind::Keyboard => "Privacy_ListenEvent",
         };
         Some(format!(
             "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{pane}"
@@ -118,6 +125,7 @@ mod tests {
             PermissionKind::Screen,
             PermissionKind::Camera,
             PermissionKind::Microphone,
+            PermissionKind::Keyboard,
         ] {
             let u = p.settings_url(k).unwrap_or_default();
             assert!(u.starts_with("x-apple.systempreferences:"), "{u}");

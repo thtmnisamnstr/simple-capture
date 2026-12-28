@@ -1,0 +1,56 @@
+name: voice
+description: >-
+  Restore (or build once) text to speech (docs/DECISIONS.md ADR-135): ONNX Runtime with only the
+  voice's operators as a static library for this runner, and the voice files, from
+  third_party/voice. SC_REQUIRE_VOICE=1 is set, so a build can't leave it out and its tests can't
+  skip.
+runs:
+  using: composite
+  steps:
+    - name: Platform
+      id: plat
+      shell: bash
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          macOS-ARM64) plat=macos-arm64 ;;
+          Linux-X64) plat=linux-x86_64 ;;
+          Linux-ARM64) plat=linux-arm64 ;;
+          Windows-X64) plat=windows-x86_64 ;;
+          *) echo "::error::no voice library for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        echo "plat=$plat" >> "$GITHUB_OUTPUT"
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+
+    - name: Voice cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          third_party/out/voice
+          third_party/out/voice-${{ steps.plat.outputs.plat }}
+        key: voice-${{ steps.plat.outputs.plat }}-${{ steps.plat.outputs.image }}-${{ hashFiles('third_party/voice/**', 'third_party/lib.sh') }}
+
+    - name: Build (cache miss)
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # Short path against MAX_PATH in ONNX Runtime's build tree.
+        if [ "$RUNNER_OS" = Windows ]; then export SC_VOICE_BUILD=/c/v; fi
+        cmake --version | head -n 1
+        third_party/voice/build.sh model
+        third_party/voice/build.sh lib ${{ steps.plat.outputs.plat }}
+
+    - name: Save
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          third_party/out/voice
+          third_party/out/voice-${{ steps.plat.outputs.plat }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Require it
+      shell: bash
+      run: |
+        test -s third_party/out/voice/model.onnx
+        echo "SC_REQUIRE_VOICE=1" >> "$GITHUB_ENV"

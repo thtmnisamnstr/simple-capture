@@ -407,3 +407,24 @@ fn chunk_types(png: &[u8]) -> Vec<String> {
     }
     out
 }
+
+#[test]
+fn a_plain_png_from_core_reads_back_the_same() {
+    let (w, h) = (150u32, 120u32);
+    let data = (0..w * h)
+        .flat_map(|i| {
+            let a = [0u8, 60, 128, 255][(i % 4) as usize];
+            let v = ((i * 7) % 256) as u8;
+            [v.min(a), a / 2, a, a]
+        })
+        .collect();
+    let img = RgbaImage {
+        size: SizePx { w, h },
+        stride: w as usize * 4,
+        data,
+    };
+    let back = decode_image(&img.to_plain_png().expect("png")).expect("decode");
+    assert_eq!(back.size, img.size);
+    let off = back.data.iter().zip(&img.data).map(|(a, b)| a.abs_diff(*b));
+    assert!(off.max().expect("pixels") <= 1);
+}

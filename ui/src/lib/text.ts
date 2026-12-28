@@ -1,9 +1,19 @@
 // Text items (mirrors sc_core::project::TextItem), their defaults, style presets and the
 // animation lists the text engine knows (crates/text/src/anim.rs).
 
+import { keysFrom, spotAt, spotted, within, type MotionKey, type Spot } from './motion.ts';
 import type { PointF, Rgba } from './types.ts';
 
-export type TextFill = { solid: Rgba } | { linear: { stops: [Rgba, Rgba]; angle_deg: number } };
+export type SpokenKind = 'color' | 'said' | 'box' | 'grow' | 'alone';
+/** How the word being said stands out. */
+export interface SpokenWord {
+  kind: SpokenKind;
+  /** Of the word, or of the box behind it. */
+  color: Rgba;
+  /** Of the word on its box; the text's own when missing. */
+  ink?: Rgba | null;
+}
+type TextFill = { solid: Rgba } | { linear: { stops: [Rgba, Rgba]; angle_deg: number } };
 export interface TextStyle {
   font_family: string;
   size_1080: number;
@@ -19,8 +29,9 @@ export interface TextStyle {
   shadow?: { blur_1080: number; offset_1080: PointF; color: Rgba } | null;
   glow?: { radius_1080: number; color: Rgba } | null;
   background?: { kind: 'per_line' | 'merged' | 'inverted'; color: Rgba; radius_1080: number; padding_1080: PointF } | null;
+  spoken?: SpokenWord | null;
 }
-export interface Anim { kind: string; duration_s: number; easing: string }
+interface Anim { kind: string; duration_s: number; easing: string }
 
 /** Seconds the in and out animations run on an item `len_s` long; mirrors sc_text::anim::durations_ns. */
 export function animDurations(anim: { in?: Anim | null; out?: Anim | null }, len_s: number): { in: number; out: number } {
@@ -29,7 +40,7 @@ export function animDurations(anim: { in?: Anim | null; out?: Anim | null }, len
   const k = i + o > len_s && len_s > 0 ? len_s / (i + o) : 1;
   return { in: i * k, out: o * k };
 }
-export interface TextAnim {
+interface TextAnim {
   in?: Anim | null;
   out?: Anim | null;
   emphasis?: { kind: 'pulse' | 'wiggle' | 'float'; period_s: number } | null;
@@ -43,6 +54,23 @@ export interface TextItemFull {
   style: TextStyle;
   transform: { center_norm: PointF; scale: number; rotation_deg: number };
   anim: TextAnim;
+  motion?: MotionKey[];
+}
+
+const ownSpot = (t: TextItemFull): Spot => ({ center_norm: t.transform.center_norm, size: t.transform.scale, rotation_deg: t.transform.rotation_deg, opacity: t.style.opacity });
+
+/** Where a text is at `tl` on the timeline. */
+export const textSpot = (t: TextItemFull, tl: number): Spot => spotAt(ownSpot(t), t.motion, within(t, tl));
+
+/** `t` moved or trimmed to `s..e` on the timeline; what a trimmed start leaves moves on as it did. */
+export function dragText(t: TextItemFull, s: number, e: number): TextItemFull {
+  const motion = s !== t.start_tl_ns && e === t.end_tl_ns ? keysFrom(t.motion ?? [], s - t.start_tl_ns) : t.motion;
+  return { ...t, start_tl_ns: s, end_tl_ns: e, motion };
+}
+
+export function textAt(t: TextItemFull, tl: number, patch: Partial<Spot>): TextItemFull {
+  const { own, motion } = spotted(ownSpot(t), t.motion, within(t, tl), { ...textSpot(t, tl), ...patch });
+  return { ...t, style: { ...t.style, opacity: own.opacity }, transform: { center_norm: own.center_norm, scale: own.size, rotation_deg: own.rotation_deg }, motion };
 }
 export interface FontInfo {
   name: string;
@@ -67,7 +95,7 @@ export function fontFaceCss(fonts: FontInfo[], base: string): string {
     .join('\n');
 }
 
-export const DEFAULT_TEXT_NS = 3_000_000_000;
+const DEFAULT_TEXT_NS = 3_000_000_000;
 
 const WHITE: Rgba = [1, 1, 1, 1];
 const BLACK: Rgba = [0, 0, 0, 1];
@@ -234,6 +262,34 @@ export const PRESETS: Preset[] = [
     css: "font: 400 14px 'Sedgwick Ave Display', cursive; color: #ffd60a; -webkit-text-stroke: .6px #000",
   },
 ];
+
+const KEYS: Preset = {
+  name: 'Keys',
+  style: {
+    font_family: 'Inter',
+    weight: 600,
+    italic: false,
+    uppercase: false,
+    fill: { solid: WHITE },
+    outline: null,
+    shadow: null,
+    glow: null,
+    background: { kind: 'merged', color: [0.11, 0.11, 0.12, 0.88], radius_1080: 18, padding_1080: { x: 30, y: 14 } },
+  },
+  css: 'font: 600 13px Inter, system-ui; color: #fff; background: #1c1c1fe0; border-radius: 5px',
+};
+PRESETS.push(KEYS);
+
+export function newKeysItem(id: string, start: number, keys: string): TextItemFull {
+  const item = newTextItem(id, start, applyPreset({ ...defaultStyle(), size_1080: 64 }, KEYS));
+  return {
+    ...item,
+    content: keys,
+    end_tl_ns: Math.round(start + 2_000_000_000),
+    transform: { ...item.transform, center_norm: { x: 0.5, y: 0.86 } },
+    anim: { in: { kind: 'fade', duration_s: 0.12, easing: 'ease_out' }, out: { kind: 'fade', duration_s: 0.2, easing: 'ease_out' } },
+  };
+}
 
 export function applyPreset(style: TextStyle, p: Preset): TextStyle {
   return { ...style, ...plainCopy(p.style) };

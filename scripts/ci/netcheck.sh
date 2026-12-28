@@ -6,6 +6,9 @@
 #     allow only local schemes and *.localhost (ipc, the sc: protocol).
 #  4. The FFmpeg helper is configured with --disable-network (build script and, when present,
 #     the recorded buildconf of a built helper).
+#  5. apple/ (docs/IOS_PLAN.md D4.1): Network.framework and socket APIs only in
+#     SimpleCaptureKit's SCLink target and its tests; no URL loading or http(s) URLs in any Swift
+#     file; no remote Swift packages.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 fail=0
@@ -80,6 +83,30 @@ for bc in third_party/out/*/ffmpeg.buildconf.txt; do
     [ -f "$bc" ] || continue
     grep -q -- '--disable-network' "$bc" || { echo "netcheck: $bc lacks --disable-network" >&2; fail=1; }
 done
+
+apple_net_hits=$(grep -rnI -E 'import Network|NWConnection|NWListener|NWBrowser|NetService|CFSocket' apple \
+    --include='*.swift' --exclude-dir=.build 2>/dev/null \
+    | grep -v -E '^apple/SimpleCaptureKit/(Sources/SCLink|Tests/SCLinkTests)/')
+if [ -n "$apple_net_hits" ]; then
+    echo "netcheck: networking API in apple/ outside SimpleCaptureKit SCLink:" >&2
+    printf '%s\n' "$apple_net_hits" >&2
+    fail=1
+fi
+apple_url_hits=$(grep -rnI -E 'URLSession|URLRequest|NSURLConnection|CFNetwork|https?://' apple \
+    --include='*.swift' --exclude-dir=.build 2>/dev/null)
+if [ -n "$apple_url_hits" ]; then
+    echo "netcheck: URL loading or remote URL in apple/:" >&2
+    printf '%s\n' "$apple_url_hits" >&2
+    fail=1
+fi
+if [ -f apple/SimpleCaptureKit/Package.swift ]; then
+    pkg_hits=$(grep -n '\.package(url:' apple/SimpleCaptureKit/Package.swift)
+    if [ -n "$pkg_hits" ]; then
+        echo "netcheck: remote Swift package in apple/SimpleCaptureKit/Package.swift:" >&2
+        printf '%s\n' "$pkg_hits" >&2
+        fail=1
+    fi
+fi
 
 [ $fail = 0 ] && echo "netcheck: ok" || echo "netcheck: FAILED" >&2
 exit $fail

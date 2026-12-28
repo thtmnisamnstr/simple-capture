@@ -18,6 +18,7 @@ import type {
   CanvasDto,
   CameraKey,
 } from './types.ts';
+import type { StageTake } from './capture.ts';
 
 export const inTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -29,6 +30,11 @@ export function viaMock<T>(cmd: string, args: Record<string, unknown>): Promise<
 function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   return inTauri() ? invoke<T>(cmd, args) : viaMock<T>(cmd, args);
 }
+
+export const actionCall =
+  (command: 'editor' | 'app') =>
+  <T>(action: string, args: Record<string, unknown> = {}): Promise<T> =>
+    inTauri() ? invoke<T>(command, { action, args }) : viaMock<T>(command, { action, ...args });
 
 export const api = {
   getPermissions: () => call<PermissionsDto>('get_permissions'),
@@ -60,6 +66,7 @@ export const api = {
   reveal: (path: string) => call<void>('reveal', { path }),
   recoveryReport: () => call<RecoveryReportDto[]>('recovery_report'),
   cameraPreview: (active: boolean) => call<{ shown: boolean }>('camera_preview', { active }),
+  previewState: () => call<{ take?: StageTake | null }>('preview_state'),
   cameraKeyLive: (key: CameraKey, last = false) => call<void>('camera_key_live', { key, last }),
   showVideoEffects: () => call<void>('show_video_effects'),
   barDrag: (phase: 'begin' | 'move' | 'end', x: number, y: number) => call<void>('bar_drag', { phase, x, y }),
@@ -97,6 +104,18 @@ export const COMMANDS = [
   'editor',
   'app',
 ] as const;
+
+/** Calls made while `f` runs share one more run after it, so none misses what changed before it. */
+export function mergeCalls(f: () => Promise<void>): () => Promise<void> {
+  let now: Promise<void> | null = null;
+  let next: Promise<void> | null = null;
+  const run = () => (now = f().finally(() => (now = null)));
+  const again = () => {
+    next = null;
+    return now ?? run();
+  };
+  return () => (now ? (next ??= now.then(again, again)) : run());
+}
 
 export function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;

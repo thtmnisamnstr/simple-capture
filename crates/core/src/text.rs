@@ -23,6 +23,7 @@ impl Default for TextStyle {
             shadow: None,
             glow: None,
             background: None,
+            spoken: None,
             extra: Extra::new(),
         }
     }
@@ -61,6 +62,7 @@ impl TextItem {
             style: TextStyle::default(),
             transform: TextTransform::default(),
             anim: TextAnim::default(),
+            motion: Vec::new(),
             extra: Extra::new(),
         }
     }

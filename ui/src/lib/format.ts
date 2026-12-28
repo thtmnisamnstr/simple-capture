@@ -21,17 +21,28 @@ export function scUrl(host: string, ua: string = typeof navigator === 'undefined
   return /Windows|Android/.test(ua) ? `http://sc.localhost/${host}` : `sc://${host}`;
 }
 
+/** A picture of the open project. Its folder is in the address so that the web view, which keeps
+ *  pictures by address, doesn't show another project's; the app itself doesn't read it. */
+export function projectUrl(dir: string, path: string, ua?: string): string {
+  return `${scUrl(path, ua)}?of=${encodeURIComponent(dir)}`;
+}
+
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
 
-export type HostOs = 'macos' | 'windows' | 'linux';
+type HostOs = 'macos' | 'windows' | 'linux';
 
 export function hostOs(ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): HostOs {
   if (/Windows/i.test(ua)) return 'windows';
   if (/Mac OS X|Macintosh/i.test(ua)) return 'macos';
   return 'linux';
+}
+
+/** A ⌘ shortcut as this platform writes it: unchanged on macOS, with Ctrl elsewhere. */
+export function kbd(mac: string, os: HostOs = hostOs()): string {
+  return os === 'macos' ? mac : mac.replace('⇧⌘', 'Ctrl+Shift+').replace('⌘', 'Ctrl+');
 }
 
 export function revealLabel(os: HostOs = hostOs()): string {

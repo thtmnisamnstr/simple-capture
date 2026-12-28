@@ -7,7 +7,7 @@ use sc_core::image::RgbaImage;
 use sc_core::project::ProjectV1;
 use sc_geometry::{Ratio, RectPx, SizePx, even_round, preset_size};
 use sc_platform::{Decoder, Error, Result};
-use sc_player::video::TimelineVideo;
+use sc_player::video::{Show, TimelineVideo};
 use sc_render::{Backend, Compositor, OutputFormat, RenderedFrame};
 
 use crate::ExportSize;
@@ -20,7 +20,7 @@ pub const MIX_CHANNELS: u16 = 2;
 fn class_ratio(project: &ProjectV1, reference: SizePx) -> Ratio {
     match project.output.canvas.aspect.ratio() {
         Some(r) => r,
-        None if project.recording.screen.segments.len() > 1 => {
+        None if project.first_sections().count() > 1 => {
             let r = project.output.canvas.ratio;
             Ratio::new(r.num, r.den)
         }
@@ -50,18 +50,7 @@ fn cap_long_side(size: SizePx, cap: u32) -> SizePx {
 /// The reference canvas, or a size-class preset that is never larger than it; the long side is
 /// capped at [`QUICK_LONG_SIDE_CAP`].
 pub fn quick_canvas(project: &ProjectV1, size: ExportSize) -> SizePx {
-    let segs: Vec<SizePx> = project
-        .recording
-        .screen
-        .segments
-        .iter()
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect();
-    let canvas = &project.output.canvas;
-    let reference = sc_geometry::reference_canvas_size(canvas.aspect, canvas.ratio, &segs);
+    let (reference, _) = crate::plan::reference(project);
     let reference = cap_long_side(reference, QUICK_LONG_SIDE_CAP);
     let out = match size {
         ExportSize::Reference => reference,
@@ -94,24 +83,8 @@ pub fn default_out_path(project_dir: &Path) -> Result<PathBuf> {
         .strip_suffix(sc_core::folder::PROJECT_SUFFIX)
         .filter(|b| !b.is_empty())
         .unwrap_or(&name);
-    for n in 1u32..10_000 {
-        let p = parent.join(if n == 1 {
-            format!("{base}.mp4")
-        } else {
-            format!("{base} {n}.mp4")
-        });
-        let part = sc_helpers::part::part_path_for(&p);
-        if p.symlink_metadata().is_err() && part.symlink_metadata().is_err() {
-            return Ok(p);
-        }
-    }
-    Err(Error::Other(format!(
-        "sc_export: no free output name for {base}.mp4 in {}",
-        parent.display()
-    )))
+    crate::plan::free_path(parent, base, "mp4")
 }
-
-pub(crate) use sc_player::audio::audio_track_ids;
 
 /// One output frame of the edited timeline: background, screen segment, camera.
 pub struct FrameRenderer {
@@ -145,11 +118,18 @@ impl FrameRenderer {
                 project_dir,
                 decoder,
                 sc_player::timeline_doc(project),
-            )?,
+            )?
+            .finely(),
             compositor: Compositor::new(backend)?,
             canvas,
             format,
         })
+    }
+
+    /// Draws only this part of the video.
+    pub fn show(mut self, show: Show) -> FrameRenderer {
+        self.video.set_show(show);
+        self
     }
 
     pub fn compositor(&self) -> &Compositor {
@@ -165,9 +145,14 @@ impl FrameRenderer {
     pub fn render(&mut self, t_tl_ns: i64) -> Result<(RenderedFrame, Option<RectPx>)> {
         let bg = self.background()?;
         let c = self.video.compose(t_tl_ns, self.canvas)?;
-        let dst = c.screen_dst(self.canvas);
-        let layers = c.text_layers();
-        let job = c.job(self.canvas, &bg, Some(Arc::as_ptr(&bg) as u64), &layers);
+        let dst = c.screen_dst().map(|r| RectPx {
+            x: r.x.round() as i32,
+            y: r.y.round() as i32,
+            w: r.w.round() as u32,
+            h: r.h.round() as u32,
+        });
+        let layers = c.layers();
+        let job = c.job(&bg, Some(Arc::as_ptr(&bg) as u64), &layers);
         Ok((self.compositor.render(&job, self.format)?, dst))
     }
 }

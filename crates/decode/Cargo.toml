@@ -14,6 +14,7 @@ name = "sc_decode"
 simple-capture-core.workspace = true
 simple-capture-geometry.workspace = true
 simple-capture-platform.workspace = true
+simple-capture-helpers.workspace = true
 tracing.workspace = true
 
 [lints]

@@ -12,7 +12,7 @@ pub struct NativeSurface {
 }
 
 impl NativeSurface {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) fn new(surface: wgpu::Surface<'static>, adapter: &wgpu::Adapter) -> Result<Self> {
         let caps = surface.get_capabilities(adapter);
         let format = [

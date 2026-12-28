@@ -221,6 +221,7 @@ impl Proj {
             device: None,
             health: health(),
             fragment_interval_s: 1.0,
+            take: None,
             extra: Default::default(),
         });
         self.project.recording.screen.segments.push(ScreenSegment {
@@ -297,6 +298,7 @@ impl Proj {
             device: None,
             health: health(),
             fragment_interval_s: 1.0,
+            take: None,
             extra: Default::default(),
         });
         self
@@ -349,9 +351,13 @@ impl Proj {
             device: None,
             health: health(),
             fragment_interval_s: 1.0,
+            take: None,
             extra: Default::default(),
         });
         self.project.camera_layout.overlays = vec![sc_core::project::CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
             id: "cam0".into(),
             track_id: "camera".into(),
             keyframes: keys,

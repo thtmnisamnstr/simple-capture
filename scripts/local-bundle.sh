@@ -20,7 +20,7 @@ pnpm --dir ui build >/dev/null
 APP="$CARGO_TARGET_DIR/release/bundle/macos/simple-capture.app"
 
 devid=0
-if security find-identity -v -p codesigning | grep -q '"Developer ID Application: '; then
+if security find-identity -v -p codesigning | grep '"Developer ID Application: ' >/dev/null; then
   devid=1
   scripts/macos-sign.sh "$APP"
 elif security find-certificate -c "Simple Capture Local Signing" >/dev/null 2>&1; then

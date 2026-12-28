@@ -604,10 +604,48 @@ class ListingRules(Tmp):
                                   "disk space is low. Windows from another Space record."), [])
         for text, word in (("Now free for everyone.", "'free'"), ("Free of charge.", "'Free'"),
                            ("Fixes from the beta.", "'beta'"), ("Prices drop.", "'Prices'"),
-                           ("Only $5.", "'$5'"), ("It needs no network access.", "'no network'")):
+                           ("Only $5.", "'$5'"), ("Speaker notes (macOS and Windows).", "'and Windows'"),
+                           ("Packages for Linux.", "'Linux'"), ("It needs no network access.", "'no network'")):
             self.assertEqual(len(problems(text)), 1, text)
             self.assertIn(word, problems(text)[0])
         self.assertIn("4001 characters", problems("x" * 4001)[0])
+        for text in ("It makes no network connections.", "It has no networking code."):
+            self.assertEqual(len(problems(text)), 1, text)
+        self.assertEqual(problems("The app never connects to the internet."), [])
+
+    def check_json_with(self, notes):
+        check = self.load_check()
+        self.write("app_info.json", json.dumps({
+            "primaryCategory": "PHOTO_AND_VIDEO", "secondaryCategory": "PRODUCTIVITY",
+            "copyright": "2026 Someone", "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}))
+        self.write("age_rating.json", json.dumps({"advertising": False}))
+        self.write("review.json", json.dumps({"notes": notes}))
+        problems = []
+        with mock.patch.object(check, "ROOT", check.Path(self.tmp)):
+            check.check_json(problems, {})
+        return problems
+
+    def test_review_notes_say_the_app_never_connects_to_the_internet(self):
+        self.assertEqual(self.check_json_with("No account; the app never connects to the internet."), [])
+        missing = self.check_json_with("No account is needed.")
+        self.assertEqual(len(missing), 1)
+        self.assertIn("must say the app never connects to the internet", missing[0])
+        claim = self.check_json_with("It makes no network connections and never connects to the internet.")
+        self.assertEqual(len(claim), 1)
+        self.assertIn('not "no network"', claim[0])
+
+    def test_listing_text_may_not_say_no_network(self):
+        check = self.load_check()
+        loc = os.path.dirname(self.write("metadata/en-US/name.txt", "simple-capture\n"))
+        for name, body in (("subtitle.txt", "Screen Recorder & Editor"), ("keywords.txt", "record,gif"),
+                           ("promotional_text.txt", "Record your screen."),
+                           ("description.txt", "A recorder with no networking code."),
+                           ("support_url.txt", "https://example.com"), ("marketing_url.txt", "https://example.com"),
+                           ("privacy_url.txt", "https://example.com")):
+            self.write("metadata/en-US/" + name, body + "\n")
+        problems = []
+        check.check_locale(check.Path(loc), problems, {})
+        self.assertEqual(problems, [f"{loc}/description.txt: say the app never connects to the internet"])
 
     def test_whats_new_is_checked_after_the_oldest_version(self):
         check = self.load_check()
@@ -931,6 +969,84 @@ class Submit(Stateful):
         with self.assertRaises(asc.Fail):
             self.run_main(fake, ["submit", "--version", "0.1.0"])
         self.assertEqual(fake.writes(), [])
+
+
+class SharedRecord(Stateful):
+    """The iPhone and iPad app shares the app record: its versions, builds and submissions must not
+    change what a Mac release does."""
+
+    def fake(self, mac_state="PREPARE_FOR_SUBMISSION"):
+        builds = [("IB", "IOS", "0.2.0", "41"), ("MB", "MAC_OS", "0.2.0", "7")]
+        versions = [("IOS", store_version("IV", "0.2.0", "WAITING_FOR_REVIEW")),
+                    ("IOS", store_version("IOLD", "0.1.0", "READY_FOR_DISTRIBUTION")),
+                    ("MAC_OS", store_version("MV", "0.2.0", mac_state))]
+        submissions = [("IOS", submission("IS", "WAITING_FOR_REVIEW", "IV"))]
+
+        def wanted(params, key, value):
+            return params.get(key) in (None, value)
+
+        def get_builds(params, body, key):
+            return {"data": [
+                {"id": i, "attributes": {"version": n, "processingState": "VALID",
+                                         "usesNonExemptEncryption": False}}
+                for i, platform, version, n in builds
+                if wanted(params, "filter[preReleaseVersion.platform]", platform)
+                and wanted(params, "filter[preReleaseVersion.version]", version)
+                and wanted(params, "filter[version]", n)]}
+
+        def get_uploads(params, body, key):
+            return {"data": [
+                {"id": "U" + i, "attributes": {"cfBundleVersion": n}}
+                for i, platform, _, n in builds + [("X", "IOS", "0.2.0", "42")]
+                if wanted(params, "filter[platform]", platform)]}
+
+        def by_platform(rows):
+            return lambda params, body, key: {
+                "data": [r for p, r in rows if wanted(params, "filter[platform]", p)]}
+
+        return FakeAsc({
+            ("GET", "/v1/builds"): get_builds,
+            ("GET", "/v1/apps/123/buildUploads"): get_uploads,
+            ("GET", "/v1/apps/123/appStoreVersions"): by_platform(versions),
+            ("GET", "/v1/reviewSubmissions"): by_platform(submissions),
+            ("GET", "/v1/appStoreVersions/MV/build"): {"data": {"id": "MB"}},
+            ("GET", "/v1/apps/123/appInfos"): {"data": [
+                {"id": "I1", "attributes": {"state": "PREPARE_FOR_SUBMISSION"}}]},
+            ("GET", "/v1/appInfos/I1/ageRatingDeclaration"): {"data": {"id": "AR1",
+                                                                       "attributes": {}}},
+            ("GET", "/v1/apps/123/appPricePoints"): {"data": [
+                {"id": "PP0", "attributes": {"customerPrice": "0.0"}}]},
+            ("GET", "/v1/territories"): {"data": [{"id": "USA"}]},
+        })
+
+    def test_next_build_ignores_ios_builds_and_uploads(self):
+        code, out = self.run_main(self.fake(), ["next-build"])
+        self.assertEqual((code, out.strip()), (0, "8"))
+
+    def test_prepare_ignores_ios_versions_and_builds(self):
+        self.listing()
+        fake = self.fake()
+        fake.routes[("GET", "/v1/appStoreVersions/MV/build")] = {"data": {"id": "OLD"}}
+        code, _ = self.run_main(fake, [
+            "prepare", "--version", "0.2.0", "--build", "7", "--metadata", self.tmp,
+            "--skip-screenshots", "--changelog", os.path.join(self.tmp, "none.md")])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.sent("PATCH", "/v1/appStoreVersions/MV/relationships/build"),
+                         [asc.ref("builds", "MB")])
+        self.assertEqual([p for _, p in fake.writes() if "/IV" in p or "/IB" in p], [])
+        with self.assertRaises(asc.Fail) as ctx:
+            self.run_main(self.fake(), [
+                "prepare", "--version", "0.2.0", "--build", "41", "--metadata", self.tmp])
+        self.assertIn("no build 41", str(ctx.exception))
+
+    def test_submit_ignores_an_ios_submission_in_review(self):
+        fake = self.fake()
+        self.assertEqual(self.run_main(fake, ["submit", "--version", "0.2.0"])[0], 0)
+        created = fake.sent("POST", "/v1/reviewSubmissions")[0]["data"]
+        self.assertEqual(created["attributes"], {"platform": "MAC_OS"})
+        item = fake.sent("POST", "/v1/reviewSubmissionItems")[0]["data"]["relationships"]
+        self.assertEqual(item["appStoreVersion"]["data"]["id"], "MV")
+        self.assertNotIn("/v1/reviewSubmissions/IS", [p for _, p in fake.writes()])
 
 
 class Preflight(Stateful):

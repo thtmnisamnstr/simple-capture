@@ -4,9 +4,12 @@
 //! box. Reveal order comes from glyph clusters, never from `utf8Starts`.
 
 use std::f32::consts::FRAC_1_SQRT_2;
+use std::ops::Range;
 
 use sc_core::image::RgbaImage;
-use sc_core::project::{Rgba, TextAlign as Align, TextBackgroundKind, TextFill, TextStyle};
+use sc_core::project::{
+    Rgba, SpokenKind, SpokenWord, TextAlign as Align, TextBackgroundKind, TextFill, TextStyle,
+};
 use sc_core::{Error, Result};
 use sc_geometry::SizePx;
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
@@ -21,12 +24,30 @@ use skia_safe::{
 
 use crate::fonts::{EMOJI_FAMILY, FontLibrary};
 
+#[derive(Clone)]
 struct Run {
+    line: usize,
     font: Font,
     glyphs: Vec<GlyphId>,
     pos: Vec<Point>,
     emoji: bool,
 }
+
+/// The words of a text that stand out because they are being said.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lit<'a> {
+    pub how: &'a SpokenWord,
+    /// Where they are in the text, in bytes.
+    pub at: Range<usize>,
+    /// How far a word that grows has grown, from 0 to 1.
+    pub grown: f32,
+}
+
+/// How much larger a word gets that grows.
+const GROWS: f32 = 0.16;
+/// The room around a word in its box, in 1080 units.
+const BOX_PAD: (f32, f32) = (12.0, 1.0);
+const BOX_RADIUS: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy)]
 struct LineBox {
@@ -87,11 +108,26 @@ pub fn prepare(
     canvas: SizePx,
     scale: f32,
 ) -> Result<PreparedText> {
-    let shown: String = if style.uppercase {
-        content.to_uppercase()
-    } else {
-        content.to_string()
+    prepare_said(fonts, content, style, canvas, scale, None)
+}
+
+/// [`prepare`] while the words `lit` are being said.
+pub fn prepare_said(
+    fonts: &mut FontLibrary,
+    content: &str,
+    style: &TextStyle,
+    canvas: SizePx,
+    scale: f32,
+    lit: Option<&Lit>,
+) -> Result<PreparedText> {
+    let as_shown = |s: &str| {
+        if style.uppercase {
+            s.to_uppercase()
+        } else {
+            s.to_string()
+        }
     };
+    let shown = as_shown(content);
     let shown = if shown.is_empty() {
         " ".to_string()
     } else {
@@ -109,6 +145,10 @@ pub fn prepare(
     ts.set_font_families(&[family.as_str(), EMOJI_FAMILY]);
     ts.set_font_size(style.size_1080 as f32);
     ts.set_letter_spacing(style.letter_spacing as f32);
+    let set_apart = |s: &SpokenWord| matches!(s.kind, SpokenKind::Box | SpokenKind::Grow);
+    if style.spoken.as_ref().is_some_and(set_apart) {
+        ts.set_word_spacing(style.size_1080 as f32 * 0.14);
+    }
     ts.set_height(style.line_height as f32);
     ts.set_height_override(true);
     ts.set_half_leading(true);
@@ -168,6 +208,7 @@ pub fn prepare(
             });
         }
         runs.push(Run {
+            line,
             font,
             glyphs: info.glyphs().to_vec(),
             pos,
@@ -217,6 +258,19 @@ pub fn prepare(
         push_word(s, u16_off);
     }
 
+    let line_at = |y: f32| {
+        let on = lines.iter().position(|l| y >= l.top && y < l.bottom);
+        on.unwrap_or(lines.len() - 1)
+    };
+    let lit = lit.filter(|l| content.get(l.at.clone()).is_some_and(|w| !w.is_empty()));
+    let lit_boxes: Vec<(usize, Rect)> = lit.map_or(Vec::new(), |l| {
+        let utf16 = |to: usize| as_shown(&content[..to]).encode_utf16().count();
+        let words = utf16(l.at.start)..utf16(l.at.end);
+        let boxes = para.get_rects_for_range(words, RectHeightStyle::Max, RectWidthStyle::Tight);
+        let boxes = boxes.iter().map(|b| (line_at(b.rect.center_y()), b.rect));
+        boxes.collect()
+    });
+
     let block = lines.iter().fold(Rect::new_empty(), |mut r, l| {
         r.join(Rect::new(
             l.left.min(l.right),
@@ -240,6 +294,11 @@ pub fn prepare(
     bounds.join(ink);
     if let Some(p) = &bg_path {
         bounds.join(p.bounds());
+    }
+    for (_, r) in &lit_boxes {
+        let grown = (r.width() * GROWS / 2.0, r.height() * GROWS / 2.0);
+        bounds.join(r.with_outset(grown));
+        bounds.join(r.with_outset(BOX_PAD));
     }
     let mut m = 2.0f32;
     if let Some(o) = &style.outline {
@@ -280,15 +339,57 @@ pub fn prepare(
             data: px,
         })
     };
-    let boxes = match (bg, &bg_path) {
-        (Some(bg), Some(path)) => Some(draw(&|c| {
-            let mut p = Paint::new(color(&bg.color), None);
-            p.set_anti_alias(true);
-            c.draw_path(path, &p);
-        })?),
-        _ => None,
+    let word_box = lit.filter(|l| l.how.kind == SpokenKind::Box);
+    let boxes = if bg_path.is_none() && word_box.is_none() {
+        None
+    } else {
+        Some(draw(&|c| {
+            if let (Some(bg), Some(path)) = (bg, &bg_path) {
+                let mut p = Paint::new(color(&bg.color), None);
+                p.set_anti_alias(true);
+                c.draw_path(path, &p);
+            }
+            if let Some(l) = word_box {
+                let mut p = Paint::new(color(&l.how.color), None);
+                p.set_anti_alias(true);
+                for (_, r) in &lit_boxes {
+                    c.draw_round_rect(r.with_outset(BOX_PAD), BOX_RADIUS, BOX_RADIUS, &p);
+                }
+            }
+        })?)
     };
-    let text = draw(&|c| paint_text(c, &runs, style, &style.fill, block))?;
+    let text = draw(&|c| {
+        let Some(l) = lit else {
+            paint_under(c, &runs, style);
+            paint_fill(c, &runs, &style.fill, block);
+            return;
+        };
+        let (said, rest) = split(&runs, &lit_boxes);
+        let own = match l.how.kind {
+            SpokenKind::Box => l.how.ink.map(TextFill::Solid),
+            _ => Some(TextFill::Solid(l.how.color)),
+        };
+        let own = own.as_ref().unwrap_or(&style.fill);
+        if l.how.kind != SpokenKind::Grow {
+            paint_under(c, &runs, style);
+            paint_fill(c, &rest, &style.fill, block);
+            paint_fill(c, &said, own, block);
+            return;
+        }
+        paint_under(c, &rest, style);
+        paint_fill(c, &rest, &style.fill, block);
+        let k = 1.0 + GROWS * l.grown.clamp(0.0, 1.0);
+        for (line, r) in &lit_boxes {
+            let on_line: Vec<Run> = said.iter().filter(|s| s.line == *line).cloned().collect();
+            c.save();
+            c.translate((r.center_x(), r.center_y()));
+            c.scale((k, k));
+            c.translate((-r.center_x(), -r.center_y()));
+            paint_under(c, &on_line, style);
+            paint_fill(c, &on_line, own, block);
+            c.restore();
+        }
+    })?;
     let to_px = |x: f32, y: f32| {
         (
             (x - bounds.left) * px_per_unit,
@@ -328,7 +429,31 @@ fn draw_runs(c: &skia_safe::Canvas, runs: &[Run], paint: &Paint, dx: f32, dy: f3
     }
 }
 
-fn paint_text(c: &skia_safe::Canvas, runs: &[Run], s: &TextStyle, fill: &TextFill, block: Rect) {
+/// The glyphs of `runs` inside `boxes`, each on its line, and the others.
+fn split(runs: &[Run], boxes: &[(usize, Rect)]) -> (Vec<Run>, Vec<Run>) {
+    let part = |inside: bool| {
+        let of_run = |r: &Run| {
+            let is_in = |p: &Point| {
+                let mut on = boxes.iter().filter(|(line, _)| *line == r.line);
+                on.any(|(_, b)| p.x + 0.5 >= b.left && p.x + 0.5 < b.right)
+            };
+            let kept = r.glyphs.iter().zip(&r.pos);
+            let kept = kept.filter(|(_, p)| is_in(p) == inside);
+            let (glyphs, pos) = kept.map(|(g, p)| (*g, *p)).unzip();
+            Run {
+                glyphs,
+                pos,
+                ..r.clone()
+            }
+        };
+        let parts = runs.iter().map(of_run);
+        parts.filter(|r| !r.glyphs.is_empty()).collect()
+    };
+    (part(true), part(false))
+}
+
+/// What lies under the letters: their shadow, glow and outline.
+fn paint_under(c: &skia_safe::Canvas, runs: &[Run], s: &TextStyle) {
     let mut aa = Paint::default();
     aa.set_anti_alias(true);
     if let Some(sh) = &s.shadow {
@@ -370,6 +495,11 @@ fn paint_text(c: &skia_safe::Canvas, runs: &[Run], s: &TextStyle, fill: &TextFil
         p.set_stroke_join(PaintJoin::Round);
         draw_runs(c, runs, &p, 0.0, 0.0, false);
     }
+}
+
+fn paint_fill(c: &skia_safe::Canvas, runs: &[Run], fill: &TextFill, block: Rect) {
+    let mut aa = Paint::default();
+    aa.set_anti_alias(true);
     let mut paint = aa.clone();
     match fill {
         TextFill::Solid(col) => {

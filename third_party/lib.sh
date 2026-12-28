@@ -51,4 +51,17 @@ unpack() {
     tar -xf "$1" -C "$2" --strip-components 1
 }
 
+unpack_gifski() {
+    local crate lock want got
+    crate=$(fetch gifski)
+    lock="$TP_ROOT/gifski/$(pin gifski lock_file)"
+    want=$(pin gifski lock_sha256)
+    got=$(sha256_of "$lock")
+    [ "$got" = "$want" ] || die "sha256 mismatch for $lock: expected $want, got $got"
+    unpack "$crate" "$1"
+    cp "$lock" "$1/Cargo.lock"
+}
+
+gifski_vendor_dir() { echo "$TP_DOWNLOADS/gifski-$(pin gifski version)-vendor"; }
+
 ncpu() { nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4; }

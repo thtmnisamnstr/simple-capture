@@ -135,6 +135,21 @@ pub fn hide_console(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(unix)]
+fn unblock_sigterm() -> std::io::Result<()> {
+    // SAFETY: a set made here, for the calling thread.
+    let failed = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+    };
+    match failed {
+        0 => Ok(()),
+        e => Err(std::io::Error::from_raw_os_error(e)),
+    }
+}
+
 fn spawn_error(program: &Path, e: &std::io::Error) -> Error {
     let msg = match e.kind() {
         std::io::ErrorKind::NotFound => format!("helper not found: {}", program.display()),
@@ -151,6 +166,17 @@ impl HelperProcess {
     /// stderr parsed for `-progress pipe:2` blocks. `queue_frames == 0` means
     /// [`DEFAULT_QUEUE_FRAMES`].
     pub fn spawn(spec: SpawnSpec) -> Result<HelperProcess> {
+        Self::start(spec, true)
+    }
+
+    /// [`HelperProcess::spawn`] for a recording's track. The app blocks SIGTERM and a child
+    /// inherits that: a logout sends it to every process, and the track is to be finished then.
+    pub fn spawn_for_track(spec: SpawnSpec) -> Result<HelperProcess> {
+        Self::start(spec, false)
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn start(spec: SpawnSpec, ends_on_sigterm: bool) -> Result<HelperProcess> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .stdin(Stdio::piped())
@@ -160,6 +186,10 @@ impl HelperProcess {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+            if ends_on_sigterm {
+                // SAFETY: only async-signal-safe calls between fork and exec.
+                unsafe { cmd.pre_exec(unblock_sigterm) };
+            }
         }
         hide_console(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| spawn_error(&spec.program, &e))?;

@@ -19,9 +19,13 @@ simple-capture-render.workspace = true
 simple-capture-text.workspace = true
 simple-capture-helpers.workspace = true
 simple-capture-player.workspace = true
+simple-capture-tracks.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+simple-capture-voice.workspace = true
 
 [lints]
 workspace = true

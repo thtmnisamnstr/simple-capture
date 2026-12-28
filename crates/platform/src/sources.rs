@@ -188,6 +188,10 @@ pub enum SourceEvent {
     DevicesChanged {
         kind: DeviceKind,
     },
+    /// The system's sound stopped coming and could not be opened again; it is still being tried.
+    SystemAudioLost {
+        error: String,
+    },
     /// A menu or panel of ours opened: refresh exclusions.
     OwnWindowsChanged,
     SystemWillSleep,
@@ -234,6 +238,8 @@ impl Default for CameraLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PickerRequest {
     pub exclude: Vec<WindowId>,
+    /// The recording to come keeps the pointer out of its picture; some systems decide that here.
+    pub pointer_apart: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -242,6 +248,8 @@ pub enum PermissionKind {
     Screen,
     Camera,
     Microphone,
+    /// Shortcuts pressed in other apps (macOS: Input Monitoring).
+    Keyboard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1,11 +1,11 @@
 export type Format = 'mp4' | 'webm' | 'gif' | 'mov' | 'webp';
-export type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
-export type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
+type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'vp8' | 'prores' | 'gif' | 'webp';
+type AudioCodec = 'aac' | 'opus' | 'flac' | 'alac' | 'vorbis' | 'pcm' | 'none';
 export type Quality =
   | { tier: 'small' | 'balanced' | 'high' }
   | { tier: 'custom'; crf: number | null; kbps: number | null }
   | { tier: 'target_size'; mb: number };
-export type SizeChoice =
+type SizeChoice =
   | { kind: 'original' }
   | { kind: 'class' | 'width' | 'height' | 'long'; value: number };
 export type Loop = { kind: 'forever' | 'once' } | { kind: 'times'; times: number };
@@ -23,6 +23,14 @@ export interface ExportSettings {
   out_dir: string | null;
   name: string;
   audio_kbps?: number | null;
+  /** A folder with the screen, the camera and each sound as files of their own (ADR-125). */
+  separate?: boolean;
+  /** The chosen cover as a JPEG beside the video. */
+  cover_file?: boolean;
+  max_kbps?: number | null;
+  /** A frame shape for this export only; the project keeps its own. */
+  frame?: FrameShape | null;
+  made_for?: string | null;
 }
 
 export interface ExportOptions {
@@ -36,6 +44,8 @@ export interface ExportOptions {
   reference: { w: number; h: number };
   ratio: [number, number];
   default_dir: string | null;
+  places: Place[];
+  newer?: string | null;
 }
 
 export interface ExportEstimate {
@@ -50,6 +60,8 @@ export interface ExportEstimate {
   audio: boolean;
   less_compatible: string | null;
   too_large_for_fast: boolean;
+  files?: string[];
+  notes?: string[];
 }
 
 export const VIDEO_FPS = [15, 24, 25, 30, 50, 60];
@@ -98,6 +110,7 @@ export function forFormat(format: Format): ExportSettings {
     out_dir: null,
     name: '{title}',
     audio_kbps: null,
+    separate: false,
   };
   switch (format) {
     case 'mp4':
@@ -115,55 +128,26 @@ export function forFormat(format: Format): ExportSettings {
 
 export type FrameShape = 'original' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
 
-export interface Destination {
+export interface Place {
   id: string;
-  label: string;
+  name: string;
   hint: string;
-  /** The frame the destination wants; the sheet offers to switch to it. */
-  frame?: FrameShape;
-  settings: () => ExportSettings;
+  settings: ExportSettings;
 }
 
-export const DESTINATIONS: Destination[] = [
-  {
-    id: 'email',
-    label: 'Email',
-    hint: 'MP4 under 18 MB, so it attaches in Gmail and Outlook (their 25 MB limit counts encoding overhead)',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'target_size', mb: 18 }, size: { kind: 'class', value: 1080 }, fps: 30 }),
-  },
-  {
-    id: 'slack',
-    label: 'Slack & Teams',
-    hint: 'MP4 at 1080p, compact, plays inline in chat',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'small' }, size: { kind: 'class', value: 1080 }, fps: 30 }),
-  },
-  {
-    id: 'youtube',
-    label: 'YouTube',
-    hint: 'MP4 at full size (up to 4K), high quality, your recording\'s frame rate',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'original' }, fps: 60, audio_kbps: 256 }),
-  },
-  {
-    id: 'vertical',
-    label: 'TikTok, Reels & Shorts',
-    hint: 'Vertical 1080 × 1920 MP4, high quality',
-    frame: '9:16',
-    settings: () => ({ ...forFormat('mp4'), quality: { tier: 'high' }, size: { kind: 'long', value: 1920 }, fps: 30, audio_kbps: 192 }),
-  },
-  {
-    id: 'gif',
-    label: 'GIF',
-    hint: 'For docs and chat: 15 fps, 960 wide, loops forever',
-    settings: () => forFormat('gif'),
-  },
-];
+/** The settings of `place`, keeping what is about the file and not about the place. Copied as
+ * JSON because `structuredClone` refuses Svelte's state objects. */
+export function forPlace(place: Place, now: ExportSettings): ExportSettings {
+  return { ...(JSON.parse(JSON.stringify(place.settings)) as ExportSettings), out_dir: now.out_dir, name: now.name, cover_file: now.cover_file };
+}
 
-/** The destination these settings match, if any (format, quality and size alike). */
-export function destinationOf(st: ExportSettings): string | null {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  const d = DESTINATIONS.find((x) => {
-    const t = x.settings();
-    return t.format === st.format && same(t.quality, st.quality) && same(t.size, st.size) && t.video === st.video;
-  });
-  return d?.id ?? null;
+/** The Size menu as [key, label]. A long side the menu would not list (the vertical
+ * destination's 1920 outside GIF) gets its own entry, so the menu never shows blank. */
+export function sizeOptions(isAnim: boolean, reference: { w: number; h: number } | null, current: SizeChoice): [string, string][] {
+  const list: [string, string][] = [['original', reference ? `Original (${reference.w} × ${reference.h})` : 'Original']];
+  if (isAnim) list.push(['long:960', 'Long side 960 (default)']);
+  for (const c of isAnim ? [1080, 720, 480, 360, 240] : [2160, 1440, 1080, 720, 480]) list.push([`class:${c}`, `${c}p`]);
+  if (current.kind === 'long' && !list.some(([k]) => k === `long:${current.value}`)) list.push([`long:${current.value}`, `Long side ${current.value}`]);
+  list.push(['custom', 'Custom…']);
+  return list;
 }

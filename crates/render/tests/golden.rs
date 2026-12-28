@@ -16,6 +16,10 @@ fn sz(w: u32, h: u32) -> SizePx {
     SizePx { w, h }
 }
 
+fn rect(x: i32, y: i32, w: u32, h: u32) -> RectPx {
+    RectPx { x, y, w, h }
+}
+
 fn gpu() -> Option<Compositor> {
     let require = std::env::var("SC_REQUIRE_GPU").is_ok_and(|v| v == "1");
     let c = match Compositor::new(Backend::Auto) {
@@ -187,17 +191,21 @@ fn gpu_matches_cpu_every_aspect_and_scale() {
             let dst = contain_fit(canvas, content);
             let bg = background(canvas);
             let job = FrameJob {
+                pointer: None,
                 text: &[],
                 background_key: None,
                 camera: None,
                 canvas,
                 background: &bg,
                 screen: Some(ScreenLayer {
+                    finish: Default::default(),
                     frame: &frame,
                     src,
                     dst,
                     redact: &[],
+                    style: Default::default(),
                 }),
+                mix: None,
             };
             let label = format!(
                 "{} x{scale} {}x{} dst {dst:?}",
@@ -244,12 +252,14 @@ fn worked_examples_7680x2160() {
     for canvas in [sz(1920, 1080), sz(1080, 1920), sz(3840, 2160)] {
         let bg = background(canvas);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -259,7 +269,9 @@ fn worked_examples_7680x2160() {
                 },
                 dst: contain_fit(canvas, content),
                 redact: &[],
+                style: Default::default(),
             }),
+            mix: None,
         };
         for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
             compare(
@@ -279,12 +291,14 @@ fn full_range_input_matches() {
     let canvas = sz(480, 270);
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -294,7 +308,9 @@ fn full_range_input_matches() {
             },
             dst: contain_fit(canvas, sz(641, 361)),
             redact: &[],
+            style: Default::default(),
         }),
+        mix: None,
     };
     compare(&mut gpu, &job, OutputFormat::Rgba8, "full range 641x361");
 }
@@ -310,6 +326,8 @@ fn background_only_is_copied_exactly() {
         canvas,
         background: &bg,
         screen: None,
+        pointer: None,
+        mix: None,
     };
     let c = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     for r in 0..canvas.h as usize {
@@ -345,12 +363,14 @@ fn round_trip(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
     let frame = buffer(src);
     let bg = background(size);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
         canvas: size,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -365,7 +385,9 @@ fn round_trip(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
                 h: size.h,
             },
             redact: &[],
+            style: Default::default(),
         }),
+        mix: None,
     };
     let out = r(&job);
     assert_eq!(out.data.len(), w * h * 3 / 2);
@@ -461,12 +483,14 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
         let bg = background(canvas);
         let dst = contain_fit(canvas, content);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -476,15 +500,19 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
                 },
                 dst,
                 redact: &[],
+                style: Default::default(),
             }),
+            mix: None,
         };
         let one = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
             canvas: sz(2, 2),
             background: &background(sz(2, 2)),
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -499,7 +527,9 @@ fn letterbox(r: &mut dyn FnMut(&FrameJob) -> RenderedFrame, label: &str) {
                     h: 2,
                 },
                 redact: &[],
+                style: Default::default(),
             }),
+            mix: None,
         };
         let reference = cpu::render_cpu(&one, OutputFormat::Rgba8).expect("cpu");
         let rgb = [reference.data[0], reference.data[1], reference.data[2]];
@@ -539,12 +569,14 @@ fn cpu_only_backend_renders_the_reference() {
     let frame = buffer(pattern(sz(640, 400), false, 1));
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -554,7 +586,9 @@ fn cpu_only_backend_renders_the_reference() {
             },
             dst: contain_fit(canvas, sz(640, 400)),
             redact: &[],
+            style: Default::default(),
         }),
+        mix: None,
     };
     let a = c
         .render(&job, OutputFormat::I420Bt709Limited)
@@ -573,6 +607,8 @@ fn invalid_jobs_are_errors() {
         canvas: sz(11, 10),
         background: &bg,
         screen: None,
+        pointer: None,
+        mix: None,
     };
     assert!(
         cpu::render_cpu(&odd, OutputFormat::Rgba8).is_err(),
@@ -586,6 +622,8 @@ fn invalid_jobs_are_errors() {
         canvas: sz(11, 10),
         background: &bg,
         screen: None,
+        pointer: None,
+        mix: None,
     };
     assert!(cpu::render_cpu(&odd, OutputFormat::Rgba8).is_ok());
     assert!(
@@ -613,12 +651,14 @@ fn bench_render_readback() {
         let frame = buffer(pattern(content, false, 9));
         let bg = background(canvas);
         let job = FrameJob {
+            pointer: None,
             text: &[],
             background_key: None,
             camera: None,
             canvas,
             background: &bg,
             screen: Some(ScreenLayer {
+                finish: Default::default(),
                 frame: &frame,
                 src: RectPx {
                     x: 0,
@@ -628,7 +668,9 @@ fn bench_render_readback() {
                 },
                 dst: contain_fit(canvas, content),
                 redact: &[],
+                style: Default::default(),
             }),
+            mix: None,
         };
         for out in [OutputFormat::Rgba8, OutputFormat::I420Bt709Limited] {
             for _ in 0..5 {
@@ -664,12 +706,14 @@ fn integer_box_matches_float_average() {
     let canvas = sz(256, 128);
     let bg = background(canvas);
     let job = FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
         canvas,
         background: &bg,
         screen: Some(ScreenLayer {
+            finish: Default::default(),
             frame: &frame,
             src: RectPx {
                 x: 0,
@@ -684,7 +728,9 @@ fn integer_box_matches_float_average() {
                 h: canvas.h,
             },
             redact: &[],
+            style: Default::default(),
         }),
+        mix: None,
     };
     let out = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
     let w = content.w as usize;
@@ -753,6 +799,7 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         },
     ];
     let layer = |redact| ScreenLayer {
+        finish: Default::default(),
         frame: &frame,
         src: RectPx {
             x: 0,
@@ -762,14 +809,17 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         },
         dst: contain_fit(canvas, sz(1280, 720)),
         redact,
+        style: Default::default(),
     };
     let job = |redact| FrameJob {
+        pointer: None,
         text: &[],
         background_key: None,
         camera: None,
         canvas,
         background: &bg,
         screen: Some(layer(redact)),
+        mix: None,
     };
     let plain = cpu::render_cpu(&job(&[]), OutputFormat::Rgba8).expect("plain");
     let hidden = cpu::render_cpu(&job(&boxes), OutputFormat::Rgba8).expect("redacted");
@@ -801,4 +851,166 @@ fn redaction_hides_the_boxes_the_same_on_gpu_and_cpu() {
         );
         compare(&mut gpu, &job(&[]), OutputFormat::Rgba8, "after redaction");
     }
+}
+
+fn zoomed(style: sc_render::ScreenStyle, src: SizePx, canvas: SizePx, dst: RectPx) -> DiffStats {
+    let frame = buffer(pattern(src, false, 7));
+    let bg = background(canvas);
+    let job = FrameJob {
+        pointer: None,
+        text: &[],
+        background_key: None,
+        canvas,
+        background: &bg,
+        screen: Some(ScreenLayer {
+            finish: Default::default(),
+            frame: &frame,
+            src: rect(0, 0, src.w, src.h),
+            dst,
+            redact: &[sc_render::Redact {
+                rect: [0.3, 0.3, 0.2, 0.2],
+                black: true,
+            }],
+            style,
+        }),
+        camera: None,
+        mix: None,
+    };
+    let reference = cpu::render_cpu(&job, OutputFormat::Rgba8).expect("cpu");
+    let Some(mut gpu) = gpu() else {
+        return DiffStats::default();
+    };
+    let out = gpu.render(&job, OutputFormat::Rgba8).expect("gpu");
+    diff(&reference, &out)
+}
+
+#[test]
+fn zoomed_rounded_and_shadowed_screens_match_on_gpu_and_cpu() {
+    let canvas = sz(640, 360);
+    let dst = rect(32, 18, 576, 324);
+    for src in [sz(576, 324), sz(1000, 562), sz(1920, 1080)] {
+        for view in [
+            None,
+            Some([0.0, 0.0, 1.0, 1.0]),
+            Some([0.137, 0.291, 0.731, 0.731]),
+            Some([0.75, 0.75, 0.25, 0.25]),
+        ] {
+            for (radius_px, shadow) in [(0, 0), (24, 0), (24, 200), (0, 90)] {
+                let style = sc_render::ScreenStyle {
+                    view,
+                    radius_px,
+                    shadow,
+                };
+                let d = zoomed(style, src, canvas, dst);
+                assert!(d.max <= 1, "{src:?} {style:?}: {d:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_view_shows_that_part_of_the_picture_and_nothing_outside_dst() {
+    let size = sz(400, 200);
+    let mut f = pattern(size, false, 1);
+    for y in 0..200usize {
+        for x in 0..400usize {
+            f.y[y * 400 + x] = if x < 200 { 16 } else { 235 };
+        }
+    }
+    f.uv.fill(128);
+    let frame = buffer(f);
+    let canvas = sz(400, 200);
+    let bg = background(canvas);
+    let shown = |view: [f64; 4], radius_px: u32| {
+        let job = FrameJob {
+            pointer: None,
+            text: &[],
+            background_key: None,
+            canvas,
+            background: &bg,
+            screen: Some(ScreenLayer {
+                finish: Default::default(),
+                frame: &frame,
+                src: rect(0, 0, 400, 200),
+                dst: rect(100, 50, 200, 100),
+                redact: &[],
+                style: sc_render::ScreenStyle {
+                    view: Some(view),
+                    radius_px,
+                    shadow: 0,
+                },
+            }),
+            camera: None,
+            mix: None,
+        };
+        cpu::render_cpu(&job, OutputFormat::Rgba8)
+            .expect("cpu")
+            .data
+    };
+    let at = |d: &[u8], x: usize, y: usize| d[(y * 400 + x) * 4];
+    let left = shown([0.0, 0.25, 0.5, 0.5], 0);
+    assert_eq!(
+        (at(&left, 101, 100), at(&left, 290, 100)),
+        (0, 0),
+        "all left half"
+    );
+    let mid = shown([0.25, 0.25, 0.5, 0.5], 0);
+    assert_eq!(
+        (at(&mid, 195, 100), at(&mid, 205, 100)),
+        (0, 255),
+        "the edge is centred"
+    );
+    assert_eq!(mid[..100 * 4], bg.data[..100 * 4], "the background stays");
+    let round = shown([0.0, 0.0, 0.5, 0.5], 40);
+    let o = (50 * 400 + 100) * 4;
+    assert_eq!(
+        round[o..o + 3],
+        bg.data[50 * bg.stride + 400..][..3],
+        "a rounded corner"
+    );
+    assert_eq!(at(&round, 200, 100), 0);
+}
+
+/// Moving a zoom by less than a pixel moves the picture by less than a pixel.
+#[test]
+fn a_slow_zoom_moves_between_pixels() {
+    let size = sz(640, 360);
+    let mut f = pattern(size, false, 1);
+    for y in 0..360usize {
+        for x in 0..640usize {
+            f.y[y * 640 + x] = if x < 320 { 16 } else { 235 };
+        }
+    }
+    f.uv.fill(128);
+    let frame = buffer(f);
+    let bg = background(size);
+    let mean = |x: f64| -> f64 {
+        let job = FrameJob {
+            mix: None,
+            pointer: None,
+            text: &[],
+            background_key: None,
+            canvas: size,
+            background: &bg,
+            screen: Some(ScreenLayer {
+                finish: Default::default(),
+                frame: &frame,
+                src: rect(0, 0, 640, 360),
+                dst: rect(0, 0, 640, 360),
+                redact: &[],
+                style: sc_render::ScreenStyle {
+                    view: Some([x, 0.2, 0.5, 0.5]),
+                    ..Default::default()
+                },
+            }),
+            camera: None,
+        };
+        let d = cpu::render_cpu(&job, OutputFormat::Rgba8)
+            .expect("cpu")
+            .data;
+        d.chunks(4).map(|p| f64::from(p[0])).sum::<f64>() / (640.0 * 360.0)
+    };
+    let step = 0.25 / 1280.0;
+    let at: Vec<f64> = (0..8).map(|i| mean(0.2 + step * f64::from(i))).collect();
+    assert!(at.windows(2).all(|w| w[1] > w[0]), "{at:?}");
 }

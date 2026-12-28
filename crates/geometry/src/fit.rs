@@ -105,19 +105,6 @@ pub fn cover_src_rect(image: SizePx, dst: SizePx, focus: PointF) -> RectPt {
     }
 }
 
-/// The smallest canvas of `ratio` that shows `content` at 1:1: `(w, w/A)` when `w/h ≥ A`, else
-/// `(h·A, h)`.
-pub fn natural_canvas(ratio: Ratio, content: SizePx) -> (f64, f64) {
-    let ratio = Ratio::new(ratio.num, ratio.den);
-    let (w, h) = (f64::from(content.w), f64::from(content.h));
-    let (a, b) = (f64::from(ratio.num), f64::from(ratio.den));
-    if u64::from(content.w) * u64::from(ratio.den) >= u64::from(content.h) * u64::from(ratio.num) {
-        (w, w * b / a)
-    } else {
-        (h * a / b, h)
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Rational {
     p: u128,
@@ -241,8 +228,15 @@ pub fn preset_size(class: SizeClass, ratio: Ratio, gif: bool) -> SizePx {
     from_short(Ratio::new(ratio.num, ratio.den), short, gif)
 }
 
-/// True when the fitted content is under 25 % of the canvas width or height.
-pub fn small_content(canvas: SizePx, content: SizePx) -> bool {
-    let dst = contain_fit(canvas, content);
-    u64::from(dst.w) * 4 < u64::from(canvas.w) || u64::from(dst.h) * 4 < u64::from(canvas.h)
+/// The largest even-sized `ratio` rectangle inside `inner` (a preview's frame in its window), at
+/// least 2×2.
+pub fn even_fit(ratio: Ratio, inner: SizePx) -> SizePx {
+    let r = ratio.as_f64();
+    let (w, h) = (f64::from(inner.w), f64::from(inner.h));
+    let (fw, fh) = if w / h > r { (h * r, h) } else { (w, w / r) };
+    let even_cap = |v: u32| (v & !1).max(2);
+    SizePx {
+        w: even_round(fw).min(even_cap(inner.w)),
+        h: even_round(fh).min(even_cap(inner.h)),
+    }
 }

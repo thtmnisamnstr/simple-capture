@@ -1,0 +1,102 @@
+[
+  { "group": "Faces", "items": [
+    ["😀", "grinning face"], ["😃", "smiling face with open mouth"], ["😄", "smiling face with open mouth and smiling eyes"], ["😁", "grinning face with smiling eyes"], ["😆", "smiling face with open mouth and tightly-closed eyes"], ["😅", "smiling face with open mouth and cold sweat"],
+    ["😂", "face with tears of joy", "laugh lol funny"], ["🤣", "rolling on the floor laughing", "laugh lol rofl"], ["🙂", "slightly smiling face"], ["🙃", "upside-down face"], ["😉", "winking face"], ["😊", "smiling face with smiling eyes"],
+    ["😇", "smiling face with halo"], ["🥰", "smiling face with smiling eyes and three hearts", "love"], ["😍", "smiling face with heart-shaped eyes", "love"], ["🤩", "grinning face with star eyes", "wow"], ["😘", "face throwing a kiss"], ["😋", "face savouring delicious food"],
+    ["😛", "face with stuck-out tongue"], ["😜", "face with stuck-out tongue and winking eye"], ["🤪", "grinning face with one large and one small eye"], ["😝", "face with stuck-out tongue and tightly-closed eyes"], ["🤑", "money-mouth face"], ["🤗", "hugging face"],
+    ["🤭", "smiling face with smiling eyes and hand covering mouth"], ["🤫", "face with finger covering closed lips"], ["🤔", "thinking face", "think hmm"], ["🤐", "zipper-mouth face"], ["🤨", "face with one eyebrow raised"], ["😐", "neutral face"],
+    ["😑", "expressionless face"], ["😶", "face without mouth"], ["😏", "smirking face"], ["😒", "unamused face"], ["🙄", "face with rolling eyes", "roll"], ["😬", "grimacing face"],
+    ["😌", "relieved face"], ["😔", "pensive face"], ["😪", "sleepy face"], ["😴", "sleeping face", "sleep tired"], ["😷", "face with medical mask"], ["🤒", "face with thermometer"],
+    ["🤕", "face with head-bandage"], ["🤢", "nauseated face"], ["🤮", "face with open mouth vomiting"], ["🥵", "overheated face"], ["🥶", "freezing face"], ["🥴", "face with uneven eyes and wavy mouth"],
+    ["😵", "dizzy face"], ["🤯", "shocked face with exploding head", "wow mind blown"], ["🤠", "face with cowboy hat"], ["🥳", "face with party horn and party hat", "celebrate"], ["😎", "smiling face with sunglasses", "cool"], ["🤓", "nerd face"],
+    ["🧐", "face with monocle"], ["😕", "confused face"], ["😟", "worried face"], ["🙁", "slightly frowning face"], ["😮", "face with open mouth"], ["😯", "hushed face"],
+    ["😲", "astonished face"], ["😳", "flushed face"], ["🥺", "face with pleading eyes"], ["😦", "frowning face with open mouth"], ["😨", "fearful face"], ["😰", "face with open mouth and cold sweat"],
+    ["😥", "disappointed but relieved face"], ["😢", "crying face", "cry sad"], ["😭", "loudly crying face", "cry sad"], ["😱", "face screaming in fear", "scared scream"], ["😖", "confounded face"], ["😣", "persevering face"],
+    ["😞", "disappointed face"], ["😓", "face with cold sweat"], ["😩", "weary face"], ["😫", "tired face"], ["🥱", "yawning face"], ["😤", "face with look of triumph"],
+    ["😡", "pouting face", "angry"], ["😠", "angry face"], ["🤬", "serious face with symbols covering mouth", "angry swear"], ["😈", "smiling face with horns"], ["💀", "skull", "dead"], ["💩", "pile of poo"],
+    ["🤡", "clown face"], ["👻", "ghost"], ["👽", "extraterrestrial alien"], ["🤖", "robot face"], ["😺", "smiling cat face with open mouth"], ["😻", "smiling cat face with heart-shaped eyes"],
+    ["🙈", "see-no-evil monkey"], ["🙉", "hear-no-evil monkey"], ["🙊", "speak-no-evil monkey"]
+  ] },
+  { "group": "Hands and people", "items": [
+    ["👋", "waving hand"], ["✋", "raised hand"], ["👌", "ok hand", "perfect"], ["🤌", "pinched fingers"], ["🤏", "pinching hand"], ["✌️", "victory hand", "peace"],
+    ["🤞", "hand with index and middle fingers crossed"], ["🤟", "i love you hand"], ["🤘", "sign of the horns"], ["🤙", "call me hand"], ["👈", "white left pointing backhand index", "point"], ["👉", "white right pointing backhand index", "point"],
+    ["👆", "white up pointing backhand index", "above point"], ["👇", "white down pointing backhand index", "below point"], ["☝️", "index pointing up"], ["👍", "thumbs up", "yes like good"], ["👎", "thumbs down", "no dislike bad"], ["✊", "raised fist"],
+    ["👊", "fisted hand"], ["👏", "clapping hands", "clap bravo"], ["🙌", "person raising both hands in celebration", "hooray"], ["👐", "open hands"], ["🤝", "handshake", "deal"], ["🙏", "person with folded hands", "please thanks pray"],
+    ["✍️", "writing hand"], ["💅", "nail polish"], ["💪", "flexed biceps", "strong"], ["👀", "eyes", "look see"], ["👁️", "eye"], ["👅", "tongue"],
+    ["👄", "mouth"], ["🧠", "brain"], ["👶", "baby"], ["🧒", "child"], ["👩", "woman"], ["👨", "man"],
+    ["🧑", "adult"], ["👵", "older woman"], ["👴", "older man"], ["🙅", "face with no good gesture"], ["🙆", "face with ok gesture"], ["💁", "information desk person"],
+    ["🙋", "happy person raising one hand"], ["🤦", "face palm", "facepalm"], ["🤷", "shrug", "dont know"], ["🏃", "runner"], ["💃", "dancer"], ["🕺", "man dancing"],
+    ["👑", "crown"], ["🎩", "top hat"], ["🧢", "billed cap"], ["👓", "eyeglasses"], ["🕶️", "sunglasses"]
+  ] },
+  { "group": "Hearts", "items": [
+    ["❤️", "red heart", "love"], ["🧡", "orange heart"], ["💛", "yellow heart"], ["💚", "green heart"], ["💙", "blue heart"], ["💜", "purple heart"],
+    ["🖤", "black heart"], ["🤍", "white heart"], ["🤎", "brown heart"], ["💔", "broken heart", "sad"], ["💕", "two hearts"], ["💞", "revolving hearts"],
+    ["💓", "beating heart"], ["💗", "growing heart"], ["💖", "sparkling heart"], ["💘", "heart with arrow"], ["💝", "heart with ribbon"], ["💟", "heart decoration"],
+    ["💋", "kiss mark"], ["💌", "love letter"], ["💯", "hundred points symbol", "perfect"], ["💢", "anger symbol"], ["💥", "collision symbol", "boom explosion"], ["💫", "dizzy symbol"],
+    ["💦", "splashing sweat symbol"], ["💨", "dash symbol"], ["💬", "speech balloon", "talk chat comment"], ["💭", "thought balloon"], ["💤", "sleeping symbol", "sleep"]
+  ] },
+  { "group": "Animals and plants", "items": [
+    ["🐶", "dog face"], ["🐱", "cat face"], ["🐭", "mouse face"], ["🐹", "hamster face"], ["🐰", "rabbit face"], ["🦊", "fox face"],
+    ["🐻", "bear face"], ["🐼", "panda face"], ["🐨", "koala"], ["🐯", "tiger face"], ["🦁", "lion face"], ["🐮", "cow face"],
+    ["🐷", "pig face"], ["🐸", "frog face"], ["🐵", "monkey face"], ["🐔", "chicken"], ["🐧", "penguin"], ["🐦", "bird"],
+    ["🐤", "baby chick"], ["🦆", "duck"], ["🦅", "eagle"], ["🦉", "owl"], ["🐺", "wolf face"], ["🐴", "horse face"],
+    ["🦄", "unicorn face"], ["🐝", "honeybee"], ["🐛", "bug"], ["🦋", "butterfly"], ["🐌", "snail"], ["🐞", "lady beetle"],
+    ["🐢", "turtle"], ["🐍", "snake"], ["🐙", "octopus"], ["🦀", "crab"], ["🐬", "dolphin"], ["🐳", "spouting whale"],
+    ["🦈", "shark"], ["🐘", "elephant"], ["🐇", "rabbit"], ["🌵", "cactus"], ["🎄", "christmas tree"], ["🌲", "evergreen tree"],
+    ["🌴", "palm tree"], ["🌱", "seedling"], ["🍀", "four leaf clover"], ["🍁", "maple leaf"], ["🍄", "mushroom"], ["🌹", "rose"],
+    ["🌸", "cherry blossom"], ["🌻", "sunflower"], ["🌼", "blossom"]
+  ] },
+  { "group": "Food", "items": [
+    ["🍏", "green apple"], ["🍎", "red apple"], ["🍊", "tangerine"], ["🍋", "lemon"], ["🍌", "banana"], ["🍉", "watermelon"],
+    ["🍇", "grapes"], ["🍓", "strawberry"], ["🍒", "cherries"], ["🍑", "peach"], ["🥭", "mango"], ["🍍", "pineapple"],
+    ["🥥", "coconut"], ["🥑", "avocado"], ["🍅", "tomato"], ["🌶️", "hot pepper"], ["🌽", "ear of maize"], ["🥕", "carrot"],
+    ["🥐", "croissant"], ["🍞", "bread"], ["🧀", "cheese wedge"], ["🥚", "egg"], ["🍳", "cooking"], ["🥞", "pancakes"],
+    ["🥓", "bacon"], ["🍔", "hamburger"], ["🍟", "french fries"], ["🍕", "slice of pizza"], ["🌭", "hot dog"], ["🌮", "taco"],
+    ["🌯", "burrito"], ["🥗", "green salad"], ["🍝", "spaghetti"], ["🍜", "steaming bowl"], ["🍣", "sushi"], ["🍤", "fried shrimp"],
+    ["🍚", "cooked rice"], ["🍦", "soft ice cream"], ["🍩", "doughnut"], ["🍪", "cookie"], ["🎂", "birthday cake"], ["🍰", "shortcake"],
+    ["🍫", "chocolate bar"], ["🍬", "candy"], ["🍭", "lollipop"], ["🍿", "popcorn"], ["☕", "hot beverage"], ["🍵", "teacup without handle"],
+    ["🍺", "beer mug"], ["🍻", "clinking beer mugs"], ["🥂", "clinking glasses"], ["🍷", "wine glass"], ["🍹", "tropical drink"], ["🧃", "beverage box"]
+  ] },
+  { "group": "Fun and places", "items": [
+    ["⚽", "soccer ball"], ["🏀", "basketball and hoop"], ["🏈", "american football"], ["⚾", "baseball"], ["🎾", "tennis racquet and ball"], ["🏐", "volleyball"],
+    ["🎱", "billiards"], ["🏓", "table tennis paddle and ball"], ["🥊", "boxing glove"], ["🎯", "direct hit"], ["🎮", "video game"], ["🕹️", "joystick"],
+    ["🎲", "game die"], ["🧩", "jigsaw puzzle piece"], ["🎨", "artist palette"], ["🎬", "clapper board"], ["🎤", "microphone"], ["🎧", "headphone"],
+    ["🎼", "musical score"], ["🎹", "musical keyboard"], ["🥁", "drum with drumsticks"], ["🎷", "saxophone"], ["🎺", "trumpet"], ["🎸", "guitar"],
+    ["🎻", "violin"], ["🏆", "trophy", "win"], ["🥇", "first place medal"], ["🥈", "second place medal"], ["🥉", "third place medal"], ["🏅", "sports medal"],
+    ["🎉", "party popper", "celebrate"], ["🎊", "confetti ball"], ["🎈", "balloon"], ["🎁", "wrapped present"], ["🎃", "jack-o-lantern", "halloween"], ["🎆", "fireworks"],
+    ["🎇", "firework sparkler"], ["✨", "sparkles", "new shiny sparkle"], ["🚗", "automobile"], ["🚕", "taxi"], ["🚌", "bus"], ["🏎️", "racing car"],
+    ["🚲", "bicycle"], ["🛴", "scooter"], ["✈️", "airplane"], ["🚀", "rocket", "launch fast"], ["🛸", "flying saucer"], ["🚁", "helicopter"],
+    ["⛵", "sailboat"], ["🏠", "house building"], ["🏢", "office building"], ["🏰", "european castle"], ["🗽", "statue of liberty"], ["🗿", "moyai"],
+    ["🏖️", "beach with umbrella"], ["🏝️", "desert island"], ["⛰️", "mountain"], ["🌋", "volcano"], ["🌍", "earth globe europe-africa"], ["🌙", "crescent moon"],
+    ["🌞", "sun with face"], ["⭐", "white medium star", "favourite"], ["🌟", "glowing star"], ["☀️", "sun"], ["⛅", "sun behind cloud"], ["☁️", "cloud"],
+    ["🌧️", "cloud with rain"], ["⛈️", "thunder cloud and rain"], ["❄️", "snowflake"], ["⛄", "snowman without snow"], ["🔥", "fire", "hot lit"], ["🌈", "rainbow"],
+    ["🌊", "water wave"]
+  ] },
+  { "group": "Things", "items": [
+    ["⌚", "watch"], ["📱", "mobile phone"], ["💻", "personal computer"], ["⌨️", "keyboard"], ["🖥️", "desktop computer"], ["🖨️", "printer"],
+    ["🖱️", "three button mouse", "click"], ["📷", "camera"], ["📸", "camera with flash"], ["🎥", "movie camera"], ["📹", "video camera"], ["📺", "television"],
+    ["📻", "radio"], ["🎙️", "studio microphone"], ["⏰", "alarm clock", "time"], ["⏳", "hourglass with flowing sand", "wait time"], ["🔋", "battery"], ["🔌", "electric plug"],
+    ["💡", "electric light bulb", "idea tip"], ["🔦", "electric torch"], ["🧯", "fire extinguisher"], ["💸", "money with wings"], ["💵", "banknote with dollar"], ["💰", "money bag"],
+    ["💳", "credit card"], ["💎", "gem stone"], ["🔧", "wrench"], ["🔨", "hammer"], ["🛠️", "hammer and wrench"], ["🔩", "nut and bolt"],
+    ["⚙️", "gear"], ["🧲", "magnet"], ["💣", "bomb"], ["🔪", "hocho"], ["🛡️", "shield"], ["🔮", "crystal ball"],
+    ["💊", "pill"], ["🧪", "test tube"], ["🔑", "key"], ["🔒", "lock", "secure private"], ["🔓", "open lock"], ["📦", "package"],
+    ["📫", "closed mailbox with raised flag"], ["📝", "memo"], ["📁", "file folder"], ["📅", "calendar"], ["📈", "chart with upwards trend"], ["📉", "chart with downwards trend"],
+    ["📊", "bar chart"], ["📌", "pushpin", "pin"], ["📍", "round pushpin"], ["📎", "paperclip"], ["📏", "straight ruler"], ["✂️", "scissors"],
+    ["📖", "open book"], ["📚", "books"], ["🔖", "bookmark"], ["🔗", "link symbol"], ["✏️", "pencil"], ["🖊️", "lower left ballpoint pen"],
+    ["🔍", "left-pointing magnifying glass", "search"], ["🔎", "right-pointing magnifying glass", "search"], ["🛒", "shopping trolley"], ["👕", "t-shirt"], ["👖", "jeans"], ["👟", "athletic shoe"],
+    ["🎒", "school satchel"]
+  ] },
+  { "group": "Signs", "items": [
+    ["✅", "white heavy check mark", "yes done"], ["☑️", "check box"], ["✔️", "check mark", "yes done"], ["❌", "cross mark", "no wrong"], ["❎", "negative squared cross mark"], ["⛔", "no entry"],
+    ["🚫", "no entry", "forbidden"], ["❗", "heavy exclamation mark symbol", "important"], ["❓", "black question mark ornament", "what"], ["‼️", "double exclamation mark"], ["⁉️", "exclamation question mark"], ["⚠️", "warning", "careful"],
+    ["🔞", "no one under eighteen symbol"], ["♻️", "black universal recycling symbol"], ["🆕", "squared new"], ["🆓", "squared free"], ["🆒", "squared cool"], ["🆗", "squared ok"],
+    ["🆙", "squared up with exclamation mark"], ["🔴", "large red circle"], ["🟠", "large orange circle"], ["🟡", "large yellow circle"], ["🟢", "large green circle"], ["🔵", "large blue circle"],
+    ["🟣", "large purple circle"], ["⚫", "medium black circle"], ["⚪", "medium white circle"], ["🔺", "up-pointing red triangle"], ["🔻", "down-pointing red triangle"], ["🔔", "bell", "notify subscribe"],
+    ["🔕", "bell with cancellation stroke"], ["📣", "cheering megaphone"], ["📢", "public address loudspeaker"], ["🔊", "speaker with three sound waves"], ["🔇", "speaker with cancellation stroke"], ["▶️", "play"],
+    ["⏸️", "pause"], ["⏹️", "stop"], ["⏺️", "record"], ["⏭️", "next track"], ["⏮️", "previous track"], ["⏩️", "fast forward"],
+    ["⏪️", "rewind"], ["🔁", "clockwise rightwards and leftwards open circle arrows"], ["🔄", "anticlockwise downwards and upwards open circle arrows"], ["⬆️", "up arrow"], ["➡️", "right arrow"], ["⬇️", "down arrow"],
+    ["⬅️", "left arrow"], ["↗", "north east arrow"], ["↘", "south east arrow"], ["↙", "south west arrow"], ["↖", "north west arrow"], ["↩", "leftwards arrow with hook"],
+    ["↪", "rightwards arrow with hook"], ["➕", "heavy plus"], ["➖", "heavy minus"], ["✖️", "multiply"], ["➗", "heavy division"], ["💲", "heavy dollar"],
+    ["™️", "trade mark"], ["©️", "copyright"], ["®️", "registered"]
+  ] }
+]

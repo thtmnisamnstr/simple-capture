@@ -38,21 +38,22 @@ impl TrackAudio {
         channels: u16,
         from_rec_ns: i64,
     ) -> Result<TrackAudio> {
-        if rate == 0 || channels == 0 {
-            return Err(Error::Other(format!(
-                "sc_decode: track {track_id}: audio needs rate and channels > 0 ({rate} Hz, {channels} ch)"
-            )));
-        }
         let track = project
             .recording
             .tracks
             .iter()
+            .chain(&project.sound_tracks)
             .find(|t| t.id == track_id)
             .ok_or_else(|| {
                 Error::NotFound(format!(
                     "sc_decode: audio track {track_id} is not in project.json"
                 ))
             })?;
+        if rate == 0 || channels == 0 {
+            return Err(Error::Other(format!(
+                "sc_decode: track {track_id}: audio needs rate and channels > 0 ({rate} Hz, {channels} ch)"
+            )));
+        }
         let path = track.path_in(dir)?;
         let open_err = |e: Error| {
             Error::Other(format!(
@@ -128,6 +129,11 @@ impl TrackAudio {
         }
         out[i..n].fill(0.0);
         Ok(frames)
+    }
+
+    /// Everything has been read; more reads give silence.
+    pub fn ended(&self) -> bool {
+        self.reader.is_none()
     }
 
     fn skip_leading(&mut self) -> Result<()> {

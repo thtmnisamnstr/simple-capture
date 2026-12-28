@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
-use sc_platform::{Desktop, Error, Result};
+use sc_platform::{Desktop, Error, LookNow, Pointer, Result};
 
 use super::portal::runtime;
 
@@ -48,23 +48,22 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-fn choose(folders: bool, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+/// `filter`: the files to offer; folders when there is none.
+fn choose(
+    title: &'static str,
+    filter: Option<FileFilter>,
+    done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+) {
     runtime().spawn(async move {
+        let parent = super::parent::focused_async().await;
         let mut req = SelectedFiles::open_file()
-            .title(if folders {
-                "Choose a Folder"
-            } else {
-                "Choose an Image"
-            })
+            .identifier(parent)
+            .title(title)
             .modal(true)
             .multiple(false)
-            .directory(folders);
-        if !folders {
-            req = req.filter(
-                FileFilter::new("Images")
-                    .mimetype("image/png")
-                    .mimetype("image/jpeg"),
-            );
+            .directory(filter.is_none());
+        if let Some(f) = filter {
+            req = req.filter(f);
         }
         let path = match req.send().await.and_then(|r| r.response()) {
             Ok(files) => files.uris().first().and_then(|u| file_path(u.as_str())),
@@ -123,9 +122,48 @@ fn xdg_trash_in(data: &Path, path: &Path) -> Result<()> {
     })
 }
 
+/// Puts `path` on the clipboard as a file, through the app's own GTK on its main thread, so it
+/// needs no wl-copy or xclip (which sandboxes and many desktops lack). False when GTK refused.
+fn gtk_copy_file(path: &Path) -> bool {
+    use gtk::{TargetEntry, TargetFlags};
+    let uri = uri(path);
+    let text = path.to_string_lossy().into_owned();
+    super::parent::on_gtk_main(std::time::Duration::from_secs(2), move |tx| {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        let targets = [
+            TargetEntry::new("text/uri-list", TargetFlags::empty(), 0),
+            TargetEntry::new("x-special/gnome-copied-files", TargetFlags::empty(), 1),
+            TargetEntry::new("UTF8_STRING", TargetFlags::empty(), 2),
+            TargetEntry::new("text/plain;charset=utf-8", TargetFlags::empty(), 2),
+        ];
+        let ok = clipboard.set_with_data(&targets, move |_, sel, info| {
+            let data = match info {
+                0 => format!("{uri}\r\n"),
+                1 => format!("copy\n{uri}"),
+                _ => text.clone(),
+            };
+            sel.set(&sel.target(), 8, data.as_bytes());
+        });
+        let _ = tx.send(ok);
+    })
+    .unwrap_or(false)
+}
+
 pub struct LinuxDesktop;
 
 impl Desktop for LinuxDesktop {
+    fn pointer(&self) -> Result<Pointer> {
+        super::cursor::pointer().ok_or(Error::Unsupported("read the pointer"))
+    }
+
+    fn sees_pointer(&self) -> bool {
+        super::portal::sends_pointer()
+    }
+
+    fn pointer_look(&self, last: Option<u64>) -> Result<LookNow> {
+        Ok(super::cursor::look_now(last))
+    }
+
     fn reveal(&self, path: &Path) -> Result<()> {
         let opened = std::fs::File::open(path)
             .ok()
@@ -143,11 +181,27 @@ impl Desktop for LinuxDesktop {
     }
 
     fn choose_image(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        choose(false, done);
+        let images = FileFilter::new("Images")
+            .mimetype("image/png")
+            .mimetype("image/jpeg");
+        choose("Choose an Image", Some(images), done);
+    }
+
+    fn choose_file(
+        &self,
+        what: &'static str,
+        types: &'static [&'static str],
+        done: Box<dyn FnOnce(Option<PathBuf>) + Send>,
+    ) {
+        let files = types.iter().fold(FileFilter::new(what), |f, t| {
+            f.glob(&format!("*.{t}"))
+                .glob(&format!("*.{}", t.to_uppercase()))
+        });
+        choose("Choose a File", Some(files), done);
     }
 
     fn choose_folder(&self, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
-        choose(true, done);
+        choose("Choose a Folder", None, done);
     }
 
     fn trash(&self, path: &Path) -> Result<()> {
@@ -164,6 +218,9 @@ impl Desktop for LinuxDesktop {
     }
 
     fn copy_file(&self, path: &Path) -> Result<()> {
+        if gtk_copy_file(path) {
+            return Ok(());
+        }
         let list = format!("{}\r\n", uri(path));
         let mut cmd = if std::env::var_os("WAYLAND_DISPLAY").is_some() && has("wl-copy") {
             let mut c = Command::new("wl-copy");

@@ -10,6 +10,7 @@ export const ROUTES = [
   'pick',
   'saved',
   'stage',
+  'notes',
   'editor',
   'library',
   'diagnostics',

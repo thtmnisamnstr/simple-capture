@@ -3,10 +3,13 @@
 //! track stays where it was; the screen track sets the timeline's length.
 
 use super::{
-    Clip, Clipboard, Doc, Edge, Edl, Limits, MIN_CLIP_NS, Speed, Track, delete_range, duration,
-    index_of, ripple_insert_all, split_at, src_of, starts, tl_of, within,
+    Clip, Clipboard, Doc, Edge, Edl, Limits, MIN_CLIP_NS, Speed, Track, copies, delete_range,
+    duration, index_of, locate, put_in, ripple_insert_all, split_at, src_of, starts, within,
 };
-use crate::project::Extra;
+use crate::effects::Effects;
+use crate::join::{Piece, camera_at};
+use crate::project::{CameraKey, CameraOverlay, Extra};
+use crate::sounds::Sound;
 use crate::{Error, Result};
 
 pub(super) fn track_of(d: &Doc, id: &str) -> Result<Track> {
@@ -38,14 +41,17 @@ pub(super) fn cut(edl: &mut Edl, a: i64, b: i64) {
     edl.clips.drain(i..j);
 }
 
-fn gap(len: i64) -> Clip {
+pub(super) fn gap(len: i64) -> Clip {
     Clip {
+        fx: Default::default(),
         id: crate::ids::new_id(),
         src_in_rec_ns: 0,
         src_out_rec_ns: len,
         speed: Speed::ONE,
         muted: false,
         hidden: true,
+        source: None,
+        transition: None,
         extra: Extra::new(),
     }
 }
@@ -129,19 +135,50 @@ fn put(d: &mut Doc, track: Track, items: Vec<Placed>) {
     *edl = rebuild(items, min_len, edl.extra.clone());
 }
 
-pub(super) fn set_linked(d: &mut Doc, linked: bool) -> Result<()> {
+/// The overlay of the recording's own camera: the first that does not belong to a take.
+pub(super) fn main_overlay<'a>(d: &'a Doc, lim: &Limits) -> Option<&'a CameraOverlay> {
+    d.camera_layout
+        .overlays
+        .iter()
+        .find(|o| !lim.is_take(&o.track_id))
+}
+
+fn unlink(d: &mut Doc, lim: &Limits) {
+    let clips = if main_overlay(d, lim).is_some() || lim.own_mic {
+        let mut clips: Vec<Clip> = d.edl.clips.iter().map(Clip::fresh).collect();
+        for c in &mut clips {
+            c.transition = None;
+        }
+        clips
+    } else {
+        Vec::new()
+    };
+    d.camera_edl = Some(Edl {
+        clips,
+        extra: d.edl.extra.clone(),
+    });
+}
+
+pub(super) fn set_linked(d: &mut Doc, linked: bool, lim: &Limits) -> Result<()> {
     if linked == d.linked() {
         return Ok(());
     }
     if !linked {
-        if d.camera_layout.overlays.is_empty() {
+        if main_overlay(d, lim).is_none() {
             return Err(Error::Invalid("this recording has no camera".into()));
         }
-        d.camera_edl = Some(Edl {
-            clips: d.edl.clips.iter().map(Clip::fresh).collect(),
-            extra: d.edl.extra.clone(),
-        });
+        unlink(d, lim);
         return Ok(());
+    }
+    if d.camera_clips()
+        .clips
+        .iter()
+        .any(|c| !c.hidden && c.source.is_some())
+    {
+        return Err(Error::Invalid(
+            "the camera has takes recorded later; delete them to link the camera to the screen again"
+                .into(),
+        ));
     }
     let st = starts(&d.edl);
     let gaps: Vec<(i64, i64)> = d
@@ -186,7 +223,7 @@ pub(super) fn delete_clips(d: &mut Doc, ids: &[String]) -> Result<()> {
 }
 
 /// Moves one edge of a clip without moving anything else; it stops at its neighbours.
-pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: Limits) -> Result<()> {
+pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: &Limits) -> Result<()> {
     let Spot {
         track,
         mut items,
@@ -195,23 +232,17 @@ pub(super) fn trim(d: &mut Doc, id: &str, edge: Edge, rec_ns: i64, lim: Limits) 
         next_start,
     } = spot(d, id)?;
     let p = &mut items[k];
-    let c = &mut p.clip;
-    match edge {
-        Edge::Start => {
-            let mut new_in = rec_ns.clamp(0, c.src_out_rec_ns - MIN_CLIP_NS);
-            let earliest = c.src_in_rec_ns - src_of(p.at - prev_end, c.speed);
-            new_in = new_in.max(earliest);
-            p.at += tl_of(new_in - c.src_in_rec_ns, c.speed);
-            c.src_in_rec_ns = new_in;
-        }
-        Edge::End => {
-            let mut new_out = rec_ns.clamp(c.src_in_rec_ns + MIN_CLIP_NS, lim.rec_len_ns);
-            if next_start != i64::MAX {
-                new_out = new_out.min(c.src_in_rec_ns + src_of(next_start - p.at, c.speed));
-            }
-            c.src_out_rec_ns = new_out.max(c.src_in_rec_ns + MIN_CLIP_NS);
-        }
+    let c = &p.clip;
+    let most = match edge {
+        Edge::Start => c.src_len() + src_of(p.at - prev_end, c.speed),
+        Edge::End if next_start == i64::MAX => i64::MAX,
+        Edge::End => src_of(next_start - p.at, c.speed),
+    };
+    let new = c.trimmed(edge, rec_ns, lim.reach(c), most);
+    if edge == Edge::Start {
+        p.at = (p.at + c.tl_len() - new.tl_len()).max(prev_end);
     }
+    p.clip = new;
     put(d, track, items);
     Ok(())
 }
@@ -239,10 +270,7 @@ pub(super) fn slide(d: &mut Doc, id: &str, by: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()> {
-    if speed.num == 0 || speed.den == 0 {
-        return Err(Error::Invalid("speed must be positive".into()));
-    }
+pub(super) fn respeed(d: &mut Doc, ids: &[String], change: impl Fn(&mut Clip)) -> Result<()> {
     for id in ids {
         let Spot {
             track,
@@ -252,10 +280,7 @@ pub(super) fn set_speed(d: &mut Doc, ids: &[String], speed: Speed) -> Result<()>
             ..
         } = spot(d, id)?;
         let p = &mut items[k];
-        p.clip.speed = speed;
-        if p.clip.tl_len() < MIN_CLIP_NS {
-            p.clip.src_out_rec_ns = p.clip.src_in_rec_ns + src_of(MIN_CLIP_NS, speed);
-        }
+        change(&mut p.clip);
         if p.at + p.clip.tl_len() > next_start {
             return Err(Error::Invalid(
                 "there's no room after the clip at that speed; leave a gap after it first".into(),
@@ -284,7 +309,10 @@ pub(super) fn duplicate(d: &mut Doc, ids: &[String]) -> Result<()> {
         }
         let copy = Placed {
             at: end,
-            clip: items[k].clip.fresh(),
+            clip: Clip {
+                transition: None,
+                ..items[k].clip.fresh()
+            },
         };
         items.push(copy);
         put(d, track, items);
@@ -304,14 +332,12 @@ pub(super) fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
     let at = starts(&d.edl)[i];
     let fill = |track: Track| -> Vec<Clip> {
         if track == on {
-            cb.clips.iter().map(Clip::fresh).collect()
+            copies(&cb.clips)
         } else {
             vec![gap(len)]
         }
     };
-    for (k, c) in fill(Track::Screen).into_iter().enumerate() {
-        d.edl.clips.insert(i + k, c);
-    }
+    d.edl.clips.splice(i..i, fill(Track::Screen));
     let cam_clips = fill(Track::Camera);
     if let Some(cam) = d.camera_edl.as_mut() {
         let total = duration(cam);
@@ -327,5 +353,193 @@ pub(super) fn paste(d: &mut Doc, at: i64, cb: &Clipboard) {
         cam.clips.retain(|c| c.tl_len() > 0 || !c.hidden);
     }
     ripple_insert_all(d, at, len);
-    d.text.extend(within(&cb.text, i64::MIN, i64::MAX, -at));
+    put_in(d, cb, at);
+}
+
+/// Puts another recording's clips in at `at` and everything of it that goes with them.
+pub(super) fn insert(d: &mut Doc, at: i64, piece: &Piece, lim: &Limits) {
+    let len: i64 = piece.clips.iter().map(Clip::tl_len).sum();
+    if len <= 0 {
+        return;
+    }
+    if d.linked() && piece.camera_clips.is_some() {
+        unlink(d, lim);
+    }
+    let at = at.clamp(0, d.duration());
+    let i = split_at(&mut d.edl, at);
+    let at = starts(&d.edl)[i];
+    d.edl.clips.splice(i..i, copies(&piece.clips));
+    if let Some(cam) = d.camera_edl.as_mut() {
+        let mut clips = match &piece.camera_clips {
+            _ if piece.bare => vec![gap(len)],
+            Some(c) => copies(c),
+            None => copies(&piece.clips),
+        };
+        for c in &mut clips {
+            c.transition = None;
+        }
+        // An unlinked camera that was slid can last longer than its screen.
+        let mut lane = Edl {
+            clips,
+            extra: Extra::new(),
+        };
+        let k = split_at(&mut lane, len);
+        lane.clips.truncate(k);
+        let clips = lane.clips;
+        let total = duration(cam);
+        if at > total {
+            cam.clips.push(gap(at - total));
+        }
+        let j = split_at(cam, at);
+        let short = len - clips.iter().map(Clip::tl_len).sum::<i64>();
+        cam.clips.splice(j..j, clips);
+        if short > 0 {
+            let k = split_at(cam, at + len - short);
+            cam.clips.insert(k, gap(short));
+        }
+    }
+    ripple_insert_all(d, at, len);
+    d.text.extend(within(&piece.text, i64::MIN, i64::MAX, -at));
+    d.pictures
+        .extend(within(&piece.pictures, i64::MIN, i64::MAX, -at));
+    d.sounds.extend(piece.sounds.iter().map(|s| Sound {
+        id: crate::ids::new_id(),
+        start_tl_ns: s.start_tl_ns + at,
+        ..s.clone()
+    }));
+    d.redactions.extend(piece.redactions.iter().cloned());
+    d.annotations.extend(piece.annotations.iter().cloned());
+    d.zooms.extend(piece.zooms.iter().cloned());
+    d.zooms.sort_by_key(|z| z.start_rec_ns);
+    d.markers.extend(piece.markers.iter().cloned());
+    d.markers.sort_by_key(|m| m.t_rec_ns);
+    d.camera_layout
+        .overlays
+        .extend(piece.overlays.iter().cloned());
+    d.audio_mix.extend(piece.audio_mix.clone());
+    if !piece.framing.is_empty() {
+        d.output
+            .segment_framing
+            .get_or_insert_default()
+            .extend(piece.framing.clone());
+    }
+}
+
+/// A take's clip for [`add_take`].
+pub(super) struct NewTakeClip<'a> {
+    pub track_id: &'a str,
+    pub at: i64,
+    pub src_in: i64,
+    pub src_out: i64,
+    pub key: Option<&'a CameraKey>,
+    pub speed: Speed,
+    pub muted: bool,
+    pub fx: &'a Effects,
+}
+
+/// The camera key in effect at timeline time `tl`: the overlay of whatever camera shows there,
+/// at its time; else the recording's own camera's first key.
+fn key_at(d: &Doc, tl: i64, lim: &Limits) -> Option<CameraKey> {
+    let overlay_of = |source: Option<&str>, rec| match source {
+        Some(t) => d.camera_layout.overlays.iter().find(|o| o.track_id == t),
+        None => camera_at(&d.camera_layout, &lim.joined, |t| lim.is_take(t), rec),
+    };
+    let shown = locate(d.camera_clips(), tl).and_then(|l| {
+        let c = &d.camera_clips().clips[l.index];
+        let o = overlay_of(c.source.as_deref(), l.rec_ns).filter(|_| !c.hidden)?;
+        let i = o.keyframes.iter().rposition(|k| k.t_rec_ns <= l.rec_ns);
+        o.keyframes.get(i.unwrap_or(0))
+    });
+    shown
+        .or_else(|| main_overlay(d, lim).and_then(|o| o.keyframes.first()))
+        .cloned()
+}
+
+/// Puts a take's clip on the camera lane over `[at, at + len)`, cutting away the camera clips
+/// it covers (pieces shorter than [`MIN_CLIP_NS`] go), and gives the take an overlay.
+pub(super) fn add_take(d: &mut Doc, t: NewTakeClip<'_>, lim: &Limits) -> Result<()> {
+    if !lim.is_take(t.track_id) {
+        return Err(Error::Invalid(format!("no camera take {}", t.track_id)));
+    }
+    let total = d.duration();
+    let a = t.at.max(0);
+    if a > total - MIN_CLIP_NS {
+        return Err(Error::Invalid(
+            "a take must start before the end of the timeline".into(),
+        ));
+    }
+    let src_in = t.src_in.max(0);
+    let take_len = lim.takes.get(t.track_id).copied().unwrap_or(i64::MAX);
+    let src_out = t.src_out.min(take_len);
+    let mut clip = Clip {
+        id: crate::ids::new_id(),
+        src_in_rec_ns: src_in,
+        src_out_rec_ns: src_out.max(src_in),
+        speed: t.speed,
+        muted: t.muted,
+        hidden: false,
+        source: Some(t.track_id.to_string()),
+        transition: None,
+        fx: Effects {
+            reversed: t.fx.reversed,
+            ramp: t.fx.ramp.clone(),
+            ..Effects::default()
+        },
+        extra: Extra::new(),
+    };
+    if clip.tl_len() > total - a {
+        clip = clip.cut(total - a).0;
+    }
+    let len = clip.tl_len();
+    if len < MIN_CLIP_NS {
+        return Err(Error::Invalid("the take is too short".into()));
+    }
+    let b = a + len;
+    let key = t
+        .key
+        .cloned()
+        .or_else(|| key_at(d, a, lim))
+        .unwrap_or_else(CameraKey::default_placement);
+    if d.linked() {
+        unlink(d, lim);
+    }
+    let mut items = Vec::new();
+    for p in placed(d.camera_clips()) {
+        let (s, e) = (p.at, p.at + p.clip.tl_len());
+        if e <= a || s >= b {
+            items.push(p);
+            continue;
+        }
+        if a - s >= MIN_CLIP_NS {
+            let (left, _) = p.clip.cut(a - s);
+            items.push(Placed { at: s, clip: left });
+        }
+        if e - b >= MIN_CLIP_NS {
+            let (_, right) = p.clip.cut(b - s);
+            items.push(Placed { at: b, clip: right });
+        }
+    }
+    items.push(Placed { at: a, clip });
+    put(d, Track::Camera, items);
+    let overlays = &mut d.camera_layout.overlays;
+    if !overlays.iter().any(|o| o.track_id == t.track_id) {
+        let mut id = t.track_id.to_string();
+        while overlays.iter().any(|o| o.id == id) {
+            id.push('+');
+        }
+        overlays.push(CameraOverlay {
+            quarter_turns: 0,
+            look: None,
+            cutout: None,
+            id,
+            track_id: t.track_id.to_string(),
+            keyframes: vec![CameraKey {
+                t_rec_ns: 0,
+                visible: true,
+                ..key
+            }],
+            extra: Extra::new(),
+        });
+    }
+    Ok(())
 }

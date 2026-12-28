@@ -2,31 +2,23 @@
 //! first; writers, readers and VideoToolbox are not TCC-touching.
 
 mod devices;
-mod frames;
-pub(crate) mod pcm;
-mod reader;
+pub(crate) use sc_av_apple::{frames, pcm, writer};
 #[cfg(test)]
 mod tests;
-mod writer;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use objc2_av_foundation::AVCaptureSystemUserInterface;
-use sc_geometry::SizePx;
 use sc_platform::{
-    AudioReader, AudioSource, AudioWriterSpec, CameraLimit, CameraSource, CaptureDevice, Decoder,
-    DeviceKind, DeviceStream, FrameSink, Result, TrackProbe, TrackWriter, VideoCodec, VideoReader,
-    VideoWriterSpec, WriterFactory,
+    AudioSource, CameraLimit, CameraSource, CaptureDevice, DeviceKind, DeviceStream, FrameSink,
+    Result,
 };
 
 pub use devices::CAMERA_TAG_BASE;
 pub(crate) use devices::allow_screen_devices;
 pub(crate) use frames::asbd_of;
 pub use frames::{MacAudioSample, MacPixelFrame, PIX_420F, PIX_420V};
-
-/// Spike 3 `encbench` default (0.05 bits per pixel per frame).
-pub const DEFAULT_BITS_PER_PIXEL: f64 = 0.05;
+pub use sc_av_apple::{DEFAULT_BITS_PER_PIXEL, MacDecoder, MacWriterFactory};
 
 #[derive(Debug, Default)]
 pub struct MacMic {
@@ -76,83 +68,6 @@ impl CameraSource for MacCamera {
     }
     fn show_video_effects(&self) -> Result<()> {
         devices::show_system_ui(AVCaptureSystemUserInterface::VideoEffects)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct MacWriterFactory {
-    _priv: (),
-}
-
-impl MacWriterFactory {
-    pub fn new() -> MacWriterFactory {
-        MacWriterFactory::default()
-    }
-}
-
-impl WriterFactory for MacWriterFactory {
-    fn extension(&self) -> &'static str {
-        "mov"
-    }
-    fn video(&self, path: &Path, spec: &VideoWriterSpec) -> Result<Box<dyn TrackWriter>> {
-        Ok(Box::new(writer::VideoWriter::create(path, spec)?))
-    }
-    fn audio(&self, path: &Path, spec: &AudioWriterSpec) -> Result<Box<dyn TrackWriter>> {
-        Ok(Box::new(writer::AudioWriter::create(path, spec)?))
-    }
-    fn encode_benchmark(
-        &self,
-        size: SizePx,
-        fps: u32,
-        frames: u32,
-        codec: VideoCodec,
-    ) -> Result<f64> {
-        writer::encode_benchmark(size, fps, frames, codec)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct MacDecoder {
-    _priv: (),
-}
-
-impl MacDecoder {
-    pub fn new() -> MacDecoder {
-        MacDecoder::default()
-    }
-}
-
-impl Decoder for MacDecoder {
-    fn open_video(&self, path: &Path) -> Result<Box<dyn VideoReader>> {
-        Ok(Box::new(reader::MacVideoReader::open(path, None)?))
-    }
-    fn open_audio(&self, path: &Path, rate: u32, channels: u16) -> Result<Box<dyn AudioReader>> {
-        Ok(Box::new(reader::MacAudioReader::open(
-            path, rate, channels, None,
-        )?))
-    }
-    fn open_video_at(&self, path: &Path, from_file_ns: i64) -> Result<Box<dyn VideoReader>> {
-        Ok(Box::new(reader::MacVideoReader::open(
-            path,
-            Some(from_file_ns),
-        )?))
-    }
-    fn open_audio_at(
-        &self,
-        path: &Path,
-        rate: u32,
-        channels: u16,
-        from_file_ns: i64,
-    ) -> Result<Box<dyn AudioReader>> {
-        Ok(Box::new(reader::MacAudioReader::open(
-            path,
-            rate,
-            channels,
-            Some(from_file_ns),
-        )?))
-    }
-    fn probe(&self, path: &Path) -> Result<TrackProbe> {
-        reader::probe(path)
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use common::*;
 use sc_decode::cfr_frame_times;
-use sc_export::encode::video_args;
+use sc_export::encode::{VideoPick, video_args_with};
 use sc_export::recipe::{FrameRenderer, quick_canvas};
 use sc_export::settings::{ExportSettings, Format};
 use sc_export::validate::{Expect, ffprobe_check};
@@ -110,7 +110,16 @@ fn bench_7680x2160_x264() {
     let out = t.path().join("wide.mp4");
     let helper = HelperProcess::spawn(SpawnSpec {
         program: sc_helpers::locate(HelperKind::Ffmpeg).expect("ffmpeg"),
-        args: video_args(&ExportSettings::for_format(Format::Mp4), None, &out).expect("x264 args"),
+        args: video_args_with(
+            &ExportSettings::for_format(Format::Mp4),
+            VideoPick {
+                encoder: "libx264",
+                software_kbps: None,
+            },
+            None,
+            &out,
+        )
+        .expect("x264 args"),
         frame_bytes: y4m::FRAME.len() + y4m::i420_frame_bytes(canvas),
         queue_frames: 3,
     })

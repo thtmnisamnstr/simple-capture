@@ -189,9 +189,11 @@ FFMPEG_CONFIGURE=(
     --enable-encoder=h264_nvenc,hevc_nvenc
     --enable-decoder=rawvideo,wrapped_avframe,h264,hevc,vp8,vp9,prores,gif
     --enable-decoder=aac,opus,vorbis,flac,alac,pcm_s16le,pcm_s24le,pcm_f32le
+    --enable-decoder=mp3float,pcm_u8,pcm_s16be,pcm_s24be,pcm_s32le
     --enable-muxer=mov,mp4,webm,matroska,gif,webp,wav,yuv4mpegpipe,rawvideo,null,framemd5
     --enable-demuxer=mov,matroska,gif,wav,yuv4mpegpipe,rawvideo,pcm_f32le,pcm_s16le
-    --enable-parser=h264,hevc,vp8,vp9,av1,aac,opus,vorbis,flac,gif,png
+    --enable-demuxer=mp3,aac,flac,ogg,aiff
+    --enable-parser=h264,hevc,vp8,vp9,av1,aac,opus,vorbis,flac,gif,png,mpegaudio
     --enable-bsfs
     --enable-indev=lavfi
     --enable-filter=palettegen,paletteuse,scale,format,fps,split,setpts,setsar,setparams,trim,atrim

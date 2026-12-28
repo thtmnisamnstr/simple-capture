@@ -1,0 +1,215 @@
+# Pinned files for text to speech (docs/DECISIONS.md ADR-135), in the format of ../versions.toml.
+# In a file of their own, because that one is part of the key the built FFmpeg is cached under.
+
+[onnxruntime]
+version = "1.32.0"
+url = "https://github.com/microsoft/onnxruntime/archive/refs/tags/v1.32.0.tar.gz"
+file = "onnxruntime-1.32.0.tar.gz"
+sha256 = "8bb6dde72d89509b8c014a440bf113505d86af99e8f143da3de1a3feb8132561"
+license = "MIT"
+cross_check = "No published checksum. Contents equal a git clone of tag v1.32.0 (commit fab30a46491a40f5e4c968b80e8a59acbbb91b53), file by file (diff -r), 2026-12-27."
+
+# The libraries ONNX Runtime's build fetches for a CPU-only build. Each file has the SHA-1 that
+# cmake/deps.txt of the version above names for it.
+
+[abseil_cpp]
+url = "https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip"
+file = "abseil_cpp-20250814.0.zip"
+sha256 = "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff"
+license = "Apache-2.0"
+
+[date]
+url = "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip"
+file = "date-v3.0.1.zip"
+sha256 = "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f"
+license = "MIT"
+
+[eigen]
+url = "https://github.com/eigen-mirror/eigen/archive/bc3b39870ecb690a623a3f49149a358b95c5781d/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip"
+file = "eigen-eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip"
+sha256 = "851549d5c28971ba2ed322e764f3c05929235d37187caa252f0019e9755c6b89"
+license = "MPL-2.0"
+
+[flatbuffers]
+url = "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip"
+file = "flatbuffers-v23.5.26.zip"
+sha256 = "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1"
+license = "Apache-2.0"
+
+[json]
+url = "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip"
+file = "json-v3.11.3.zip"
+sha256 = "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069"
+license = "MIT"
+
+[kleidiai]
+url = "https://github.com/ARM-software/kleidiai/archive/refs/tags/v1.30.0.tar.gz"
+file = "kleidiai-v1.30.0.tar.gz"
+sha256 = "a5b3a7195b5302d3d68a067e19db63e663f9dfc8d19b46bd5253a68a7b8f1247"
+license = "Apache-2.0 AND BSD-3-Clause"
+
+[microsoft_gsl]
+url = "https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip"
+file = "microsoft_gsl-v4.2.1.zip"
+sha256 = "c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076"
+license = "MIT"
+
+[mp11]
+url = "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip"
+file = "mp11-boost-1.82.0.zip"
+sha256 = "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899"
+license = "BSL-1.0"
+
+[onnx]
+url = "https://github.com/onnx/onnx/archive/refs/tags/v1.23.2.zip"
+file = "onnx-v1.23.2.zip"
+sha256 = "8e1d61e61314c15fcb5a0b2ee512e7113428a47b4e7f0e525e22e9300981f938"
+license = "Apache-2.0"
+
+[protobuf]
+url = "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz"
+file = "protobuf-protobuf-33.6.tar.gz"
+sha256 = "16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355"
+license = "BSD-3-Clause"
+
+[protoc_mac_universal]
+url = "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-osx-universal_binary.zip"
+file = "protoc_mac_universal-protoc-33.6-osx-universal_binary.zip"
+sha256 = "988cbd03f38013ee833c6a12544a965739345924735d45fc2f0ba96c5973fce6"
+license = "BSD-3-Clause (a build tool, not shipped)"
+
+[protoc_linux_x64]
+url = "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-linux-x86_64.zip"
+file = "protoc_linux_x64-protoc-33.6-linux-x86_64.zip"
+sha256 = "9c49962391ff8b5754342509efc3885db91dfe11a358e1e98c9a71518f0ad199"
+license = "BSD-3-Clause (a build tool, not shipped)"
+
+[protoc_linux_aarch64]
+url = "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-linux-aarch_64.zip"
+file = "protoc_linux_aarch64-protoc-33.6-linux-aarch_64.zip"
+sha256 = "4016cd2ad24c6a2405332a2ef7e04b719240e40d811587c6a1c4bbe514cd668c"
+license = "BSD-3-Clause (a build tool, not shipped)"
+
+[protoc_win64]
+url = "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-win64.zip"
+file = "protoc_win64-protoc-33.6-win64.zip"
+sha256 = "96a83b8ee942f1046f079c43657cc09fd41f37a4e349ddb0e8ba5064c48bb5ff"
+license = "BSD-3-Clause (a build tool, not shipped)"
+
+[pytorch_cpuinfo]
+url = "https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip"
+file = "pytorch_cpuinfo-66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip"
+sha256 = "b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d"
+license = "BSD-2-Clause"
+
+[re2]
+url = "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip"
+file = "re2-2024-07-02.zip"
+sha256 = "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e"
+license = "BSD-3-Clause"
+
+[safeint]
+url = "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip"
+file = "safeint-3.0.28.zip"
+sha256 = "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f"
+license = "MIT"
+
+# Kokoro-82M: the 8-bit model that also gives the length of every sound, and its voices.
+
+[model]
+version = "v1.0-ONNX-timestamped (dd4401a9)"
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/onnx/model_quantized.onnx"
+file = "kokoro-model_quantized.onnx"
+sha256 = "c0c02b3299fd97c34ea92a98e6d41eaa1a739c8f77bf685aac34bd7b34c1132c"
+license = "Apache-2.0"
+cross_check = "The sha256 Hugging Face lists for the file at that revision."
+
+[af_heart]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_heart.bin"
+file = "kokoro-af_heart.bin"
+sha256 = "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b"
+license = "Apache-2.0"
+
+[af_bella]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_bella.bin"
+file = "kokoro-af_bella.bin"
+sha256 = "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b"
+license = "Apache-2.0"
+
+[af_nicole]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_nicole.bin"
+file = "kokoro-af_nicole.bin"
+sha256 = "cd2191ab31b914ed7b318416b0e4440fdf392ddad9106a060819aa600a64f59a"
+license = "Apache-2.0"
+
+[af_aoede]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_aoede.bin"
+file = "kokoro-af_aoede.bin"
+sha256 = "4a004c33430762e2461eedb2013fad808ef4ab3121f5300f554476caf58d8361"
+license = "Apache-2.0"
+
+[af_kore]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_kore.bin"
+file = "kokoro-af_kore.bin"
+sha256 = "9be5221b6a941c04b561959b8ff0b06e809444dcc4ab7e75a7b23606f691819e"
+license = "Apache-2.0"
+
+[af_sarah]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_sarah.bin"
+file = "kokoro-af_sarah.bin"
+sha256 = "4409fbc125afabacc615d94db5398d847006a737b0247d6892b7a9a0007a2f0a"
+license = "Apache-2.0"
+
+[af_nova]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_nova.bin"
+file = "kokoro-af_nova.bin"
+sha256 = "18778272caa0d0eebaea251c35fd635f038434f9eee5e691d02a174bd328414f"
+license = "Apache-2.0"
+
+[af_alloy]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_alloy.bin"
+file = "kokoro-af_alloy.bin"
+sha256 = "c4a6b876047fd7fb472edf4ebd63cfac7c3b958a7cae7c106e8f038ca6308c45"
+license = "Apache-2.0"
+
+[am_fenrir]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_fenrir.bin"
+file = "kokoro-am_fenrir.bin"
+sha256 = "c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43"
+license = "Apache-2.0"
+
+[am_michael]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_michael.bin"
+file = "kokoro-am_michael.bin"
+sha256 = "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1"
+license = "Apache-2.0"
+
+[am_puck]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_puck.bin"
+file = "kokoro-am_puck.bin"
+sha256 = "fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0"
+license = "Apache-2.0"
+
+[bf_emma]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bf_emma.bin"
+file = "kokoro-bf_emma.bin"
+sha256 = "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73"
+license = "Apache-2.0"
+
+[bf_isabella]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bf_isabella.bin"
+file = "kokoro-bf_isabella.bin"
+sha256 = "3754352c4aaa46d17f27654ab7518d65b62ad6163a0f55a5f4330c2da2c4e94f"
+license = "Apache-2.0"
+
+[bm_fable]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bm_fable.bin"
+file = "kokoro-bm_fable.bin"
+sha256 = "f889083196807b4adb15e9204252165f503b8d33d3982e681c52443c49d798f1"
+license = "Apache-2.0"
+
+[bm_george]
+url = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bm_george.bin"
+file = "kokoro-bm_george.bin"
+sha256 = "c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc"
+license = "Apache-2.0"

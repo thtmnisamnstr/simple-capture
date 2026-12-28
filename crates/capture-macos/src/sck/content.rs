@@ -7,12 +7,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{ClassType, msg_send, sel};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSScreen};
-use objc2_core_foundation::{CFArray, CGRect};
+use objc2_core_foundation::{CFArray, CFDictionary, CGRect};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode,
     CGGetActiveDisplayList, CGMainDisplayID, CGPreflightScreenCaptureAccess,
-    CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
-    kCGWindowOwnerPID,
+    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString};
 use objc2_screen_capture_kit::{SCDisplay, SCRunningApplication, SCShareableContent, SCWindow};
@@ -399,6 +399,30 @@ pub(crate) fn z_order() -> HashMap<u32, u32> {
         }
     }
     out
+}
+
+/// The window server's bounds for `id`, without shareable content or a permission.
+pub(crate) fn window_rect(id: WindowId) -> Option<RectPt> {
+    objc2::rc::autoreleasepool(|_| {
+        let arr = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id.0)?;
+        // SAFETY: the array holds dictionaries keyed by strings, as documented.
+        let arr: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe {
+            &*(&*arr as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>)
+        };
+        // SAFETY: a framework constant.
+        let key = util::cfstr_as_ns(unsafe { kCGWindowBounds });
+        let bounds = arr.firstObject()?.objectForKey(key)?;
+        let mut r = CGRect::default();
+        // SAFETY: the value under this key is a dictionary made from a CGRect; a different one
+        // makes the call return false.
+        let ok = unsafe {
+            CGRectMakeWithDictionaryRepresentation(
+                Some(&*(Retained::as_ptr(&bounds).cast::<CFDictionary>())),
+                &mut r,
+            )
+        };
+        (ok && r.size.width > 0.0).then(|| cgrect_pt(r))
+    })
 }
 
 /// Screen Recording is allowed, checked without prompting. Fetching shareable content while it is

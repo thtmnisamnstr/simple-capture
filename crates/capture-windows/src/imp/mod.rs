@@ -1,7 +1,10 @@
 mod camera;
+mod cursor;
 mod desktop;
 mod enumerate;
+mod keys;
 mod mf;
+mod ocr;
 mod overlays;
 mod sys;
 mod wgc;
@@ -37,6 +40,12 @@ impl ScreenSource for Screen {
 
     fn list(&self, hide: &[WindowId]) -> Result<SourceList> {
         enumerate::list(hide)
+    }
+
+    fn window_rect(&self, id: WindowId) -> Result<sc_geometry::RectPt> {
+        enumerate::window_rect(id).ok_or(sc_platform::Error::Unsupported(
+            "follow a window that is gone",
+        ))
     }
 
     fn describe(
@@ -216,6 +225,10 @@ impl Platform for WindowsPlatform {
 
     fn decoder(&self) -> Arc<dyn Decoder> {
         self.decoder.clone()
+    }
+
+    fn text_reader(&self) -> Option<Arc<dyn sc_platform::TextReader>> {
+        ocr::text_reader()
     }
 
     fn permissions(&self) -> &dyn Permissions {

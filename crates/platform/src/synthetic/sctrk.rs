@@ -630,8 +630,8 @@ impl Decoder for SctrkDecoder {
         }))
     }
 
-    /// Places each record at its `file_ns` (zeros fill holes longer than one sample), then
-    /// converts channels (duplicate or average) and rate (linear).
+    /// Places each record at its `file_ns` (zeros fill holes longer than one sample), cuts what
+    /// lies past the end the writer was finished with, then converts channels (duplicate or average) and rate (linear).
     fn open_audio(&self, path: &Path, rate: u32, channels: u16) -> Result<Box<dyn AudioReader>> {
         let mut file = TrackFile::open_readable(path)?;
         let Header::Audio {
@@ -652,9 +652,14 @@ impl Decoder for SctrkDecoder {
         let ch = usize::from(src_ch);
         let mut buf: Vec<f32> = Vec::new();
         let mut first_ns = None;
+        let mut finished = None;
         while let Some(rec) = file.next() {
             let mut c = Cursor(&rec.payload);
             let (frames, data) = match rec.ty {
+                REC_END => {
+                    finished = Some(rec.file_ns);
+                    continue;
+                }
                 REC_AUDIO => {
                     let Some(frames) = c.u32() else { break };
                     let (Some(_), Some(_)) = (c.u16(), c.u32()) else {
@@ -687,6 +692,10 @@ impl Decoder for SctrkDecoder {
                 ),
                 None => buf.resize(buf.len() + frames as usize * ch, 0.0),
             }
+        }
+        if let Some(end) = finished {
+            let len = (end - first_ns.unwrap_or(0)).max(0) as f64 * f64::from(src_rate) / 1e9;
+            buf.truncate(len.round() as usize * ch);
         }
         let to_ch = usize::from(channels);
         let samples = resample(&remix(&buf, ch, to_ch), to_ch, src_rate, rate);

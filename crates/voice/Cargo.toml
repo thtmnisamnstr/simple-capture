@@ -1,0 +1,19 @@
+[package]
+name = "simple-capture-voice"
+description = "Text to speech: words to sounds, and the voice model (ADR-135)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "sc_voice"
+
+[dependencies]
+simple-capture-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,8 @@
 
 mod audio;
 mod frames;
+pub mod sensitive;
+pub mod speech;
 
 pub use audio::TrackAudio;
 pub use frames::{

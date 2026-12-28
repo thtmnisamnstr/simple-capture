@@ -6,6 +6,7 @@ mod error;
 pub mod recovery;
 pub mod session;
 pub mod testhooks;
+pub mod voice;
 
 pub use error::{Error, Result};
 pub use sc_core::journal::StopReason;

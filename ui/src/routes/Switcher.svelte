@@ -4,6 +4,7 @@
   import { liveRecent, loadRecent, rememberSource, type RecentEntry } from '../lib/recent.ts';
   import { sourceKey, sourceLabel, windowTitle } from '../lib/sources.ts';
   import { beginPick, beginRegion, hideSelf, systemPicker } from '../lib/windows.ts';
+  import { appApi, type RecordingDevices } from '../lib/appinfo.ts';
   import Icon from '../components/Icon.svelte';
 
   let perms = $state<PermissionsDto | null>(null);
@@ -11,6 +12,9 @@
   let displays = $state<DisplayInfo[]>([]);
   let list = $state<SourceList | null>(null);
   let cameras = $state<CaptureDevice[]>([]);
+  let mics = $state<CaptureDevice[]>([]);
+  let using = $state<RecordingDevices>({ camera: null, mic: null });
+  let changing = $state<keyof RecordingDevices | null>(null);
   let recent = $state<RecentEntry[]>([]);
   let query = $state('');
   let error = $state<string | null>(null);
@@ -27,16 +31,19 @@
   async function load() {
     error = null;
     try {
-      const [p, c, d, dev] = await Promise.all([
+      const [p, c, d, dev, now] = await Promise.all([
         api.getPermissions(),
         api.getCapabilities(),
         api.listDisplays(),
         api.listDevices().catch(() => ({ cameras: [], mics: [] })),
+        appApi.recordingDevices().catch(() => ({ camera: null, mic: null })),
       ]);
       perms = p;
       caps = c;
       displays = d;
       cameras = p.camera === 'granted' ? dev.cameras : [];
+      mics = dev.mics;
+      if (!changing) using = now;
       list = p.screen === 'granted' ? await api.listSources() : null;
     } catch (e) {
       error = errorText(e);
@@ -71,6 +78,19 @@
     }
   }
 
+  async function change(kind: keyof RecordingDevices, menu: HTMLSelectElement) {
+    error = null;
+    changing = kind;
+    try {
+      using = await appApi.switchDevice(kind, menu.value);
+    } catch (e) {
+      error = errorText(e);
+      menu.value = using[kind] ?? '';
+    } finally {
+      changing = null;
+    }
+  }
+
   async function run(fn: () => Promise<unknown>) {
     error = null;
     try {
@@ -94,6 +114,21 @@
   </div>
 
   <div class="scroll">
+    {#if !query && (using.mic || using.camera)}
+      <div class="devices">
+        {#each [['mic', 'Microphone', mics], ['camera', 'Camera', cameras]] as const as [kind, label, list] (kind)}
+          {#if using[kind]}
+            <label>
+              <Icon name={kind} /><span>{label}</span>
+              <select value={using[kind]} disabled={changing !== null} aria-busy={changing === kind} onchange={(e) => change(kind, e.currentTarget)}>
+                {#if !list.some((d) => d.id === using[kind])}<option value={using[kind]} disabled>Not connected</option>{/if}
+                {#each list as d (d.id)}<option value={d.id} disabled={!!d.unavailable && d.id !== using[kind]}>{d.name}{d.unavailable ? ` (${d.unavailable})` : ''}</option>{/each}
+              </select>
+            </label>
+          {/if}
+        {/each}
+      </div>
+    {/if}
     {#if shownRecent.length && !query}
       <h2>Recent</h2>
       <ul>
@@ -120,7 +155,7 @@
         {/each}
       </ul>
       {#if cameras.length}
-        <h2>Camera</h2>
+        <h2>Camera as the Picture</h2>
         <ul>
           {#each cameras as c (c.id)}
             <li>
@@ -183,6 +218,21 @@
     flex: 1;
     overflow-y: auto;
     padding: 0 6px 6px;
+  }
+  .devices {
+    display: grid;
+    gap: 6px;
+    padding: 4px 8px 2px;
+  }
+  .devices label {
+    display: grid;
+    grid-template-columns: 16px 76px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+  .devices select {
+    width: 100%;
+    min-width: 0;
   }
   h2 {
     margin: 10px 0 3px 8px;

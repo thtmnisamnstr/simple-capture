@@ -1,0 +1,348 @@
+{
+  "filters": [
+    {
+      "id": "vivid",
+      "name": "Vivid"
+    },
+    {
+      "id": "vivid_warm",
+      "name": "Vivid Warm"
+    },
+    {
+      "id": "vivid_cool",
+      "name": "Vivid Cool"
+    },
+    {
+      "id": "bright",
+      "name": "Bright"
+    },
+    {
+      "id": "soft",
+      "name": "Soft"
+    },
+    {
+      "id": "golden",
+      "name": "Golden"
+    },
+    {
+      "id": "cinema",
+      "name": "Cinema"
+    },
+    {
+      "id": "dramatic",
+      "name": "Dramatic"
+    },
+    {
+      "id": "vintage",
+      "name": "Vintage"
+    },
+    {
+      "id": "faded",
+      "name": "Faded"
+    },
+    {
+      "id": "mono",
+      "name": "Mono"
+    },
+    {
+      "id": "silver",
+      "name": "Silver"
+    },
+    {
+      "id": "noir",
+      "name": "Noir"
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia"
+    }
+  ],
+  "ramps": [
+    {
+      "id": "speed_up",
+      "name": "Speed Up",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 0.5
+        },
+        {
+          "at": 1.0,
+          "speed": 3.0
+        }
+      ]
+    },
+    {
+      "id": "slow_down",
+      "name": "Slow Down",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 3.0
+        },
+        {
+          "at": 1.0,
+          "speed": 0.5
+        }
+      ]
+    },
+    {
+      "id": "hero",
+      "name": "Hero",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 4.0
+        },
+        {
+          "at": 0.25,
+          "speed": 4.0
+        },
+        {
+          "at": 0.4,
+          "speed": 0.5
+        },
+        {
+          "at": 0.65,
+          "speed": 0.5
+        },
+        {
+          "at": 0.8,
+          "speed": 4.0
+        },
+        {
+          "at": 1.0,
+          "speed": 4.0
+        }
+      ]
+    },
+    {
+      "id": "bullet",
+      "name": "Bullet",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 5.0
+        },
+        {
+          "at": 0.3,
+          "speed": 5.0
+        },
+        {
+          "at": 0.38,
+          "speed": 0.3
+        },
+        {
+          "at": 0.62,
+          "speed": 0.3
+        },
+        {
+          "at": 0.7,
+          "speed": 5.0
+        },
+        {
+          "at": 1.0,
+          "speed": 5.0
+        }
+      ]
+    },
+    {
+      "id": "montage",
+      "name": "Montage",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 1.0
+        },
+        {
+          "at": 0.2,
+          "speed": 4.0
+        },
+        {
+          "at": 0.4,
+          "speed": 0.6
+        },
+        {
+          "at": 0.6,
+          "speed": 4.0
+        },
+        {
+          "at": 0.8,
+          "speed": 0.6
+        },
+        {
+          "at": 1.0,
+          "speed": 1.0
+        }
+      ]
+    },
+    {
+      "id": "flash_in",
+      "name": "Flash In",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 5.0
+        },
+        {
+          "at": 0.35,
+          "speed": 5.0
+        },
+        {
+          "at": 0.55,
+          "speed": 1.0
+        },
+        {
+          "at": 1.0,
+          "speed": 1.0
+        }
+      ]
+    },
+    {
+      "id": "flash_out",
+      "name": "Flash Out",
+      "points": [
+        {
+          "at": 0.0,
+          "speed": 1.0
+        },
+        {
+          "at": 0.45,
+          "speed": 1.0
+        },
+        {
+          "at": 0.65,
+          "speed": 5.0
+        },
+        {
+          "at": 1.0,
+          "speed": 5.0
+        }
+      ]
+    }
+  ],
+  "sounds": [
+    {
+      "id": "whoosh",
+      "name": "Whoosh"
+    },
+    {
+      "id": "swipe",
+      "name": "Swipe"
+    },
+    {
+      "id": "pop",
+      "name": "Pop"
+    },
+    {
+      "id": "click",
+      "name": "Click"
+    },
+    {
+      "id": "ding",
+      "name": "Ding"
+    },
+    {
+      "id": "success",
+      "name": "Success"
+    },
+    {
+      "id": "error",
+      "name": "Error"
+    },
+    {
+      "id": "coin",
+      "name": "Coin"
+    },
+    {
+      "id": "sparkle",
+      "name": "Sparkle"
+    },
+    {
+      "id": "boom",
+      "name": "Boom"
+    },
+    {
+      "id": "riser",
+      "name": "Riser"
+    },
+    {
+      "id": "drum-roll",
+      "name": "Drum Roll"
+    },
+    {
+      "id": "applause",
+      "name": "Applause"
+    },
+    {
+      "id": "sad-trombone",
+      "name": "Sad Trombone"
+    },
+    {
+      "id": "scratch",
+      "name": "Record Scratch"
+    },
+    {
+      "id": "shutter",
+      "name": "Camera Shutter"
+    },
+    {
+      "id": "typing",
+      "name": "Typing"
+    },
+    {
+      "id": "heartbeat",
+      "name": "Heartbeat"
+    },
+    {
+      "id": "glitch",
+      "name": "Glitch"
+    },
+    {
+      "id": "bleep",
+      "name": "Bleep"
+    }
+  ],
+  "voices": [
+    {
+      "id": "deep",
+      "name": "Deep"
+    },
+    {
+      "id": "high",
+      "name": "High"
+    },
+    {
+      "id": "helium",
+      "name": "Helium"
+    },
+    {
+      "id": "giant",
+      "name": "Giant"
+    },
+    {
+      "id": "robot",
+      "name": "Robot"
+    },
+    {
+      "id": "telephone",
+      "name": "Telephone"
+    },
+    {
+      "id": "megaphone",
+      "name": "Megaphone"
+    },
+    {
+      "id": "echo",
+      "name": "Echo"
+    },
+    {
+      "id": "hall",
+      "name": "Hall"
+    },
+    {
+      "id": "underwater",
+      "name": "Underwater"
+    }
+  ]
+}

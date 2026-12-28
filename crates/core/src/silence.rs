@@ -1,7 +1,7 @@
 //! Pauses in a recording's sound, found from loudness windows in recording time and placed on
 //! the edited timeline (which may repeat, reorder or speed up the recording).
 
-use crate::edit::{starts, tl_of};
+use crate::edit::starts;
 use crate::project::Edl;
 
 /// What counts as a pause: quieter than `threshold_db` for at least `min_ns`. `pad_ns` of quiet
@@ -12,6 +12,13 @@ pub struct QuietRule {
     pub min_ns: i64,
     pub pad_ns: i64,
 }
+
+/// The shortest pause Remove Silences looks for when the caller names none: the "1 s" both the
+/// Mac and the phone panels start at.
+pub const DEFAULT_MIN_MS: i64 = 1000;
+
+/// Quiet kept on each side of a pause when the caller names none (neither panel sends one).
+pub const DEFAULT_PAD_MS: i64 = 150;
 
 /// Timeline ranges shorter than this are left alone.
 pub const MIN_CUT_NS: i64 = 40_000_000;
@@ -46,7 +53,8 @@ pub fn quiet_spans(levels_db: &[f32], window_ns: i64, rule: QuietRule) -> Vec<(i
 }
 
 /// Where recording-time `spans` fall on the timeline of `edl`: sorted, touching ranges merged,
-/// ranges under [`MIN_CUT_NS`] dropped.
+/// ranges under [`MIN_CUT_NS`] dropped. A camera take's clip is never quiet: its sound is not in
+/// the recording's loudness.
 pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     let st = starts(edl);
     let mut found = Vec::new();
@@ -55,13 +63,12 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
             found.push((st[k], st[k + 1]));
             continue;
         }
+        if c.source.is_some() || c.is_hold() {
+            continue;
+        }
         for &(a, b) in spans {
-            let (lo, hi) = (a.max(c.src_in_rec_ns), b.min(c.src_out_rec_ns));
-            if hi > lo {
-                found.push((
-                    st[k] + tl_of(lo - c.src_in_rec_ns, c.speed),
-                    st[k] + tl_of(hi - c.src_in_rec_ns, c.speed),
-                ));
+            if let Some((from, to)) = c.span_at(a, b) {
+                found.push((st[k] + from, st[k] + to));
             }
         }
     }
@@ -77,9 +84,21 @@ pub fn on_timeline(edl: &Edl, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
     out
 }
 
-/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are.
+fn without(ranges: &[(i64, i64)], a: i64, b: i64) -> Vec<(i64, i64)> {
+    ranges
+        .iter()
+        .flat_map(|&(s, e)| [(s, e.min(a)), (s.max(b), e)])
+        .filter(|(s, e)| e - s >= MIN_CUT_NS)
+        .collect()
+}
+
+/// Where the whole timeline is quiet: with an unlinked camera, only where both tracks are. Never
+/// under a voice-over.
 pub fn on_doc(doc: &crate::edit::Doc, spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let screen = on_timeline(&doc.edl, spans);
+    let mut screen = on_timeline(&doc.edl, spans);
+    for s in &doc.sounds {
+        screen = without(&screen, s.start_tl_ns, s.end_tl_ns());
+    }
     let Some(cam) = &doc.camera_edl else {
         return screen;
     };
@@ -134,12 +153,15 @@ mod tests {
 
     fn clip(a_ms: i64, b_ms: i64, speed: Speed) -> Clip {
         Clip {
+            fx: Default::default(),
             id: format!("{a_ms}"),
             src_in_rec_ns: a_ms * MS,
             src_out_rec_ns: b_ms * MS,
             speed,
             muted: false,
             hidden: false,
+            source: None,
+            transition: None,
             extra: Default::default(),
         }
     }

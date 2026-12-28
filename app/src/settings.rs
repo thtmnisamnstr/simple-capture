@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_core::project::{Background, CameraKey, Fit, Rgba};
+use sc_core::project::{Background, CameraKey, Fit, FrameStyle, Rgba};
 use sc_geometry::Aspect;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,8 @@ pub struct CanvasDto {
     /// Fill crops the main picture to the frame's shape instead of fitting it inside.
     #[serde(default = "contain")]
     pub fit: Fit,
+    #[serde(default)]
+    pub frame: Option<FrameStyle>,
 }
 
 fn contain() -> Fit {
@@ -33,6 +35,7 @@ impl Default for CanvasDto {
             },
             background_image: None,
             fit: Fit::Contain,
+            frame: None,
         }
     }
 }
@@ -122,6 +125,20 @@ pub struct RecorderSettings {
     pub debug_overlay: bool,
     /// Keys per global shortcut action (`""` = none); see `shortcuts::ACTIONS`.
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// The link device id of a phone chosen as the camera instead of `camera` (ADR-086).
+    pub phone_camera: Option<String>,
+    /// The link device id of a phone chosen as the microphone instead of `mic` (ADR-086).
+    pub phone_mic: Option<String>,
+    /// The language new recordings are captioned in by themselves (ADR-098).
+    pub auto_captions: Option<String>,
+    /// New recordings get zooms that follow their clicks (ADR-099).
+    pub auto_zoom: bool,
+    /// New recordings keep the pointer out of the picture, to change how it looks later (ADR-116).
+    pub pointer_apart: bool,
+    /// New recordings show the keyboard shortcuts pressed (ADR-109).
+    pub show_shortcuts: bool,
+    /// Copying through iCloud (ADR-101).
+    pub icloud: bool,
 }
 
 pub fn default_camera_key() -> CameraKey {
@@ -142,7 +159,9 @@ impl Default for RecorderSettings {
             cursor: true,
             click_highlight: false,
             camera_key: default_camera_key(),
-            preview_shown: true,
+            // A portal stream can't leave the app's own windows out, so on Linux the Preview would
+            // appear in every recording of its screen.
+            preview_shown: !cfg!(target_os = "linux"),
             preview_at: None,
             bar_at: None,
             after_recording: AfterRecording::Editor,
@@ -150,6 +169,13 @@ impl Default for RecorderSettings {
             delete_raw_after_export: false,
             debug_overlay: false,
             shortcuts: crate::shortcuts::defaults(),
+            phone_camera: None,
+            phone_mic: None,
+            auto_captions: None,
+            auto_zoom: false,
+            pointer_apart: false,
+            show_shortcuts: false,
+            icloud: false,
         }
     }
 }
@@ -182,6 +208,10 @@ impl RecorderSettings {
         Ok(())
     }
 }
+
+/// The pick id of the last portal pick on Linux, which survives relaunches.
+#[cfg(target_os = "linux")]
+pub const LAST_PICK: &str = "last";
 
 pub struct SettingsStore {
     path: PathBuf,
@@ -220,6 +250,23 @@ impl SettingsStore {
         }
     }
 
+    /// A system-picker pick lives only as long as the process. On Linux the portal can reopen
+    /// the last one (`LAST_PICK`) from its restore token; any other saved pick is stale at launch.
+    #[cfg(target_os = "linux")]
+    pub fn keep_only_restorable_pick(&self, restorable: bool) {
+        let mut s = self.load();
+        let stale = match &s.source {
+            Some(SourceSpecDto::Picked { pick_id, .. }) => !(restorable && pick_id == LAST_PICK),
+            _ => false,
+        };
+        if stale {
+            s.source = None;
+            if let Err(e) = self.save(&s) {
+                tracing::warn!("forget the last picked source: {e}");
+            }
+        }
+    }
+
     pub fn save(&self, s: &RecorderSettings) -> Result<(), String> {
         s.validate()?;
         let bytes = serde_json::to_vec_pretty(s).map_err(|e| format!("encode settings: {e}"))?;
@@ -242,6 +289,44 @@ mod tests {
             std::env::temp_dir().join(format!("sc-app-settings-{name}-{}", sc_core::ids::new_id()));
         std::fs::create_dir_all(&d).expect("temp dir");
         d
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn at_launch_only_a_restorable_pick_is_kept() {
+        let dir = temp_dir("pick");
+        let store = SettingsStore::new(&dir);
+        let with = |pick_id: &str| RecorderSettings {
+            source: Some(SourceSpecDto::Picked {
+                pick_id: pick_id.into(),
+                region_pt: None,
+            }),
+            ..RecorderSettings::default()
+        };
+        store.save(&with(LAST_PICK)).expect("save");
+        store.keep_only_restorable_pick(true);
+        assert_eq!(store.load().source, with(LAST_PICK).source);
+        store.keep_only_restorable_pick(false);
+        assert_eq!(store.load().source, None);
+        store.save(&with("an-old-uuid")).expect("save");
+        store.keep_only_restorable_pick(true);
+        assert_eq!(store.load().source, None);
+        let region = RecorderSettings {
+            source: Some(SourceSpecDto::Region {
+                display_id: "1".into(),
+                region_pt: RectPt {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                },
+            }),
+            ..RecorderSettings::default()
+        };
+        store.save(&region).expect("save");
+        store.keep_only_restorable_pick(false);
+        assert_eq!(store.load().source, region.source);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -272,6 +357,12 @@ mod tests {
                 },
                 background_image: Some("/tmp/bg.png".into()),
                 fit: Fit::Cover,
+                frame: Some(FrameStyle {
+                    padding_1080: 60.0,
+                    radius_1080: 24.0,
+                    shadow: 0.5,
+                    extra: Default::default(),
+                }),
             },
             camera: Some("cam-1".into()),
             camera_quality: CameraQuality::P1080x60,
@@ -294,6 +385,13 @@ mod tests {
             delete_raw_after_export: true,
             debug_overlay: true,
             shortcuts: [("record".to_string(), "Control+Alt+KeyR".to_string())].into(),
+            phone_camera: Some("3c9e7b2a-1f4d-4a8e-b6c5-0d2e4f6a8b1c".into()),
+            phone_mic: None,
+            auto_captions: Some("en-US".into()),
+            auto_zoom: true,
+            pointer_apart: true,
+            show_shortcuts: true,
+            icloud: true,
         };
         store.save(&s).expect("save");
         assert_eq!(store.load(), s);

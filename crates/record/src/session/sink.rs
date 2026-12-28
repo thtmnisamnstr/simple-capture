@@ -12,6 +12,8 @@ use super::shared::{Ctl, Shared, TrackStats, bump, lock};
 pub(crate) enum TrackIn {
     Video(VideoFrame),
     Audio(AudioBuffer),
+    /// What follows comes from another device.
+    Switched,
     /// `end_host`: the recording's stop time; samples captured after it are cut from the file.
     Finish {
         end_host: Option<i64>,
@@ -146,10 +148,13 @@ impl FrameSink for SessionSink {
             *lock(&self.held) = Some(f);
             return;
         }
-        if let Err(TrySendError::Full(_)) = self.router.try_send(RouterIn::Frame(f))
-            && let Some(s) = lock(&self.sh.screen_stats).as_ref()
-        {
-            bump(&s.dropped);
+        let at = f.pts.0;
+        if let Err(TrySendError::Full(_)) = self.router.try_send(RouterIn::Frame(f)) {
+            match lock(&self.sh.screen_stats).as_ref() {
+                Some(s) => bump(&s.dropped),
+                None if at >= self.sh.start_host() => bump(&self.sh.missed_frames),
+                None => {}
+            }
         }
     }
 
@@ -186,5 +191,69 @@ impl FrameSink for SessionSink {
 
     fn on_event(&self, e: SourceEvent) {
         self.sh.send(Ctl::Event(e));
+    }
+}
+
+/// Between a microphone or camera and the session: one device per track is let through, and the
+/// next one waits here until it has sent something.
+pub(crate) struct Gate {
+    to: Arc<SessionSink>,
+    open: AtomicBool,
+    seen: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Gate {
+    pub fn new(to: Arc<SessionSink>, open: bool) -> Arc<Gate> {
+        Arc::new(Gate {
+            to,
+            open: AtomicBool::new(open),
+            seen: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    pub fn set(&self, open: bool) {
+        self.open.store(open, Ordering::Release);
+    }
+
+    pub fn wait_first(&self, timeout: Duration) -> bool {
+        let seen = lock(&self.seen);
+        *self
+            .cv
+            .wait_timeout_while(seen, timeout, |s| !*s)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+    }
+
+    fn passes(&self) -> bool {
+        if self.open.load(Ordering::Acquire) {
+            return true;
+        }
+        *lock(&self.seen) = true;
+        self.cv.notify_all();
+        false
+    }
+}
+
+impl FrameSink for Gate {
+    fn on_screen(&self, f: VideoFrame) {
+        self.to.on_screen(f);
+    }
+
+    fn on_camera(&self, f: VideoFrame) {
+        if self.passes() {
+            self.to.on_camera(f);
+        }
+    }
+
+    fn on_audio(&self, track: AudioTrackKind, a: AudioBuffer) {
+        if self.passes() {
+            self.to.on_audio(track, a);
+        }
+    }
+
+    fn on_event(&self, e: SourceEvent) {
+        self.to.on_event(e);
     }
 }

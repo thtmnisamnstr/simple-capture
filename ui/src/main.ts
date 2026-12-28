@@ -3,8 +3,11 @@ import './app.css';
 import App from './App.svelte';
 import { inTauri } from './lib/api.ts';
 import { installUiLog } from './lib/uilog.ts';
+import { hostOs } from './lib/format.ts';
 
-if (inTauri()) document.documentElement.dataset.native = '';
+// The bar and switcher let the window's native material show through. Only macOS gives those
+// windows one (apply_material); elsewhere they keep their own background.
+if (inTauri() && hostOs() === 'macos') document.documentElement.dataset.native = '';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('missing #app');

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { keysFromEvent, keysLabel } from '../src/lib/shortcuts.ts';
+import { keysFromEvent, keysLabel, shownKeys } from '../src/lib/shortcuts.ts';
 
 const ev = (code: string, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}) => ({
   code,
@@ -25,4 +25,18 @@ test('shortcut labels read like the OS writes them', () => {
   assert.equal(keysLabel('Alt+Shift+KeyR', false), 'Alt+Shift+R');
   assert.equal(keysLabel('Control+Super+ArrowUp', false), 'Ctrl+Win+↑');
   assert.equal(keysLabel('', true), 'None');
+});
+
+test('keys shown in a video use the characters of the keyboard in use', () => {
+  const press = (code: string, key: string, mods = {}) => ({ ...ev(code, mods), key });
+  assert.equal(shownKeys(press('KeyP', 'P', { metaKey: true, shiftKey: true }), true), '⇧⌘P');
+  assert.equal(shownKeys(press('KeyP', 'P', { ctrlKey: true, shiftKey: true }), false), 'Ctrl + Shift + P');
+  assert.equal(shownKeys(press('KeyQ', 'a', { metaKey: true }), true), '⌘A');
+  assert.equal(shownKeys(press('KeyR', '®', { altKey: true }), true), '⌥R');
+  assert.equal(shownKeys(press('Digit4', '$', { metaKey: true, shiftKey: true }), true), '⇧⌘4');
+  assert.equal(shownKeys(press('Equal', '=', { ctrlKey: true }), false), 'Ctrl + =');
+  assert.equal(shownKeys(press('Equal', '+', { ctrlKey: true, shiftKey: true }), false), 'Ctrl + Shift + +');
+  assert.equal(shownKeys(press('Escape', 'Escape'), true), '⎋');
+  assert.equal(shownKeys(press('Enter', 'Enter', { metaKey: true }), true), '⌘↩');
+  assert.equal(shownKeys(press('ShiftLeft', 'Shift', { shiftKey: true }), true), null);
 });

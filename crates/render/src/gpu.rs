@@ -4,12 +4,27 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use sc_geometry::SizePx;
-use sc_platform::{Error, Nv12View, Result};
+use sc_platform::{Error, Result};
 
-use crate::cpu::{check_job, check_view};
+use crate::cpu::check_job;
+use crate::finish::FinishPlan;
 use crate::maths::{self, CameraPlan, ScreenPlan};
+use crate::stage::{Ctx, Pipelines, Read, Stage};
 use crate::surface::NativeSurface;
-use crate::{AdapterSummary, FrameJob, OutputFormat, RenderedFrame};
+use crate::{AdapterSummary, FrameJob, OutputFormat, Pixels, RenderedFrame};
+
+macro_rules! ctx {
+    ($gpu:ident) => {
+        Ctx {
+            device: &$gpu.device,
+            queue: &$gpu.queue,
+            pipelines: &$gpu.stages,
+            max_dim: $gpu.max_dim,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            cv_cache: $gpu.cv_cache.as_ref(),
+        }
+    };
+}
 
 const VS: &str = r#"
 @vertex
@@ -20,88 +35,12 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 "#;
 
-const PREFILTER: &str = r#"
-struct Pre { src: vec4<i32>, k: vec4<i32>, c0: vec4<i32>, c1: vec4<i32> };
-@group(0) @binding(0) var<uniform> u: Pre;
-@group(0) @binding(1) var ty: texture_2d<u32>;
-@group(0) @binding(2) var tuv: texture_2d<u32>;
-
-fn rgb(x: i32, y: i32) -> vec3<i32> {
-  let yy = i32(textureLoad(ty, vec2<i32>(x, y), 0).r);
-  let c = textureLoad(tuv, vec2<i32>(x >> 1u, y >> 1u), 0);
-  let du = i32(c.r) - 128;
-  let dv = i32(c.g) - 128;
-  let l = u.c0.x * (yy - u.c0.y) + 32768;
-  let r = (l + u.c0.z * dv) >> 16u;
-  let g = (l - u.c0.w * du - u.c1.x * dv) >> 16u;
-  let b = (l + u.c1.y * du) >> 16u;
-  return clamp(vec3<i32>(r, g, b), vec3<i32>(0), vec3<i32>(255));
-}
-
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
-  let x0 = i32(pos.x) * u.k.x;
-  let x1 = min(x0 + u.k.x, u.src.z);
-  let y0 = i32(pos.y) * u.k.y;
-  let y1 = min(y0 + u.k.y, u.src.w);
-  var s = vec3<i32>(0);
-  for (var y = y0; y < y1; y = y + 1) {
-    for (var x = x0; x < x1; x = x + 1) {
-      s = s + rgb(u.src.x + x, u.src.y + y);
-    }
-  }
-  let n = (x1 - x0) * (y1 - y0);
-  let o = (s + vec3<i32>(n / 2)) / vec3<i32>(n);
-  return vec4<u32>(vec3<u32>(o), 255u);
-}
-"#;
-
-const REDACT: &str = r#"
-struct Red { n: vec4<i32>, r: array<vec4<i32>, 8>, c: array<vec4<i32>, 8> };
-@group(0) @binding(0) var<uniform> u: Red;
-@group(0) @binding(1) var tp: texture_2d<u32>;
-
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
-  let x = i32(pos.x);
-  let y = i32(pos.y);
-  var o = textureLoad(tp, vec2<i32>(x, y), 0);
-  for (var i = 0; i < u.n.x; i = i + 1) {
-    let r = u.r[i];
-    if (x < r.x || x >= r.z || y < r.y || y >= r.w) {
-      continue;
-    }
-    let c = u.c[i].x;
-    if (c == 0) {
-      o = vec4<u32>(0u, 0u, 0u, 255u);
-      continue;
-    }
-    let cx0 = r.x + (x - r.x) / c * c;
-    let cy0 = r.y + (y - r.y) / c * c;
-    let cw = min(cx0 + c, r.z) - cx0;
-    let ch = min(cy0 + c, r.w) - cy0;
-    var s = vec3<i32>(0);
-    for (var j = 0; j < 4; j = j + 1) {
-      let ty = cy0 + ((2 * j + 1) * ch) / 8;
-      for (var k = 0; k < 4; k = k + 1) {
-        let tx = cx0 + ((2 * k + 1) * cw) / 8;
-        s = s + vec3<i32>(textureLoad(tp, vec2<i32>(tx, ty), 0).rgb);
-      }
-    }
-    o = vec4<u32>(vec3<u32>((s + vec3<i32>(8)) / vec3<i32>(16)), 255u);
-  }
-  return o;
-}
-"#;
-
-const COMPOSITE: &str = r#"
-struct Comp { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32> };
-@group(0) @binding(0) var<uniform> u: Comp;
-@group(0) @binding(1) var tp: texture_2d<u32>;
-
-fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> vec3<i32> {
+/// Reads the prefiltered picture; a shader using it declares `u` with `dst`, `sk`, `p`, `at` and
+/// `full`, and `tp`. Mirrors `ScreenPlan::sample` in `maths.rs`.
+const SAMPLE: &str = r#"
+fn axis(at: i32, s: i32, d: i32, k: i32, p: i32, e: i32) -> vec3<i32> {
   let den = 2 * d * k;
-  let n = (2 * rel + 1) * s - d * k;
+  let n = at * s - d * k + e;
   var i0 = n / den;
   if (i0 * den > n) {
     i0 = i0 - 1;
@@ -111,20 +50,38 @@ fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> vec3<i32> {
   return vec3<i32>(clamp(i0, 0, p - 1), clamp(i0 + 1, 0, p - 1), w);
 }
 
-fn texel(x: i32, y: i32) -> vec3<i32> {
-  return vec3<i32>(textureLoad(tp, vec2<i32>(x, y), 0).rgb);
+fn texel(x: i32, y: i32) -> vec4<i32> {
+  return vec4<i32>(textureLoad(tp, vec2<i32>(x, y), 0));
 }
+
+fn tap(rx: i32, ry: i32, ex: i32, ey: i32) -> vec4<i32> {
+  let ax = axis((2 * rx + 1) * u.at.x + 2 * u.at.y, u.sk.x, u.full.x, u.sk.z, u.p.x, ex);
+  let ay = axis((2 * ry + 1) * u.at.x + 2 * u.at.z, u.sk.y, u.full.y, u.sk.w, u.p.y, ey);
+  let top = texel(ax.x, ay.x) * (256 - ax.z) + texel(ax.y, ay.x) * ax.z;
+  let bot = texel(ax.x, ay.y) * (256 - ax.z) + texel(ax.y, ay.y) * ax.z;
+  return (top * (256 - ay.z) + bot * ay.z + vec4<i32>(32768)) >> vec4<u32>(16u);
+}
+
+fn sample(rx: i32, ry: i32) -> vec4<i32> {
+  let ex = u.full.z;
+  let ey = u.full.w;
+  if (ex == 0 && ey == 0) {
+    return tap(rx, ry, 0, 0);
+  }
+  let s = tap(rx, ry, -ex, -ey) + tap(rx, ry, ex, -ey) + tap(rx, ry, -ex, ey) + tap(rx, ry, ex, ey);
+  return (s + vec4<i32>(2)) >> vec4<u32>(2u);
+}
+"#;
+
+const COMPOSITE: &str = r#"
+struct Comp { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, at: vec4<i32>, full: vec4<i32> };
+@group(0) @binding(0) var<uniform> u: Comp;
+@group(0) @binding(1) var tp: texture_2d<u32>;
 
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let ax = axis(i32(pos.x) - u.dst.x, u.sk.x, u.dst.z, u.sk.z, u.p.x);
-  let ay = axis(i32(pos.y) - u.dst.y, u.sk.y, u.dst.w, u.sk.w, u.p.y);
-  let wx = ax.z;
-  let wy = ay.z;
-  let top = texel(ax.x, ay.x) * (256 - wx) + texel(ax.y, ay.x) * wx;
-  let bot = texel(ax.x, ay.y) * (256 - wx) + texel(ax.y, ay.y) * wx;
-  let v = (top * (256 - wy) + bot * wy + vec3<i32>(32768)) >> vec3<u32>(16u);
-  return vec4<f32>(vec3<f32>(v) / 255.0, 1.0);
+  let v = sample(i32(pos.x) - u.dst.x, i32(pos.y) - u.dst.y);
+  return vec4<f32>(vec3<f32>(v.rgb) / 255.0, 1.0);
 }
 "#;
 
@@ -159,26 +116,10 @@ fn fs_uv(@builtin(position) pos: vec4<f32>) -> Uv {
 "#;
 
 const CAMERA: &str = r#"
-struct Cam { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, misc: vec4<i32>, border: vec4<i32>, f: vec4<f32> };
+struct Cam { dst: vec4<i32>, sk: vec4<i32>, p: vec4<i32>, at: vec4<i32>, full: vec4<i32>, misc: vec4<i32>, border: vec4<i32>, f: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: Cam;
 @group(0) @binding(1) var tp: texture_2d<u32>;
 @group(0) @binding(2) var tu: texture_2d<f32>;
-
-fn axis(rel: i32, s: i32, d: i32, k: i32, p: i32) -> vec3<i32> {
-  let den = 2 * d * k;
-  let n = (2 * rel + 1) * s - d * k;
-  var i0 = n / den;
-  if (i0 * den > n) {
-    i0 = i0 - 1;
-  }
-  let rem = n - i0 * den;
-  let w = (rem * 256 + d * k) / den;
-  return vec3<i32>(clamp(i0, 0, p - 1), clamp(i0 + 1, 0, p - 1), w);
-}
-
-fn texel(x: i32, y: i32) -> vec3<i32> {
-  return vec3<i32>(textureLoad(tp, vec2<i32>(x, y), 0).rgb);
-}
 
 fn sdf(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
   let qx = abs(px) - hw + r;
@@ -223,16 +164,13 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.misc.x != 0) {
       rx = u.dst.z - 1 - rx;
     }
-    let ax = axis(rx, u.sk.x, u.dst.z, u.sk.z, u.p.x);
-    let ay = axis(y - u.dst.y, u.sk.y, u.dst.w, u.sk.w, u.p.y);
-    let top = texel(ax.x, ay.x) * (256 - ax.z) + texel(ax.y, ay.x) * ax.z;
-    let bot = texel(ax.x, ay.y) * (256 - ax.z) + texel(ax.y, ay.y) * ax.z;
-    var v = (top * (256 - ay.z) + bot * ay.z + vec3<i32>(32768)) >> vec3<u32>(16u);
+    let s = sample(rx, y - u.dst.y);
+    var v = min(s + (c * (255 - s.a) + vec4<i32>(127)) / 255, vec4<i32>(255));
     if (u.misc.w != 0) {
       let ci = cov(d + u.f.y);
-      v = vec3<i32>(mix256(v.r, u.border.r, ci), mix256(v.g, u.border.g, ci), mix256(v.b, u.border.b, ci));
+      v = vec4<i32>(mix256(v.r, u.border.r, ci), mix256(v.g, u.border.g, ci), mix256(v.b, u.border.b, ci), v.a);
     }
-    c = vec4<i32>(mix256(v.r, c.r, k), mix256(v.g, c.g, k), mix256(v.b, c.b, k), mix256(255, c.a, k));
+    c = vec4<i32>(mix256(v.r, c.r, k), mix256(v.g, c.g, k), mix256(v.b, c.b, k), mix256(v.a, c.a, k));
   }
   return vec4<f32>(c) / 255.0;
 }
@@ -275,6 +213,40 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Mirrors `blend` in `cpu.rs`.
+const MIX: &str = r#"
+@group(0) @binding(0) var<uniform> u: vec4<i32>;
+@group(0) @binding(1) var going: texture_2d<f32>;
+@group(0) @binding(2) var coming: texture_2d<f32>;
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<i32>(pos.xy);
+  let n = u.y;
+  if (u.x == 0) {
+    let a = vec4<i32>(round(textureLoad(going, p, 0) * 255.0));
+    let b = vec4<i32>(round(textureLoad(coming, p, 0) * 255.0));
+    return vec4<f32>((b * n + a * (256 - n) + vec4<i32>(128)) >> vec4<u32>(8u)) / 255.0;
+  }
+  if (u.x == 3) {
+    if (p.x < n) {
+      return textureLoad(coming, p, 0);
+    }
+    return textureLoad(going, p, 0);
+  }
+  var by = vec2<i32>(n, 0);
+  var left = u.z - n - p.x;
+  if (u.x == 2) {
+    by = vec2<i32>(0, n);
+    left = u.w - n - p.y;
+  }
+  if (left > 0) {
+    return textureLoad(going, p + by, 0);
+  }
+  return textureLoad(coming, p + by - select(vec2<i32>(u.z, 0), vec2<i32>(0, u.w), u.x == 2), 0);
+}
+"#;
+
 const BLIT: &str = r#"
 @group(0) @binding(0) var<uniform> origin: vec4<i32>;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -288,15 +260,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ROW_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
-struct Tex {
-    tex: wgpu::Texture,
-    view: wgpu::TextureView,
+pub(crate) struct Tex {
+    pub tex: wgpu::Texture,
+    pub view: wgpu::TextureView,
 }
 
 pub(crate) struct Gpu {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     instance: wgpu::Instance,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -304,34 +276,30 @@ pub(crate) struct Gpu {
     blit_ubuf: wgpu::Buffer,
     summary: AdapterSummary,
     max_dim: u32,
-    prefilter: wgpu::RenderPipeline,
-    redact: wgpu::RenderPipeline,
-    red_ubuf: wgpu::Buffer,
-    pre_red: Option<Tex>,
+    stages: Pipelines,
+    screen: Stage,
+    cam: Stage,
+    /// One for each moving picture laid over the video.
+    films: Vec<Stage>,
     composite: wgpu::RenderPipeline,
     to_y: wgpu::RenderPipeline,
     to_uv: wgpu::RenderPipeline,
     camera: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
+    mix: wgpu::RenderPipeline,
+    mix_ubuf: wgpu::Buffer,
+    /// The picture that goes in a mix.
+    going: Option<Tex>,
     text_tex: std::collections::HashMap<u64, Tex>,
-    pre_ubuf: wgpu::Buffer,
     comp_ubuf: wgpu::Buffer,
-    cam_pre_ubuf: wgpu::Buffer,
     cam_ubuf: wgpu::Buffer,
-    frame_y: Option<Tex>,
-    frame_uv: Option<Tex>,
-    pre: Option<Tex>,
-    cam_y: Option<Tex>,
-    cam_uv: Option<Tex>,
-    cam_pre: Option<Tex>,
+    framed_ubuf: wgpu::Buffer,
     under: Option<Tex>,
     target: Option<Tex>,
     bg: Option<Tex>,
     bg_key: Option<u64>,
-    last_screen: Option<(sc_platform::FrameBuffer, bool)>,
-    cam_imported: Option<(Tex, Tex)>,
     pub(crate) camera_in_place: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     cv_cache: Option<crate::iosurface::TextureCache>,
     out_y: Option<Tex>,
     out_u: Option<Tex>,
@@ -341,12 +309,12 @@ pub(crate) struct Gpu {
 
 /// Render threads are plain threads with no autorelease pool, so the Metal and CoreVideo objects
 /// a frame autoreleases would otherwise live as long as the thread.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| f())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn drain_autoreleased<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -375,15 +343,41 @@ pub(crate) fn summarize(info: &wgpu::AdapterInfo) -> AdapterSummary {
     }
 }
 
+/// wgpu 31 tries out indirect command buffers, which we don't use, on every new Metal device, and
+/// the iOS simulator aborts on that instead of failing. An adapter made strict leaves it out (a whole
+/// strict instance would refuse the simulator's GPU for its limits), and devices take the same path.
+#[cfg(target_os = "ios")]
+fn ios_adapter(instance: &wgpu::Instance) -> std::result::Result<wgpu::Adapter, String> {
+    use wgpu_hal::Instance as _;
+    let desc = wgpu_hal::InstanceDescriptor {
+        name: "sc_render",
+        flags: wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        telemetry: None,
+        display: None,
+    };
+    // SAFETY: a Metal instance has no requirements, and its adapter keeps what it needs alive.
+    unsafe {
+        let hal = wgpu_hal::metal::Instance::init(&desc).map_err(|e| e.to_string())?;
+        let adapter = hal.enumerate_adapters(None).into_iter().next();
+        let adapter = adapter.ok_or("no Metal device")?;
+        Ok(instance.create_adapter_from_hal::<wgpu_hal::api::Metal>(adapter))
+    }
+}
+
 /// `Ok(None)` only for `Auto` with no usable adapter.
 pub(crate) fn open(backends: wgpu::Backends, auto: bool) -> Result<Option<Gpu>> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
     let instance = wgpu::Instance::new(desc);
+    #[cfg(not(target_os = "ios"))]
     let hardware = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }));
+    #[cfg(target_os = "ios")]
+    let hardware = ios_adapter(&instance);
     let mut tried = Vec::new();
     let mut candidates = Vec::new();
     match hardware {
@@ -428,7 +422,7 @@ pub(crate) fn open(backends: wgpu::Backends, auto: bool) -> Result<Option<Gpu>> 
     )))
 }
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     label: &str,
     fs_src: &str,
@@ -462,7 +456,7 @@ fn pipeline(
     })
 }
 
-fn uint_target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
+pub(crate) fn uint_target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
     Some(wgpu::ColorTargetState {
         format,
         blend: None,
@@ -470,7 +464,7 @@ fn uint_target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
     })
 }
 
-fn ensure_tex(
+pub(crate) fn ensure_tex(
     device: &wgpu::Device,
     slot: &mut Option<Tex>,
     label: &str,
@@ -497,102 +491,32 @@ fn ensure_tex(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     *slot = Some(Tex { tex, view });
 }
 
-fn tex_of(slot: &Option<Tex>) -> Result<&Tex> {
+pub(crate) fn tex_of(slot: &Option<Tex>) -> Result<&Tex> {
     slot.as_ref()
         .ok_or_else(|| Error::Other("sc_render: internal texture missing".into()))
 }
 
-fn upload_nv12(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    (y_slot, uv_slot): (&mut Option<Tex>, &mut Option<Tex>),
-    label: &str,
-    view: &Nv12View<'_>,
-) -> Result<()> {
-    let (w, h) = (view.size.w, view.size.h);
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-    ensure_tex(
-        device,
-        y_slot,
-        &format!("{label} y"),
-        (w, h),
-        wgpu::TextureFormat::R8Uint,
-        usage,
-    );
-    ensure_tex(
-        device,
-        uv_slot,
-        &format!("{label} uv"),
-        (cw, ch),
-        wgpu::TextureFormat::Rg8Uint,
-        usage,
-    );
-    queue.write_texture(
-        tex_of(y_slot)?.tex.as_image_copy(),
-        &view.y[..view.y_stride * (h as usize - 1) + w as usize],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(view.y_stride as u32),
-            rows_per_image: Some(h),
-        },
-        extent(w, h),
-    );
-    queue.write_texture(
-        tex_of(uv_slot)?.tex.as_image_copy(),
-        &view.uv[..view.uv_stride * (ch as usize - 1) + 2 * cw as usize],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(view.uv_stride as u32),
-            rows_per_image: Some(ch),
-        },
-        extent(cw, ch),
-    );
-    Ok(())
-}
-
-/// The part of `view` that `layer.src` reads, on even pixels so chroma stays aligned, and the
-/// layer with `src` relative to it: only that part is uploaded.
-fn crop_to_source<'v, 'l>(
-    view: &Nv12View<'v>,
-    layer: &crate::CameraLayer<'l>,
-) -> (Nv12View<'v>, crate::CameraLayer<'l>) {
-    let (fw, fh) = (view.size.w as i64, view.size.h as i64);
-    let s = layer.src;
-    let x0 = (i64::from(s.x).clamp(0, fw) & !1) as usize;
-    let y0 = (i64::from(s.y).clamp(0, fh) & !1) as usize;
-    let x1 = ((i64::from(s.x) + i64::from(s.w) + 1) & !1).clamp(x0 as i64, fw) as usize;
-    let y1 = ((i64::from(s.y) + i64::from(s.h) + 1) & !1).clamp(y0 as i64, fh) as usize;
-    if x1 <= x0 || y1 <= y0 {
-        return (*view, layer.clone());
-    }
-    let sub = Nv12View {
-        size: SizePx {
-            w: (x1 - x0) as u32,
-            h: (y1 - y0) as u32,
-        },
-        y: &view.y[y0 * view.y_stride + x0..],
-        y_stride: view.y_stride,
-        uv: &view.uv[(y0 / 2) * view.uv_stride + x0..],
-        uv_stride: view.uv_stride,
-        full_range: view.full_range,
-    };
-    let mut local = layer.clone();
-    local.src.x -= x0 as i32;
-    local.src.y -= y0 as i32;
-    (sub, local)
-}
-
-fn i32s(v: &[i32]) -> Vec<u8> {
+pub(crate) fn i32s(v: &[i32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_ne_bytes()).collect()
 }
 
-fn pass<'e>(
+/// `dst`, `sk`, `p`, `at` and `full` of the shaders that use [`SAMPLE`].
+fn sample_uniforms(p: &ScreenPlan) -> [i32; 20] {
+    let [dx, dy, dw, dh] = p.dst;
+    let [_, _, sw, sh] = p.src;
+    [
+        dx, dy, dw, dh, sw, sh, p.k[0], p.k[1], p.p[0], p.p[1], 0, 0, p.q, p.off[0], p.off[1], 0,
+        p.full[0], p.full[1], p.tap[0], p.tap[1],
+    ]
+}
+
+pub(crate) fn pass<'e>(
     enc: &'e mut wgpu::CommandEncoder,
     views: &[&wgpu::TextureView],
     load: bool,
@@ -624,7 +548,7 @@ fn pass<'e>(
 
 impl Gpu {
     fn new(instance: &wgpu::Instance, adapter: &wgpu::Adapter) -> Result<Gpu> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let _ = instance;
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -637,35 +561,17 @@ impl Gpu {
             tracing::error!(error = %e, "sc_render: uncaptured wgpu error");
         }));
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let refused = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        let prefilter = pipeline(
-            &device,
-            "sc_render prefilter",
-            PREFILTER,
-            "fs",
-            &[uint_target(wgpu::TextureFormat::Rgba8Uint)],
-        );
-        let redact = pipeline(
-            &device,
-            "sc_render redact",
-            REDACT,
-            "fs",
-            &[uint_target(wgpu::TextureFormat::Rgba8Uint)],
-        );
-        let red_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sc_render redact uniforms"),
-            size: 16 + 2 * 16 * crate::MAX_REDACTIONS as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let stages = Pipelines::new(&device);
         let composite = pipeline(
             &device,
             "sc_render composite",
-            COMPOSITE,
+            &[SAMPLE, COMPOSITE].concat(),
             "fs",
             &[Some(wgpu::ColorTargetState {
                 format: TARGET,
@@ -696,7 +602,7 @@ impl Gpu {
         let camera = pipeline(
             &device,
             "sc_render camera",
-            CAMERA,
+            &[SAMPLE, CAMERA].concat(),
             "fs",
             &[Some(wgpu::ColorTargetState {
                 format: TARGET,
@@ -715,63 +621,71 @@ impl Gpu {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         );
+        let mix = pipeline(
+            &device,
+            "sc_render mix",
+            MIX,
+            "fs",
+            &[Some(wgpu::ColorTargetState {
+                format: TARGET,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        );
         let ubuf = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: 96,
+                size: 128,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
-        let pre_ubuf = ubuf("sc_render pre uniforms");
         let comp_ubuf = ubuf("sc_render comp uniforms");
-        let cam_pre_ubuf = ubuf("sc_render camera pre uniforms");
         let cam_ubuf = ubuf("sc_render camera uniforms");
+        let framed_ubuf = ubuf("sc_render framed screen uniforms");
         let blit_ubuf = ubuf("sc_render blit uniforms");
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        let mix_ubuf = ubuf("sc_render mix uniforms");
+        let screen = Stage::new(&device, Read::Kept);
+        let cam = Stage::new(&device, Read::InPlace);
+        let refused = pollster::block_on(refused.pop());
+        if let Some(e) = refused.or(pollster::block_on(scope.pop())) {
             return Err(other("pipeline setup", e));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let cv_cache = crate::iosurface::TextureCache::new(&device);
         Ok(Gpu {
             summary: summarize(&adapter.get_info()),
             max_dim: limits.max_texture_dimension_2d,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             instance: instance.clone(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             adapter: adapter.clone(),
             device,
             queue,
             blit: None,
             blit_ubuf,
-            prefilter,
-            redact,
-            red_ubuf,
-            pre_red: None,
+            stages,
+            screen,
+            cam,
+            films: Vec::new(),
             composite,
             to_y,
             to_uv,
             camera,
             text,
+            mix,
+            mix_ubuf,
+            going: None,
             text_tex: std::collections::HashMap::new(),
-            pre_ubuf,
             comp_ubuf,
-            cam_pre_ubuf,
             cam_ubuf,
-            frame_y: None,
-            frame_uv: None,
-            pre: None,
-            cam_y: None,
-            cam_uv: None,
-            cam_pre: None,
+            framed_ubuf,
             under: None,
             target: None,
             bg: None,
             bg_key: None,
-            last_screen: None,
-            cam_imported: None,
             camera_in_place: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             cv_cache,
             out_y: None,
             out_u: None,
@@ -843,7 +757,7 @@ impl Gpu {
         let (copies, total) = self.encode_output(&mut enc, job.canvas, out)?;
         self.queue.submit([enc.finish()]);
         let data = self.read(&copies, total);
-        self.release_camera();
+        self.release_frames();
         Ok(RenderedFrame {
             size: job.canvas,
             format: out,
@@ -853,7 +767,7 @@ impl Gpu {
 
     /// # Safety
     /// `layer` points to a live `CAMetalLayer`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) unsafe fn metal_layer_surface(
         &self,
         layer: std::ptr::NonNull<std::ffi::c_void>,
@@ -941,21 +855,104 @@ impl Gpu {
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
-        self.release_camera();
+        self.release_frames();
         Ok(true)
     }
 
-    fn release_camera(&mut self) {
-        if self.cam_imported.take().is_some() {
-            #[cfg(target_os = "macos")]
-            if let Some(cache) = &self.cv_cache {
-                cache.flush();
-            }
+    fn release_frames(&mut self) {
+        let mut any = self.cam.release();
+        for f in &mut self.films {
+            any |= f.release();
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if any && let Some(cache) = &self.cv_cache {
+            cache.flush();
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = any;
+    }
+
+    /// The whole job into `self.target`, its last part recorded but not submitted.
+    fn compose(&mut self, job: &FrameJob) -> Result<wgpu::CommandEncoder> {
+        let layers =
+            |j: &FrameJob| -> Vec<u64> { j.text.iter().chain(&j.pointer).map(|l| l.key).collect() };
+        let mut keep = layers(job);
+        if let Some(mix) = &job.mix {
+            keep.extend(layers(&mix.from));
+            keep.extend(mix.over.iter().map(|l| l.key));
+        }
+        self.text_tex.retain(|k, _| keep.contains(k));
+        match &job.mix {
+            None => self.compose_one(job),
+            Some(mix) => self.compose_mix(job, mix),
         }
     }
 
-    /// Background, screen and camera into `self.target`, recorded but not submitted.
-    fn compose(&mut self, job: &FrameJob) -> Result<wgpu::CommandEncoder> {
+    /// Uniforms and uploads are written when an encoder is submitted, so each picture has its own.
+    fn compose_mix(
+        &mut self,
+        job: &FrameJob,
+        mix: &crate::Mix<'_>,
+    ) -> Result<wgpu::CommandEncoder> {
+        let canvas = job.canvas;
+        let whole = [0, 0, canvas.w as i32, canvas.h as i32];
+        let mut enc = self.compose_one(&mix.from)?;
+        ensure_tex(
+            &self.device,
+            &mut self.going,
+            "sc_render going",
+            (canvas.w, canvas.h),
+            TARGET,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        copy_region(&mut enc, tex_of(&self.target)?, tex_of(&self.going)?, whole);
+        self.queue.submit([enc.finish()]);
+
+        let mut enc = self.compose_one(job)?;
+        self.ensure_under(canvas);
+        let (target, under) = (tex_of(&self.target)?, tex_of(&self.under)?);
+        copy_region(&mut enc, target, under, whole);
+        let [kind, n] = maths::plan_mix(canvas, mix.kind, mix.amount);
+        self.queue
+            .write_buffer(&self.mix_ubuf, 0, &i32s(&[kind, n, whole[2], whole[3]]));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.mix.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.mix_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tex_of(&self.going)?.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&under.view),
+                },
+            ],
+        });
+        {
+            let mut p = pass(&mut enc, &[&target.view], true);
+            p.set_pipeline(&self.mix);
+            p.set_bind_group(0, &bind, &[]);
+            p.draw(0..3, 0..1);
+        }
+        let film = |l: &&crate::TextLayer<'_>| matches!(l.pixels, Pixels::Film(_));
+        let mut films = job.text.iter().filter(film).count();
+        if let Some(layer) = &mix.camera {
+            self.queue.submit([enc.finish()]);
+            enc = self.device.create_command_encoder(&Default::default());
+            self.encode_camera(&mut enc, canvas, layer)?;
+            films = 0;
+        }
+        self.encode_layers(&mut enc, canvas, mix.over, films)?;
+        Ok(enc)
+    }
+
+    /// Background, screen, camera and text into `self.target`, recorded but not submitted.
+    fn compose_one(&mut self, job: &FrameJob) -> Result<wgpu::CommandEncoder> {
         let canvas = job.canvas;
         let rw = wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1013,42 +1010,6 @@ impl Gpu {
             }
         }
 
-        let mut plan = None;
-        if let Some(layer) = &job.screen {
-            let reused = self
-                .last_screen
-                .as_ref()
-                .filter(|(f, _)| Arc::ptr_eq(&f.0, &layer.frame.0) && self.frame_y.is_some())
-                .map(|(_, full)| *full);
-            if let Some(full_range) = reused {
-                plan = maths::plan_screen(
-                    canvas,
-                    layer.frame.0.size(),
-                    full_range,
-                    layer.src,
-                    layer.dst,
-                )?;
-            } else {
-                let mut result = Ok(None);
-                let mut full_range = false;
-                self.last_screen = None;
-                layer.frame.0.with_nv12(&mut |view| {
-                    full_range = view.full_range;
-                    result = self.upload_frame(canvas, layer.src, layer.dst, &view);
-                })?;
-                plan = result?;
-                if plan.is_some() {
-                    self.last_screen = Some((layer.frame.clone(), full_range));
-                }
-            }
-        }
-
-        self.cam_imported = None;
-        let cam_plan = match &job.camera {
-            Some(layer) => self.camera_plan(canvas, layer)?,
-            None => None,
-        };
-
         let mut enc = self.device.create_command_encoder(&Default::default());
         if bg_copy {
             enc.copy_texture_to_texture(
@@ -1057,232 +1018,208 @@ impl Gpu {
                 extent(canvas.w, canvas.h),
             );
         }
-        if let Some(plan) = &plan {
-            let boxes = job.screen.as_ref().map_or(&[][..], |l| l.redact);
-            let rects = maths::redact_rects(plan.p, boxes);
-            self.encode_screen(&mut enc, plan, &rects)?;
+        if let Some(layer) = &job.screen {
+            self.encode_screen(&mut enc, canvas, layer)?;
         }
-        if let Some(plan) = &cam_plan {
-            self.encode_camera(&mut enc, canvas, plan)?;
+        self.encode_layers(&mut enc, canvas, job.pointer.as_slice(), 0)?;
+        if let Some(layer) = &job.camera {
+            self.encode_camera(&mut enc, canvas, layer)?;
         }
-        self.encode_text(&mut enc, canvas, job.text)?;
+        self.encode_layers(&mut enc, canvas, job.text, 0)?;
         Ok(enc)
     }
 
-    fn encode_text(
+    /// Layers over what is drawn, in order; the moving ones use the stages from `film` on.
+    fn encode_layers(
         &mut self,
         enc: &mut wgpu::CommandEncoder,
         canvas: SizePx,
         layers: &[crate::TextLayer<'_>],
+        mut film: usize,
     ) -> Result<()> {
-        let keep: std::collections::HashSet<u64> = layers.iter().map(|l| l.key).collect();
-        self.text_tex.retain(|k, _| keep.contains(k));
-        if layers.is_empty() {
-            return Ok(());
+        if !layers.is_empty() {
+            self.ensure_under(canvas);
         }
-        ensure_tex(
-            &self.device,
-            &mut self.under,
-            "sc_render under camera",
-            (canvas.w, canvas.h),
-            TARGET,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
         for layer in layers {
-            let Some(plan) = maths::plan_text(canvas, layer) else {
-                continue;
+            let (plan, view) = match &layer.pixels {
+                Pixels::Image(img) => {
+                    let Some(plan) = maths::plan_text(canvas, layer, img.size, layer.to_canvas)
+                    else {
+                        continue;
+                    };
+                    (plan, self.image_view(layer.key, img))
+                }
+                Pixels::Film(shown) => {
+                    let drawn = self.encode_film(enc, canvas, layer, shown, film)?;
+                    film += 1;
+                    let Some(drawn) = drawn else {
+                        continue;
+                    };
+                    drawn
+                }
             };
-            let img = layer.image;
-            if !self.text_tex.contains_key(&layer.key) {
-                let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("sc_render text layer"),
-                    size: extent(img.size.w, img.size.h),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Uint,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                self.queue.write_texture(
-                    tex.as_image_copy(),
-                    &img.data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(img.stride as u32),
-                        rows_per_image: Some(img.size.h),
-                    },
-                    extent(img.size.w, img.size.h),
-                );
-                let view = tex.create_view(&Default::default());
-                self.text_tex.insert(layer.key, Tex { tex, view });
-            }
-            let mut uniforms = Vec::with_capacity(48);
-            for f in [
-                plan.inv[0],
-                plan.inv[1],
-                plan.inv[2],
-                plan.inv[3],
-                plan.inv[4],
-                plan.inv[5],
-                0.0,
-                0.0,
-            ] {
-                uniforms.extend_from_slice(&f.to_ne_bytes());
-            }
-            uniforms.extend_from_slice(&i32s(&[plan.size[0], plan.size[1], plan.op256, 0]));
-            let ubuf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sc_render text uniforms"),
-                size: uniforms.len() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.queue.write_buffer(&ubuf, 0, &uniforms);
-            let tex = self
-                .text_tex
-                .get(&layer.key)
-                .ok_or_else(|| Error::Other("sc_render: text texture missing".into()))?;
-            let under = tex_of(&self.under)?;
-            let target = tex_of(&self.target)?;
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.text.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: ubuf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&under.view),
-                    },
-                ],
-            });
-            enc.copy_texture_to_texture(
-                target.tex.as_image_copy(),
-                under.tex.as_image_copy(),
-                extent(canvas.w, canvas.h),
-            );
-            let [x0, y0, x1, y1] = plan.region;
-            let mut p = pass(enc, &[&target.view], true);
-            p.set_pipeline(&self.text);
-            p.set_bind_group(0, &bind, &[]);
-            p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
-            p.draw(0..3, 0..1);
+            self.encode_layer(enc, &plan, &view)?;
         }
         Ok(())
     }
 
-    fn upload_frame(
+    fn image_view(&mut self, key: u64, img: &sc_core::image::RgbaImage) -> wgpu::TextureView {
+        let (device, queue) = (&self.device, &self.queue);
+        let tex = self.text_tex.entry(key).or_insert_with(|| {
+            let mut slot = None;
+            ensure_tex(
+                device,
+                &mut slot,
+                "sc_render layer",
+                (img.size.w, img.size.h),
+                wgpu::TextureFormat::Rgba8Uint,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            );
+            let tex = slot.expect("just made");
+            queue.write_texture(
+                tex.tex.as_image_copy(),
+                &img.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(img.stride as u32),
+                    rows_per_image: Some(img.size.h),
+                },
+                extent(img.size.w, img.size.h),
+            );
+            tex
+        });
+        tex.view.clone()
+    }
+
+    fn encode_film(
         &mut self,
+        enc: &mut wgpu::CommandEncoder,
         canvas: SizePx,
-        src: sc_geometry::RectPx,
-        dst: sc_geometry::RectPx,
-        view: &Nv12View<'_>,
-    ) -> Result<Option<ScreenPlan>> {
-        maths::check_size("frame", view.size)?;
-        check_view(view)?;
-        if view.size.w > self.max_dim || view.size.h > self.max_dim {
-            return Err(Error::Other(format!(
-                "sc_render: frame {}x{} exceeds the adapter's {} px texture limit",
-                view.size.w, view.size.h, self.max_dim
-            )));
+        layer: &crate::TextLayer<'_>,
+        film: &crate::Film<'_>,
+        at: usize,
+    ) -> Result<Option<(maths::TextPlan, wgpu::TextureView)>> {
+        while self.films.len() <= at {
+            self.films.push(Stage::new(&self.device, Read::InPlace));
         }
-        let Some(plan) = maths::plan_screen(canvas, view.size, view.full_range, src, dst)? else {
+        let ctx = ctx!(self);
+        let stage = &mut self.films[at];
+        let frame = film.frame.0.size();
+        let planned = stage.load(&ctx, film.frame, film.src, false, |size, full_range, _| {
+            maths::plan_film(film, layer.to_canvas, size, full_range)
+        })?;
+        let Some((plan, to_canvas)) = planned else {
             return Ok(None);
         };
-        upload_nv12(
-            &self.device,
-            &self.queue,
-            (&mut self.frame_y, &mut self.frame_uv),
-            "sc_render frame",
-            view,
-        )?;
-        Ok(Some(plan))
+        let size = SizePx {
+            w: plan.p[0] as u32,
+            h: plan.p[1] as u32,
+        };
+        let Some(text) = maths::plan_text(canvas, layer, size, to_canvas) else {
+            return Ok(None);
+        };
+        let finish = FinishPlan::new(&film.finish, &plan, frame);
+        let tex = stage.encode(&ctx, enc, &plan, &[], finish.as_ref())?;
+        Ok(Some((text, tex.view.clone())))
+    }
+
+    fn encode_layer(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &maths::TextPlan,
+        view: &wgpu::TextureView,
+    ) -> Result<()> {
+        let mut uniforms = Vec::with_capacity(48);
+        for f in plan.inv.into_iter().chain([0.0, 0.0]) {
+            uniforms.extend_from_slice(&f.to_ne_bytes());
+        }
+        uniforms.extend_from_slice(&i32s(&[plan.size[0], plan.size[1], plan.op256, 0]));
+        let ubuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sc_render text uniforms"),
+            size: uniforms.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&ubuf, 0, &uniforms);
+        let under = tex_of(&self.under)?;
+        let target = tex_of(&self.target)?;
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.text.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&under.view),
+                },
+            ],
+        });
+        copy_region(enc, target, under, plan.region);
+        let [x0, y0, x1, y1] = plan.region;
+        let mut p = pass(enc, &[&target.view], true);
+        p.set_pipeline(&self.text);
+        p.set_bind_group(0, &bind, &[]);
+        p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+        p.draw(0..3, 0..1);
+        Ok(())
     }
 
     fn encode_screen(
         &mut self,
         enc: &mut wgpu::CommandEncoder,
-        plan: &ScreenPlan,
-        rects: &[maths::RedactRect],
+        canvas: SizePx,
+        layer: &crate::ScreenLayer<'_>,
     ) -> Result<()> {
-        let c = maths::coeffs(plan.full_range);
-        let [sx, sy, sw, sh] = plan.src;
-        let [kx, ky] = plan.k;
-        let [pw, ph] = plan.p;
-        let [dx, dy, dw, dh] = plan.dst;
-        self.queue.write_buffer(
-            &self.pre_ubuf,
-            0,
-            &i32s(&[
-                sx, sy, sw, sh, kx, ky, 0, 0, c.y_mul, c.y_off, c.rv, c.gu, c.gv, c.bu, 0, 0,
-            ]),
-        );
-        self.queue.write_buffer(
-            &self.comp_ubuf,
-            0,
-            &i32s(&[dx, dy, dw, dh, sw, sh, kx, ky, pw, ph, 0, 0, 0, 0, 0, 0]),
-        );
-        ensure_tex(
-            &self.device,
-            &mut self.pre,
-            "sc_render prefiltered",
-            (pw as u32, ph as u32),
-            wgpu::TextureFormat::Rgba8Uint,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        if !rects.is_empty() {
-            ensure_tex(
-                &self.device,
-                &mut self.pre_red,
-                "sc_render redacted",
-                (pw as u32, ph as u32),
-                wgpu::TextureFormat::Rgba8Uint,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
-            let mut u = vec![rects.len() as i32, 0, 0, 0];
-            let mut cells = Vec::new();
-            for i in 0..crate::MAX_REDACTIONS {
-                let rr = rects
-                    .get(i)
-                    .copied()
-                    .unwrap_or(maths::RedactRect { r: [0; 4], cell: 0 });
-                u.extend_from_slice(&rr.r);
-                cells.extend_from_slice(&[rr.cell, 0, 0, 0]);
-            }
-            u.extend(cells);
-            self.queue.write_buffer(&self.red_ubuf, 0, &i32s(&u));
-        }
-        let pre = tex_of(&self.pre)?;
-        let shown = if rects.is_empty() {
-            pre
-        } else {
-            tex_of(&self.pre_red)?
+        self.ensure_under(canvas);
+        let ctx = ctx!(self);
+        let planned = self.screen.load(
+            &ctx,
+            layer.frame,
+            layer.src,
+            false,
+            |size, full_range, src| {
+                maths::plan_screen(
+                    canvas,
+                    size,
+                    layer.finish.turn,
+                    full_range,
+                    src,
+                    layer.dst,
+                    layer.style.view,
+                )
+            },
+        )?;
+        let Some(plan) = planned else {
+            return Ok(());
         };
-        let pre_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.prefilter.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.pre_ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&tex_of(&self.frame_y)?.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&tex_of(&self.frame_uv)?.view),
-                },
-            ],
-        });
-        let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let rects = maths::redact_rects(plan.p, layer.redact);
+        let finish = FinishPlan::new(&layer.finish, &plan, layer.frame.0.size());
+        let shown = self
+            .screen
+            .encode(&ctx, enc, &plan, &rects, finish.as_ref())?;
+        let (target, under) = (tex_of(&self.target)?, tex_of(&self.under)?);
+        if let Some(framed) = maths::plan_framed(canvas, &plan, layer) {
+            encode_shape(
+                &ctx,
+                &self.camera,
+                enc,
+                &framed,
+                &self.framed_ubuf,
+                shown,
+                (target, under),
+            );
+            return Ok(());
+        }
+        self.queue
+            .write_buffer(&self.comp_ubuf, 0, &i32s(&sample_uniforms(&plan)));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.composite.get_bind_group_layout(0),
             entries: &[
@@ -1296,172 +1233,45 @@ impl Gpu {
                 },
             ],
         });
-        {
-            let mut p = pass(enc, &[&pre.view], false);
-            p.set_pipeline(&self.prefilter);
-            p.set_bind_group(0, &pre_bind, &[]);
-            p.draw(0..3, 0..1);
-        }
-        if !rects.is_empty() {
-            let red_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.redact.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.red_ubuf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&pre.view),
-                    },
-                ],
-            });
-            let mut p = pass(enc, &[&shown.view], false);
-            p.set_pipeline(&self.redact);
-            p.set_bind_group(0, &red_bind, &[]);
-            p.draw(0..3, 0..1);
-        }
-        {
-            let [x0, y0, x1, y1] = plan.clip;
-            let mut p = pass(enc, &[&tex_of(&self.target)?.view], true);
-            p.set_pipeline(&self.composite);
-            p.set_bind_group(0, &comp_bind, &[]);
-            p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
-            p.draw(0..3, 0..1);
-        }
+        let [x0, y0, x1, y1] = plan.clip;
+        let mut p = pass(enc, &[&target.view], true);
+        p.set_pipeline(&self.composite);
+        p.set_bind_group(0, &bind, &[]);
+        p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+        p.draw(0..3, 0..1);
         Ok(())
-    }
-
-    fn camera_plan(
-        &mut self,
-        canvas: SizePx,
-        layer: &crate::CameraLayer<'_>,
-    ) -> Result<Option<CameraPlan>> {
-        #[cfg(target_os = "macos")]
-        if let Some(planned) = self.import_camera(canvas, layer)? {
-            return Ok(planned);
-        }
-        let mut result = Ok(None);
-        layer.frame.0.with_nv12(&mut |view| {
-            result = self.upload_camera(canvas, layer, &view);
-        })?;
-        result
-    }
-
-    /// `None` when the frame has no IOSurface to read in place; it is uploaded instead.
-    #[cfg(target_os = "macos")]
-    fn import_camera(
-        &mut self,
-        canvas: SizePx,
-        layer: &crate::CameraLayer<'_>,
-    ) -> Result<Option<Option<CameraPlan>>> {
-        let (Some(cache), Some(pb)) = (&self.cv_cache, layer.frame.0.cv_pixel_buffer()) else {
-            return Ok(None);
-        };
-        let size = layer.frame.0.size();
-        if size.w > self.max_dim || size.h > self.max_dim {
-            return Ok(None);
-        }
-        maths::check_size("camera frame", size)?;
-        // SAFETY: `layer.frame` owns the pixel buffer and outlives this render.
-        let Some(planes) = (unsafe { cache.import(&self.device, pb, size) }) else {
-            return Ok(None);
-        };
-        let plan = maths::plan_camera(canvas, size, planes.full_range, layer)?;
-        let tex = |tex: wgpu::Texture| Tex {
-            view: tex.create_view(&Default::default()),
-            tex,
-        };
-        if plan.is_some() {
-            self.cam_imported = Some((tex(planes.y), tex(planes.uv)));
-            self.camera_in_place += 1;
-        }
-        Ok(Some(plan))
-    }
-
-    fn upload_camera(
-        &mut self,
-        canvas: SizePx,
-        layer: &crate::CameraLayer<'_>,
-        view: &Nv12View<'_>,
-    ) -> Result<Option<CameraPlan>> {
-        maths::check_size("camera frame", view.size)?;
-        check_view(view)?;
-        if view.size.w > self.max_dim || view.size.h > self.max_dim {
-            return Err(Error::Other(format!(
-                "sc_render: camera frame {}x{} exceeds the adapter's {} px texture limit",
-                view.size.w, view.size.h, self.max_dim
-            )));
-        }
-        let (sub, local) = crop_to_source(view, layer);
-        let Some(plan) = maths::plan_camera(canvas, sub.size, sub.full_range, &local)? else {
-            return Ok(None);
-        };
-        upload_nv12(
-            &self.device,
-            &self.queue,
-            (&mut self.cam_y, &mut self.cam_uv),
-            "sc_render camera",
-            &sub,
-        )?;
-        Ok(Some(plan))
     }
 
     fn encode_camera(
         &mut self,
         enc: &mut wgpu::CommandEncoder,
         canvas: SizePx,
-        plan: &CameraPlan,
+        layer: &crate::CameraLayer<'_>,
     ) -> Result<()> {
-        let s = &plan.sample;
-        let c = maths::coeffs(s.full_range);
-        let [sx, sy, sw, sh] = s.src;
-        let [kx, ky] = s.k;
-        let [pw, ph] = s.p;
-        let [dx, dy, dw, dh] = s.dst;
-        self.queue.write_buffer(
-            &self.cam_pre_ubuf,
-            0,
-            &i32s(&[
-                sx, sy, sw, sh, kx, ky, 0, 0, c.y_mul, c.y_off, c.rv, c.gu, c.gv, c.bu, 0, 0,
-            ]),
-        );
-        let border = plan.border_rgb.unwrap_or([0; 3]);
-        let mut uniforms = i32s(&[
-            dx,
-            dy,
-            dw,
-            dh,
-            sw,
-            sh,
-            kx,
-            ky,
-            pw,
-            ph,
-            0,
-            0,
-            i32::from(plan.mirror),
-            plan.shadow,
-            plan.shadow_dy,
-            i32::from(plan.border_rgb.is_some()),
-            border[0],
-            border[1],
-            border[2],
-            0,
-        ]);
-        for f in [plan.radius, plan.border_px, plan.shadow_blur, 0.0f32] {
-            uniforms.extend_from_slice(&f.to_ne_bytes());
-        }
-        self.queue.write_buffer(&self.cam_ubuf, 0, &uniforms);
-        ensure_tex(
-            &self.device,
-            &mut self.cam_pre,
-            "sc_render camera prefiltered",
-            (pw as u32, ph as u32),
-            wgpu::TextureFormat::Rgba8Uint,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
+        self.ensure_under(canvas);
+        let ctx = ctx!(self);
+        let part = layer.finish.is_plain();
+        let planned = self.cam.load(
+            &ctx,
+            layer.frame,
+            layer.src,
+            part,
+            |size, full_range, src| maths::plan_camera(canvas, size, full_range, src, layer),
+        )?;
+        let Some(plan) = planned else {
+            return Ok(());
+        };
+        self.camera_in_place += u64::from(self.cam.in_place());
+        let finish = FinishPlan::new(&layer.finish, &plan.sample, layer.frame.0.size());
+        let pre = self
+            .cam
+            .encode(&ctx, enc, &plan.sample, &[], finish.as_ref())?;
+        let onto = (tex_of(&self.target)?, tex_of(&self.under)?);
+        encode_shape(&ctx, &self.camera, enc, &plan, &self.cam_ubuf, pre, onto);
+        Ok(())
+    }
+
+    fn ensure_under(&mut self, canvas: SizePx) {
         ensure_tex(
             &self.device,
             &mut self.under,
@@ -1470,69 +1280,6 @@ impl Gpu {
             TARGET,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
-        let cam_pre = tex_of(&self.cam_pre)?;
-        let under = tex_of(&self.under)?;
-        let target = tex_of(&self.target)?;
-        let (cam_y, cam_uv) = match &self.cam_imported {
-            Some((y, uv)) => (y, uv),
-            None => (tex_of(&self.cam_y)?, tex_of(&self.cam_uv)?),
-        };
-        let pre_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.prefilter.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.cam_pre_ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&cam_y.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&cam_uv.view),
-                },
-            ],
-        });
-        let cam_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.camera.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.cam_ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&cam_pre.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&under.view),
-                },
-            ],
-        });
-        {
-            let mut p = pass(enc, &[&cam_pre.view], false);
-            p.set_pipeline(&self.prefilter);
-            p.set_bind_group(0, &pre_bind, &[]);
-            p.draw(0..3, 0..1);
-        }
-        enc.copy_texture_to_texture(
-            target.tex.as_image_copy(),
-            under.tex.as_image_copy(),
-            extent(canvas.w, canvas.h),
-        );
-        {
-            let [x0, y0, x1, y1] = plan.region;
-            let mut p = pass(enc, &[&target.view], true);
-            p.set_pipeline(&self.camera);
-            p.set_bind_group(0, &cam_bind, &[]);
-            p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
-            p.draw(0..3, 0..1);
-        }
-        Ok(())
     }
 
     fn encode_output(
@@ -1706,6 +1453,42 @@ impl Gpu {
     }
 }
 
+/// `pre` inside the plan's rounded rectangle, with its shadow and border, over the target.
+fn encode_shape(
+    ctx: &Ctx<'_>,
+    camera: &wgpu::RenderPipeline,
+    enc: &mut wgpu::CommandEncoder,
+    plan: &CameraPlan,
+    ubuf: &wgpu::Buffer,
+    pre: &Tex,
+    (target, under): (&Tex, &Tex),
+) {
+    let border = plan.border_rgb.unwrap_or([0; 3]);
+    let mut uniforms = i32s(&sample_uniforms(&plan.sample));
+    uniforms.extend(i32s(&[
+        i32::from(plan.mirror),
+        plan.shadow,
+        plan.shadow_dy,
+        i32::from(plan.border_rgb.is_some()),
+        border[0],
+        border[1],
+        border[2],
+        0,
+    ]));
+    for f in [plan.radius, plan.border_px, plan.shadow_blur, 0.0f32] {
+        uniforms.extend_from_slice(&f.to_ne_bytes());
+    }
+    ctx.queue.write_buffer(ubuf, 0, &uniforms);
+    let bind = ctx.bind(camera, ubuf, &[&pre.view, &under.view]);
+    copy_region(enc, target, under, plan.region);
+    let [x0, y0, x1, y1] = plan.region;
+    let mut p = pass(enc, &[&target.view], true);
+    p.set_pipeline(camera);
+    p.set_bind_group(0, &bind, &[]);
+    p.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+    p.draw(0..3, 0..1);
+}
+
 struct Plane {
     offset: u64,
     bpr: u32,
@@ -1713,7 +1496,24 @@ struct Plane {
     rows: u32,
 }
 
-fn extent(w: u32, h: u32) -> wgpu::Extent3d {
+/// Copies the part of `from` that is about to be drawn over: the shaders read nothing else of it.
+fn copy_region(enc: &mut wgpu::CommandEncoder, from: &Tex, to: &Tex, region: [i32; 4]) {
+    let [x0, y0, x1, y1] = region.map(|v| v as u32);
+    let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+    enc.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..from.tex.as_image_copy()
+        },
+        wgpu::TexelCopyTextureInfo {
+            origin,
+            ..to.tex.as_image_copy()
+        },
+        extent(x1 - x0, y1 - y0),
+    );
+}
+
+pub(crate) fn extent(w: u32, h: u32) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width: w,
         height: h,

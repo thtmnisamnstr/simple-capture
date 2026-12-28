@@ -18,17 +18,8 @@
     },
     "resources": {
       "../assets/fonts/": "fonts/",
+      "../third_party/out/voice/": "voice/",
       "gen/licenses/": "licenses/"
-    },
-    "linux": {
-      "deb": {
-        "depends": [
-          "libwebkit2gtk-4.1-0",
-          "libgtk-3-0",
-          "libpipewire-0.3-0",
-          "xdg-desktop-portal"
-        ]
-      }
     },
     "windows": {
       "nsis": {

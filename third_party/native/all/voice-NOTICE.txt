@@ -1,0 +1,27 @@
+Text to speech in simple-capture
+
+The voice
+  Kokoro-82M v1.0, https://huggingface.co/hexgrad/Kokoro-82M, trained by hexgrad (@rzvzn) on the
+  StyleTTS 2 architecture of Li et al. (https://github.com/yl4579/StyleTTS2). Apache License 2.0:
+  kokoro-and-misaki-LICENSE. Used in the 8-bit ONNX form of
+  https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped, unchanged.
+  Its training data includes these recordings, which are under Creative Commons Attribution
+  licenses:
+    Koniwa "tnc", https://github.com/koniwa/koniwa, CC BY 3.0
+    SIWIS, https://datashare.ed.ac.uk/handle/10283/2353, CC BY 4.0
+
+How words are said
+  The American and British word lists of misaki, https://github.com/hexgrad/misaki, Apache License
+  2.0: kokoro-and-misaki-LICENSE. Changed: packed into another form, with a table for guessing
+  words that are not in them, learned from the same lists.
+
+What runs the voice
+  ONNX Runtime 1.32.0, https://github.com/microsoft/onnxruntime, MIT License: onnxruntime-LICENSE.
+  Built without its usage reports. These libraries are compiled into it; the texts of their
+  licenses are in the files that start with their names, and in onnxruntime-ThirdPartyNotices.txt:
+    Abseil (Apache-2.0), Boost.Mp11 (BSL-1.0), cpuinfo (BSD-2-Clause), date (MIT),
+    Eigen (MPL-2.0), FlatBuffers (Apache-2.0), GSL (MIT), JSON for Modern C++ (MIT),
+    KleidiAI (Apache-2.0 and BSD-3-Clause), ONNX (Apache-2.0), Protocol Buffers (BSD-3-Clause),
+    RE2 (BSD-3-Clause), SafeInt (MIT)
+  Eigen is unchanged. Its source code, under the Mozilla Public License 2.0, is at
+  https://gitlab.com/libeigen/eigen, commit bc3b39870ecb690a623a3f49149a358b95c5781d.

@@ -8,6 +8,7 @@ use sc_core::project::ProjectV1;
 use sc_decode::cfr_frame_times;
 use sc_geometry::{Ratio, SizeClass, SizePx, preset_size};
 use sc_platform::{Error, Result};
+use sc_player::video::Show;
 
 use crate::settings::{
     AudioCodec, Encoder, ExportSettings, Format, GifMode, Quality, SizeChoice, VideoCodec,
@@ -21,6 +22,24 @@ pub struct ExportRequest {
     pub out_path: Option<PathBuf>,
     /// Overrides the size the settings ask for (the quick export's capped reference size).
     pub canvas: Option<SizePx>,
+    /// The part of the timeline to export, start and end; all of it otherwise.
+    pub range: Option<(i64, i64)>,
+}
+
+impl ExportRequest {
+    /// The project on disk, in the frame this export asks for.
+    pub fn project(&self) -> Result<ProjectV1> {
+        let load = || {
+            let p = ProjectV1::load(&self.project_dir)?;
+            Ok(self.settings.framed(&p)?.into_owned())
+        };
+        load().map_err(|e: sc_core::Error| {
+            Error::Other(format!(
+                "sc_export: load {}: {e}",
+                self.project_dir.display()
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,32 +49,22 @@ pub struct Plan {
     pub settings: ExportSettings,
     pub canvas: SizePx,
     pub fps: u32,
+    pub start_ns: i64,
     pub duration_ns: i64,
     pub frames: u64,
     pub out_path: PathBuf,
     pub audio: bool,
-}
-
-fn segments(project: &ProjectV1) -> Vec<SizePx> {
-    project
-        .recording
-        .screen
-        .segments
-        .iter()
-        .map(|s| SizePx {
-            w: s.content_px.w,
-            h: s.content_px.h,
-        })
-        .collect()
+    pub show: Show,
 }
 
 /// The reference size and the exact frame shape the size choices lock to.
 pub fn reference(project: &ProjectV1) -> (SizePx, Ratio) {
     let c = &project.output.canvas;
-    let reference = sc_geometry::reference_canvas_size(c.aspect, c.ratio, &segments(project));
+    let sections = project.shapes(&project.edl);
+    let reference = sc_geometry::reference_canvas_size(c.aspect, c.ratio, &sections);
     let ratio = match c.aspect.ratio() {
         Some(r) => r,
-        None if project.recording.screen.segments.len() > 1 => Ratio::new(c.ratio.num, c.ratio.den),
+        None if sections.len() > 1 => Ratio::new(c.ratio.num, c.ratio.den),
         None => Ratio::of(reference),
     };
     (reference, ratio)
@@ -84,8 +93,13 @@ fn round_side(v: f64, gif: bool) -> u32 {
 
 /// Even on both sides for every format: frames reach the encoders, gifski included, as I420.
 pub fn output_size(project: &ProjectV1, st: &ExportSettings) -> SizePx {
-    let gif = st.format == Format::Gif;
     let (reference, ratio) = reference(project);
+    sized(st, reference, ratio)
+}
+
+/// What the settings make of a picture `reference` big and shaped like `ratio`.
+pub(crate) fn sized(st: &ExportSettings, reference: SizePx, ratio: Ratio) -> SizePx {
+    let gif = st.format == Format::Gif;
     let r = ratio.as_f64();
     let landscape = r >= 1.0;
     let from_w = |w: f64| SizePx {
@@ -170,6 +184,25 @@ pub fn free_path(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
     )))
 }
 
+/// A free folder `<dir>/<stem>`, numbered like [`free_path`].
+pub(crate) fn free_folder(dir: &Path, stem: &str) -> Result<PathBuf> {
+    let named = |n: u32| match n {
+        1 => dir.join(stem),
+        n => dir.join(format!("{stem} {n}")),
+    };
+    (1u32..10_000)
+        .map(named)
+        .find(|p| p.symlink_metadata().is_err())
+        .ok_or_else(|| Error::Other(format!("sc_export: no free name for {stem}")))
+}
+
+/// The folder the settings name, or the project's own.
+pub(crate) fn out_dir(req: &ExportRequest, st: &ExportSettings) -> Result<PathBuf> {
+    let own = || req.project_dir.parent().map(Path::to_path_buf);
+    let dir = st.out_dir.clone().or_else(own);
+    dir.ok_or_else(|| Error::Other("sc_export: the project has no folder".into()))
+}
+
 /// What a size limit becomes for one edit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TargetBitrate {
@@ -241,14 +274,18 @@ fn fit_to_bitrate(
 
 pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Result<Plan> {
     let st = req.settings.clone().normalized();
-    let duration_ns = Some(sc_player::timeline_doc(project).duration())
-        .filter(|d| *d > 0)
-        .ok_or_else(|| {
-            Error::Other(format!(
-                "sc_export: {} has nothing to export",
-                req.project_dir.display()
-            ))
-        })?;
+    let framed = st.framed(project);
+    let project = &*framed.map_err(|e| Error::Other(format!("sc_export: {e}")))?;
+    let whole = sc_player::timeline_doc(project).duration();
+    let (start_ns, end_ns) = req
+        .range
+        .map_or((0, whole), |(a, b)| (a.clamp(0, whole), b.clamp(0, whole)));
+    let duration_ns = Some(end_ns - start_ns).filter(|d| *d > 0).ok_or_else(|| {
+        Error::Other(format!(
+            "sc_export: {} has nothing to export",
+            req.project_dir.display()
+        ))
+    })?;
     let fps = st.effective_fps(f64::from(project.recording.screen.fps_requested.max(1)));
     let frames = cfr_frame_times(duration_ns, fps).count() as u64;
     if frames == 0 {
@@ -263,9 +300,8 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
         });
     }
     let mut canvas = req.canvas.unwrap_or_else(|| output_size(project, &st));
-    let has_audio = st.audio != AudioCodec::None
-        && !st.is_animation()
-        && !crate::recipe::audio_track_ids(project).is_empty();
+    let has_audio =
+        st.audio != AudioCodec::None && !st.is_animation() && sc_player::audio::has_audio(project);
     let target = match st.quality {
         Quality::TargetSize { mb } if !st.is_animation() => {
             let t = target_bitrate(mb, duration_ns, has_audio);
@@ -284,14 +320,7 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
     let out_path = match &req.out_path {
         Some(p) => p.clone(),
         None => {
-            let dir = match &st.out_dir {
-                Some(d) => d.clone(),
-                None => req
-                    .project_dir
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .ok_or_else(|| Error::Other("sc_export: the project has no folder".into()))?,
-            };
+            let dir = out_dir(req, &st)?;
             let title = sc_core::folder::titled_stem(&req.project_dir, &project.title);
             let stem = file_stem(&st.name, &title, now, canvas, fps, st.extension());
             free_path(&dir, &stem, st.extension())?
@@ -303,10 +332,12 @@ pub fn plan(project: &ProjectV1, req: &ExportRequest, now: LocalDateTime) -> Res
         settings: st,
         canvas,
         fps,
+        start_ns,
         duration_ns,
         frames,
         out_path,
         audio,
+        show: Show::All,
     })
 }
 

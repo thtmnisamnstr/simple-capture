@@ -104,6 +104,9 @@ impl Platform for MacPlatform {
     fn decoder(&self) -> Arc<dyn Decoder> {
         self.decoder.clone()
     }
+    fn text_reader(&self) -> Option<Arc<dyn sc_platform::TextReader>> {
+        Some(sc_av_apple::text::text_reader())
+    }
     fn permissions(&self) -> &dyn Permissions {
         &self.permissions
     }

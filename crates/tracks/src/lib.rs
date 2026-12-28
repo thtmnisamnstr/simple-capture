@@ -3,6 +3,7 @@
 pub mod encoders;
 pub mod nv12;
 pub mod reader;
+pub mod timeline;
 pub mod writer;
 
 pub use reader::HelperDecoder;

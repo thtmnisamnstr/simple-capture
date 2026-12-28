@@ -1,0 +1,390 @@
+[
+  {
+    "id": "classic",
+    "name": "Classic",
+    "reveals": true,
+    "style": {
+      "align": "center",
+      "background": {
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          0.6
+        ],
+        "kind": "per_line",
+        "padding_1080": {
+          "x": 18.0,
+          "y": 6.0
+        },
+        "radius_1080": 10.0
+      },
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Inter",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "size_1080": 60.0,
+      "uppercase": false,
+      "weight": 700
+    }
+  },
+  {
+    "id": "clean",
+    "name": "Clean",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Inter",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "shadow": {
+        "blur_1080": 6.0,
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          0.55
+        ],
+        "offset_1080": {
+          "x": 0.0,
+          "y": 3.0
+        }
+      },
+      "size_1080": 56.0,
+      "uppercase": false,
+      "weight": 600
+    }
+  },
+  {
+    "id": "highlight",
+    "name": "Highlight",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Montserrat",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "outline": {
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "width_1080": 5.0
+      },
+      "size_1080": 64.0,
+      "spoken": {
+        "color": [
+          1.0,
+          0.84,
+          0.04,
+          1.0
+        ],
+        "kind": "color"
+      },
+      "uppercase": false,
+      "weight": 900
+    }
+  },
+  {
+    "id": "block",
+    "name": "Block",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Inter",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "shadow": {
+        "blur_1080": 6.0,
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          0.55
+        ],
+        "offset_1080": {
+          "x": 0.0,
+          "y": 3.0
+        }
+      },
+      "size_1080": 64.0,
+      "spoken": {
+        "color": [
+          0.37,
+          0.36,
+          0.9,
+          1.0
+        ],
+        "ink": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "kind": "box"
+      },
+      "uppercase": false,
+      "weight": 800
+    }
+  },
+  {
+    "id": "karaoke",
+    "name": "Karaoke",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          0.55
+        ]
+      },
+      "font_family": "Inter",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "shadow": {
+        "blur_1080": 6.0,
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          0.55
+        ],
+        "offset_1080": {
+          "x": 0.0,
+          "y": 3.0
+        }
+      },
+      "size_1080": 64.0,
+      "spoken": {
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "kind": "said"
+      },
+      "uppercase": false,
+      "weight": 800
+    }
+  },
+  {
+    "id": "pop",
+    "name": "Pop",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Montserrat",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "outline": {
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "width_1080": 6.0
+      },
+      "size_1080": 68.0,
+      "spoken": {
+        "color": [
+          0.2,
+          0.95,
+          0.4,
+          1.0
+        ],
+        "kind": "grow"
+      },
+      "uppercase": true,
+      "weight": 900
+    }
+  },
+  {
+    "id": "one-word",
+    "name": "One Word",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Bebas Neue",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "outline": {
+        "color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "width_1080": 5.0
+      },
+      "size_1080": 150.0,
+      "spoken": {
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "kind": "alone"
+      },
+      "uppercase": true,
+      "weight": 400
+    }
+  },
+  {
+    "id": "note",
+    "name": "Note",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "background": {
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "kind": "merged",
+        "padding_1080": {
+          "x": 22.0,
+          "y": 6.0
+        },
+        "radius_1080": 16.0
+      },
+      "fill": {
+        "solid": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "font_family": "Inter",
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "size_1080": 56.0,
+      "spoken": {
+        "color": [
+          0.93,
+          0.16,
+          0.36,
+          1.0
+        ],
+        "kind": "color"
+      },
+      "uppercase": false,
+      "weight": 800
+    }
+  },
+  {
+    "id": "neon",
+    "name": "Neon",
+    "reveals": false,
+    "style": {
+      "align": "center",
+      "fill": {
+        "solid": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "font_family": "Tilt Neon",
+      "glow": {
+        "color": [
+          1.0,
+          0.36,
+          0.85,
+          1.0
+        ],
+        "radius_1080": 12.0
+      },
+      "italic": false,
+      "letter_spacing": 0.0,
+      "line_height": 1.15,
+      "opacity": 1.0,
+      "size_1080": 68.0,
+      "spoken": {
+        "color": [
+          0.35,
+          0.95,
+          1.0,
+          1.0
+        ],
+        "kind": "color"
+      },
+      "uppercase": false,
+      "weight": 400
+    }
+  }
+]

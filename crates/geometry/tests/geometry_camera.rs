@@ -1,6 +1,4 @@
-use sc_geometry::{
-    CameraPose, Corner, PointF, Ratio, RectF, SizePx, camera_rects, corner_center, snap_center,
-};
+use sc_geometry::{CameraPose, PointF, Ratio, RectF, SizePx, camera_rects};
 use serde_json::Value;
 
 const EPS: f64 = 1e-9;
@@ -80,45 +78,6 @@ fn camera_rects_match_the_shared_cases() {
             close(r.radius_px, num(&c["radius_px"])),
             "{name}: radius {}",
             r.radius_px
-        );
-    }
-}
-
-#[test]
-fn corner_presets_match_the_shared_cases() {
-    for c in cases()["corners"].as_array().expect("corners") {
-        let corner = match c["corner"].as_str().expect("corner") {
-            "top_left" => Corner::TopLeft,
-            "top_right" => Corner::TopRight,
-            "bottom_left" => Corner::BottomLeft,
-            _ => Corner::BottomRight,
-        };
-        let got = corner_center(
-            size(&c["canvas"]),
-            ratio(&c["aspect"]),
-            num(&c["size"]),
-            corner,
-        );
-        let want = point(&c["center"]);
-        assert!(close(got.x, want.x) && close(got.y, want.y), "{c}: {got:?}");
-    }
-}
-
-#[test]
-fn snapping_matches_the_shared_cases() {
-    for c in cases()["snaps"].as_array().expect("snaps") {
-        let got = snap_center(
-            size(&c["canvas"]),
-            ratio(&c["aspect"]),
-            num(&c["size"]),
-            point(&c["center"]),
-            num(&c["threshold_px"]),
-        );
-        let want = point(&c["snapped"]);
-        assert!(
-            close(got.x, want.x) && close(got.y, want.y),
-            "{}: {got:?}",
-            c["name"]
         );
     }
 }

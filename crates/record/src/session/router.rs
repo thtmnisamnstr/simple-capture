@@ -4,9 +4,10 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sc_core::journal::JournalEvent;
 use sc_core::project::{
@@ -18,6 +19,7 @@ use sc_platform::{
     Append, FinishedTrack, StreamTag, TrackWriter, VideoFrame, VideoWriterSpec, WriterFactory,
 };
 
+use super::append::append_retry;
 use super::shared::{Ctl, Shared, TrackStats, bump, lock};
 use crate::testhooks::{HoldPoint, hold};
 
@@ -31,6 +33,10 @@ pub(crate) enum RouterIn {
 
 pub(crate) enum RouterCmd {
     Prepare(Box<Prepared>),
+    /// The recording start, known before `Begin` (sent as soon as it is taken).
+    StartAt {
+        start_host: i64,
+    },
     Begin {
         start_host: i64,
     },
@@ -87,6 +93,8 @@ pub(crate) struct Closed {
 pub(crate) type Finished = (String, std::result::Result<FinishedTrack, String>);
 
 pub(crate) struct RouterDone {
+    /// Every section of the recording with its file: a stop can overtake the `Ctl::Cut` of one.
+    pub opened: Vec<(ScreenSegment, String)>,
     pub closed: Vec<Closed>,
     pub finished: Vec<Finished>,
     pub recreated: u32,
@@ -128,11 +136,17 @@ struct Router {
     spec: VideoWriterSpec,
     frame_ns: i64,
     start_host: Option<i64>,
-    /// Frames of s0's stream that arrived before `Begin` (newest last, bounded).
+    /// The start from `StartAt`, until `Begin`.
+    start_at: Option<i64>,
+    /// Frames of s0's stream that arrived before `Begin` (newest last, bounded), all at or past
+    /// `start_at` once it is known.
     prestart: VecDeque<VideoFrame>,
+    /// The newest frame of s0's stream from before `start_at`.
+    before_start: Option<VideoFrame>,
     pending: Option<Prepared>,
     active: Option<Seg>,
     closing: Vec<Closing>,
+    opened: Vec<(ScreenSegment, String)>,
     finisher: Option<(Sender<FinishJob>, JoinHandle<Vec<Finished>>)>,
     recreated: u32,
 }
@@ -155,10 +169,13 @@ pub(crate) fn spawn(
         spec,
         frame_ns,
         start_host: None,
+        start_at: None,
         prestart: VecDeque::new(),
+        before_start: None,
         pending: None,
         active: None,
         closing: Vec::new(),
+        opened: Vec::new(),
         finisher: Some((ftx, finisher)),
         recreated: 0,
     };
@@ -238,6 +255,10 @@ impl Router {
         let for_pending = self.pending.as_ref().is_some_and(|p| p.tag == f.stream);
         let Some(start) = self.start_host else {
             if for_pending {
+                if self.start_at.is_some_and(|at| f.pts.0 < at) {
+                    self.before_start = Some(f);
+                    return;
+                }
                 if self.prestart.len() >= PRESTART_FRAMES {
                     self.prestart.pop_front();
                 }
@@ -353,7 +374,12 @@ impl Router {
             errors: 0,
         };
         append(&self.sh, &mut seg, &f, 0);
-        *lock(&self.sh.screen_stats) = Some(stats);
+        {
+            let mut current = lock(&self.sh.screen_stats);
+            let missed = self.sh.missed_frames.swap(0, Ordering::Relaxed);
+            stats.dropped.fetch_add(missed, Ordering::Relaxed);
+            *current = Some(stats);
+        }
         let mut old_passed = None;
         let old_tag = self.active.replace(seg).map(|old| {
             let tag = old.tag;
@@ -383,6 +409,7 @@ impl Router {
             content_px: content,
             extra: Extra::new(),
         };
+        self.opened.push((segment.clone(), file.clone()));
         self.sh.send(Ctl::Cut(Opened {
             tag: p.tag,
             segment,
@@ -473,12 +500,20 @@ impl Router {
                     self.drop_prepared(old);
                 }
             }
+            RouterCmd::StartAt { start_host } => {
+                self.start_at = Some(start_host);
+                let early = std::mem::take(&mut self.prestart);
+                for f in early {
+                    self.frame(f);
+                }
+            }
             RouterCmd::Begin { start_host } => {
                 self.start_host = Some(start_host);
                 let early = std::mem::take(&mut self.prestart);
                 let (before, after): (Vec<_>, Vec<_>) =
                     early.into_iter().partition(|f| f.pts.0 < start_host);
-                if let Some(f) = before.into_iter().last()
+                let newest_before = before.into_iter().last().or(self.before_start.take());
+                if let Some(f) = newest_before
                     && let Some(p) = self.pending.take()
                 {
                     self.open(p, f, start_host);
@@ -531,6 +566,7 @@ impl Router {
                     None => Vec::new(),
                 };
                 let _ = reply.send(RouterDone {
+                    opened: std::mem::take(&mut self.opened),
                     closed,
                     finished,
                     recreated: self.recreated,
@@ -542,26 +578,18 @@ impl Router {
     }
 }
 
-fn append_retry(w: &mut dyn TrackWriter, f: &VideoFrame, file_ns: i64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match w.append_video(f, file_ns) {
-            Ok(Append::Written) => return true,
-            Ok(Append::NotReady) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            _ => return false,
-        }
-    }
-}
-
 fn finisher(sh: &Shared, rx: Receiver<FinishJob>) -> Vec<Finished> {
     let mut out = Vec::new();
     for mut job in rx {
         let hold_at = job.end_file_ns - job.frame_ns;
         if let Some(f) = &job.last
             && hold_at > job.last_file_ns
-            && !append_retry(job.writer.as_mut(), f, hold_at)
+            && !matches!(
+                append_retry(job.writer.as_mut(), Duration::from_millis(500), |w| {
+                    w.append_video(f, hold_at)
+                }),
+                Ok(Append::Written)
+            )
         {
             sh.rec.log(
                 Level::Warn,

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=simple-capture
+GenericName=Screen Recorder
+Comment=Record your screen, camera and voice, edit, and export
+Exec=simple-capture-app
+Icon=simple-capture-app
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;recorder;screencast;capture;video;camera;
+StartupNotify=false
+StartupWMClass=io.github.thtmnisamnstr.simple-capture

@@ -407,6 +407,73 @@ fn resampled_input_keeps_duration() {
 }
 
 #[test]
+fn another_microphones_format_carries_on_in_the_same_file() {
+    use objc2_core_audio_types::AudioStreamBasicDescription;
+    use sc_av_apple::{MacAudioSample, pcm, util::ns_to_cmtime};
+    let dir = tmp("other_mic");
+    let path = dir.join("mic.mov");
+    let spec = AudioWriterSpec {
+        channels: 1,
+        ..audio_spec()
+    };
+    let mut w = sc_capture_macos::writers()
+        .audio(&path, &spec)
+        .expect("audio writer");
+    const SIGNED_PACKED: u32 = 4 | 8;
+    let fmt = pcm::PcmFormat::from_asbd(AudioStreamBasicDescription {
+        mSampleRate: 48_000.0,
+        mFormatID: u32::from_be_bytes(*b"lpcm"),
+        mFormatFlags: SIGNED_PACKED,
+        mBytesPerPacket: 2,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 2,
+        mChannelsPerFrame: 1,
+        mBitsPerChannel: 16,
+        mReserved: 0,
+    })
+    .expect("format");
+    for k in 0..100u64 {
+        let ns = frames_ns(k * 480);
+        let floats = tone(480, k * 480, 1000.0, 1);
+        let data = if k < 50 {
+            let bytes = floats
+                .iter()
+                .flat_map(|v| ((v * 32767.0) as i16).to_le_bytes())
+                .collect();
+            let sb = pcm::make_sample(&fmt, vec![bytes], 480, ns_to_cmtime(ns)).expect("sample");
+            AudioData::Native(Arc::new(MacAudioSample::new(sb)))
+        } else {
+            AudioData::F32Interleaved(floats)
+        };
+        let a = AudioBuffer {
+            pts: HostTime(ns),
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 480,
+            data,
+        };
+        append_retry(w.as_mut(), |w| w.append_audio(&a, ns, 0).expect("append"));
+    }
+    w.finish(None).expect("finish");
+    let (_, all) = decode_all(&path);
+    let half = all.len() / 2;
+    println!(
+        "{} samples, rms {:.3} then {:.3}",
+        all.len(),
+        rms(&all[..half]),
+        rms(&all[half..])
+    );
+    assert!((frames_ns(all.len() as u64 / 2) - 1_000_000_000).abs() < 30_000_000);
+    for part in [
+        &all[4_800..half - 4_800],
+        &all[half + 4_800..all.len() - 4_800],
+    ] {
+        assert!((rms(part) - 0.283).abs() < 0.02, "{}", rms(part));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn encode_benchmark_1080p_is_positive() {
     let w = sc_capture_macos::writers();
     match w.encode_benchmark(SizePx { w: 1920, h: 1080 }, 30, 60, VideoCodec::Hevc) {
