@@ -4697,8 +4697,8 @@ they are not a substitute for an M1 run.
   only zbus 6.9 has the fix. Who could send one here: the app uses the session bus only and owns no
   name on it, and a sandboxed program reaches only the names it was allowed. That leaves a program of
   the same user outside any sandbox, which can also just end the app. The effect is that the portal
-  does not answer until the app is started again. `just deny` reports it, and an exception in
-  `deny.toml` is the owner's to give (`docs/STATUS.md`).
+  does not answer until the app is started again. The owner approved an exception in `deny.toml` on
+  2026-12-27. It goes when zbus 5 does.
 - **Alternatives:** asking people to update `xdg-dbus-proxy` (it comes with the distribution, and
   Ubuntu 24.04 is the oldest system we support); a proxy inside the Flatpak (the sandbox's bus
   connection is the host's); zbus 6.9 over a socket of our own that signs in step by step. zbus 6 also

@@ -18,6 +18,7 @@
     },
     "resources": {
       "../assets/fonts/": "fonts/",
+      "../third_party/out/voice/": "voice/",
       "gen/licenses/": "licenses/"
     },
     "windows": {

@@ -67,7 +67,9 @@ wildcards = "allow"
 [advisories]
 unmaintained = "workspace"
 yanked = "deny"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "Only zbus 6.9 has the fix, and with it the Flatpak can't record on Ubuntu 24.04 and Debian 12. Only a program that could end the app anyway could use it (ADR-102; approved by the owner)." },
+]
 
 [sources]
 unknown-registry = "deny"
