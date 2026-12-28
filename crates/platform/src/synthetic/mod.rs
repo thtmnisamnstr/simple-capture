@@ -145,6 +145,7 @@ mod hub;
 mod sctrk;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -511,6 +512,11 @@ impl SyntheticPlatform {
             at,
             buttons: Some(buttons),
         });
+    }
+
+    /// How often the pointer was asked for.
+    pub fn pointer_reads(&self) -> u64 {
+        self.hub.0.pointer_reads.load(Ordering::SeqCst)
     }
 
     /// What the pointer looks like from now on: a square of one colour `size` points wide with

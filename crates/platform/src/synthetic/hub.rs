@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -409,6 +410,7 @@ pub(super) struct Hub {
     cv: Condvar,
     deliver: Mutex<()>,
     pub(super) pointer: Mutex<Option<crate::Pointer>>,
+    pub(super) pointer_reads: AtomicU64,
     pub(super) look: Mutex<Option<([u8; 3], u32)>>,
     pub(super) windows_at: Mutex<Option<sc_geometry::RectPt>>,
     pub(super) shortcuts: Arc<Mutex<Option<ShortcutSink>>>,
@@ -473,6 +475,7 @@ impl Hub {
             cv: Condvar::new(),
             deliver: Mutex::new(()),
             pointer: Mutex::new(None),
+            pointer_reads: AtomicU64::new(0),
             look: Mutex::new(None),
             windows_at: Mutex::new(None),
             shortcuts: Arc::default(),
@@ -1314,6 +1317,7 @@ impl Desktop for HubRef {
 
     fn pointer(&self) -> Result<crate::Pointer> {
         let p = lock(&self.0.pointer);
+        self.0.pointer_reads.fetch_add(1, Ordering::SeqCst);
         (*p).ok_or(Error::Unsupported("synthetic: read the pointer"))
     }
 

@@ -152,6 +152,15 @@ fn sleep_host(p: &dyn Platform, ns: i64) {
     std::thread::sleep(p.host_duration(ns));
 }
 
+/// Until the pointer log has noted where the pointer is now. It takes no readings while paused.
+fn noted(p: &SyntheticPlatform) {
+    let from = p.pointer_reads();
+    assert!(
+        wait_for(|| p.pointer_reads() >= from + 2),
+        "nobody reads the pointer"
+    );
+}
+
 fn switch_and_settle(s: &Session, pdir: &Path, spec: SourceSpec, sections: usize) {
     s.switch_source(spec, Via::OwnChooser).expect("switch");
     assert!(
@@ -2525,7 +2534,9 @@ fn shortcuts_pressed_while_recording_become_text() {
     let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 500 * MS);
+    let before = as_dyn(&p).host_now().0;
     press("KeyC");
+    let after = as_dyn(&p).host_now().0;
     sleep_host(&*p, 500 * MS);
     s.pause().expect("pause");
     press("KeyX");
@@ -2538,9 +2549,13 @@ fn shortcuts_pressed_while_recording_become_text() {
 
     let own = ["Super+KeyR".to_string()];
     assert_eq!(sc_core::keys::show_new(&pdir, &own).expect("shown"), 1);
-    let text = ProjectV1::load(&pdir).expect("load").text;
-    assert_eq!(text[0].content, "⌘C");
-    assert!((400 * MS..900 * MS).contains(&text[0].start_tl_ns));
+    let proj = ProjectV1::load(&pdir).expect("load");
+    assert_eq!(proj.text[0].content, "⌘C");
+    let at = proj.recording.start_host_ns + proj.text[0].start_tl_ns;
+    assert!(
+        (before..=after).contains(&at),
+        "pressed from {before} to {after}, shown at {at}"
+    );
 }
 
 #[test]
@@ -2554,30 +2569,31 @@ fn clicks_while_recording_make_zooms_but_not_the_ones_that_pause_or_stop() {
         },
     ));
     let on = as_dyn(&p).screen().displays().expect("displays")[0].frame_pt;
-    let click = |x: f64, y: f64| {
+    let click = |x: f64, y: f64, seen: &dyn Fn()| {
         let at = PointF {
             x: on.x + x * on.w,
             y: on.y + y * on.h,
         };
         p.set_pointer(at, 1);
-        sleep_host(&*p, 100 * MS);
+        seen();
         p.set_pointer(at, 0);
-        sleep_host(&*p, 100 * MS);
+        seen();
     };
+    let logged = || noted(&p);
     p.set_pointer(PointF { x: on.x, y: on.y }, 0);
     let mut req = request(&dir, display_spec("main", None));
     req.log_pointer = true;
     let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
     let pdir = s.project_dir().to_path_buf();
     sleep_host(&*p, 300 * MS);
-    click(0.25, 0.75);
+    click(0.25, 0.75, &logged);
     sleep_host(&*p, 1_300 * MS);
-    click(0.9, 0.1);
+    click(0.9, 0.1, &logged);
     s.pause().expect("pause");
-    click(0.5, 0.5);
+    click(0.5, 0.5, &|| sleep_host(&*p, 100 * MS));
     s.resume().expect("resume");
     sleep_host(&*p, 300 * MS);
-    click(0.9, 0.1);
+    click(0.9, 0.1, &logged);
     s.stop(StopReason::User).expect("stop");
 
     let proj = ProjectV1::load(&pdir).expect("load");
@@ -2621,7 +2637,8 @@ fn a_pointer_kept_apart_is_left_out_of_the_picture_and_logged_with_its_looks() {
             y: on.y + 0.5 * on.h,
         };
         p.set_pointer(at, 0);
-        sleep_host(&*p, 200 * MS);
+        noted(&p);
+        sleep_host(&*p, 100 * MS);
     };
     p.set_pointer(PointF { x: on.x, y: on.y }, 0);
     p.set_pointer_look(Some(([255, 0, 0], 24)));
@@ -2686,6 +2703,7 @@ fn a_pointer_that_comes_later_is_logged_when_it_is_not_in_the_picture() {
     let pdir = s.project_dir().to_path_buf();
     p.set_pointer(PointF { x: 10.0, y: 20.0 }, 0);
     p.set_pointer_look(Some(([255, 0, 0], 24)));
+    noted(&p);
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
 
@@ -2754,11 +2772,13 @@ fn the_log_follows_a_window_that_moves() {
     req.log_pointer = true;
     let s = Session::start(as_dyn(&p), req, Arc::new(Obs::default())).expect("start");
     let pdir = s.project_dir().to_path_buf();
+    noted(&p);
     sleep_host(&*p, 300 * MS);
     p.move_windows(sc_geometry::RectPt {
         x: on.x + on.w / 4.0,
         ..on
     });
+    noted(&p);
     sleep_host(&*p, 300 * MS);
     s.stop(StopReason::User).expect("stop");
     let proj = ProjectV1::load(&pdir).expect("load");
